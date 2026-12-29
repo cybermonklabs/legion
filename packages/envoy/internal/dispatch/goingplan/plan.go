@@ -38,8 +38,9 @@ type Observation struct {
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
 // key of the issue a done row filed, Reason says in words why a row failed or was skipped, and
-// Result says whether Undo reversed a done row (undone) or whether a sent row stays sent
-// (sent_not_undone); only a read of the plan fills them, from what the rows' landings recorded.
+// Result says whether Undo reversed a done row (undone), reversed a comment whose links had
+// already reached agents (undone_delivered), or whether a sent row stays sent (sent_not_undone);
+// only a read of the plan fills them, from what the rows' landings recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
@@ -49,7 +50,7 @@ type Row struct {
 	Needs     []int                 `json:"needs"`
 	Created   string                `json:"created,omitempty"`
 	Reason    string                `json:"reason,omitempty"`
-	Result    string                `json:"result,omitempty" enum:"undone,sent_not_undone"`
+	Result    string                `json:"result,omitempty" enum:"undone,undone_delivered,sent_not_undone"`
 	Observation
 }
 

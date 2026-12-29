@@ -885,12 +885,16 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			s.writeHandlerError(w, r, errGoingMutation)
 			return
 		}
+		delivered := make([]string, 0, len(resolvedMentions))
+		for _, mention := range resolvedMentions {
+			delivered = append(delivered, mention.Target)
+		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
 			mutation.answerBody = goingValue(struct {
 				ID string `json:"id"`
 			}{comment.ID})
 			return mutation.keep(ctx, tx, &goingplan.Effect{
-				Kind: "comment", Item: *comment.IssueKey, Comment: comment.ID, Fields: []string{"comment"},
+				Kind: "comment", Item: *comment.IssueKey, Comment: comment.ID, Fields: []string{"comment"}, Delivered: delivered,
 			}, http.StatusCreated)
 		}
 	} else if mutation != nil {

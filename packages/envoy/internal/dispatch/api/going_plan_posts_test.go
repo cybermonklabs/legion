@@ -1,11 +1,20 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
@@ -30,8 +39,9 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 		Lines []struct {
 			Row    int
 			Fields []struct {
-				Field string
-				OK    bool
+				Field   string
+				OK      bool
+				Message string
 			}
 		}
 	}
@@ -58,10 +68,12 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 		requireCommandStatus(t, "approve the comment with new words",
 			w.review(t, path, plan, commandTick{Row: 0, Tick: true, Values: map[string]string{"body": edited}}), http.StatusOK)
 		applyCommandRows(t, client, plan.Run, []int{0})
-		var body, author string
-		if err := w.db.Pool.QueryRow(t.Context(), `select body, author->>'id' from comments where issue_key = $1 and deleted_at is null`,
-			issue).Scan(&body, &author); err != nil || body != edited || author != commandWitnessAlice {
-			t.Fatalf("after the run the comment is %q by %q (%v); want %q by %s", body, author, err, edited, commandWitnessAlice)
+		var body, author, agent, run string
+		if err := w.db.Pool.QueryRow(t.Context(), `select body, author->>'id', author->'act'->>'agent', author->'act'->>'run'
+			from comments where issue_key = $1 and deleted_at is null`, issue).Scan(&body, &author, &agent, &run); err != nil ||
+			body != edited || author != commandWitnessAlice || agent != model.ActAgentCommandBar || run != plan.Run {
+			t.Fatalf("after the run the comment is %q by %q through %q in run %q (%v); want %q by %s through the command bar in %s",
+				body, author, agent, run, err, edited, commandWitnessAlice, plan.Run)
 		}
 		if done := w.readPlan(t, path).Rows[0]; done.State != "done" || done.Result != "" {
 			t.Fatalf("the run's row reads %+v; want done and not yet undone", done)
@@ -83,6 +95,82 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 		requireCommandStatus(t, "Undo again", again, http.StatusOK)
 		if again.Body.String() != res.Body.String() {
 			t.Fatalf("a second Undo changed its receipt: %s then %s", res.Body, again.Body)
+		}
+	})
+
+	t.Run("a_comment_that_links_a_role_names_it_and_undo_says_it_was_sent", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+		const said = "[reviewer](dispatch://role/reviewer) please check the ramp."
+		path, client := w.propose(t, "ask the reviewer in a comment to check the ramp", comment(t, issue, said))
+		plan := w.readPlan(t, path)
+		var after struct {
+			Body, Delivery string
+			Reaches        []string
+		}
+		if json.Unmarshal(plan.Rows[0].After, &after) != nil || after.Body != said || after.Delivery != "steer" ||
+			len(after.Reaches) != 1 || after.Reaches[0] != "role:reviewer" {
+			t.Fatalf("the comment row does not say whom its link reaches: %s", plan.Rows[0].After)
+		}
+		requireCommandStatus(t, "approve the comment", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+		applyCommandRows(t, client, plan.Run, []int{0})
+		var target, delivery string
+		if err := w.db.Pool.QueryRow(t.Context(), `select m.target, m.delivery from comment_mentions m join comments c on c.id = m.comment_id
+			where c.issue_key = $1`, issue).Scan(&target, &delivery); err != nil || target != "role:reviewer" || delivery != "steer" {
+			t.Fatalf("the comment's delivery is %q %q (%v); want the reviewer role by steer", target, delivery, err)
+		}
+		res := reverseCommand(w.alice, path)
+		requireCommandStatus(t, "Undo", res, http.StatusOK)
+		reversal := decodeBody[undone](t, res)
+		if len(reversal.Lines) != 1 || len(reversal.Lines[0].Fields) != 1 || !reversal.Lines[0].Fields[0].OK ||
+			!strings.Contains(reversal.Lines[0].Fields[0].Message, "role:reviewer had already been sent it") {
+			t.Fatalf("Undo does not say the reviewer already had the comment: %s", res.Body)
+		}
+		if result := w.readPlan(t, path).Rows[0].Result; result != "undone_delivered" {
+			t.Fatalf("after Undo the row reads %q, want undone_delivered", result)
+		}
+	})
+
+	t.Run("arguments_the_bar_does_not_send_are_refused", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+		for name, change := range map[string]agentwire.PlanChange{
+			"mentions": {Tool: "dispatch_comment", Arguments: commandJSON(t, map[string]any{
+				"issue": issue, "body": "Look.", "mentions": []string{"role:reviewer"}})},
+			"in_reply_to": {Tool: "dispatch_send_to_agent", Arguments: commandJSON(t, map[string]any{
+				"issue": issue, "session": "session-ferry-01", "delivery": "aside", "body": "Look.", "in_reply_to": "4b1d6c0e-6f43-4f9e-9a7f-0c2a1b3c4d5e"})},
+		} {
+			created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "post on the ramp"}, "")
+			requireCommandStatus(t, "start command run", created, http.StatusCreated)
+			client, request := e4Lease(t, w.server, decodeBody[struct{ ID string }](t, created).ID)
+			request.Proposal = &agentwire.PlanProposal{Summary: "post on the ramp", Changes: []agentwire.PlanChange{change}}
+			reply, err := client.Call(t.Context(), request)
+			e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+			if want := "CALL_REFUSED: change 0 (" + change.Tool + `): the command bar does not send "` + name + `" with this change yet`; err == nil || err.Error() != want {
+				t.Errorf("%s: refused with %v, want %s", name, err, want)
+			}
+		}
+	})
+
+	t.Run("a_restricted_member_messages_an_agent_only_on_an_issue", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+		seedExec(t, w.db, "alice owns the ferry project", `update projects set owner = $1 where key = $2`, commandWitnessAlice, commandWitnessProject)
+		seedExec(t, w.db, "a restricted member", `update people set member_kind = 'restricted' where email = $1`, commandWitnessAlice)
+		direct := agentwire.PlanChange{Tool: "dispatch_send_to_agent", Arguments: commandJSON(t, map[string]string{
+			"session": "session-ferry-01", "delivery": "aside", "body": "Look."})}
+		created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "message the agent"}, "")
+		requireCommandStatus(t, "start command run", created, http.StatusCreated)
+		client, request := e4Lease(t, w.server, decodeBody[struct{ ID string }](t, created).ID)
+		request.Proposal = &agentwire.PlanProposal{Summary: "message the agent", Changes: []agentwire.PlanChange{direct}}
+		reply, err := client.Call(t.Context(), request)
+		e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+		if want := "CALL_REFUSED: change 0 (dispatch_send_to_agent): a restricted member sends a message to an agent only on an issue"; err == nil || err.Error() != want {
+			t.Fatalf("refused with %v, want %s", err, want)
+		}
+		path, _ := w.propose(t, "tell the agent on the ramp", send(t, issue, "session-ferry-01", "Look."))
+		if row := w.readPlan(t, path).Rows[0]; row.Class != "send" || row.Issue != issue {
+			t.Fatalf("a restricted member cannot plan a message on their own issue: %+v", row)
 		}
 	})
 
@@ -139,4 +227,47 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAMessageLandsOnlyForTheTargetItsRowNamed(t *testing.T) {
+	t.Parallel()
+	issue, other := "FERRY-1", "FERRY-2"
+	for name, tc := range map[string]struct {
+		post, item, target string
+		issue              *string
+		sentTo             string
+		lands              bool
+	}{
+		"its agent on its issue":        {"dispatch_send_to_agent", issue, "session:s1", &issue, "session:s1", true},
+		"another agent on its issue":    {"dispatch_send_to_agent", issue, "session:s1", &issue, "session:s2", false},
+		"its agent on another issue":    {"dispatch_send_to_agent", issue, "session:s1", &other, "session:s1", false},
+		"its agent with no issue":       {"dispatch_send_to_agent", "s1", "session:s1", nil, "session:s1", true},
+		"another agent with no issue":   {"dispatch_send_to_agent", "s1", "session:s1", nil, "session:s2", false},
+		"a message under a comment row": {"dispatch_comment", issue, "session:s1", &issue, "session:s1", false},
+	} {
+		kept := false
+		m := &goingRouteMutation{post: tc.post, item: tc.item, target: tc.target,
+			keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error { kept = true; return nil }}
+		err := m.keepMessage(t.Context(), nil, tc.issue, &tc.sentTo, "message-1")
+		if tc.lands != (err == nil) || kept != tc.lands || tc.lands != (m.answerBody != nil) {
+			t.Errorf("%s: err = %v, kept = %v; want it to land: %v", name, err, kept, tc.lands)
+		}
+	}
+}
+
+func TestAnUndoDeletesOnlyItsOwnUneditedComment(t *testing.T) {
+	t.Parallel()
+	edited := time.Date(2026, 12, 29, 3, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	var none *goingRouteMutation
+	if keep, err := none.deletePost(t.Context(), nil, model.Comment{ID: "c1"}); keep != nil || err != nil {
+		t.Fatalf("a delete outside the bar is held: %v", err)
+	}
+	m := &goingRouteMutation{deletes: "c1"}
+	if _, err := m.deletePost(t.Context(), nil, model.Comment{ID: "c2"}); !errors.Is(err, errGoingMutation) {
+		t.Errorf("an Undo deletes another comment: %v", err)
+	}
+	var changed *apiError
+	if _, err := m.deletePost(t.Context(), nil, model.Comment{ID: "c1", EditedAt: &edited}); !errors.As(err, &changed) || changed.code != apicode.IssueChanged {
+		t.Errorf("an Undo deletes a comment edited under its lock: %v", err)
+	}
 }

@@ -44,7 +44,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
-	keep, err := goingMutation(r.Context()).deletePost(r.Context(), tx, comment.ID)
+	keep, err := goingMutation(r.Context()).deletePost(r.Context(), tx, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
