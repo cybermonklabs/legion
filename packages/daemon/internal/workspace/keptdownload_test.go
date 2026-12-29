@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -211,6 +212,105 @@ func TestAKeptDownloadOfAnotherBranchIsDropped(t *testing.T) {
 	if _, err := os.Lstat(keptDownload(cache)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the dropped download is still at %s (%v)", keptDownload(cache), err)
 	}
+}
+
+func TestAKeptDownloadThatLacksTheHistoryOfItsTipIsDropped(t *testing.T) {
+	t.Parallel()
+	origin := newFormatOrigin(t, "sha1")
+	first := origin.head
+	tip := origin.commit("LATER.md", "a later file\n")
+	origin.head = tip
+	command := exec.Command("git", "pack-objects", "--revs", "--stdout", "-q")
+	command.Dir, command.Env, command.Stdin = origin.work, setupEnvironment(), strings.NewReader(tip+"\n^"+first+"\n")
+	pack, err := command.Output()
+	if err != nil || !bytes.HasPrefix(pack, []byte("PACK")) {
+		t.Fatalf("git pack-objects of %s without %s wrote %d bytes: %v", tip, first, len(pack), err)
+	}
+	run := origin.runner()
+	req := fetchRequest(t)
+	var logged []string
+	req.Log = func(line string) { logged = append(logged, line) }
+	cache := filepath.Join(req.Root, "acme", "widgets.git")
+	writeFiles(t, keptDownload(cache), map[string]string{keptTipFile: "refs/heads/main " + tip + "\n", keptPackFile: string(pack)})
+
+	if err := Fetch(context.Background(), run, req); err != nil {
+		t.Fatalf("Fetch: %v (logged %q)", err, logged)
+	}
+	if !slices.ContainsFunc(logged, func(line string) bool {
+		return strings.HasPrefix(line, "dropped the download kept at "+keptDownload(cache)+": it does not hold the whole history of refs/heads/main's tip "+tip+": ")
+	}) {
+		t.Errorf("Fetch logged %q, want the drop of the download that lacks its tip's history", logged)
+	}
+	if fills := fetchesInto(run.Calls(), cache+cloneSuffix); fills != 1 {
+		t.Errorf("git fetched into a fresh clone %d times, want once: the whole branch downloaded again", fills)
+	}
+	runSetup(t, cache, "git", "--git-dir="+cache, "fsck", "--connectivity-only", "--no-progress")
+}
+
+func TestAKeptDownloadWhoseTipCannotBeReadIsDropped(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	req := fetchRequest(t)
+	var logged []string
+	req.Log = func(line string) { logged = append(logged, line) }
+	cache := filepath.Join(req.Root, "acme", "widgets.git")
+	if err := os.MkdirAll(filepath.Join(keptDownload(cache), keptTipFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Fetch(context.Background(), run, req); err != nil {
+		t.Fatalf("Fetch with a kept tip that is a directory: %v (logged %q)", err, logged)
+	}
+	if !slices.ContainsFunc(logged, func(line string) bool {
+		return strings.HasPrefix(line, "dropped the download kept at "+keptDownload(cache)+": its tip cannot be read: ")
+	}) {
+		t.Errorf("Fetch logged %q, want the drop of the download whose tip cannot be read", logged)
+	}
+	if fills := fetchesInto(run.Calls(), cache+cloneSuffix); fills != 1 {
+		t.Errorf("git fetched into a fresh clone %d times, want once", fills)
+	}
+	if _, err := os.Lstat(keptDownload(cache)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the dropped download is still at %s (%v)", keptDownload(cache), err)
+	}
+}
+
+func TestAHistoryCheckItsBoundCutsKeepsThePackForTheNextFill(t *testing.T) {
+	t.Parallel()
+	origin := newFormatOrigin(t, "sha1")
+	command := exec.Command("git", "pack-objects", "--revs", "--stdout", "-q")
+	command.Dir, command.Env, command.Stdin = origin.work, setupEnvironment(), strings.NewReader(origin.head+"\n")
+	pack, err := command.Output()
+	if err != nil || !bytes.HasPrefix(pack, []byte("PACK")) {
+		t.Fatalf("git pack-objects of %s wrote %d bytes: %v", origin.head, len(pack), err)
+	}
+	run := cutWhileCheckingHistory{origin.runner()}
+	req := fetchRequest(t)
+	cache := filepath.Join(req.Root, "acme", "widgets.git")
+	tip := "refs/heads/main " + origin.head + "\n"
+	writeFiles(t, keptDownload(cache), map[string]string{keptTipFile: tip, keptPackFile: string(pack)})
+
+	if err := Fetch(context.Background(), run, req); !errors.Is(err, errCutByBound) {
+		t.Fatalf("Fetch with its history check cut = %v, want an error the bound caused", err)
+	}
+	kept, err := os.ReadFile(filepath.Join(keptDownload(cache), keptPackFile))
+	if err != nil || !bytes.Equal(kept, pack) {
+		t.Errorf("after the cut the kept pack holds %d bytes (%v), want the %d bytes of the pack again", len(kept), err, len(pack))
+	}
+	if got, err := os.ReadFile(filepath.Join(keptDownload(cache), keptTipFile)); err != nil || string(got) != tip {
+		t.Errorf("after the cut the kept tip is %q (%v), want %q", got, err, tip)
+	}
+	if fills := fetchesInto(run.Calls(), cache+cloneSuffix); fills != 0 {
+		t.Errorf("git fetched into a fresh clone %d times, want none", fills)
+	}
+}
+
+type cutWhileCheckingHistory struct{ *recordingRunner }
+
+func (r cutWhileCheckingHistory) Run(ctx context.Context, command Command) (Result, error) {
+	if command.Argv[0] == "git" && slices.Contains(command.Argv, "rev-list") && slices.Contains(command.Argv, "--objects") {
+		return Result{ExitCode: -1, TimedOut: true}, nil
+	}
+	return r.recordingRunner.Run(ctx, command)
 }
 
 type cutWhileIndexing struct {
