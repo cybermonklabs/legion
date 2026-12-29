@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -351,6 +352,12 @@ type backlogMoveRead struct {
 	under string
 }
 
+var backlogMoveAlias = regexp.MustCompile(`^backlog_move_event(_[0-9]+)?$`)
+
+func (node analyzedNode) isBacklogMoveRead() bool {
+	return node.RelationName == "events" && backlogMoveAlias.MatchString(node.Alias)
+}
+
 func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	t.Helper()
 	var root analyzedNode
@@ -360,7 +367,7 @@ func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	var reads []backlogMoveRead
 	var visit func(node analyzedNode, under string)
 	visit = func(node analyzedNode, under string) {
-		if node.RelationName == "events" {
+		if node.isBacklogMoveRead() {
 			reads = append(reads, backlogMoveRead{node: node, under: under})
 		}
 		if node.NodeType != "Result" {

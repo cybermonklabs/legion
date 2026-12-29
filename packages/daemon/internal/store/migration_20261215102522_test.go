@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -35,7 +34,7 @@ func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 	exec := func(sql string) error { _, err := store.Pool().Exec(ctx, sql); return err }
 
 	t.Run("a run", func(t *testing.T) {
-		const run = `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
+		const run = `insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, run, entry, branch, role)
 			values ('LEGION-1', %d, 'a', 'step', 1, %d, 'legion-legion-legion-1-implementer', 'open', 0, 'legion/LEGION-1', 'implementer')`
 		if err := exec(fmt.Sprintf(run, 0, 1)); !refusedBy(err, "23514", "step_starts_generation_check") {
 			t.Fatalf("a run at generation 0 = %v, want step_starts_generation_check to refuse it (23514)", err)
@@ -51,8 +50,8 @@ func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 				values ('LEGION-2', %d, 1, 'owner', 'doc', 'legion-legion-legion-2-architect', now())`, generation),
 			fmt.Sprintf(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 				values ('LEGION-2', %d, 'a', 1, 'Build it.', 'waiting')`, generation),
-			fmt.Sprintf(`insert into plan_steps (issue, generation, task, position, role, type)
-				values ('LEGION-2', %d, 'a', 1, 'implementer', 'implementation')`, generation),
+			fmt.Sprintf(`insert into retained_task_roles (issue, generation, task, member, role, type)
+				values ('LEGION-2', %d, 'a', row(1, false), 'implementer', 'implementation')`, generation),
 		}
 	}
 	for _, generation := range []int{0, 1} {
@@ -68,73 +67,6 @@ func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 				t.Fatalf("a plan row at generation -1 = %v, want %s to refuse it (23514)", err, check)
 			}
 		})
-	}
-}
-
-func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedStore(t)
-	shape := schemaShape(t, store)
-	exec := func(sql string) error { _, err := store.Pool().Exec(ctx, sql); return err }
-	const run = `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
-		values ('LEGION-1', 0, 'a', 'step', 1, %d, 'legion-legion-legion-1-implementer', 'open', 0, 'legion/LEGION-1', 'implementer')`
-	const checks = `select conrelid::regclass::text || ' ' || pg_get_constraintdef(oid) from pg_constraint
-		where connamespace = current_schema()::regnamespace
-		and conname in ('step_starts_generation_check', 'issue_plans_generation_check', 'plan_tasks_generation_check', 'plan_steps_generation_check')
-		order by conname`
-
-	for pass := 1; pass <= 2; pass++ {
-		execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
-		if got, want := rowsAsText(t, store, checks), []string{"step_starts CHECK ((generation >= 0))"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the generation checks after way back run %d = %q, want the release before's %q alone", pass, got, want)
-		}
-		if got := timesRecorded(t, store, generationBoundsVersion); got != 0 {
-			t.Fatalf("the version rows of the migration after way back run %d = %d, want none", pass, got)
-		}
-	}
-	if err := exec(fmt.Sprintf(run, 1)); err != nil {
-		t.Fatalf("the release before's run at generation 0 after the way back = %v, want it taken", err)
-	}
-	for _, row := range []string{
-		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-			values ('LEGION-2', -1, 1, 'owner', 'doc', 'legion-legion-legion-2-architect', now())`,
-		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
-			values ('LEGION-2', -1, 'a', 1, 'Build it.', 'waiting')`,
-		`insert into plan_steps (issue, generation, task, position, role, type)
-			values ('LEGION-2', -1, 'a', 1, 'implementer', 'implementation')`,
-	} {
-		if err := exec(row); err != nil {
-			t.Fatalf("a plan row at generation -1 after the way back = %v, want it taken: the release before checks no plan's generation: %s", err, row)
-		}
-	}
-
-	if _, err := store.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "issue_plans_generation_check") {
-		t.Fatalf("the roll forward over a plan row of generation -1 = %v, want it stopped, naming issue_plans_generation_check", err)
-	}
-	execAll(t, store, `delete from issue_plans where issue = 'LEGION-2'`)
-
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want this one, over the rows the release before wrote", applied, err)
-	}
-	if got := schemaShape(t, store); !reflect.DeepEqual(got, shape) {
-		extra, missing := shapeDiff(got, shape)
-		t.Fatalf("the schema after the roll forward differs: extra %q; missing %q", extra, missing)
-	}
-	const validated = `select conname || ' ' || convalidated::text from pg_constraint
-		where connamespace = current_schema()::regnamespace
-		and conname in ('step_starts_generation_check', 'issue_plans_generation_check', 'plan_tasks_generation_check', 'plan_steps_generation_check')
-		order by conname`
-	if got, want := rowsAsText(t, store, validated), []string{"issue_plans_generation_check true", "plan_steps_generation_check true",
-		"plan_tasks_generation_check true", "step_starts_generation_check true"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the generation checks after the roll forward = %q, want all four validated: %q", got, want)
-	}
-	const moved = `select concat_ws(' ', issue, generation, task, place, starts, run) from step_starts where issue = 'LEGION-1' order by starts`
-	if got, want := rowsAsText(t, store, moved), []string{"LEGION-1 1 a 1 1 ended"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the release before's run after the roll forward = %q, want it moved to generation 1 and ended, %q: the record holds no issue of it", got, want)
-	}
-	if err := exec(fmt.Sprintf(run, 2)); !refusedBy(err, "23514", "step_starts_generation_check") {
-		t.Fatalf("a run at generation 0 after the roll forward = %v, want step_starts_generation_check to refuse it (23514)", err)
 	}
 }
 

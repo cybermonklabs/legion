@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  Dispatch's CI verify loop answers verify and read requests from one oldest-first queue across
+  its 8 concurrent answers. Each process keeps a watch of read requests across passes instead of
+  opening and walking a new watch for each listing. A listing waits for acknowledged writes and
+  deletes in the same storage incarnation with two remote reads; shared bounded repair survives
+  a listing's deadline. Cleanup preserves each request's identity when storage repeats revisions,
+  including the verify watch's local copy while a replacement refill is incomplete. Each leased
+  pass refreshes held-answer placement from the leader within one shared bound, progressing through
+  unread records even when clock values tie. Placement refresh and fenced read listing run together
+  and join before admission, so their healthy delays do not add on every pass. Another holder's
+  answer cannot remain hidden by a freshness timer or a lagging direct read.
+  Recreated requests inherit no earlier claim's backoff or limit, while rewrites of a surviving
+  verify claim keep their failure state. Requests whose last failed attempt held a place for more
+  than five seconds share at most two places while other requests are due, including attempts
+  that fail on Postgres or request cleanup. A quick failure to read a request's head or to remove
+  an answered request stays due at the next pass.
+  A timed-out pass releases its lease and is due again without another cooldown; starts remain
+  at least five seconds apart. Older read requests no longer wait behind a backlog.
+  Finished suites and statuses share one head-record write without losing their individual
+  ordering against webhooks. A group that exceeds the record bound writes nothing before
+  retrying its items separately, so one refused item cannot drop another item's evidence.
+time: 2026-12-23T13:30:00Z
+custom:
+    Issue: INFRA-7885
