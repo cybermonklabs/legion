@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -114,6 +117,45 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 			requireSessionNotice(t, rig.client(), item.SourceSession, letter)
 		})
 	}
+}
+
+func TestARefusedLookAtTheStreamKeepsTheLetterOwed(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+	rig := newHourRigOn(t, asListenerUser(t, uri))
+	const role, sender = "notice-refused-look", "ses_notice_refused_look"
+	listener, lane := rig.listeners[0], keptLane{role: role}
+	kept, err := keepRoleMessage(listener.cfg, role, listenerCopy(role, sender, "the kept message"), bus.Keep{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.holdClock(stored.Time.Add(2 * time.Hour))
+	head, err := readKeptLaneHead(t.Context(), rig.client(), lane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Reload(t, listenerGrant("$JS.API.STREAM.INFO."+bus.Stream)); err != nil {
+		t.Fatalf("leave the stream's reads out of the grant: %v", err)
+	}
+	_, err = walkKeptRole(t.Context(), listener.cfg, lane, "", session.SessionEntry{}, head, rig.now, reportsInline)
+	if !errors.Is(err, bus.ErrPublishDenied) || !strings.Contains(err.Error(), "read the stream before sending") {
+		t.Fatalf("the walk ended with %v, want the refused look at the stream", err)
+	}
+	if err := server.Reload(t, listenerGrant()); err != nil {
+		t.Fatalf("give the stream's reads back: %v", err)
+	}
+	if err := walkNoticeRole(t, listener.cfg, role, rig.now); err != nil {
+		t.Fatal(err)
+	}
+	letter, err := rig.client().LastStoredMessage(t.Context(), contracts.LegacyAgentSubject(sender))
+	if err != nil {
+		t.Fatalf("the look that the server refused ended the letter: %v", err)
+	}
+	requireNoticeIdentity(t, letter)
 }
 
 func TestARefusedNoticeRetrySettlesItsCopyAndDeliversTheNext(t *testing.T) {

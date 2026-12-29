@@ -148,7 +148,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 
 - Listener notices: a session's dead letter and pending hand-over notice use `notifications.envoy.notice._.<session id>`, never the role's project, so a sender's edge token need not name that project.
   Before every publish the listener reads the stream's current subjects (`bus.Client.CapturesNow`), including after a lane is added or removed while it runs.
-  Where no stream stores the lane, it stores the notice on the session's agent subject and logs `listener stored a notice on an agent subject` with `event_id` and `session_id`.
+  Where no stream stores the lane, it sends the notice on the session's agent subject and logs `listener sent a notice on an agent subject` with `event_id` and `session_id`, also where the send was not acknowledged, with the `error` then.
   A session id the notice lane cannot name uses the agent subject too, with that line at WARN and a reason.
   The notice envelope keeps its agent topic and source `envoy`.
   A kept letter, a pending notice, or an unkept letter stored on the notice lane uses the `Nats-Msg-Id` `notice.kept.<nonce>`, a fresh 32-character lowercase hexadecimal nonce.
@@ -207,7 +207,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The broker opens the lane's connection after its NATS auth service has started: that service can be the one that admits the connection, and the first try waits up to 5 seconds on a hub that does not answer.
   The envelope's topic stays the session's agent subject, as on the other path.
   With the setting empty the path is the listener's send route, `Envoy.send`, keyed by the nonce, and each send logs the stored event's id and the session.
-  An answer that names no event is a failed send, whatever its status.
+  A success that names no event is a failed send, so its row stays and is sent again.
   A tick claims one due row at a time and moves its `send_after` on before it sends, so two brokers do not send one row together, and a broker that dies mid-send leaves the row due again.
   It claims only a row whose path this broker has a connection for, and leaves any other row as it is for a broker that has one.
   A stored wake's row is deleted; so is one the listener refused, any `4xx` but `401`, `403`, `408` and `429`, and one a minute short of the stream's duplicate window (`contracts.DeliveryDuplicateWindow`), past which a repeat could be stored twice.
@@ -2873,7 +2873,8 @@ the same dedupe key, so the stream drops the pass's own as a repeat for as long 
 where the replaced session runs on and moves the record's end. A message that did not store answers
 the claim the `503` of a record that did not, in one text for both, and the log holds the cause.
 A pending pass sends the claimant one Envoy message for each role and pair of replaced session and successor, whichever listener or pass sends it.
-The shared sibling record `notifications.envoy.takeover.notice.<role>.<previous>.<successor>` is created by compare-and-swap before the first publish and holds its nonce, event id and minted dedupe key (`bus.Client.HandoverNoticeIdentity`).
+Its record `notifications.envoy.takeover.<role>.<previous>.notice-<successor>` (`bus.HandoverNoticeSubject`) is created by compare-and-swap before the first publish and holds its nonce, event id and minted dedupe key (`bus.Client.HandoverNoticeIdentity`).
+No reader of hand-overs takes that record for one, whatever the successor is named.
 Every sender reuses that identity, so the stream keeps one copy within its duplicate window.
 The notice uses the no-project notice lane where the stream stores it, or the claimant's agent subject otherwise (`handoverPendingNotice`, `publishSessionNotice`).
 It says the handover is pending, that the messages wait until both records name one principal, and when the handover record ends as that pass reads it.

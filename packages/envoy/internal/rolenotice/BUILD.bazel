@@ -17,7 +17,6 @@ go_test(
     size = "small",
     srcs = [
         "listener_bounds_test.go",
-        "receipt_text_test.go",
         "rolenotice_test.go",
     ],
     deps = [

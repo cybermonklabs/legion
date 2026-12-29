@@ -12,7 +12,7 @@ import (
 )
 
 func newNoticeIdentity() bus.NoticeIdentity {
-	return bus.NoticeIdentity{Nonce: id.New(), EventID: id.New(), DedupeKey: "publish." + id.New()}
+	return bus.NoticeIdentity{Nonce: id.New(), EventID: id.New(), DedupeKey: bus.PublishDedupePrefix + id.New()}
 }
 
 func identifyNotice(letter contracts.Envelope, identity bus.NoticeIdentity) (contracts.Envelope, string, error) {
@@ -47,20 +47,24 @@ func chooseSessionNoticePath(ctx context.Context, cfg listenerDeliveryHandlerCon
 	return path, nil
 }
 
+const agentSubjectNoticeLine = "listener sent a notice on an agent subject"
+
 func (path sessionNoticePath) publish(ctx context.Context, cfg listenerDeliveryHandlerConfig, notice contracts.Envelope, msgID string) error {
-	if err := cfg.publishDeadLetter(ctx, path.subject, notice, msgID); err != nil {
+	err := cfg.publishDeadLetter(ctx, path.subject, notice, msgID)
+	if path.onLane || err != nil && !forwardUnsettled(err) {
 		return err
 	}
-	if !path.onLane {
-		level := slog.LevelInfo
-		attrs := []slog.Attr{slog.String("event_id", notice.EventID), slog.String("session_id", path.session)}
-		if path.reason != nil {
-			level = slog.LevelWarn
-			attrs = append(attrs, slog.String("reason", path.reason.Error()))
-		}
-		cfg.logger.LogEvent(level, "listener stored a notice on an agent subject", attrs...)
+	level := slog.LevelInfo
+	attrs := []slog.Attr{slog.String("event_id", notice.EventID), slog.String("session_id", path.session)}
+	if path.reason != nil {
+		level = slog.LevelWarn
+		attrs = append(attrs, slog.String("reason", path.reason.Error()))
 	}
-	return nil
+	if err != nil {
+		attrs = append(attrs, slog.String("error", err.Error()))
+	}
+	cfg.logger.LogEvent(level, agentSubjectNoticeLine, attrs...)
+	return err
 }
 
 func publishSessionNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, session string, notice contracts.Envelope, msgID string) error {

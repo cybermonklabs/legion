@@ -46,7 +46,7 @@ func TestAnUnreadLaneMessageGivesUpItsWakeAtTheDeliveryLimit(t *testing.T) {
 		handler(msg)
 	}, target, lane, item, nats.Header{nats.MsgIdHdr: {writersID(t, native.NoticeKeptMessageID)}})
 	_ = acks.answer(t, run.consumer, run.seq, consumerMaxDeliver)
-	lines := linesIn(harness.logs.String(), "listener could not read a lane message again by its sequence; the durable path gives it up without waking the session; its own consumer can deliver it when the session runs", map[string]any{"session_id": target, "level": "WARN"})
+	lines := linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"session_id": target, "level": "WARN"})
 	if len(lines) != 1 {
 		t.Fatalf("last delivery still promises another delivery:\n%s", harness.logs.String())
 	}

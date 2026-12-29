@@ -82,12 +82,11 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
 	}
-	notice, msgID := handoverPendingNotice(role, previous, successor, at, endsAt)
 	identity, err := cfg.client.HandoverNoticeIdentity(ctx, role, previous, successor, newNoticeIdentity())
 	if err != nil {
 		return err
 	}
-	notice, msgID, err = identifyNotice(notice, identity)
+	notice, msgID, err := identifyNotice(handoverPendingNotice(previous, successor, at, endsAt), identity)
 	if err != nil {
 		return err
 	}
@@ -399,8 +398,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 }
 
-func handoverPendingNotice(role, previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
-	key := "envoy.handover-pending." + role + "." + previous + "." + successor
+func handoverPendingNotice(previous, successor string, at, endsAt time.Time) contracts.Envelope {
 	previous = rolenotice.ShownValue(previous)
 	text := strings.Join([]string{
 		"The handover to you of the messages of session " + previous + " is pending.",
@@ -408,18 +406,14 @@ func handoverPendingNotice(role, previous, successor string, at, endsAt time.Tim
 		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
 		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
 	}, "\n")
-	eventID := id.Keyed(key)
 	return contracts.Envelope{
-		EventID:        eventID,
 		Source:         "envoy",
-		SourceEventID:  eventID,
 		Topic:          contracts.LegacyAgentSubject(successor),
-		DedupeKey:      key,
 		IssuedAt:       at.UnixMilli(),
 		PayloadSummary: "The handover to you of the messages of session " + previous + " is pending.",
 		Payload:        text,
 		TraceID:        id.New(),
-	}, key
+	}
 }
 
 type principalRecord uint8

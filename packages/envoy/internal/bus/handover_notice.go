@@ -19,10 +19,10 @@ type NoticeIdentity struct {
 
 // HandoverNoticeIdentity returns the identifiers of the notice of role's handover from previous
 // to successor. The first write wins, including when its acknowledgement is lost. The record
-// shares the handover lane's retention and has no role or previous field, so a listener that
-// reads only TakeoverRecord ignores it.
+// shares the handover lane's retention, and no reader of handovers takes it for one
+// (HandoverNoticeSubject).
 func (c *Client) HandoverNoticeIdentity(ctx context.Context, role, previous, successor string, fresh NoticeIdentity) (NoticeIdentity, error) {
-	subject := TakeoverSubjectPrefix + "notice." + role + "." + previous + "." + successor
+	subject := HandoverNoticeSubject(role, previous, successor)
 	read := func() (NoticeIdentity, error) {
 		stored, err := c.LastStoredMessage(ctx, subject)
 		if err != nil {

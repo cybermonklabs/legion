@@ -27,9 +27,10 @@ def listener_test_parts(name, cases, parts, services = None, case_caps = None):
 GROUPS = [
     [
         "TestADirectLetterWhoseOriginNamesNoSessionHidesItsReplacement",
-        "TestAKeptNoticeRecordsItsIDsBeforePublishingAndReusesThem",
         "TestAListenersRenderedGrantStoresAndReadsItsNotice",
         "TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused",
+        "TestARefusedClaimOfASessionNamedLikeAHandoverHandsNothingOver",
+        "TestARefusedLookAtTheStreamKeepsTheLetterOwed",
         "TestARefusedNoticeRetrySettlesItsCopyAndDeliversTheNext",
         "TestAnEdgeSenderGetsTheLetterOfAPublicRoleOutsideItsToken",
         "TestAnUnreadLaneMessageGivesUpItsWakeAtTheDeliveryLimit",
