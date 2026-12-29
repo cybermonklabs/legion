@@ -397,10 +397,10 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read what the reader may see: %v", err)
 		}
-		if visible != "" {
-			visible = ` and (e.type not in ` + workflowRecordTypesSQL + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
+		if prefix != "" {
+			visible = strings.Replace(visible, workflowRecordVisibleSQL, `(e.type not in `+workflowRecordTypesSQL+` or `+access.ProjectClause(`(case when e.issue_key is null then
 				(select project_key from issues where key = e.payload->>'issue')
-				else i.project_key end)`, `(select arg from record_visibility)`) + `)`
+				else i.project_key end)`, `(select arg from record_visibility)`)+`)`, 1)
 		}
 		return joined(ctx, who, prefix, visible, arguments...)
 	}
