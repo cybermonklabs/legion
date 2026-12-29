@@ -76,6 +76,7 @@ alike() { python3 $L/replay.py oracle $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl 
 fill() { REACH_SCALE=$REACH python3 $L/plant4.py fill "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-fill; return ${PIPESTATUS[0]}; }
 do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ] || { echo "PROVES NOTHING: this kit measures a numbered fixture alone"; return 1; }
   if [ "$(cat $S/fixture 2>/dev/null)" != "$F" ]; then echo "NAMED FIXTURE $F of $N begins $(date -u +%T): what was measured before it is of another epoch"
+    [ $N != Rs ] || { psql "$(dsn)" -XAtq -v ON_ERROR_STOP=1 -f $L/unfill.sql 2>&1 | say $T-fixture; [ ${PIPESTATUS[0]} = 0 ] || return 1; }
     serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18203 $SCALE 2>&1 | say $T-fixture; c=${PIPESTATUS[0]}; down; [ $c = 0 ] || return 1
     [ -s $O/replay-$N.json ] || { Z_RAISE=/none queries $T-first Z_REPLAY=$O/replay-$N.json || return 1; }
     tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
@@ -138,5 +139,5 @@ do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $
   echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$3} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in det equal load truth five eight one same matrix lanes slow hand base lists prev; do stage $s; done
+for s in equal load truth five eight one same matrix lanes slow hand base det lists prev; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
