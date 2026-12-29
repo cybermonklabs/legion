@@ -10,7 +10,8 @@ This file loads no list that changes with the tree, such as PACKAGES of @legion_
 Bazel gives @registry_inputs an attribute that is a digest of this file and of each .bzl file it
 loads. Another attribute of @registry_inputs names a target of the main repository, so bazel-diff
 has every repository that can name @registry_inputs, @bun among them, depend on it. With such a
-load, ci would select every target that uses @bun whenever the list changed.
+load, ci would select every target that uses @bun whenever the list changed. inputs_loads_test
+follows the loads and refuses one.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
@@ -179,7 +180,7 @@ def _registry_test_files_impl(ctx):
 registry_test_files = rule(
     implementation = _registry_test_files_impl,
     attrs = {
-        "packages": attr.string_list(doc = "The Bazel packages below the registry, which the rule refuses. ci selects the test when this list changes."),
+        "packages": attr.string_list(mandatory = True, doc = "The Bazel packages below the registry, which the rule refuses. ci selects the test when this list changes."),
         "registry": attr.label_list(allow_files = True, doc = "Map inputs the test selector tracks without putting working-tree maps in the runfiles."),
         "srcs": attr.label_list(allow_files = True),
     },
