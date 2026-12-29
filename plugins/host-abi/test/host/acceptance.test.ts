@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-
+import type { Subprocess } from "bun";
 import { HostAbiClient, HostAbiError } from "../../src/client";
 import { discoverSocketPath } from "../../src/discover";
 import { processExists } from "../../src/peer-check";
@@ -168,7 +168,8 @@ describe("build inputs", () => {
 
         const creds = getPeerCredentials(fd);
         expect(creds).toBeDefined();
-        if (!creds) throw new Error("getPeerCredentials returned undefined on a supported platform");
+        if (!creds)
+          throw new Error("missing peer credentials");
 
         if (!process.getuid) throw new Error("process.getuid unavailable on a supported platform");
         if (!process.getgid) throw new Error("process.getgid unavailable on a supported platform");
@@ -181,7 +182,7 @@ describe("build inputs", () => {
         serverConn.end();
         srv.close();
       }
-    },
+    }
   );
 });
 
@@ -218,8 +219,8 @@ describe("missing fixture is fatal", () => {
 });
 
 describe("real Claude Code host-spawned plugins (two sessions)", () => {
-  let mockApiProc: { kill(): void; exited: Promise<number> } | undefined;
-  let claudeProc: { kill(): void; exited: Promise<number>; signalCode: string | null } | undefined;
+  let mockApiProc: Subprocess | undefined;
+  let claudeProc: Subprocess | undefined;
   let claudeHome: string;
   let claudeStdoutDrain: Promise<string> | undefined;
   let claudeStderrDrain: Promise<string> | undefined;
@@ -228,13 +229,12 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
   beforeAll(async () => {
     const deadline = Date.now() + 4500;
 
-    const mockProc = Bun.spawn(["bun", "run", MOCK_API_FIXTURE], {
+    mockApiProc = Bun.spawn(["bun", "run", MOCK_API_FIXTURE], {
       env: { ...process.env, MOCK_API_DELAY_MS: "100" },
       stdout: "pipe",
       stderr: "pipe",
     });
-    mockApiProc = mockProc;
-    const mockApiPort = await readFirstLine(mockProc.stdout);
+    const mockApiPort = await readFirstLine(mockApiProc.stdout as ReadableStream<Uint8Array>);
 
     claudeHome = mkdtempSync(join(tmpdir(), "accept-claude-host-"));
 
@@ -244,7 +244,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       "plugins",
       "data",
       "host-abi-test-envoy-inline",
-      "envoy-info.json",
+      "envoy-info.json"
     );
     const dispatchDataFile = join(
       claudeHome,
@@ -252,7 +252,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       "plugins",
       "data",
       "host-abi-test-dispatch-inline",
-      "dispatch-result.json",
+      "dispatch-result.json"
     );
 
     const proc = Bun.spawn(
@@ -278,7 +278,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
         stdout: "pipe",
         stderr: "pipe",
         stdin: "pipe",
-      },
+      }
     );
     claudeProc = proc;
 
@@ -287,12 +287,12 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
     proc.stdin.end();
 
     const ac = new AbortController();
-    proc.exited.then(() => ac.abort());
+    claudeProc.exited.then(() => ac.abort());
 
     const missing = await waitForFiles([envoyDataFile, dispatchDataFile], deadline, ac.signal);
     if (missing.length > 0) {
-      proc.kill();
-      await Promise.all([proc.exited, claudeStdoutDrain, claudeStderrDrain]);
+      claudeProc.kill();
+      await Promise.all([claudeProc.exited, claudeStdoutDrain, claudeStderrDrain]);
       throw new Error(`plugin data files not written: ${missing.join(", ")}`);
     }
 
@@ -301,11 +301,11 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       claudeHostPid = envoyInfo.ppid;
     }
 
-    const [exitCode] = await Promise.all([proc.exited, claudeStdoutDrain, claudeStderrDrain]);
+    const [exitCode] = await Promise.all([claudeProc.exited, claudeStdoutDrain, claudeStderrDrain]);
     if (exitCode !== 0) {
-      const signal = proc.signalCode;
+      const signal = claudeProc.signalCode;
       throw new Error(
-        `claude --print exited ${signal ? `with signal ${signal}` : `code ${exitCode}`}`,
+        `claude --print exited ${signal ? `with signal ${signal}` : `code ${exitCode}`}`
       );
     }
   });
@@ -401,7 +401,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
   let envoyInfo: EnvoyInfo | undefined;
   let dispatchResult: DispatchResult | undefined;
   let codexPid: number;
-  let driverProc: { exited: Promise<number> } | undefined;
+  let driverProc: Subprocess | undefined;
   let stderrDrain: Promise<string> | undefined;
 
   beforeAll(async () => {
@@ -434,7 +434,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     const envoyPath = join(envoyDataDir, "envoy-info.json");
     const dispatchPath = join(dispatchDataDir, "dispatch-result.json");
 
-    const proc = Bun.spawn(["bun", "run", CODEX_DRIVER_FIXTURE], {
+    driverProc = Bun.spawn(["bun", "run", CODEX_DRIVER_FIXTURE], {
       env: {
         ...process.env,
         CODEX_BIN: CODEX_BIN,
@@ -445,11 +445,10 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
-    driverProc = proc;
 
-    stderrDrain = new Response(proc.stderr).text();
+    stderrDrain = new Response(driverProc.stderr as ReadableStream).text();
 
-    const driverOutput = await readFirstLine(proc.stdout);
+    const driverOutput = await readFirstLine(driverProc.stdout as ReadableStream<Uint8Array>);
 
     const driverResult = JSON.parse(driverOutput.trim());
     if (driverResult.error) {
@@ -602,7 +601,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     );
     proc.stdin.flush();
     const resultPath = join(noSibDataDir, "dispatch-result.json");
-    await readFirstLine(proc.stderr);
+    await readFirstLine(proc.stderr as ReadableStream<Uint8Array>);
 
     proc.kill();
     await proc.exited;
@@ -701,8 +700,8 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
 });
 
 describe("wrong host and unrelated caller refusal (real binaries)", () => {
-  let claudeHost: { kill(): void; exited: Promise<number>; stdin: { end(): void } };
-  let codexHost: { kill(): void; exited: Promise<number>; stdin: { end(): void } };
+  let claudeHost: Subprocess;
+  let codexHost: Subprocess;
   let claudeInfo: { hostPid: number; socketPath: string; version: string };
   let codexInfo: { hostPid: number; socketPath: string; version: string };
 
@@ -710,7 +709,7 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
   const codexDir = mkdtempSync(join(tmpdir(), "accept-wrong-codex-"));
 
   beforeAll(async () => {
-    const claudeProc = Bun.spawn(["bun", "run", CLAUDE_HOST_FIXTURE], {
+    claudeHost = Bun.spawn(["bun", "run", CLAUDE_HOST_FIXTURE], {
       env: {
         ...process.env,
         CLAUDE_BIN: CLAUDE_BIN,
@@ -721,11 +720,10 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
       stderr: "pipe",
       stdin: "pipe",
     });
-    claudeHost = claudeProc;
-    const claudeLine = await readFirstLine(claudeProc.stdout);
+    const claudeLine = await readFirstLine(claudeHost.stdout as ReadableStream<Uint8Array>);
     claudeInfo = JSON.parse(claudeLine);
 
-    const codexProc = Bun.spawn(["bun", "run", CODEX_HOST_FIXTURE], {
+    codexHost = Bun.spawn(["bun", "run", CODEX_HOST_FIXTURE], {
       env: {
         ...process.env,
         CODEX_BIN: CODEX_BIN,
@@ -736,14 +734,17 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
       stderr: "pipe",
       stdin: "pipe",
     });
-    codexHost = codexProc;
-    const codexLine = await readFirstLine(codexProc.stdout);
+    const codexLine = await readFirstLine(codexHost.stdout as ReadableStream<Uint8Array>);
     codexInfo = JSON.parse(codexLine);
   });
 
   afterAll(async () => {
-    claudeHost.stdin.end();
-    codexHost.stdin.end();
+    const claudeStdin = claudeHost.stdin;
+    const codexStdin = codexHost.stdin;
+    if (typeof claudeStdin === "object" && claudeStdin !== null && "end" in claudeStdin)
+      claudeStdin.end();
+    if (typeof codexStdin === "object" && codexStdin !== null && "end" in codexStdin)
+      codexStdin.end();
     await Promise.all([claudeHost.exited, codexHost.exited]);
   });
 
