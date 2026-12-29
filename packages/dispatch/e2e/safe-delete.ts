@@ -4,6 +4,7 @@ import type { Y } from "@legion/proof-editor/sync-wire";
 
 import type { Artifact } from "../web/src/api/types";
 import { baseUrl, userHeaders } from "./api";
+import { expectTimeout } from "./expect-timeout";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -34,6 +35,7 @@ export async function setDocumentDeleteFlag(
     process,
     processHook(process, "PUT", "/api/v1/artifacts/_test/document-delete-flag", {
       body: { value },
+      timeoutMs: expectTimeout,
     })
   );
 }
@@ -48,6 +50,7 @@ export function setTestDocumentMark(
     process,
     processHook(process, "POST", `/api/v1/artifacts/${id}/_test/delete-mark`, {
       body: { action },
+      timeoutMs: expectTimeout,
     })
   );
 }
@@ -108,7 +111,10 @@ export async function setSafeDeleteSwitches(
   await expectHookNoContent(
     `the safe-delete switches ${JSON.stringify(switches)}`,
     process,
-    processHook(process, "PUT", "/api/v1/artifacts/_test/safe-delete", { body: switches })
+    processHook(process, "PUT", "/api/v1/artifacts/_test/safe-delete", {
+      body: switches,
+      timeoutMs: expectTimeout,
+    })
   );
 }
 

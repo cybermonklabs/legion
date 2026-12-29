@@ -17,6 +17,7 @@ import {
 import type { BlockSchema } from "../../web/src/api/types";
 import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 import { baseUrl } from "../api";
+import { expectTimeout } from "../expect-timeout";
 import { binaryB, type DispatchProcess, processPinCookie } from "../harness-processes";
 import { signIn } from "../users";
 import {
@@ -232,7 +233,7 @@ async function probeIn(
             : `the server refused the observer's upgrade: ${answer.status} ${answer.statusText}`;
     }
   );
-  await page.goto(PROBE_PAGE);
+  await page.goto(PROBE_PAGE, { timeout: expectTimeout });
   const manifest = manifestOf(process);
   const query = schemaQuery(manifest);
   for (const [name, value] of Object.entries(extra)) query.set(name, value);

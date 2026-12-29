@@ -2,16 +2,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
-import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { type Browser, expect, type Page } from "@playwright/test";
 import { readRegistryForPhase } from "../acceptance/production-read";
-import {
-  isUpdateVersion,
-  record,
-  type ScenarioDocument,
-  UnknownEvidence,
-} from "../acceptance/production-read-evidence";
+import { isUpdateVersion, type ScenarioDocument } from "../acceptance/production-read-evidence";
+import { record, UnknownEvidence } from "../acceptance/production-read-receipt";
 import {
   type RegistryBeforePhase,
   type RegistryEvidence,
@@ -22,7 +17,6 @@ import {
   registryEvidenceOrdered,
 } from "../acceptance/production-registry-evidence";
 import { openBearerContext } from "../bearer-browser";
-import { documentFrame } from "../document-frames";
 import { connectedDot, documentEditor } from "../editor";
 import { keptEditsPanel, storedRows } from "../kept-edits";
 import { admits, servedSchemaNumbers } from "../schema-admission";
@@ -31,9 +25,15 @@ import {
   rawDocumentSocket,
   updateReceiptHeader,
   updateReceiptsHeader,
-  versionReceipt,
 } from "../tools/raw-document-socket";
 import { authenticationOutcome, watchDocumentSockets } from "../witness/doc-wire";
+import {
+  earlierUpdate,
+  isolateSecondPage,
+  rawEndpoint,
+  textInUpdate,
+  trackWrites,
+} from "./safe-delete-sockets";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const limit = 15_000;
@@ -290,33 +290,6 @@ async function cli(
   return { answer, exit, output };
 }
 
-function rawEndpoint(origin: string, id: string): URL {
-  const address = new URL(`/ws/doc/${id}`, origin);
-  address.protocol = address.protocol === "https:" ? "wss:" : "ws:";
-  return address;
-}
-
-function earlierUpdate(marker: string): Uint8Array {
-  const doc = new Y.Doc();
-  try {
-    const paragraph = new Y.XmlElement("paragraph");
-    paragraph.setAttribute("blockId", crypto.randomUUID());
-    paragraph.insert(0, [new Y.XmlText(marker)]);
-    doc.getXmlFragment(FRAGMENT_NAME).push([paragraph]);
-    return Y.encodeStateAsUpdate(doc);
-  } finally {
-    doc.destroy();
-  }
-}
-
-function textInUpdate(update: Uint8Array): string {
-  return Y.decodeUpdate(update)
-    .structs.flatMap((item) =>
-      item instanceof Y.Item && item.content instanceof Y.ContentString ? [item.content.str] : []
-    )
-    .join("");
-}
-
 async function waitFor<T>(read: () => Promise<T>, accepts: (value: T) => boolean): Promise<T> {
   const until = performance.now() + limit;
   for (;;) {
@@ -332,39 +305,6 @@ async function drive<T>(action: () => Promise<T>): Promise<T | undefined> {
   } catch {
     return undefined;
   }
-}
-
-function trackWrites(page: Page, id: string) {
-  const receipts: { text: string; status: number }[] = [];
-  const writeReceipts: string[] = [];
-  const addresses: URL[] = [];
-  page.on("websocket", (socket) => {
-    const address = new URL(socket.url());
-    if (address.pathname !== `/ws/doc/${id}`) return;
-    addresses.push(address);
-    const replies: string[] = [];
-    socket.on("framesent", ({ payload }) => {
-      const frame = documentFrame(payload, "page", 0, 0);
-      if (frame.update !== undefined) replies.push(textInUpdate(frame.update));
-    });
-    socket.on("framereceived", ({ payload }) => {
-      const frame = documentFrame(payload, "server", 0, 0);
-      if (frame.document !== id) return;
-      const version = versionReceipt(frame.stateless);
-      if (version !== undefined) writeReceipts.push(version);
-      const { status } = frame;
-      if (status === undefined) return;
-      const text = replies.shift();
-      if (text !== undefined) receipts.push({ text, status });
-    });
-  });
-  return {
-    addresses,
-    writeReceipts,
-    receipt(marker: string): boolean {
-      return receipts.some(({ text, status }) => status === 1 && text.includes(marker));
-    },
-  };
 }
 
 async function typeMarker(page: Page, marker: string): Promise<void> {
@@ -430,7 +370,7 @@ async function openEditor(
     };
     if (registry?.deployment) {
       const phase = registryAfterPhase(registry.phase);
-      const after = await readRegistry(registry.site, phase, snapshot.served);
+      const after = await readRegistry(registry.site, phase);
       const problem = registryAfterProblem(evidence, observedAt, after);
       if (problem !== undefined) throw new ScenarioSetupError(`UNKNOWN: ${phase}: ${problem}`);
       evidence.after = after;
@@ -454,78 +394,6 @@ async function openStartingPage(
     throw new ScenarioSetupError(`${label} was not a cookie-free document page`);
   }
   return evidence;
-}
-
-async function isolateSecondPage(page: Page, origin: string, id: string) {
-  let isolated = false;
-  await page.route(
-    (url) => url.origin === origin,
-    (route) => (isolated ? route.abort("internetdisconnected") : route.continue())
-  );
-  await page.addInitScript((artifactId) => {
-    let offline = false;
-    const Native = window.WebSocket;
-    const deferredClose: (() => void)[] = [];
-    const delivered = new WeakSet<CloseEvent>();
-    const closed: number[] = [];
-    const isDocument = (url: string) =>
-      new URL(url, location.href).pathname === `/ws/doc/${artifactId}`;
-    window.addEventListener("dispatch-check-offline", () => {
-      offline = true;
-    });
-    window.addEventListener("dispatch-check-online", () => {
-      offline = false;
-      for (const deliver of deferredClose.splice(0)) deliver();
-    });
-    window.addEventListener("dispatch-check-close-codes", (event) => {
-      (event as CustomEvent<(codes: number[]) => void>).detail(closed.slice());
-    });
-    window.WebSocket = class extends Native {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        this.addEventListener("message", (event) => {
-          if (offline) event.stopImmediatePropagation();
-        });
-        if (isDocument(String(url)))
-          this.addEventListener("close", (event) => {
-            // The browser route can relay a real wire close as a script-created event.
-            if (delivered.has(event)) return;
-            closed.push(event.code);
-            if (!offline) return;
-            event.stopImmediatePropagation();
-            deferredClose.push(() => {
-              delivered.add(event);
-              this.dispatchEvent(event);
-            });
-          });
-      }
-      override send(data: Parameters<WebSocket["send"]>[0]): void {
-        if (!offline) super.send(data);
-      }
-    };
-  }, id);
-  return {
-    async offline(): Promise<void> {
-      isolated = true;
-      await page.evaluate(() => window.dispatchEvent(new Event("dispatch-check-offline")));
-    },
-    async online(): Promise<void> {
-      isolated = false;
-      await page.evaluate(() => window.dispatchEvent(new Event("dispatch-check-online")));
-    },
-    closes: () =>
-      page.evaluate(() => {
-        let closed: number[] = [];
-        window.dispatchEvent(
-          new CustomEvent("dispatch-check-close-codes", {
-            detail: (codes: number[]) => {
-              closed = codes;
-            },
-          })
-        );
-        return closed;
-      }),
-  };
 }
 
 async function newest(site: SafeDeleteScenarioContext, path: string) {
@@ -581,12 +449,8 @@ async function servedPair(site: SafeDeleteScenarioContext) {
   }
 }
 
-async function readRegistry(
-  site: SafeDeleteScenarioContext,
-  phase: RegistryPhase,
-  served?: Awaited<ReturnType<typeof servedPair>>
-) {
-  const pair = served ?? (await servedPair(site));
+async function readRegistry(site: SafeDeleteScenarioContext, phase: RegistryPhase) {
+  const pair = await servedPair(site);
   try {
     return await readRegistryForPhase(site.runId, phase, pair);
   } catch (error) {

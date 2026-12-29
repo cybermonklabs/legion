@@ -250,7 +250,7 @@ test("the replay uses the captured issue inventory at the cut, with marked docum
     const url = new URL(route, server.url);
     url.searchParams.set("as_of", cut);
     const response = await fetch(url);
-    return [response.status, response.headers.get(DISPATCH_AS_OF_HEADER), await response.json()];
+    return [response.status, response.headers.get("Dispatch-As-Of"), await response.json()];
   };
   expect(await read(inventory)).toEqual([
     200,
@@ -331,7 +331,7 @@ async function editsAStagedBlock() {
     new URL(`${route}/text?blocks=true&as_of=${encodeURIComponent(at)}`, server.url)
   );
   expect(read.status).toBe(200);
-  expect(read.headers.get(DISPATCH_AS_OF_HEADER)).toBe(at);
+  expect(read.headers.get("Dispatch-As-Of")).toBe(at);
   expect(z.looseObject({ blocks: z.unknown() }).parse(await read.json()).blocks).toEqual(blocks);
   const listed = await fetch(new URL(`${route}/blocks`, server.url));
   const listedIds = z

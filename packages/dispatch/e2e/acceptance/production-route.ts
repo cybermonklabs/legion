@@ -1,11 +1,6 @@
 import { isAbsolute } from "node:path";
-import {
-  digest,
-  readOrigin,
-  readPrivateFile,
-  record,
-  requireEvidence,
-} from "./production-read-evidence";
+import { readOrigin, readPrivateFile } from "./production-read-evidence";
+import { digest, record, requireEvidence } from "./production-read-receipt";
 import { productionRouteSha256 } from "./production-route-pin";
 
 export interface ProductionRoute {

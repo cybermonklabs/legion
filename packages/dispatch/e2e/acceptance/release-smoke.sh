@@ -13,6 +13,19 @@ readonly schema_manifest=pmdoc/schema/blocks.json
 readonly page_check="the page of Dispatch B is the earlier build's, and sends no capability"
 readonly schema_check="the processes and page of Dispatch B have a readable schema pair"
 
+# A child gets only the variables its call names, so no token or database URL in this shell's
+# environment reaches a child that does not need it. Each child needs these.
+child_env=()
+for name in PATH HOME TMPDIR SSL_CERT_FILE SSL_CERT_DIR; do
+  [[ -z ${!name+set} ]] || child_env+=("$name=${!name}")
+done
+readonly child_env
+registry_env=("${child_env[@]}")
+for name in DOCKER_CONFIG HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
+  [[ -z ${!name+set} ]] || registry_env+=("$name=${!name}")
+done
+readonly registry_env
+
 usage() {
   cat >&2 <<'USAGE'
 usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlier-page]]
@@ -43,7 +56,7 @@ refuse() {
 
 tag_digest() {
   local answer status
-  answer=$(crane digest "$1" 2>"$2")
+  answer=$(env -i "${registry_env[@]}" crane digest "$1" 2>"$2")
   status=$?
   cat -- "$2" >&2
   if ((status == 0)) && [[ $answer =~ $digest_shape ]]; then
@@ -74,10 +87,14 @@ verdict() {
     jq -n --arg detail "$report is no Playwright JSON report" '{result: "UNKNOWN", detail: $detail}'
 }
 
+# Prints {pair, reason}: the schema-pair reading, or "UNKNOWN" with the reason it is unusable.
 schema_pair_of() {
-  local report=$1
-  if [[ -s $report ]]; then
-    jq -cs '
+  local report=$1 reading errors=$1.errors
+  if [[ ! -s $report ]]; then
+    jq -cn --arg reason "Playwright wrote no report to $report" '{pair: "UNKNOWN", reason: $reason}'
+    return
+  fi
+  if reading=$(jq -cs '
       def positive_integer: type == "number" and isfinite and . > 0 and . == floor;
       def valid_readings($version; $creatable):
         ($version | positive_integer) and ($creatable | positive_integer) and $creatable <= $version;
@@ -89,17 +106,33 @@ schema_pair_of() {
           and valid_readings(.schema_version; .schema_creatable))
         and .[0].instance != .[1].instance and .[0].commit != .[1].commit;
       def valid_page: type == "object" and valid_readings(.version; .creatable);
+      def unknown($reason): {pair: "UNKNOWN", reason: $reason};
 
-      [select(length == 1) | .[0].suites[]? | recurse(.suites[]?) | .specs[]? | .tests[]?
-        | .annotations[]? | select(.type? == "schema-pair")]
-      | if length == 1 then (.[0].description | try fromjson catch null) else null end
-      | if type != "object" or (.reason | type != "string" or length == 0) then "UNKNOWN"
-        elif .verdict == "UNKNOWN" then .
-        elif (.verdict == "writable" or .verdict == "read-only")
-          and (.live | valid_live) and (.page | valid_page) then .
-        else "UNKNOWN" end' "$report" 2>/dev/null && return
+      if length != 1 then unknown("the report holds \(length) JSON documents, not one")
+      else [.[0].suites[]? | recurse(.suites[]?) | .specs[]? | .tests[]?
+          | .annotations[]? | select(.type? == "schema-pair")] as $annotations
+        | if ($annotations | length) != 1
+          then unknown("the report holds \($annotations | length) schema-pair annotations, not one")
+          else $annotations[0].description
+            | try {read: fromjson} catch {unread: "its schema-pair annotation is no JSON: \(.)"}
+            | if has("unread") then unknown(.unread)
+              else .read
+              | if type != "object" or (.reason | type != "string" or length == 0)
+                then unknown("its schema-pair annotation is no object with a reason")
+                elif .verdict == "UNKNOWN" then {pair: ., reason: null}
+                elif .verdict != "writable" and .verdict != "read-only"
+                then unknown("its schema-pair annotation has the verdict \(.verdict | tojson), not writable, read-only or UNKNOWN")
+                elif (.live | valid_live) and (.page | valid_page) then {pair: ., reason: null}
+                else unknown("its \(.verdict) schema-pair annotation does not hold two valid live readings and a valid page")
+                end
+              end
+          end
+      end' "$report" 2>"$errors"); then
+    printf '%s' "$reading"
+  else
+    jq -cn --rawfile error "$errors" \
+      '{pair: "UNKNOWN", reason: ("the report could not be read: " + ($error | rtrimstr("\n")))}'
   fi
-  printf '"UNKNOWN"'
 }
 
 named_preconditions_passed() {
@@ -114,13 +147,22 @@ named_preconditions_passed() {
 }
 
 registered_instance() {
-  local log_dir=$1 pid=$2 log
+  local log_dir=$1 pid=$2 log said status
   local -a lines
   local uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
   [[ $pid =~ ^[0-9]+$ ]] || return 1
   log=$log_dir/$pid.log
-  [[ -f $log ]] && grep -Fzxq -- "DISPATCH_E2E_RELEASE_LOG=$log" "/proc/$pid/environ" 2>/dev/null ||
+  [[ -f $log ]] || return 1
+  said=$(grep -Fzxq -- "DISPATCH_E2E_RELEASE_LOG=$log" "/proc/$pid/environ" 2>&1)
+  status=$?
+  if ((status == 1)); then
+    printf 'release-smoke: process %s does not name %s in its environment\n' "$pid" "$log" >&2
     return 1
+  elif ((status != 0)); then
+    printf 'release-smoke: the environment of process %s could not be read: %s\n' "$pid" \
+      "${said:-grep exited $status}" >&2
+    return 1
+  fi
   mapfile -t lines < <(grep -F 'msg="dispatch: registered this server process"' "$log")
   ((${#lines[@]} == 1)) &&
     [[ ${lines[0]} =~ [[:space:]]msg=\"dispatch:\ registered\ this\ server\ process\"[[:space:]]instance=($uuid)($|[[:space:]]) ]] ||
@@ -186,27 +228,32 @@ readings() {
 }
 
 precondition() {
-  local work=$1 number=$2 earlier=$3 status said pair tag_commit earlier_commit tag_instance
-  local earlier_instance manifest_sha unbound="" result schema_verdict check_status check_detail
+  local work=$1 number=$2 earlier=$3 status said pair pair_read pair_reason tag_commit
+  local earlier_commit tag_instance earlier_instance manifest_sha unbound="" result schema_verdict
+  local check_status check_detail
   local report=$work/precondition-$number.json
   tag_commit=$(<"$work/tag-commit")
   earlier_commit=$(jq -r .files.commit "$work/b.json")
   tag_instance=$(jq -r .served.instance "$work/a.json")
   earlier_instance=$(jq -r .served.instance "$work/b.json")
-  manifest_sha=$(git -C "$root" show "$earlier_commit:packages/envoy/internal/dispatch/$schema_manifest" |
+  manifest_sha=$(env -i "${child_env[@]}" \
+    git -C "$root" show "$earlier_commit:packages/envoy/internal/dispatch/$schema_manifest" |
     sha256sum | cut -d ' ' -f 1) || manifest_sha=""
   (cd "$dispatch_dir" &&
-    RELEASE_SMOKE_EARLIER_WEB=$earlier/web RELEASE_SMOKE_EARLIER_DIR=$earlier \
-      RELEASE_SMOKE_TAG_COMMIT=$tag_commit RELEASE_SMOKE_TAG_INSTANCE=$tag_instance \
+    env -i "${stack_env[@]}" \
+      RELEASE_SMOKE_EARLIER_WEB="$earlier/web" RELEASE_SMOKE_EARLIER_DIR="$earlier" \
+      RELEASE_SMOKE_TAG_COMMIT="$tag_commit" RELEASE_SMOKE_TAG_INSTANCE="$tag_instance" \
       RELEASE_SMOKE_TAG_MANIFEST="$work/tag-manifest.json" \
-      RELEASE_SMOKE_EARLIER_INSTANCE=$earlier_instance \
-      RELEASE_SMOKE_EARLIER_MANIFEST_SHA256=$manifest_sha PLAYWRIGHT_JSON_OUTPUT_NAME=$report \
+      RELEASE_SMOKE_EARLIER_INSTANCE="$earlier_instance" \
+      RELEASE_SMOKE_EARLIER_MANIFEST_SHA256="$manifest_sha" PLAYWRIGHT_JSON_OUTPUT_NAME="$report" \
       bunx playwright test e2e/acceptance/release-smoke-precondition.spec.ts --workers=1 \
       --retries=0 --reporter=list,json --output "$work/precondition-$number") >&2
   status=$?
   said=$(verdict "$report" "$status")
   result=$(jq -r .result <<<"$said")
-  pair=$(schema_pair_of "$report")
+  pair_read=$(schema_pair_of "$report")
+  pair=$(jq -c .pair <<<"$pair_read")
+  pair_reason=$(jq -r '.reason | strings' <<<"$pair_read")
   schema_verdict=$(jq -r 'objects | .verdict' <<<"$pair")
   if [[ $schema_verdict == writable || $schema_verdict == read-only ]]; then
     if [[ ! $manifest_sha =~ ^[0-9a-f]{64}$ || $tag_commit == "$earlier_commit" ||
@@ -222,7 +269,8 @@ precondition() {
       unbound="the report does not contain one passed test for each required check: $page_check; $schema_check"
     else
       check_detail=$(cd "$dispatch_dir" &&
-        bun e2e/acceptance/release-smoke-check-pair.ts <<<"$pair" 2>&1)
+        env -i "${child_env[@]}" DATABASE_URL="${DATABASE_URL:-}" \
+          bun e2e/acceptance/release-smoke-check-pair.ts <<<"$pair" 2>&1)
       check_status=$?
       case "$check_status:$schema_verdict" in
         0:writable | 3:read-only) ;;
@@ -236,9 +284,10 @@ precondition() {
     said=$(jq -cn --arg detail "$unbound" '{detail: $detail}')
   elif [[ $result == PASS ]]; then
     if [[ $schema_verdict == writable || $schema_verdict == read-only ]]; then return 0; fi
-    said=$(jq -c '{detail:
+    said=$(jq -c --arg why "$pair_reason" '{detail:
       (if type == "object" then "schema-pair verdict \(.verdict): \(.reason)"
-       else "the report did not contain exactly one usable schema-pair annotation" end)}' <<<"$pair")
+       else "the report did not contain exactly one usable schema-pair annotation: \($why)" end)}' \
+      <<<"$pair")
   fi
   jq '{result: "UNKNOWN", detail: "the earlier-page precondition did not pass, so the row did not run: \(.detail)"}' \
     <<<"$said" >"$work/rows.d/$number"
@@ -254,10 +303,10 @@ play() {
     "--reporter=list,json" "${BASH_REMATCH[1]}")
   [[ -z ${BASH_REMATCH[3]} ]] || args+=(--grep "${BASH_REMATCH[3]}")
   if [[ -s $work/tag-manifest.json &&
-    (${BASH_REMATCH[1]} == e2e/cross-build.multiprocess.e2e.ts || -n $(<"$work/earlier")) ]]; then
+    (${BASH_REMATCH[1]} == e2e/cross-build*.multiprocess.e2e.ts || -n $(<"$work/earlier")) ]]; then
     schema_env+=("RELEASE_SMOKE_TAG_MANIFEST=$work/tag-manifest.json")
   fi
-  (cd "$dispatch_dir" && env -u RELEASE_SMOKE_TAG_MANIFEST "${schema_env[@]}" \
+  (cd "$dispatch_dir" && env -i "${stack_env[@]}" "${schema_env[@]}" \
     RELEASE_SMOKE_TAG_COMMIT="$(<"$work/tag-commit")" \
     PLAYWRIGHT_JSON_OUTPUT_NAME="$report" bunx playwright test "${args[@]}") >&2
   status=$?
@@ -268,6 +317,8 @@ play() {
   local socket_errors=$work/socket-errors-$number
   verdict "$report" "$status" | jq -c --slurpfile report "$report" \
     --slurpfile phases "$script_dir/release-smoke-phases.json" '
+    # The phases a test must read, null for a title not in the table, or a string naming why
+    # the readings do not decide whether the table entry requires its writable phase.
     def required_phases:
       . as $test
       | [$phases[0] | to_entries[] | .key as $title | select(
@@ -275,12 +326,14 @@ play() {
           else $test.title == $title end
         ) | .value] as $matches
       | if ($matches | length) != 1 then null
+        elif $matches[0].whenWritable == null then $matches[0].phases
         else $matches[0] as $entry
-        | $entry.phases + (
-          if $entry.whenWritable != null and any(.sockets[];
-            .phase == $entry.whenWritable.phase and .expected == "read-write")
-          then [$entry.whenWritable.require] else [] end
-        ) end;
+        | [$test.sockets[] | select(.phase == $entry.whenWritable.phase) | .expected] as $scopes
+        | if $scopes == ["read-write"] then $entry.phases + [$entry.whenWritable.require]
+          elif $scopes == ["readonly"] then $entry.phases
+          else "\($test.title): the socket readings at \($entry.whenWritable.phase) give the scopes \($scopes | tojson), not one read-write or readonly scope, so whether \($entry.whenWritable.require[0]) is required is UNKNOWN"
+          end
+        end;
     def schema_pair($version; $creatable):
       ($version | type == "number" and . == floor)
       and ($creatable | type == "number" and . == floor and . >= 1)
@@ -316,14 +369,17 @@ play() {
     | .socket_schema = [$tests[].sockets[]]
     | [$tests[].unknown[]] as $unknown
     | ([$tests[] | select(.required == null) | .title] | unique) as $unlisted
-    | [$tests[] | . as $test | .required[]? as $phase
+    | [$tests[] | .required | strings] as $undecided
+    | [$tests[] | . as $test | (.required | arrays | .[]) as $phase
       | select(([$test.sockets[] | [.phase, .pageBuild, .server, .observed.kind] | select(. == $phase)] | length) != 1)
       | $phase[0]] as $missing
-    | any($tests[]; (.required | length) > 0 and ([.sockets[].document] | unique | length) > 1) as $mixed_documents
+    | any($tests[]; (.required | type == "array" and length > 0) and ([.sockets[].document] | unique | length) > 1) as $mixed_documents
     | if ($unlisted | length) > 0
       then {result: "UNKNOWN", detail: ("no socket-phase table entry for " + ($unlisted | join(", "))), socket_schema}
       elif ($unknown | length) > 0
       then {result: "UNKNOWN", detail: ($unknown | join(", ")), socket_schema}
+      elif .result == "PASS" and ($undecided | length) > 0
+      then {result: "UNKNOWN", detail: ($undecided | join("; ")), socket_schema}
       elif .result == "PASS" and ($missing | length) > 0
       then {result: "UNKNOWN", detail: ("missing socket readings for " + ($missing | join(", "))), socket_schema}
       elif .result == "PASS" and ($mixed_documents or any(.socket_schema[]; valid_socket | not))
@@ -365,6 +421,17 @@ in_stack() {
 }
 
 if [[ ${1:-} == --in-stack ]]; then
+  # The stack call below starts this shell under env -i, so its environment is the variables that
+  # call names and the stack's exports from with-harness.sh. A Playwright run in the stack gets
+  # them again by name, and names its own RELEASE_SMOKE_ values.
+  stack_env=()
+  while IFS= read -r name; do
+    case $name in
+      RELEASE_SMOKE_* | PWD | OLDPWD | SHLVL | _) ;;
+      *) stack_env+=("$name=${!name}") ;;
+    esac
+  done < <(compgen -e)
+  readonly stack_env
   in_stack "$2"
   exit 0
 fi
@@ -431,7 +498,8 @@ commit=$(git -C "$root" rev-parse --verify --quiet "refs/tags/$tag^{commit}") ||
   printf 'release-smoke: this checkout holds no tag %s: fetch it with git fetch origin tag %s\n' "$tag" "$tag" >&2
 printf '%s' "$commit" >"$work/tag-commit"
 if [[ -n $commit ]] &&
-  ! git -C "$root" show "$commit:packages/envoy/internal/dispatch/$schema_manifest" >"$work/tag-manifest.json" &&
+  ! env -i "${child_env[@]}" \
+    git -C "$root" show "$commit:packages/envoy/internal/dispatch/$schema_manifest" >"$work/tag-manifest.json" &&
   [[ -n $earlier ]]; then
   refuse "the tag $tag at $commit does not supply packages/envoy/internal/dispatch/$schema_manifest"
 fi
@@ -451,9 +519,9 @@ printf '%s' "$digest_wanted" >"$work/digest-wanted"
 stopped=""
 if [[ -z $digest_wanted ]]; then
   stopped="the digest wanted is UNKNOWN: $version_reference reads $version_tag_digest, and the tag's commit tag reads $commit_tag_digest"
-elif ! (cd "$dispatch_dir" && bun run build:contracts) >&2; then
+elif ! (cd "$dispatch_dir" && env -i "${child_env[@]}" bun run build:contracts) >&2; then
   stopped="bun run build:contracts failed, and the rows' Playwright imports @legion/contracts from that build"
-elif ! EXTRACT_TOOL=crane bash "$root/packages/envoy/scripts/extract-envoy-image.sh" \
+elif ! env -i "${registry_env[@]}" EXTRACT_TOOL=crane bash "$root/packages/envoy/scripts/extract-envoy-image.sh" \
   --image "$image@${serve_digest:-$digest_wanted}" --out "$work/image" >&2; then
   stopped="the files of $image@${serve_digest:-$digest_wanted} could not be copied"
 else
@@ -465,10 +533,15 @@ else
     stack+=(DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_BINARY_B="$earlier/envoy-dispatch")
     ((no_earlier_page)) || stack+=(DISPATCH_E2E_WEB_DIST_B="$earlier/web")
   fi
+  # The stack's inputs beside PATH, HOME and TMPDIR: where Playwright finds its browsers, and the
+  # database its harness empties and serves (DATABASE_URL, a PostgreSQL this run may truncate, or a
+  # provider of one: Postgres binaries, or an image on the docker host).
+  for name in PLAYWRIGHT_BROWSERS_PATH XDG_CACHE_HOME DATABASE_URL DISPATCH_E2E_PG_BIN \
+    DISPATCH_E2E_PG_IMAGE DOCKER_HOST; do
+    [[ -z ${!name+set} ]] || stack+=("$name=${!name}")
+  done
   (cd "$dispatch_dir" &&
-    env -u PLAYWRIGHT_BASE_URL -u DISPATCH_E2E_REUSE_SERVERS -u DISPATCH_E2E_PROCESSES \
-      -u DISPATCH_E2E_EMBEDDER -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B \
-      -u DISPATCH_E2E_RELEASE_LOG_DIR "${stack[@]}" \
+    env -i "${child_env[@]}" "${stack[@]}" \
       bash e2e/acceptance/with-harness.sh bash "$self" --in-stack "$work") >&2
   [[ -s $work/a.json ]] || stopped="the stack did not come up, or ended before its readings"
 fi

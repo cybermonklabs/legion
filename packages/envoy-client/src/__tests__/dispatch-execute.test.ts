@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
-  ARTIFACT_NAME_EXISTS_RULE,
   type Artifact,
   type BlockPath,
   DISPATCH_AS_OF_HEADER,
@@ -14,12 +13,9 @@ import {
   type GraphNode,
   type GraphReferences,
   type IssueComponents,
-  overCapMessage,
   POST_HISTORY_PAGE_LIMIT,
-  PROJECT_KEY_RULE,
   type ReferenceLink,
   type ReferenceVia,
-  SEARCH_QUERY_MAX,
   type SearchResult,
   type TablePosition,
   TEXT_REFUSAL_HEADER,
@@ -29,7 +25,6 @@ import {
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_ITEM_BLOCKS,
 } from "@legion/contracts/dispatch-tools";
-import { PATH_KEEPS_BYTES } from "@legion/contracts/dispatch-tools-constants";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
@@ -58,7 +53,6 @@ import {
   resolveIssueDocumentId,
 } from "../dispatch-execute";
 import {
-  DISPATCH_ANSWER_LOST,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchEmptyPathError,
@@ -71,7 +65,6 @@ import {
 } from "../dispatch-http";
 import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
-import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
 import { fakeSearchResponse } from "./fake-search-response";
 import { executeDispatchTool as executeTool } from "./whoami-stand-in";
@@ -355,6 +348,10 @@ async function createIssueWithComponents(
   });
   return { result, requests };
 }
+
+const uploadNameRefusal =
+  "Use dispatch doc-edit to edit an existing document. To replace it with a CLI upload, use --force " +
+  `and the token from dispatch doc-read: --precondition-json '{"document":"sha256:…"}'.`;
 
 describe("executeDispatchTool", () => {
   test("prefills an omitted issue from LEGION_ISSUE using the cwd repository", async () => {
@@ -2609,7 +2606,7 @@ describe("executeDispatchTool", () => {
         fetchImpl,
       })
     ).rejects.toThrow(
-      `- --query ${overCapMessage(length, SEARCH_QUERY_MAX)}; search with a short phrase of a few words, not a passage\n`
+      "- --query is 25637 characters over the 1000-character limit (26637/1000); search with a short phrase of a few words, not a passage\n"
     );
     expect(requests).toBe(0);
   });
@@ -3296,12 +3293,12 @@ describe("executeDispatchTool", () => {
     });
 
     expect(requests).toEqual(["/api/v1/agents/session-1/answers?command_outcomes=true"]);
-    expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(
       "10 items people wrote to this session in the last 72 hours, newest first, word for word:"
     );
-    for (const item of items) expect(result.text).toContain(item.text);
+    const bodies = result.text.split("\n").filter((line) => /^\d+ w+$/u.test(line));
+    expect(bodies).toEqual(items.map(({ text }) => text));
     expect(result.details).toEqual({ session: "session-1", since, total: 10 });
   });
 
@@ -7049,7 +7046,7 @@ describe("executeDispatchTool", () => {
         (caught: unknown) => caught
       );
       expect(failure).toBeInstanceOf(DispatchWriteLandedError);
-      expect(failure).toEqual(expect.objectContaining({ code: DISPATCH_ANSWER_LOST }));
+      expect(failure).toEqual(expect.objectContaining({ code: "ANSWER_LOST" }));
     }
   });
 
@@ -7069,7 +7066,7 @@ describe("executeDispatchTool", () => {
       (caught: unknown) => caught
     );
     expect(failure).toBeInstanceOf(DispatchWriteLandedError);
-    expect(failure).toEqual(expect.objectContaining({ code: DISPATCH_ANSWER_LOST }));
+    expect(failure).toEqual(expect.objectContaining({ code: "ANSWER_LOST" }));
   });
 
   test("dispatch_request_approval reads a 2xx without its approval as a landing", async () => {
@@ -7118,7 +7115,7 @@ describe("executeDispatchTool", () => {
       (caught: unknown) => caught
     );
     expect(failure).toBeInstanceOf(DispatchWriteLandedError);
-    expect(failure).toEqual(expect.objectContaining({ code: DISPATCH_ANSWER_LOST }));
+    expect(failure).toEqual(expect.objectContaining({ code: "ANSWER_LOST" }));
   });
 
   test("dispatch_issue_update maps an empty parent to null and reports the clear", async () => {
@@ -11547,7 +11544,7 @@ describe("executeDispatchTool", () => {
           return response({ number: 4, markdown: ["## Where", ...version4].join("\n\n") });
         }
         if (target.pathname === "/api/v1/artifacts/artifact-42/text") {
-          textReads.push(new Headers(init?.headers).get(DISPATCH_ASKS_HEADER));
+          textReads.push(new Headers(init?.headers).get("Dispatch-Asks"));
           return response({
             markdown: ["## Where", ...(live ?? version4)].join("\n\n"),
             token: "sha256:live",
@@ -13170,7 +13167,12 @@ describe("executeDispatchTool", () => {
           request.searchParams.get("issue") === "none"
             ? [projectDoc]
             : [
-                { ...projectDoc, id: "issue-document", issue_key: "CORE-1", slug: "notes-md-issue" },
+                {
+                  ...projectDoc,
+                  id: "issue-document",
+                  issue_key: "CORE-1",
+                  slug: "notes-md-issue",
+                },
                 projectDoc,
               ];
         return projectDocumentPage(request, rows);
@@ -13515,7 +13517,9 @@ describe("executeDispatchTool", () => {
     await expect(readDocument({ project: "GREF", artifact: "diagram" }, project)).rejects.toThrow(
       '"diagram" names 3 documents on project GREF: Diagram notes (artifact-doc), diagram (artifact-image), diagram (artifact-file).'
     );
-    expect(projectRequests.splice(0)).toEqual([`GET ${projectDocumentInventory("GREF", "diagram")}`]);
+    expect(projectRequests.splice(0)).toEqual([
+      `GET ${projectDocumentInventory("GREF", "diagram")}`,
+    ]);
     expect((await readDocument({ ref: "dispatch://GREF/artifact/diagram" }, project)).text).toBe(
       "# artifact-doc"
     );
@@ -13719,18 +13723,8 @@ describe("executeDispatchTool", () => {
     const aliasRoute = "/api/v1/projects/GREF/artifacts/shaped.md";
     const missingRoute = "/api/v1/projects/GREF/artifacts/artifact-v2";
     for (const [args, route, withFailingRoute, withFailingList] of [
-      [
-        { project: "GREF", artifact: "plan-v2" },
-        slugRoute,
-        "# artifact-v2",
-        `${liveList} failed`,
-      ],
-      [
-        { project: "GREF", artifact: "plan v2" },
-        nameRoute,
-        "# artifact-v2",
-        `${liveList} failed`,
-      ],
+      [{ project: "GREF", artifact: "plan-v2" }, slugRoute, "# artifact-v2", `${liveList} failed`],
+      [{ project: "GREF", artifact: "plan v2" }, nameRoute, "# artifact-v2", `${liveList} failed`],
       [
         { ref: "dispatch://GREF/artifact/plan-v2" },
         slugRoute,
@@ -14929,7 +14923,9 @@ describe("executeDispatchTool", () => {
         args: { project: "not-a-project", artifact: "runbook-md" },
         ...shared,
       })
-    ).rejects.toThrow(`project is not a project key: ${PROJECT_KEY_RULE}`);
+    ).rejects.toThrow(
+      "project is not a project key: an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE"
+    );
   });
   test("uploads a relative artifact path from the Dispatch process cwd", async () => {
     const cwd = makeDirectory();
@@ -15657,7 +15653,7 @@ describe("executeDispatchTool", () => {
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
     expect(failure.problems).toEqual([
       "issue DSP-42 already holds plan.md (slug plan-md, kind doc) at version 2, which user alice wrote. " +
-        ARTIFACT_NAME_EXISTS_RULE,
+        uploadNameRefusal,
     ]);
     expect(failure.problems[0]).toContain("--force");
     expect(failure.problems[0]).toContain("--precondition-json");
@@ -15741,7 +15737,7 @@ describe("executeDispatchTool", () => {
     });
     expect(failure).not.toBeInstanceOf(ToolInputError);
     expect(String(failure)).toContain(refusal);
-    expect(String(failure)).not.toContain(ARTIFACT_NAME_EXISTS_RULE);
+    expect(String(failure)).not.toContain(uploadNameRefusal);
     expect(String(failure)).not.toContain("--force");
     expect(String(failure)).not.toContain("--precondition-json");
   });
@@ -15789,7 +15785,7 @@ describe("executeDispatchTool", () => {
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
     expect(failure.problems).toEqual([
       "issue DSP-42 already holds plan.md (slug plan-md, kind doc) at version 1, which user alice wrote. " +
-        ARTIFACT_NAME_EXISTS_RULE,
+        uploadNameRefusal,
     ]);
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
       "POST /api/v1/markdown/round-trip",
@@ -15908,7 +15904,9 @@ describe("executeDispatchTool", () => {
     expect(failure.problems).toEqual([
       'Dispatch stores this text under another spelling: line 1 reads the word "*" at character 1, where Dispatch stores the word "-".' +
         " Send the text Dispatch stores, which is between the two marker lines below." +
-        ` To keep the text as you wrote it, send it as a file with ${PATH_KEEPS_BYTES}.` +
+        " To keep the text as you wrote it, send it as a file with --path <file> in the CLI, under a name with a non-Markdown extension. " +
+        "If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. " +
+        "Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension." +
         "\n--- the text Dispatch stores ---\n- one\n" +
         "--- end of the text Dispatch stores ---",
     ]);
@@ -23300,7 +23298,8 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
       requests.push(pathname + search);
       if (
         ownerPath.test(pathname) ||
-        (ownerKind === "document" && pathname + search === projectDocumentInventory("CORE", "runbook"))
+        (ownerKind === "document" &&
+          pathname + search === projectDocumentInventory("CORE", "runbook"))
       ) {
         return ownerRead(pathname);
       }
@@ -23327,7 +23326,9 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
         if (shape !== undefined) expect(error).toMatchObject(shape);
         expect([...new Set(requests)]).toEqual([
           "/api/v1/projects/CORE/artifacts/runbook",
-          ...(errorClass === DispatchNoRouteError ? [projectDocumentInventory("CORE", "runbook")] : []),
+          ...(errorClass === DispatchNoRouteError
+            ? [projectDocumentInventory("CORE", "runbook")]
+            : []),
         ]);
         expect(message).not.toContain("not found by slug");
       }
