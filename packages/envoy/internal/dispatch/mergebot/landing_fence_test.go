@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -45,6 +46,20 @@ func (s failingThen) RecordLandingDeparture(ctx context.Context, left mergebot.S
 	return s.landingStore.RecordLandingDeparture(ctx, left)
 }
 
+type intentErrs struct {
+	landingStore
+	asked *int
+	at    int
+}
+
+func (s intentErrs) IntentStands(ctx context.Context, id int64) error {
+	*s.asked++
+	if *s.asked == s.at {
+		return errors.New("the database gave no answer")
+	}
+	return s.landingStore.IntentStands(ctx, id)
+}
+
 type preparedThen struct {
 	*landingGitHub
 	then func()
@@ -70,6 +85,35 @@ func (w aroundSuccess) PostCheck(ctx context.Context, repo string, post githubap
 	id, err := w.landingGitHub.PostCheck(ctx, repo, post)
 	w.after()
 	return id, err
+}
+
+type answeredMerge struct {
+	*landingGitHub
+	stackErr error
+	then     func()
+}
+
+func (w answeredMerge) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
+	commit, err := w.landingGitHub.SquashMerge(ctx, repo, number, head, message, workflows)
+	if err != nil {
+		w.then()
+	}
+	return commit, err
+}
+
+func (w answeredMerge) MergeStack(context.Context, string, int, string, bool) (string, error) {
+	w.then()
+	return "", w.stackErr
+}
+
+func windowTakesTheLease(t *testing.T, r *stagingRig) func() {
+	t.Helper()
+	return sync.OnceFunc(func() {
+		dutytest.LoseLease(t, r.p, "merge-window")
+		if !(&mergewindow.Evaluator{}).WindowPass(t.Context(), r.p, func(context.Context) {}) {
+			t.Error("setup: the window's pass did not take the lease")
+		}
+	})
 }
 
 func sweptProcess(t *testing.T, r *stagingRig, g *landingGitHub) *stagingRig {
@@ -103,19 +147,15 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			t.Parallel()
 			r, g := newLandingRig(t)
 			next := sweptProcess(t, r, g)
-			taken, rows := false, 1
-			take := sync.OnceFunc(func() {
-				dutytest.LoseLease(t, r.p, "merge-window")
-				taken = (&mergewindow.Evaluator{}).WindowPass(t.Context(), r.p, func(context.Context) {})
-			})
+			take, rows := windowTakesTheLease(t, r), 1
 			if moves == "before the intent" {
 				r.b.Writes, rows = preparedThen{landingGitHub: g, then: take}, 0
 			} else {
 				r.b.Stagings = intendedThen{landingStore: r.s, then: func(int64) { take() }}
 			}
 			r.step(t)
-			if posts, merges := g.posts(), g.merges(); !taken || len(posts) != 0 || len(merges) != 0 {
-				t.Fatalf("the window's pass took the lease %t, and the process that lost it posted %v and merged %v", taken, posts, merges)
+			if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 {
+				t.Fatalf("the process that lost the lease posted %v and merged %v", posts, merges)
 			}
 			if got := journal(t, r); len(got) != rows {
 				t.Fatalf("the process that lost the lease journalled %v, want %d rows", got, rows)
@@ -144,19 +184,15 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		t.Run("the process that lost the lease finds that "+tc.finds, func(t *testing.T) {
 			t.Parallel()
 			r, g := newLandingRig(t)
-			taken := false
-			r.b.Stagings = failingThen{landingStore: r.s, then: sync.OnceFunc(func() {
-				dutytest.LoseLease(t, r.p, "merge-window")
-				taken = (&mergewindow.Evaluator{}).WindowPass(t.Context(), r.p, func(context.Context) {})
-			})}
+			r.b.Stagings = failingThen{landingStore: r.s, then: windowTakesTheLease(t, r)}
 			tc.change(g)
 			r.step(t)
 			var departures int
 			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1`, stagingRepo).Scan(&departures); err != nil {
 				t.Fatal(err)
 			}
-			if failure := landingFailure(t, r); !taken || failure != "" || departures != 0 {
-				t.Fatalf("the lease was taken %t; the process that lost it failed the landing with %q and recorded %d departures, want neither", taken, failure, departures)
+			if failure := landingFailure(t, r); failure != "" || departures != 0 {
+				t.Fatalf("the process that lost the lease failed the landing with %q and recorded %d departures, want neither", failure, departures)
 			}
 		})
 	}
@@ -198,9 +234,75 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		next.step(t)
 		want := []string{"post #1 head-1 success", "post #2 head-2 success", "post #3 head-3 success", "post #2 head-2 failure", "post #3 head-3 failure",
 			"post #2 head-2 success", "post #3 head-3 success"}
-		if posts, merges := g.posts()[:len(want)], g.merges(); !slices.Equal(posts, want) || !slices.Equal(merges[:2], []string{"merge #1 head-1", "merge-async #3 head-3"}) ||
-			slices.Contains(merges[2:], "merge-async #3 head-3") || !landed(t, r) {
-			t.Fatalf("posts = %v, want %v first; merges = %v, want the stack's once, by the lease's holder; staging=%+v", g.posts(), want, merges, r.first(t))
+		posts := g.posts()
+		if merges := g.merges(); len(posts) < len(want) || !slices.Equal(posts[:len(want)], want) || !landed(t, r) ||
+			!slices.Equal(merges, []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}) {
+			t.Fatalf("posts = %v, want %v first; merges = %v, want the stack's once, by the lease's holder; staging=%+v", posts, want, merges, r.first(t))
+		}
+	})
+	t.Run("the question before a stack's second post fails", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t, 2, 3)
+		r.b.Stagings = intentErrs{landingStore: r.s, asked: new(int), at: 3}
+		r.step(t)
+		if merges := g.merges(); !slices.Contains(g.posts(), "post #2 head-2 success") || g.check("head-2") != "failure" || g.check("head-3") == "success" ||
+			!slices.Equal(merges, []string{"merge #1 head-1"}) {
+			t.Fatalf("after the step, head-2's merge-bot = %q and head-3's = %q, want no success on an unmerged head; posts=%v merges=%v",
+				g.check("head-2"), g.check("head-3"), g.posts(), merges)
+		}
+		r.step(t)
+		r.step(t)
+		if !landed(t, r) {
+			t.Fatalf("the next two steps did not land the group: calls=%v logs=%s", g.calls, r.logs.String())
+		}
+	})
+	for _, tc := range []struct {
+		answer string
+		err    error
+	}{
+		{"GitHub refused", &mergebot.MergeRefusal{Reason: "Repository rule violations found"}},
+		{"that was never sent", &mergebot.MergeNotSent{Reason: "no route to the proxy"}},
+	} {
+		t.Run("the lease moves during a stack call "+tc.answer, func(t *testing.T) {
+			t.Parallel()
+			r, g := newLandingRig(t, 2, 3)
+			g.autoMerge[2] = true
+			next := sweptProcess(t, r, g)
+			r.b.Writes = answeredMerge{landingGitHub: g, stackErr: tc.err, then: windowTakesTheLease(t, r)}
+			r.step(t)
+			if g.check("head-3") != "success" {
+				t.Fatalf("setup: the former holder took head-3's success back itself: calls=%v", g.calls)
+			}
+			next.step(t)
+			if g.check("head-2") != "success" || g.check("head-3") != "failure" || landingFailure(t, r) == "" {
+				t.Fatalf("after the holder's step, head-2, which merged, has merge-bot %q and head-3 has %q, want success and failure; landing failure=%q journal=%v",
+					g.check("head-2"), g.check("head-3"), landingFailure(t, r), journal(t, r))
+			}
+		})
+	}
+	t.Run("the lease moves during a merge GitHub refuses", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t)
+		g.refuse[2] = "Pull Request is not mergeable"
+		next := sweptProcess(t, r, g)
+		r.b.Writes = answeredMerge{landingGitHub: g, then: windowTakesTheLease(t, r)}
+		r.step(t)
+		next.step(t)
+		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #2 head-2"}) || g.check("head-2") != "failure" ||
+			!strings.Contains(landingFailure(t, r), "GitHub refused the merge of #2") {
+			t.Fatalf("merges = %v, want no second call for #2; head-2 merge-bot = %q; landing failure = %q", merges, g.check("head-2"), landingFailure(t, r))
+		}
+	})
+	t.Run("the lease moves after a merge landed on another commit", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t)
+		next := sweptProcess(t, r, g)
+		r.b.Writes = aroundSuccess{landingGitHub: g, head: "head-1", before: g.pushMain, after: func() {}}
+		r.b.Stagings = failingThen{landingStore: r.s, then: windowTakesTheLease(t, r)}
+		r.step(t)
+		next.step(t)
+		if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1"}) || !strings.Contains(failure, "main moved under the merge of #1") {
+			t.Fatalf("after #1 merged on a commit no staging tested, the lease's holder merged %v with landing failure %q, want nothing more merged and the stop", merges, failure)
 		}
 	})
 	for _, landing := range []string{"in flight", "ended"} {
