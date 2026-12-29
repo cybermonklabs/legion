@@ -9,7 +9,7 @@ import (
 )
 
 func routedEnvelope(send *chainSend) contracts.Envelope {
-	routed := send.event.item
+	routed := send.envelope()
 	if send.standIn != nil {
 		routed = *send.standIn
 	}
@@ -26,7 +26,7 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 func (d Deps) replaceRefused(send *chainSend, err error) {
 	d.countPublishFailure("refused")
 	slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
-	standIn := standInEnvelope(send.event.item)
+	standIn := standInEnvelope(send.envelope())
 	send.standIn = &standIn
 }
 
