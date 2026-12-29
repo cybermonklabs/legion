@@ -650,7 +650,9 @@ test("P14: no line of the log holds what a server sent back", async () => {
   connection?.report(new errors.PermissionViolationError(reflected, "publish", reflected));
   await bench.run(1);
   bench.service.instead = (verb) =>
-    verb === "catchup" ? JSON.stringify({ [`\n${reflected}`]: reflected }) : undefined;
+    verb === "catchup"
+      ? JSON.stringify({ protocol: 1, result: "claim_again", [`\n${reflected}`]: reflected })
+      : undefined;
   bench.service.store("m1");
   await bench.run(1);
   expect(bench.logged).toEqual([
