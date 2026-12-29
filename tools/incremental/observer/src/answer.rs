@@ -10,6 +10,7 @@ use libc::*;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString, OsStr};
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -19,7 +20,8 @@ pub const REFUSED: &str = "not readable";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps.
-pub const HOST: &[&str] = &["uname", "hostname", "cpus", "memory", "identity", "limits", "interfaces", "terminal"];
+pub const HOST: &[&str] =
+    &["uname", "hostname", "cpus", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
 
 /// The identity of a file's content for as long as nothing writes to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -165,10 +167,40 @@ fn hex(hash: Sha256) -> String {
     })
 }
 
-/// The digest of a file's bytes.
+/// Whether somebody has this file open for writing, or mapped so.
+///
+/// A file gets its time as a `write` begins, and the bytes come after that; through a map they come at any time. So a file
+/// that somebody writes to has the same time before and after a read, and other bytes later. Whoever wants to know what a
+/// file holds asks this after the first look at its time and before the first byte: a write that begins later moves the time.
+///
+/// The question is a lease, which the kernel gives for reading only where nobody can write, and which ends here at once. A
+/// writer that opens the file in between waits for that, and the signal of the kernel about it is one that does nothing by
+/// itself. Fails where nobody can tell: with `EACCES` for a file of somebody else, or as the file system has no leases.
+pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
+    // Which signal says that somebody waits for the lease (`fcntl(2)`); `libc` has no name for it.
+    const F_SETSIG: c_int = 10;
+    let ask = |command, value: c_int| match unsafe { fcntl(file.as_raw_fd(), command, value) } {
+        -1 => Err(errno()),
+        _ => Ok(()),
+    };
+    ask(F_SETSIG, SIGURG)?;
+    match ask(F_SETLEASE, c_int::from(F_RDLCK)) {
+        Ok(()) => ask(F_SETLEASE, c_int::from(F_UNLCK)).map(|()| false),
+        Err(EAGAIN) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+/// The digest of a file's bytes. Fails with `EBUSY` where somebody has it open for writing ([`is_open_for_writing`]).
 pub fn hash(path: &[u8]) -> Result<String, i32> {
-    let mut file =
-        std::fs::File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    let file = std::fs::File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    if is_open_for_writing(&file) == Ok(true) {
+        return Err(EBUSY);
+    }
+    digest_of(file)
+}
+
+fn digest_of(mut file: std::fs::File) -> Result<String, i32> {
     let mut hash = Sha256::new();
     let mut part = vec![0u8; 1 << 17];
     loop {
@@ -383,9 +415,18 @@ pub fn host(what: &str) -> Got {
                     getrlimit(which, &mut limit);
                     format!("{} {}", limit.rlim_cur as i64, limit.rlim_max as i64)
                 })
-                .chain([format!("nice {}", getpriority(PRIO_PROCESS, 0))])
                 .collect::<Vec<String>>()
                 .join(", "),
+            // Its priority: its niceness, its way of being scheduled with the priority in it, and its priority for the disk. A
+            // process starts with the client's, and the work can ask for its own, by `getpriority`, `nice`, `sched_getattr`
+            // or `/proc/self/stat`. Somebody can change it between two runs, as `renice` does.
+            "nice" => {
+                let mut param: sched_param = std::mem::zeroed();
+                sched_getparam(0, &mut param);
+                let (nice, way, disk) =
+                    (getpriority(PRIO_PROCESS, 0), sched_getscheduler(0), syscall(SYS_ioprio_get, 1, 0));
+                format!("nice {nice} policy {way} priority {} disk {disk}", param.sched_priority)
+            }
             "interfaces" => return interfaces().map_or(Got::Unknown, Got::Found),
             _ => return Got::Unknown,
         }

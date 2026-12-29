@@ -5,8 +5,9 @@
 mod common;
 
 use common::Scratch;
+use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
-use incremental::world::World;
+use incremental::world::{World, digest};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -21,6 +22,8 @@ struct Project {
     options: Vec<&'static str>,
     level: Option<&'static str>,
     hands_out: bool,
+    /// A program that starts the engine, with its words, such as `nice -n 1`.
+    starter: Vec<&'static str>,
 }
 
 impl Project {
@@ -31,11 +34,20 @@ impl Project {
             options: options.to_vec(),
             level: None,
             hands_out: false,
+            starter: Vec::new(),
         }
     }
 
     fn engine(&self, command: &str) -> Command {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let engine = env!("CARGO_BIN_EXE_incremental-engine");
+        let mut engine = match self.starter.split_first() {
+            Some((starter, words)) => {
+                let mut starter = Command::new(starter);
+                starter.args(words).arg(engine);
+                starter
+            }
+            None => Command::new(engine),
+        };
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
         engine.env_remove("DEMO_LEVEL").envs(self.level.map(|level| ("DEMO_LEVEL", level)));
         engine.env_remove("HAND_OUT").envs(self.hands_out.then_some(("HAND_OUT", "1")));
@@ -112,6 +124,56 @@ fn a_run_that_is_not_watched_gives_results_and_keeps_nothing() {
     assert_eq!(project.ran(), NONE, "the record of the watched run is still there");
 }
 
+/// A unit kept on a record that was made with another text for a name given now with `--by` says the text of its record, as
+/// where it was made. Nothing runs for it, and a name that its record does not have says nothing.
+#[test]
+fn a_unit_kept_on_a_record_made_with_another_by_says_so() {
+    let scratch = Scratch::new();
+    for checkout in ["a", "b"] {
+        scratch.write(&format!("{checkout}/in.txt"), "the same");
+    }
+    let plugin = ["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin"), "one=read:in.txt"];
+    let run = |checkout: &str, options: &[&str]| {
+        let root = scratch.path(checkout);
+        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+            .arg("run")
+            .args(options)
+            .arg("--store")
+            .arg(scratch.store_dir())
+            .arg("--root")
+            .arg(&root)
+            .arg("--by")
+            .arg(format!("directory={}", root.display()))
+            .args(plugin)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(done.stdout).unwrap();
+        assert!(done.status.success(), "{said} {}", String::from_utf8_lossy(&done.stderr));
+        said
+    };
+    let a = scratch.path("a").display().to_string();
+    let from_a = format!("kept      one: from directory={a}: nothing that it used changed");
+    let here = "kept      one: nothing that it used changed";
+    assert!(run("a", &[]).starts_with("ran"));
+    let elsewhere = run("b", &[]);
+    assert!(elsewhere.starts_with(&from_a), "{elsewhere}");
+    let back = run("a", &[]);
+    assert!(back.starts_with(here), "{back}");
+    let other = run("b", &["--by", "other=text"]);
+    assert!(other.starts_with(&from_a), "only a name that the record has counts: {other}");
+}
+
+#[test]
+fn a_plug_in_that_is_not_watched_gets_the_variables_that_are_named() {
+    let mut project = Project::new(&["env=shell:echo \"$DEMO_LEVEL\" > level.txt"], &[]);
+    project.level = Some("1");
+    for (options, found) in [(vec![], "1\n"), (vec!["--give", "HOME"], "\n"), (vec!["--give", "DEMO_LEVEL"], "1\n")] {
+        project.options = options;
+        project.run();
+        assert_eq!(project.scratch.read("level.txt"), found, "{:?}", project.options);
+    }
+}
+
 #[test]
 fn a_variable_that_nobody_gave_when_the_record_was_made() {
     let mut project = Project::new(&["level=variable:DEMO_LEVEL"], &["--watch"]);
@@ -145,12 +207,15 @@ fn a_variable_that_nobody_gave_when_the_record_was_made() {
 fn a_variable_is_answered_as_the_plug_in_has_it() {
     let world = |given: Option<&[&str]>| {
         let given = given.map(|given| given.iter().map(|name| (*name).to_owned()).collect());
-        World::new("/").starting(given, vec!["plug-in".into(), "an argument".into()])
+        let world = World::new("/").starting(given, vec!["plug-in".into(), "an argument".into()]);
+        world.hiding(Key::new(&[1; 32]), Vec::new())
     };
     let ask = |given: Option<&[&str]>, question: Question| world(given).answer(&question).unwrap();
     let variable = |name: &str| Question::Variable(name.to_owned());
     // Cargo sets this for each test.
-    let (name, value) = ("CARGO_MANIFEST_DIR", Answer::Found(env!("CARGO_MANIFEST_DIR").to_owned()));
+    let name = "CARGO_MANIFEST_DIR";
+    let hidden = Hidden::new(Key::new(&[1; 32]).unwrap(), Vec::new());
+    let value = Answer::Found(hidden.value(name, env!("CARGO_MANIFEST_DIR")));
     assert_eq!(ask(None, variable(name)), value);
     assert_eq!(ask(Some(&[name]), variable(name)), value);
     assert_eq!(ask(Some(&[]), variable(name)), Answer::Absent);
@@ -161,7 +226,7 @@ fn a_variable_is_answered_as_the_plug_in_has_it() {
         list(r#"["CARGO_MANIFEST_DIR", "PATH"]"#)
     );
     assert_eq!(ask(Some(&[]), Question::Variables(())), list(r#"["PATH"]"#));
-    assert_eq!(ask(None, Question::Arguments(())), list(r#"["an argument"]"#));
+    assert_eq!(ask(None, Question::Arguments(())), list(&digest(br#"["an argument"]"#)));
 }
 
 #[test]
@@ -190,6 +255,7 @@ fn each_record_says_what_is_never_compared() {
     for unit in ["one", "runs_nothing"] {
         let never = project.records(unit)[0]["never_compared"].to_string();
         assert!(never.contains("permission bits other than execute"), "{unit}: {never}");
+        assert!(never.contains("an edit of an output while its own unit runs"), "{unit}: {never}");
         assert_eq!(never.contains("random numbers"), unit == "one", "only the recorder speaks of those: {never}");
     }
 }
@@ -283,6 +349,32 @@ fn a_fact_of_the_machine_that_is_accepted_is_named_and_not_compared() {
     let record = project.records("name")[0].to_string();
     assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
     assert_eq!(project.ran(), NONE);
+}
+
+/// The second run starts with this priority. A unit that asked for its own runs, and one that did not is kept. They write
+/// nothing in the project, which a unit would find in its next run.
+fn a_changed_priority_runs_only_the_unit_that_asked_for_it(starter: &[&'static str]) {
+    let units = ["asks=shell:nice > /dev/null", "quiet=shell:echo same > /dev/null"];
+    let mut project = Project::new(&units, &["--watch"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    project.starter = starter.to_vec();
+    let again = project.run();
+    assert!(again["asks"].starts_with("ran: ") && again["asks"].contains(r#"{"host":"nice"}"#), "{again:?}");
+    assert!(again["quiet"].starts_with("kept: "), "{again:?}");
+}
+
+/// A renice between two runs.
+#[test]
+#[ignore = "it needs a niceness below 19, and the pod's renicer gives each process 19: it runs in a build Job"]
+fn a_unit_that_asks_for_its_niceness_runs_after_a_renice_and_no_other() {
+    a_changed_priority_runs_only_the_unit_that_asked_for_it(&["nice", "-n", "1"]);
+}
+
+/// Another way of being scheduled, which anybody may take, unlike a lower niceness.
+#[test]
+fn a_unit_that_asks_for_its_niceness_runs_after_its_way_of_being_scheduled_changed_and_no_other() {
+    a_changed_priority_runs_only_the_unit_that_asked_for_it(&["chrt", "--batch", "0"]);
 }
 
 #[test]
@@ -438,6 +530,76 @@ fn a_file_with_which_the_plug_in_always_stops_is_not_called_checked() {
     assert!(said.contains("1 files were not checked") && said.contains("plan.txt"), "{said}");
 }
 
+/// A unit looked for its cache without following a link, found nothing there, and wrote it, as an interpreter does with the
+/// compiled form of a module, and its plug-in says that it used the cache only in part. Whether a link lies there still
+/// counts, and the engine is not told who put the file there, so the run after it runs the unit again: that is only slow.
+/// A link that comes there later counts as well.
+#[test]
+fn a_cache_that_its_unit_found_absent_and_wrote_runs_it_again() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["cached=cache:module.cache"], &options);
+    project.hands_out = true;
+    assert_eq!(project.ran(), ["cached"]);
+    let again = project.run();
+    assert!(again["cached"].contains(r#"{"link":"module.cache"}"#), "nothing lay there when it looked: {again:?}");
+    fs::remove_file(project.scratch.path("module.cache")).unwrap();
+    symlink("nowhere", project.scratch.path("module.cache")).unwrap();
+    let linked = project.run();
+    assert!(linked["cached"].contains(r#"{"link":"module.cache"}"#), "a link that leads nowhere: {linked:?}");
+}
+
+/// Writes `text` at `path` in the project once a waiting unit says in its memory that it looked there.
+fn write_when_looked(project: &Project, path: &str, text: &'static str) -> std::thread::JoinHandle<()> {
+    let (looked, at) = (project.scratch.path("memory/looked"), project.scratch.path(path));
+    std::thread::spawn(move || {
+        for _ in 0..3000 {
+            if looked.exists() {
+                return fs::write(&at, text).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the unit never looked");
+    })
+}
+
+/// The unit found nothing where its plug-in says that it used a file in part, and somebody else put a file there while it
+/// ran. The unit never saw that file, so the run after it runs the unit.
+#[test]
+fn a_cache_that_somebody_else_put_where_the_unit_found_nothing_runs_it_again() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["waits=wait:module.cache"], &options);
+    project.hands_out = true;
+    let writer = write_when_looked(&project, "module.cache", "cache");
+    assert_eq!(project.ran(), ["waits"]);
+    writer.join().unwrap();
+    let again = project.run();
+    assert!(again["waits"].contains(r#"{"link":"module.cache"}"#), "it never saw that file: {again:?}");
+}
+
+/// The same, where another unit of the run wrote the file, before the plug-in said that the first one ended.
+#[test]
+fn a_cache_that_another_unit_wrote_where_the_unit_found_nothing_runs_it_again() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["a=peek:module.cache", "b=cache:module.cache"], &options);
+    project.hands_out = true;
+    assert_eq!(project.ran(), ["a", "b"]);
+    let again = project.run();
+    assert!(again["a"].contains(r#"{"link":"module.cache"}"#), "it never saw that file: {again:?}");
+}
+
+/// The same, where the unit wrote its cache itself, and somebody else wrote other bytes there before the unit ended.
+#[test]
+fn a_cache_that_somebody_else_changed_after_the_unit_wrote_it_runs_it_again() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["waits=waitcache:module.cache"], &options);
+    project.hands_out = true;
+    let writer = write_when_looked(&project, "module.cache", "other");
+    assert_eq!(project.ran(), ["waits"]);
+    writer.join().unwrap();
+    let again = project.run();
+    assert!(again["waits"].contains(r#"{"link":"module.cache"}"#), "it never saw those bytes: {again:?}");
+}
+
 #[test]
 fn the_word_of_the_plug_in_stands_for_a_unit_that_runs_nothing_and_for_no_other() {
     let units = ["runs_nothing=read:a.txt", "claims=read:a.txt", "other=read:b.txt"];
@@ -505,12 +667,13 @@ fn a_file_that_the_kit_changed_is_put_back_although_the_kit_was_killed() {
 fn what_a_killed_check_changed_and_a_person_edited_since_is_left_alone() {
     let scratch = Scratch::new();
     let (path, root) = (scratch.path("plan.txt"), scratch.path(""));
+    // The check writes each content whole, so a file that holds the start of one of them is a person's.
     for (left, is_ours) in [
         ("level 2", true),
-        ("lev", true),
-        ("", true),
         ("level 1\nmore", true),
-        ("level 1\nmo", true),
+        ("lev", false),
+        ("", false),
+        ("level 1\nmo", false),
         ("level 2, by hand", false),
         ("mine", false),
     ] {
@@ -530,4 +693,16 @@ fn what_a_killed_check_changed_and_a_person_edited_since_is_left_alone() {
     assert_eq!(scratch.store().put_back(&root).unwrap().len(), 1, "a person removed it");
     assert!(!path.exists());
     assert!(scratch.store().put_back("/elsewhere".as_ref()).unwrap().is_empty());
+}
+
+#[test]
+fn a_file_that_a_killed_check_changed_is_put_back_with_its_permissions() {
+    let scratch = Scratch::new();
+    let (path, root) = (scratch.path("run.sh"), scratch.path(""));
+    scratch.write("run.sh", "made");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
+    scratch.store().keep_original(&path, b"was", b"made").unwrap();
+    assert!(scratch.store().put_back(&root).unwrap().is_empty());
+    assert_eq!(scratch.read("run.sh"), "was");
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o751);
 }

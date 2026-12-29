@@ -61,6 +61,7 @@ name = "incremental-engine"
 version = "0.1.0"
 dependencies = [
  "incremental-observer",
+ "libc",
  "memchr",
  "serde",
  "serde_json",

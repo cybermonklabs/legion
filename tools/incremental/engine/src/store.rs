@@ -2,9 +2,11 @@
 //! and checked when it is read.
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
-use crate::file;
-use crate::message::{Answer, Complete, Ended, Kept, Observer, Question, Unit};
+use crate::file::{self, Texts};
+use crate::hidden;
+use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::place::Search;
+use crate::profile::{self, Class, Span};
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
@@ -13,9 +15,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -67,8 +69,6 @@ pub struct Record {
     pub took_ms: u64,
     /// How the unit ended.
     pub ended: Ended,
-    /// How the language says that.
-    pub word: Option<String>,
     /// Whether the notes are all that it rests on.
     pub complete: Complete,
     /// Who vouches for that.
@@ -119,6 +119,37 @@ pub struct Withdrawn {
 }
 
 impl Withdrawn {
+    /// Reads those of a store that came since the last look, because none ever changes.
+    fn read(seen: &mut Rc<Self>, store: &Path) -> Result<()> {
+        let dir = store.join("withdrawals");
+        let names = fs::read_dir(&dir).on(dir.display())?.map(|entry| entry.map(|entry| entry.file_name()));
+        let names = names.collect::<io::Result<Vec<_>>>().on(dir.display())?;
+        let numbers = names.iter().filter_map(|name| name.to_str()?.parse::<u64>().ok());
+        let numbers: BTreeSet<u64> = numbers.filter(|number| *number > seen.number).collect();
+        for number in numbers {
+            let path = dir.join(number.to_string());
+            let withdrawal = match fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error).on(path.display()),
+            };
+            let withdrawn = Rc::make_mut(seen);
+            if number != withdrawn.number + 1 {
+                withdrawn.lost = Some(withdrawn.number + 1);
+            }
+            withdrawn.number = number;
+            match withdrawal {
+                Some(Withdrawal::Record { id, why }) => {
+                    withdrawn.records.insert(id, why);
+                }
+                Some(Withdrawal::Off { why }) => withdrawn.off = Some(why),
+                Some(Withdrawal::On) => (withdrawn.off, withdrawn.lost) = (None, None),
+                None => withdrawn.lost = Some(withdrawn.number),
+            }
+        }
+        Ok(())
+    }
+
     /// Why this record may not be used.
     pub fn forbids(&self, record: &str) -> Option<String> {
         let one = self.records.get(record).map(|why| format!("it was withdrawn: {why}"));
@@ -132,16 +163,29 @@ impl Withdrawn {
 /// A store in a directory.
 pub struct Store {
     dir: PathBuf,
+    /// The stores whose results serve here too ([`Store::also_from`]).
+    others: Vec<PathBuf>,
     records: HashMap<String, Vec<Rc<Record>>>,
     newest: u64,
     withdrawn: RefCell<Rc<Withdrawn>>,
     files: HashSet<String>,
     checked: RefCell<HashSet<String>>,
     used: RefCell<BTreeSet<String>>,
+    written_to: RefCell<Vec<PathBuf>>,
     /// The questions and notes of all that was read.
     pub facts: Facts,
     /// The files of records that were refused when the store was opened, with the reason.
     pub refused: Vec<Error>,
+}
+
+/// A record by itself ([`Store::packed`]).
+pub struct Packed {
+    /// The name of its file, which says what is in it.
+    pub name: String,
+    /// That file.
+    pub bytes: Vec<u8>,
+    /// The names of the objects of its outputs.
+    pub objects: BTreeSet<String>,
 }
 
 impl Store {
@@ -158,32 +202,96 @@ impl Store {
         let dir = dir.canonicalize().on(dir.display())?;
         let mut store = Self {
             dir,
+            others: Vec::new(),
             records: HashMap::new(),
             newest: 0,
             withdrawn: RefCell::default(),
             files: HashSet::new(),
             checked: RefCell::default(),
+            written_to: RefCell::default(),
             used: RefCell::default(),
             facts: Facts::default(),
             refused: Vec::new(),
         };
-        for entry in fs::read_dir(store.dir.join("records")).on(store.dir.display())? {
-            let path = entry.on(store.dir.display())?.path();
+        for (name, records) in store.read_all(&store.dir.clone())? {
+            store.files.insert(name);
+            records.into_iter().for_each(|record| store.add(record));
+        }
+        Ok(store)
+    }
+
+    /// Opens the store to read it alone, where there is one: none is made.
+    pub fn open_there(dir: &Path) -> Result<Option<Self>> {
+        if Self::is_whole(dir)? { Self::open(dir).map(Some) } else { Ok(None) }
+    }
+
+    /// The newest record of a good run of this unit, to be carried to another machine. A directory that has this file below
+    /// `records/`, these objects below `objects/`, and what was withdrawn below `withdrawals/`, which can be empty, is a store
+    /// that [`Store::also_from`] reads. The record has no text for a reader, which can show what a plug-in was given.
+    pub fn packed(&self, unit: &str) -> Result<Option<Packed>> {
+        let Some(record) = self.records(unit).iter().find(|record| record.ended == Ended::Done) else {
+            return Ok(None);
+        };
+        let mut objects = HashSet::new();
+        for kept in record.outputs.values() {
+            if let Kept::Path(_, content) = kept {
+                self.name(content, &mut objects)?;
+            }
+        }
+        let first = Record { of: Some(record.first().to_owned()), ..(**record).clone() };
+        let (name, bytes) = file::write_records(&self.facts, &record.maker, record.at_ms, &[first], Texts::Without);
+        Ok(Some(Packed { name, bytes, objects: objects.into_iter().collect() }))
+    }
+
+    /// Whether a store is there with its records and its withdrawals: [`Store::open`] makes those last.
+    fn is_whole(dir: &Path) -> Result<bool> {
+        let withdrawals = dir.join("withdrawals");
+        Ok(withdrawals.try_exists().on(withdrawals.display())? && dir.join("records").is_dir())
+    }
+
+    /// Lets the results of another store serve here too, as those of another machine or of a run that writes apart. That
+    /// store is only read: what is written goes here. What was withdrawn there until now does not serve, and nothing does
+    /// where that can't be told: the store is not there, or not all of it is.
+    pub fn also_from(&mut self, dir: &Path) -> Result<()> {
+        if !Self::is_whole(dir)? {
+            return Ok(());
+        }
+        let mut withdrawn = Rc::default();
+        Withdrawn::read(&mut withdrawn, dir)?;
+        for (_, records) in self.read_all(dir)? {
+            let records = records.into_iter().filter(|record| withdrawn.forbids(record.first()).is_none());
+            records.for_each(|record| self.add(record));
+        }
+        self.others.push(dir.to_owned());
+        Ok(())
+    }
+
+    /// The records in each file of a store. One that is refused is noted.
+    fn read_all(&mut self, dir: &Path) -> Result<Vec<(String, Vec<Record>)>> {
+        let _span = Span::new(Class::Records);
+        let mut all = Vec::new();
+        for entry in fs::read_dir(dir.join("records")).on(dir.display())? {
+            let path = entry.on(dir.display())?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             // Another engine can collect at this moment.
             let bytes = match fs::read(&path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 bytes => bytes.on(path.display()),
             };
-            match bytes.and_then(|bytes| file::read_records(&mut store.facts, &name, &bytes).on(path.display())) {
-                Ok(records) => {
-                    store.files.insert(name);
-                    records.into_iter().for_each(|record| store.add(record));
-                }
-                Err(error) => store.refused.push(error),
+            if let Ok(bytes) = &bytes {
+                profile::bytes(Class::Records, bytes.len());
+            }
+            match bytes.and_then(|bytes| file::read_records(&mut self.facts, &name, &bytes).on(path.display())) {
+                Ok(records) => all.push((name, records)),
+                Err(error) => self.refused.push(error),
             }
         }
-        Ok(store)
+        Ok(all)
+    }
+
+    /// Notes that the result of the record with this name was used.
+    pub fn uses_id(&self, id: &str) {
+        self.used.borrow_mut().insert(id.split(':').next().unwrap_or_default().to_owned());
     }
 
     fn add(&mut self, record: Record) {
@@ -203,54 +311,6 @@ impl Store {
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
         let all = self.all(unit);
         &all[..all.len().min(LOOKED_AT)]
-    }
-
-    /// The units that make something that each of these units asked about by its path when it ran: its needs that a plug-in
-    /// may not know. `made` gives the unit that makes each path.
-    pub fn reads(
-        &self,
-        units: &[Unit],
-        made: impl FnOnce() -> BTreeMap<PathBuf, String>,
-        place: impl Fn(&str) -> PathBuf,
-    ) -> BTreeMap<String, BTreeSet<String>> {
-        let mut asked: Map<&String, Vec<(PathBuf, bool)>> = Map::default();
-        for unit in units {
-            let notes = self.records(&unit.unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
-            let questions: HashSet<u32> = notes.map(|note| self.facts.notes.get(*note).question).collect();
-            let paths = questions.into_iter().filter_map(|question| match self.facts.questions.get(question) {
-                Question::File(path) | Question::Link(path) => Some((place(path), false)),
-                Question::Dir(path)
-                | Question::DirWithout(path, _)
-                | Question::OthersIn(path, _)
-                | Question::Tree(path) => Some((place(path), true)),
-                _ => None,
-            });
-            let paths: Vec<(PathBuf, bool)> = paths.collect();
-            if !paths.is_empty() {
-                asked.insert(&unit.unit, paths);
-            }
-        }
-        let mut reads = BTreeMap::new();
-        if asked.is_empty() {
-            return reads;
-        }
-        let made = made();
-        let by_path: HashMap<&Path, &String> = made.iter().map(|(path, unit)| (&**path, unit)).collect();
-        for (unit, paths) in asked {
-            let mut makers = BTreeSet::new();
-            for (path, below) in &paths {
-                makers.extend(path.ancestors().filter_map(|path| by_path.get(path).copied()));
-                if *below {
-                    let in_it = made.range(path.clone()..).take_while(|(one, _)| one.starts_with(path));
-                    makers.extend(in_it.map(|(_, unit)| unit));
-                }
-            }
-            makers.remove(unit);
-            if !makers.is_empty() {
-                reads.insert(unit.clone(), makers.into_iter().cloned().collect());
-            }
-        }
-        reads
     }
 
     /// The questions of the one record that the other does not have.
@@ -283,12 +343,13 @@ impl Store {
 
     /// Writes these records as one file, newer than all that this store has. Their outputs must be in the store.
     pub fn write(&mut self, maker: &Rc<Maker>, records: Vec<Record>) -> Result<()> {
+        let _span = Span::new(Class::Write);
         if records.is_empty() {
             return Ok(());
         }
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(self.newest + 1);
-        let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
+        let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records, Texts::With);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
         self.files.insert(name.clone());
         for (place, record) in records.into_iter().enumerate() {
@@ -298,6 +359,7 @@ impl Store {
     }
 
     fn replace(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        let _span = Span::new(Class::Write);
         let scratch = self.scratch()?;
         fs::write(&scratch, bytes).on(scratch.display())?;
         fs::rename(&scratch, path).on(path.display())
@@ -305,12 +367,14 @@ impl Store {
 
     /// Reads a file that only saves time. One that is refused is as none.
     fn read<T: Default>(&mut self, name: &str, read: impl FnOnce(&mut Facts, &[u8]) -> Result<T>) -> Result<T> {
+        let _span = Span::new(Class::Layers);
         let path = self.dir.join(name);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(T::default()),
             Err(error) => return Err(error).on(path.display()),
         };
+        profile::bytes(Class::Layers, bytes.len());
         Ok(read(&mut self.facts, &bytes).on(path.display()).unwrap_or_else(|error| {
             self.refused.push(error);
             T::default()
@@ -338,11 +402,19 @@ impl Store {
     }
 
     fn scratch(&self) -> Result<PathBuf> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = self.dir.join("scratch").join(format!("{}-{number}", *ENGINE));
+        let path = scratch_in(&self.clock_dir());
         remove(&path)?;
         Ok(path)
+    }
+
+    /// The key of this store ([`key_in`]).
+    pub fn key(&self) -> Result<hidden::Key> {
+        key_in(&self.dir)
+    }
+
+    /// Where the store writes what it has not finished, and where [`moment_in`] can learn the time of its file system.
+    pub fn clock_dir(&self) -> PathBuf {
+        self.dir.join("scratch")
     }
 
     /// Waits until the file system gives another time than now, and gives that. What changed before has an earlier time.
@@ -361,42 +433,14 @@ impl Store {
 
     /// The time that the file system gives to a file that is written now.
     pub fn moment(&self) -> Result<SystemTime> {
-        let path = self.scratch()?;
-        fs::write(&path, b"now").on(path.display())?;
-        let time = fs::metadata(&path).and_then(|there| there.modified()).on(path.display())?;
-        remove(&path)?;
-        Ok(time)
+        let dir = self.clock_dir();
+        moment_in(&dir).on(dir.display())
     }
 
-    /// The withdrawals as they are now. Only those that came since the last look are read, because none ever changes.
+    /// The withdrawals as they are now.
     pub fn withdrawn(&self) -> Result<Rc<Withdrawn>> {
         let mut seen = self.withdrawn.borrow_mut();
-        let dir = self.dir.join("withdrawals");
-        let names = fs::read_dir(&dir).on(dir.display())?.map(|entry| entry.map(|entry| entry.file_name()));
-        let names = names.collect::<io::Result<Vec<_>>>().on(dir.display())?;
-        let numbers = names.iter().filter_map(|name| name.to_str()?.parse::<u64>().ok());
-        let numbers: BTreeSet<u64> = numbers.filter(|number| *number > seen.number).collect();
-        for number in numbers {
-            let path = self.withdrawal(number);
-            let withdrawal = match fs::read(&path) {
-                Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-                Err(error) if error.kind() == ErrorKind::NotFound => None,
-                Err(error) => return Err(error).on(path.display()),
-            };
-            let withdrawn = Rc::make_mut(&mut seen);
-            if number != withdrawn.number + 1 {
-                withdrawn.lost = Some(withdrawn.number + 1);
-            }
-            withdrawn.number = number;
-            match withdrawal {
-                Some(Withdrawal::Record { id, why }) => {
-                    withdrawn.records.insert(id, why);
-                }
-                Some(Withdrawal::Off { why }) => withdrawn.off = Some(why),
-                Some(Withdrawal::On) => (withdrawn.off, withdrawn.lost) = (None, None),
-                None => withdrawn.lost = Some(withdrawn.number),
-            }
-        }
+        Withdrawn::read(&mut seen, &self.dir)?;
         Ok(seen.clone())
     }
 
@@ -425,15 +469,23 @@ impl Store {
         self.dir.join("objects").join(digest)
     }
 
+    /// Where an object with this digest is to be read: in this store, or in one of the others where only that has it.
+    fn object_of_any(&self, digest: &str) -> PathBuf {
+        let own = self.object(digest);
+        let of_others =
+            || self.others.iter().map(|dir| dir.join("objects").join(digest)).find(|object| object.exists());
+        if own.exists() { own } else { of_others().unwrap_or(own) }
+    }
+
     /// Where the store has a file with this content, if it has one that is as it was.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
-        let object = self.object(digest);
+        let object = self.object_of_any(digest);
         if kind == Kind::Tree || !object.exists() {
             return None;
         }
         if !self.checked.borrow().contains(digest) {
-            world::copy(&object, None, &mut |_| {}).ok().filter(|now| now == digest)?;
+            world::copy(&object, None).ok().filter(|now| now == digest)?;
             self.checked.borrow_mut().insert(digest.to_owned());
         }
         Some(object)
@@ -466,6 +518,12 @@ impl Store {
         Ok(())
     }
 
+    /// The files that somebody had open for writing when they were copied into the store, since this was asked last. What the
+    /// store has of them can be another thing than what they hold later.
+    pub fn written_to(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.written_to.borrow_mut())
+    }
+
     /// Copies what is at this path into the store, and looks in its bytes for the places. Gives its content as the engine
     /// answers it, or `None` where nothing is there.
     pub fn put(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
@@ -481,7 +539,11 @@ impl Store {
         let digest = match object {
             Object::File(path) => {
                 search.begin();
-                world::copy(path, Some(&scratch), &mut |part| search.part(part))?
+                let (digest, is_written_to) = world::take_in(path, &scratch, &mut |part| search.part(part))?;
+                if is_written_to {
+                    self.written_to.borrow_mut().push(path.to_owned());
+                }
+                digest
             }
             Object::List(bytes) => {
                 search.whole(bytes);
@@ -507,6 +569,32 @@ impl Store {
         let restored = self.restore_beside(content, path, &beside);
         remove(&note)?;
         restored
+    }
+
+    /// Whether the store has all of this content as it was, as [`Store::restore`] needs it. It changes nothing.
+    pub fn can_restore(&self, content: &str) -> Result<bool> {
+        self.has_whole(content).on(content)
+    }
+
+    fn has_whole(&self, content: &str) -> io::Result<bool> {
+        let (kind, digest) = world::kind_of(content);
+        let object = self.object_of_any(digest);
+        if !object.exists() {
+            return Ok(false);
+        }
+        if kind != Kind::Tree {
+            return Ok(world::copy(&object, None)? == digest);
+        }
+        let list = fs::read(&object)?;
+        let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
+            return Ok(false);
+        };
+        for (_, content) in entries {
+            if !content.starts_with(world::LINK) && !self.has_whole(&String::from_utf8_lossy(&content))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Keeps the content of a file of the project before a check gives it another one. Gives where, to be removed once the
@@ -536,19 +624,31 @@ impl Store {
                 continue;
             }
             let (was, made) = (read("was")?, read("made")?);
-            // It was killed before it wrote the one, while it did, or while it wrote the other.
-            let is_ours = |now: Vec<u8>| made.starts_with(&now) || was.starts_with(&now);
-            if fs::read(&path).is_ok_and(is_ours) {
-                fs::write(&path, was).on(path.display())?;
-                remove(&place)?;
-            } else {
-                edited.push((path, place.join("was")));
+            // The check writes each content whole, so anything else is somebody's.
+            match fs::read(&path) {
+                Ok(now) if now == was => remove(&place)?,
+                Ok(now) if now == made => {
+                    self.write_whole(&path, &was)?;
+                    remove(&place)?;
+                }
+                _ => edited.push((path, place.join("was"))),
             }
         }
         Ok(edited)
     }
 
-    /// Removes what engines left in this project that were killed while they put an output back.
+    /// Gives a file of the project this content at once: what is at its path is the old content or the new one, also where
+    /// the engine is killed. It keeps its permissions.
+    pub fn write_whole(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        write_whole(&self.halves(), path, bytes)
+    }
+
+    /// The directory of the notes of halves, which [`Store::clean`] removes.
+    pub fn halves(&self) -> PathBuf {
+        self.dir.join("halves")
+    }
+
+    /// Removes what engines left in this project that were killed while they put an output back or wrote a file whole.
     pub fn clean(&self, root: &Path) -> Result<()> {
         let dir = self.dir.join("halves");
         for entry in fs::read_dir(&dir).on(dir.display())? {
@@ -585,12 +685,12 @@ impl Store {
 
     fn build(&self, content: &str, path: &Path) -> io::Result<bool> {
         let (kind, digest) = world::kind_of(content);
-        let object = self.object(digest);
+        let object = self.object_of_any(digest);
         if !object.exists() {
             return Ok(false);
         }
         if kind != Kind::Tree {
-            let same = world::copy(&object, Some(path), &mut |_| {})? == digest;
+            let same = world::copy(&object, Some(path))? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
             fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
             return Ok(same);
@@ -638,6 +738,7 @@ impl Store {
     /// Removes each file of records in which no record is among the newest of its unit, or that nobody wrote or used for
     /// `age`, and each object that nothing names any more. An object that was written within the last day stays, because
     /// its record may not be written yet. Where a file was refused, nothing is removed, because nobody knows what it names.
+    /// It also removes what older engines kept and this one never reads ([`OLDER_PARTS`]).
     pub fn collect(&mut self, age: Duration) -> Result<Collected> {
         if let Some(refused) = self.refused.first() {
             let what = "nothing is removed, because a file cannot be read and may name what is in use";
@@ -669,6 +770,9 @@ impl Store {
             for content in self.read(&name.to_string_lossy(), file::values_of_layers)? {
                 self.name(&content, &mut named)?;
             }
+        }
+        for part in OLDER_PARTS {
+            remove(&self.dir.join(part))?;
         }
         let day = since(DAY);
         // Another engine can have written a file since this store was opened.
@@ -725,6 +829,12 @@ fn layers_of(maker: &Maker) -> String {
     format!("layers/{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
 }
 
+/// What older engines kept in the store and this one never reads: `sets`, the fact sets for a run without the plug-in, and
+/// `loads`, what the load program of a plug-in read, which spared the next run its load. A run leaves them alone, so none
+/// fails on them; [`Store::collect`] removes them, as nothing reads them, and their own README says that they can be deleted
+/// at any moment.
+pub const OLDER_PARTS: [&str; 2] = ["sets", "loads"];
+
 /// Removes what is at a path, if something is there.
 pub fn remove(path: &Path) -> Result<()> {
     let removed = match fs::symlink_metadata(path) {
@@ -736,6 +846,71 @@ pub fn remove(path: &Path) -> Result<()> {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error).on(path.display()),
         _ => Ok(()),
     }
+}
+
+/// The key with which the values of variables are hidden in the store in this directory, for a host that has none of its own
+/// ([`hidden`]). The first who asks makes it. Nobody else may read it, and a copy of the store that goes
+/// elsewhere is better made without it.
+pub fn key_in(dir: &Path) -> Result<hidden::Key> {
+    let path = dir.join("key");
+    let read = || match fs::read(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        bytes => Ok(hidden::Key::new(&bytes.on(path.display())?)),
+    };
+    if let Some(key) = read()? {
+        return Ok(key);
+    }
+    let (scratch, key) = (scratch_in(&dir.join("scratch")), hidden::Key::random()?);
+    let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&scratch);
+    file.and_then(|mut file| file.write_all(key.bytes())).on(scratch.display())?;
+    match fs::hard_link(&scratch, &path) {
+        // Another engine was first, or what is there is no key.
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => match read()? {
+            Some(other) => fs::remove_file(&scratch).on(scratch.display()).map(|()| other),
+            None => fs::rename(&scratch, &path).on(path.display()).map(|()| key),
+        },
+        linked => linked.and_then(|()| fs::remove_file(&scratch)).on(path.display()).map(|()| key),
+    }
+}
+
+/// A path in this directory that no other one gets, in this process or another engine.
+fn scratch_in(dir: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{}-{number}", *ENGINE))
+}
+
+/// The time that the file system of this directory gives to a file that is written now. What was written before has the same
+/// time or an earlier one, and what is written after it has the same time or a later one.
+pub fn moment_in(dir: &Path) -> io::Result<SystemTime> {
+    let path = scratch_in(dir);
+    fs::write(&path, b"now")?;
+    let time = fs::metadata(&path).and_then(|there| there.modified());
+    fs::remove_file(&path)?;
+    time
+}
+
+/// [`Store::write_whole`] with the directory of the notes of halves of a store.
+pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| Error::new(format!("{} has no directory", path.display())))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
+    remove(&beside)?;
+    // An engine that is killed here leaves a half beside the file. The next one in this project finds it by this note.
+    let note = halves.join(world::digest(beside.as_os_str().as_bytes()));
+    fs::write(&note, beside.as_os_str().as_bytes()).on(note.display())?;
+    let write = || {
+        let permissions = fs::metadata(path)?.permissions();
+        fs::write(&beside, bytes)?;
+        fs::set_permissions(&beside, permissions)?;
+        fs::rename(&beside, path)
+    };
+    let written = write().on(path.display());
+    if written.is_err() {
+        remove(&beside)?;
+    }
+    remove(&note)?;
+    written
 }
 
 /// The answer to the question for an output.

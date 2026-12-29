@@ -71,6 +71,13 @@ A file that a unit looked for, did not find and then made stays a question (`not
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
 one read it.
 
+A process starts with the client's identity, limits and priority. The identity and the limits are in every record. The
+priority (`{"host":"nice"}`: the niceness, the way of being scheduled with its priority, and the priority for the disk) is a
+question only where the work asks for its own or sets it, since `renice` changes it between two runs: by `getpriority` and
+`setpriority`, `nice` (which the C library makes of those two), the `sched_get*` and `sched_set*` calls for a priority,
+`ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. The priority of another
+process, also of one of the work's, and of a group of processes is a gap: somebody can change it at any moment.
+
 ## How it watches
 
 | Way | Where | What it costs |

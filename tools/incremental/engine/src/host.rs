@@ -1,11 +1,12 @@
 //! A host drives: it holds the order, asks the engine which units hold, and says what it ran.
 
 use crate::engine::Engine;
-use crate::message::{Ended, Host, Told, Verdict, Why};
-use crate::plugin::{Event, Names};
-use crate::{On, Result};
+use crate::message::{Ended, Host, Named, Ran, Told, Verdict, Why};
+use crate::plugin::{Event, Names, read_lines};
+use crate::{Error, On, Result};
 use std::collections::BTreeSet;
-use std::io::{BufRead, Write};
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
 
 /// What the host said before.
 #[derive(Default)]
@@ -15,11 +16,13 @@ struct Said {
     running: BTreeSet<String>,
 }
 
-/// Answers each line of `from` on `to`, until there is none.
-pub fn serve(engine: &mut Engine, from: impl BufRead, mut to: impl Write) -> Result<()> {
+/// Answers each line of `from` on `to`, until there is none. A thread reads the lines as they come, so that each `ran` line
+/// has the times of the file systems of its outputs when it came.
+pub fn serve(engine: &mut Engine, from: impl Read + Send + 'static, mut to: impl Write) -> Result<()> {
     let mut before = Said::default();
-    for line in from.split(b'\n') {
-        let said: Host = serde_json::from_slice(&line.on("the host")?).on("the host said what is no message")?;
+    let ran: fn(&mut Host) -> Option<&mut Ran<Named>> = |said| if let Host::Ran(ran) = said { Some(ran) } else { None };
+    for said in read_lines(from, Arc::new(Mutex::new(Some(engine.clock()))), ran) {
+        let said: Host = said.map_err(|error| Error::new(format!("the host: {error}")))?;
         engine.others_run(!before.running.is_empty());
         if let Err(error) = answer(engine, said, &mut before, &mut to) {
             tell(&mut to, &Told::Failed(error.to_string()))?;
@@ -45,7 +48,9 @@ fn answer(engine: &mut Engine, said: Host, Said { names, running }: &mut Said, t
             return verdicts_of(units.into_iter().map(|unit| unit.unit).zip(verdicts), running, to);
         }
         Host::Give { units } => {
-            let verdicts = units.iter().map(|unit| engine.give(unit)).collect::<Result<Vec<_>>>()?;
+            // A host has no word for a unit that can not be given out: it runs it, and says why.
+            let given = |unit: &String| Ok(engine.give(unit)?.unwrap_or_else(|why| Verdict::Run(Why::Excluded(why))));
+            let verdicts = units.iter().map(given).collect::<Result<Vec<_>>>()?;
             return verdicts_of(units.into_iter().zip(verdicts), running, to);
         }
         Host::Done => {

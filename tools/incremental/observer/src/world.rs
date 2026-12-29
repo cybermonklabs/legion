@@ -471,6 +471,7 @@ impl World {
                 }
                 Err(error @ (EACCES | EPERM)) => answer::from(error),
                 // The stamp says that the file was there when the work asked, so a path that leads nowhere now is no answer.
+                // Nor is what a file holds that somebody writes to.
                 Ok(_) | Err(_) => Got::Unknown,
             },
         });
@@ -880,6 +881,10 @@ impl World {
                 if name == b"status" {
                     self.host(tid, "cpus");
                 }
+                // The niceness is in field 19 of `stat`, and with the way of being scheduled in `sched`.
+                if name == b"stat" || name == b"sched" {
+                    self.priority(tid, who);
+                }
                 return None;
             }
             name => {
@@ -1177,16 +1182,19 @@ impl World {
             | SYS_tgkill
             | SYS_rt_sigqueueinfo
             | SYS_rt_tgsigqueueinfo
-            | SYS_sched_getparam
+            | SYS_sched_rr_get_interval => self.process(tid, args[0] as i32),
+            SYS_sched_getparam
             | SYS_sched_getscheduler
             | SYS_sched_getattr
-            | SYS_sched_rr_get_interval => self.process(tid, args[0] as i32),
-            // The first argument says what the second is the number of. For getpriority 0 is a process and 1 a group, and for
-            // ioprio_get 1 and 2.
-            SYS_getpriority if args[0] <= 1 => self.process(tid, args[1] as i32),
-            SYS_ioprio_get if [1, 2].contains(&args[0]) => self.process(tid, args[1] as i32),
-            SYS_getpriority | SYS_ioprio_get => {
-                self.gap(tid, "process", "it asks for all processes of a user".to_owned());
+            | SYS_sched_setparam
+            | SYS_sched_setscheduler
+            | SYS_sched_setattr => self.priority(tid, args[0] as i32),
+            // The first argument says what the second is the number of: for getpriority 0 is a process, and for ioprio_get 1.
+            SYS_getpriority | SYS_setpriority if args[0] == 0 => self.priority(tid, args[1] as i32),
+            SYS_ioprio_get if args[0] == 1 => self.priority(tid, args[1] as i32),
+            SYS_getpriority | SYS_setpriority | SYS_ioprio_get => {
+                let what = "it asks for the priority of a group of processes, or of all processes of a user";
+                self.gap(tid, "process", what.to_owned());
             }
             SYS_capget => match mem::words::<1>(tid, args[0]) {
                 Ok([head]) => self.process(tid, (head >> 32) as i32),
@@ -1306,6 +1314,17 @@ impl World {
             self.gap(tid, "process", "it made a process that no tracer may watch".to_owned());
         }
         self.state().spans.fork(tid);
+    }
+
+    /// A priority is asked for, or set, which works or not by the one before. A process starts with the client's, so its own
+    /// is a fact of the machine (`nice`); its threads are the same process. Another process's is never kept, also where that
+    /// is one of the work's: somebody can change it at any moment.
+    fn priority(&self, tid: i32, who: i32) {
+        if who == 0 || mem::group(who) == mem::group(tid) {
+            self.host(tid, "nice");
+        } else {
+            self.gap(tid, "process", "it asks for the priority of another process".to_owned());
+        }
     }
 
     /// Whether another process may be asked for: the work's own, and the client, which lives as long as the work does.
@@ -1720,7 +1739,7 @@ fn is_same_file(had: &Answers, got: &Got, there: &There) -> bool {
 }
 
 /// What a process reads about itself in `/proc` that says only what it did so far, or that the record holds as a question
-/// already: its variables, its limits and who it is.
+/// already: its variables, its limits, its priority (`stat`, `sched`) and who it is.
 const OF_ITSELF: &[&[u8]] = &[
     b"",
     b"auxv",

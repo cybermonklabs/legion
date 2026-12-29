@@ -4,7 +4,7 @@ use crate::engine::{Engine, Heard};
 use crate::message::{Ended, Kept, Observer, Question, Unit, Verdict, Why};
 use crate::plan::Plan;
 use crate::store::Record;
-use crate::{Error, Result};
+use crate::{Early, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -22,6 +22,9 @@ pub enum End {
     Failed(Why, String),
     /// It could not run.
     CannotRun(String),
+    /// An earlier result held, and an output of it could not be put in its place: it has no result, and it did not run. The
+    /// text says which output, where, and why.
+    Unplaced(String),
 }
 
 impl End {
@@ -34,6 +37,9 @@ impl End {
 /// Settles these units and all that they need, or all units where `wanted` is empty. Up to `jobs` requests to run units
 /// are open at the same time.
 pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
+    // This starts every unit itself, so the engine knows when one may write.
+    engine.share_looks();
+    engine.note_loaded()?;
     let ends = settle(engine, wanted, jobs)?;
     match wanted.iter().find(|unit| !ends.contains_key(*unit)) {
         None => Ok(ends),
@@ -42,6 +48,12 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 }
 
 /// The same, for as many of the wanted units as there are. One that another unit makes can be gone after that ran.
+///
+/// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
+/// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
+/// they are where a unit made something anew that the load had read, and where the project can't be loaded again the run
+/// ends with an error ([`Engine::made_anew`]). A unit that ran or was restored in an earlier pass and is kept in a later one
+/// is told as in the earlier one.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let mut before = BTreeMap::new();
     let ends = loop {
@@ -51,16 +63,27 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
             let _ = engine.rescue();
         })?;
         for (unit, end) in ends.iter_mut().filter(|(_, end)| matches!(end, End::Kept(_))) {
-            if let Some(ran) = before.remove(unit) {
-                *end = ran;
+            if let Some(did) = before.remove(unit) {
+                *end = did;
             }
         }
-        if engine.store().withdrawn()?.number == number {
-            break ends;
+        // What the pass did is written before the load is confirmed, which can take long.
+        engine.close()?;
+        if engine.confirm_load()? && engine.store().withdrawn()?.number == number {
+            match engine.made_anew() {
+                None => break ends,
+                Some(why) if !engine.loads_again(&why.to_string())? => {
+                    let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
+                    return Err(Error::read_too_early(Early {
+                        restored: restored.map(|(unit, _)| unit).collect(),
+                        ..why
+                    }));
+                }
+                Some(_) => {}
+            }
         }
-        before = ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..))).collect();
+        before = ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))).collect();
     };
-    engine.close()?;
     Ok(ends)
 }
 
@@ -69,17 +92,26 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
 pub enum Now {
     /// Its result is still good and in its place. This one vouches for its record.
     Holds(Observer),
-    /// Its result is still good, and an output would be put back.
+    /// Its result is still good, and an output would be put back from the store, which has all of it.
     Restores,
     /// It would run.
     Runs(Why),
     /// Nobody can say before this unit, which it needs, is settled.
     Waits(String),
+    /// Its record holds only on answers that rest on the load of the project, which only a run starts and compares
+    /// ([`Engine::rests_on_the_load`]). A unit behind it waits.
+    Unknown,
 }
 
 /// What is so of these units now, or of all where `wanted` is empty. Nothing is run and nothing is put back, so a unit
-/// behind one that has to run only waits: whether that one's outputs come out equal is not known.
+/// behind one that has to run only waits: whether that one's outputs come out equal is not known. Nor is a unit known whose
+/// record rests on the load of the project, as no load starts.
 pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
+    // Nothing runs here, so a look serves each decision until it returns.
+    engine.with_shared_looks(|engine| statuses(engine, wanted))
+}
+
+fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
     let mut now: BTreeMap<String, Now> = BTreeMap::new();
     let mut plan = Plan::default();
     list(engine, &mut plan, None, wanted)?;
@@ -92,11 +124,16 @@ pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String,
         }
         for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
             let is = match verdict {
+                Verdict::Keep { .. } | Verdict::Restore { .. } if engine.rests_on_the_load(&unit.unit) => Now::Unknown,
                 Verdict::Keep { observed_by, .. } => {
                     engine.settle(&unit.unit);
                     Now::Holds(observed_by)
                 }
-                Verdict::Restore { .. } => Now::Restores,
+                // The run puts it back only where the store has it all, and runs the unit where not.
+                Verdict::Restore { outputs, .. } => match engine.why_not_restored(&unit.unit, &outputs)? {
+                    None => Now::Restores,
+                    Some(why) => Now::Runs(why),
+                },
                 Verdict::Run(why) => Now::Runs(why),
             };
             if matches!(is, Now::Holds(_)) {
@@ -129,6 +166,8 @@ pub struct Rerun {
 /// unit gives another result for the same answers, or its record misses something. That record is withdrawn, with each that
 /// says the same.
 pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) -> Result<(usize, Vec<Rerun>)> {
+    // This starts every unit itself, so the engine knows when one may write.
+    engine.share_looks();
     let holds = status(engine, wanted)?.into_iter().filter(|(_, now)| matches!(now, Now::Holds(_)));
     let holds: Vec<String> = holds.map(|(unit, _)| unit).collect();
     let step = holds.len().div_ceil(count.max(1)).max(1);
@@ -206,6 +245,9 @@ struct Drive<'a, 'b> {
     /// The units that made their outputs a second time.
     twice: BTreeSet<String>,
     open: HashMap<u64, Open>,
+    /// Whether a unit made something anew that the load of the project had read. What this pass decides after that can
+    /// rest on the old one, so it starts nothing more.
+    is_late: bool,
 }
 
 impl<'a, 'b> Drive<'a, 'b> {
@@ -223,22 +265,31 @@ impl<'a, 'b> Drive<'a, 'b> {
             alone: BTreeSet::new(),
             twice: BTreeSet::new(),
             open: HashMap::new(),
+            is_late: false,
         }
     }
 
     fn settle(mut self) -> Result<BTreeMap<String, End>> {
         self.list(None)?;
         loop {
-            while self.engine.can_ask() && self.decide()? {}
-            self.start()?;
+            while !self.is_late && self.engine.can_ask() && self.decide()? {}
+            if !self.is_late {
+                self.start()?;
+            }
             if !self.open.is_empty() {
                 self.wait()?;
                 continue;
             }
+            if self.is_late {
+                return Ok(self.settled.into_iter().map(|(unit, one)| (unit, one.end)).collect());
+            }
             if let Some((unit, need)) = self.plan.waiting().next() {
                 return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
             }
-            let ran = self.settled.values().any(|one| !matches!(one.end, End::Kept(_) | End::CannotRun(_)));
+            let ran = self
+                .settled
+                .values()
+                .any(|one| !matches!(one.end, End::Kept(_) | End::CannotRun(_) | End::Unplaced(_)));
             if !ran || !self.list_again()? {
                 let needed: BTreeSet<&str> = self.plan.needed().collect();
                 let ends = self.settled.into_iter().filter(|(unit, _)| needed.contains(unit.as_str()));
@@ -314,7 +365,8 @@ impl<'a, 'b> Drive<'a, 'b> {
         let verdicts = self.engine.hold(&units)?;
         for (unit, verdict) in units.into_iter().zip(verdicts) {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
-            let has_made = before.is_some_and(|end| !matches!(end, End::Kept(_) | End::CannotRun(_)));
+            let has_made =
+                before.is_some_and(|end| !matches!(end, End::Kept(_) | End::CannotRun(_) | End::Unplaced(_)));
             if has_made && !matches!(verdict, Verdict::Keep { .. }) {
                 self.twice.insert(unit.unit.clone());
             }
@@ -326,12 +378,10 @@ impl<'a, 'b> Drive<'a, 'b> {
                 Verdict::Keep { observed_by, .. } => End::Kept(observed_by),
                 Verdict::Restore { observed_by, .. } => End::Restored(observed_by),
             };
-            if kept.is_good()
-                && let Verdict::Run(why) = self.engine.give(&unit.unit)?
-            {
-                self.queue.push((unit, why));
-            } else {
-                self.end(&unit, kept)?;
+            match self.engine.give(&unit.unit)? {
+                Ok(Verdict::Run(why)) => self.queue.push((unit, why)),
+                Ok(_) => self.end(&unit, kept)?,
+                Err(why) => self.end(&unit, End::Unplaced(why))?,
             }
         }
         Ok(true)
@@ -339,6 +389,7 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
         self.count += 1;
+        self.is_late |= matches!(end, End::Ran(..) | End::Restored(_)) && self.engine.changes_the_load(&unit.unit);
         let decided = self.decided.remove(&unit.unit).unwrap_or_default();
         if end.is_good() && unit.makes {
             self.makers.push(unit.unit.clone());

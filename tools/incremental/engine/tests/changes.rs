@@ -5,7 +5,8 @@ mod common;
 
 use common::*;
 use incremental::Result;
-use incremental::drive::{End, drive, rerun};
+use incremental::clock::{TICK, settle};
+use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Handed, Kept, Part, Question, Unit, Verdict, Why,
@@ -154,6 +155,31 @@ fn a_program_that_was_replaced_while_the_unit_ran() {
     assert_eq!(scratch.read("out"), "2", "{ends:?}");
 }
 
+/// Where `PATH` leads is one question, and what is in the file another.
+#[test]
+fn where_a_program_is_counts_without_its_content() {
+    use std::os::unix::fs::PermissionsExt;
+    let kinds = [(Question::OnPath as fn(String) -> Question, false), (Question::Program, true)];
+    for (kind, runs) in kinds {
+        let scratch = Scratch::new();
+        let can_run = |yes: bool| {
+            let mode = fs::Permissions::from_mode(if yes { 0o755 } else { 0o644 });
+            fs::set_permissions(scratch.path("bin/tool"), mode).unwrap();
+        };
+        scratch.write("bin/tool", "1");
+        can_run(true);
+        let question = kind(scratch.path("bin/tool").display().to_string());
+        let run = |name: &str| done(name, vec![Asked::Alone(question.clone())]);
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        let mut ran = || matches!(scratch.drive(&mut plugin)["u"], End::Ran(..));
+        assert_eq!([ran(), ran()], [true, false], "{question:?}: nothing changed");
+        scratch.write("bin/tool", "another text");
+        assert_eq!(ran(), runs, "{question:?}: another content");
+        can_run(false);
+        assert!(ran(), "{question:?}: it can no longer be run");
+    }
+}
+
 #[test]
 fn an_output_that_was_edited_while_a_unit_read_it() {
     let scratch = Scratch::new();
@@ -204,6 +230,555 @@ fn an_answer_for_all_that_changed_between_the_run_and_its_record() {
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
     assert_eq!(scratch.read("out"), "y", "{ends:?}");
+}
+
+/// How a plug-in looks at the project when it answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Looks {
+    /// Once for each request (contract draft 23).
+    Once,
+    /// Only at "the units of the project", as Lean's plug-in did.
+    AtUnits,
+    /// For each answer, but the units are those of the start of the request.
+    Live,
+}
+
+/// When a person edits the project.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EditAt {
+    /// While a unit that needs `u` runs, after `u` ended.
+    InLater,
+    /// In the request that writes the records, at the answer for all.
+    AtForAll,
+    /// In that request, at the units.
+    AtUnits,
+    /// After the drive.
+    After,
+}
+
+/// What a person edits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edit {
+    /// `u` comes to need `w`, whose output is part of what `u`'s asker sees then.
+    Need,
+    /// The same, and the input of `w` changes.
+    NeedAndInput,
+    /// A source of the answer for all.
+    All,
+    /// Nothing: the answer for all in the record spares the asker.
+    Nothing,
+}
+
+/// The answer for all goes into a record with the units, in one request, when the records are written. An edit can come
+/// between the two answers, or before or after that request. Gives how often the asker was asked in the last drive, or what
+/// `u` gives where that is not what a run from nothing gives at the end.
+fn after_an_edit_around_the_answer_for_all(looks: Looks, at: EditAt, edit: Edit) -> std::result::Result<usize, String> {
+    let scratch = Scratch::new();
+    scratch.write("all", "a");
+    scratch.write("need", "no");
+    scratch.write("src", "1");
+    // What the plug-in saw at its last look: the answer for all, whether `u` needs `w`, and `w`'s output.
+    let picture = std::cell::RefCell::new((String::new(), false, String::new()));
+    let now = || (scratch.read("all"), scratch.read("need") == "yes", sees(&scratch, "w.out"));
+    let look = || *picture.borrow_mut() = now();
+    let armed = Cell::new(false);
+    let edits = |when: EditAt| {
+        if when == at && armed.replace(false) {
+            match edit {
+                Edit::Need => scratch.write("need", "yes"),
+                Edit::NeedAndInput => {
+                    scratch.write("need", "yes");
+                    scratch.write("src", "2");
+                }
+                Edit::All => scratch.write("all", "b"),
+                Edit::Nothing => {}
+            }
+        }
+    };
+    let units = |needs_w: bool| {
+        let standpoint = Some(own("view", "A"));
+        let u = Unit { standpoint, needs: if needs_w { vec!["w".to_owned()] } else { Vec::new() }, ..asker("u", "A") };
+        vec![u, unit("w"), needs("later", &["u"])]
+    };
+    let seen = |live: bool| if live { now() } else { picture.borrow().clone() };
+    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
+        (Question::Units(None), _) => {
+            edits(EditAt::AtUnits);
+            if looks == Looks::AtUnits {
+                look();
+            }
+            value(json!(units(picture.borrow().1)))
+        }
+        (Question::Own(kind, _), _) if kind == "view" => {
+            let (_, needs, _) = seen(looks == Looks::Live);
+            layer(if needs { "sees w" } else { "alone" }, &[file("need"), Question::Made(())])
+        }
+        (Question::Own(..), None) => {
+            edits(EditAt::AtForAll);
+            let (all, _, made) = seen(looks == Looks::Live);
+            let answer = Some(Answer::Found(format!("{all}|{made}")));
+            let rests_on = vec![file("all"), Question::Made(())];
+            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
+        }
+        (Question::Own(..), Some(_)) => {
+            let (all, needs, made) = seen(looks == Looks::Live);
+            found(&format!("{all}|{}", if needs { made } else { String::new() }))
+        }
+        _ => yes(asked),
+    };
+    let truth = || {
+        let (all, needs, made) = now();
+        format!("{all}|{}", if needs { made } else { String::new() })
+    };
+    let run = |name: &str| match name {
+        "w" => {
+            scratch.write("w.out", &scratch.read("src"));
+            with_path(done(name, vec![Asked::Alone(file("src"))]), "text", "w.out")
+        }
+        "u" => {
+            let seen = truth();
+            scratch.write("out", &seen);
+            with_path(done(name, vec![got(own("who gives", "C"), &seen)]), "text", "out")
+        }
+        _ => {
+            armed.set(true);
+            edits(EditAt::InLater);
+            done(name, Vec::new())
+        }
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    if looks != Looks::AtUnits {
+        plugin.begin = Some(Box::new(look));
+    }
+    let first = scratch.drive(&mut plugin);
+    armed.set(true);
+    edits(EditAt::After);
+    let mut ends = vec![first];
+    let mut before = 0;
+    for _ in 0..2 {
+        before = plugin.asked.borrow().len();
+        ends.push(scratch.drive(&mut plugin));
+    }
+    let by_asker = plugin.asked.borrow()[before..].iter().filter(|(asker, _)| asker.is_some()).count();
+    let (out, want) = (scratch.read("out"), truth());
+    if out == want {
+        Ok(by_asker)
+    } else {
+        Err(format!("{looks:?} {at:?} {edit:?}: u gives {out:?}, a new run {want:?}: {ends:?}"))
+    }
+}
+
+/// Contract draft 23: all answers of one request come from one look at the project. The engine asks the answer for all and
+/// the units in one request, so they are of one moment, and an edit before, in or after that request keeps nothing that a
+/// new run would give otherwise. Nor where a plug-in looks again between the two answers, either way round: what the units
+/// say is looked at only for what the ends of units changed, and an answer that rests on a file is looked at since the
+/// unit was decided.
+#[test]
+fn an_edit_around_the_request_that_asks_the_answer_for_all_with_the_units() {
+    let mut wrong = Vec::new();
+    for looks in [Looks::Once, Looks::AtUnits, Looks::Live] {
+        let spared = after_an_edit_around_the_answer_for_all(looks, EditAt::After, Edit::Nothing);
+        if looks == Looks::Once {
+            assert_eq!(spared, Ok(0), "without an edit, the answer for all in the record spares the asker");
+        }
+        for at in [EditAt::InLater, EditAt::AtForAll, EditAt::AtUnits, EditAt::After] {
+            for edit in [Edit::Need, Edit::NeedAndInput, Edit::All] {
+                if let Err(why) = after_an_edit_around_the_answer_for_all(looks, at, edit) {
+                    wrong.push(why);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The engine looks at `shared` for `reads` before `writes` runs, and `writes` changes it without naming it as an output.
+/// `after` needs `writes`, so it is decided after that run, and it reads `shared` too: what was seen before the run is no
+/// word for it. A look must never outlive a write.
+#[test]
+fn a_look_from_before_a_unit_ran_is_no_word_for_a_unit_decided_after_it() {
+    let scratch = Scratch::new();
+    scratch.write("shared", "1");
+    scratch.write("src", "1");
+    let reads = |name: &str, out: &str| {
+        scratch.write(out, &scratch.read("shared"));
+        with_path(done(name, vec![Asked::Alone(file("shared"))]), "text", out)
+    };
+    let run = |name: &str| match name {
+        "reads" => reads(name, "reads.out"),
+        "after" => reads(name, "after.out"),
+        _ => {
+            scratch.write("shared", &format!("from src {}", scratch.read("src")));
+            done(name, vec![Asked::Alone(file("src"))])
+        }
+    };
+    let units = vec![unit("reads"), unit("writes"), needs("after", &["writes"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    scratch.write("src", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("after.out"), "from src 2", "{ends:?}");
+}
+
+/// Contract draft 29, condition 1: while units run, nothing is remembered. `x` is decided while `w` runs, and looks at
+/// `shared`; `w` writes `shared` after that, late in its run; `r` needs `w` and reads `shared`. What was seen while `w`
+/// ran is no word for `r`.
+#[test]
+fn a_look_taken_while_a_unit_ran_is_no_word_for_a_unit_decided_after_it_ended() {
+    let scratch = Scratch::new();
+    scratch.write("shared", "1");
+    scratch.write("src", "1");
+    let reads = |name: &str| {
+        let out = format!("{name}.out");
+        scratch.write(&out, &scratch.read("shared"));
+        with_path(done(name, vec![Asked::Alone(file("shared"))]), "text", &out)
+    };
+    // `w` writes nothing itself: the test writes for it while its run is open.
+    let run = |name: &str| if name == "w" { done(name, vec![Asked::Alone(file("src"))]) } else { reads(name) };
+    let units = vec![unit("w"), unit("x"), needs("r", &["w"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    scratch.write("src", "2");
+    let mut engine = scratch.engine(&mut plugin);
+    engine.share_looks();
+    assert!(matches!(engine.hold(&[unit("w")]).unwrap()[..], [Verdict::Run(_)]));
+    engine.start(vec![("w".to_owned(), Why::NoRecord)]).unwrap();
+    assert!(matches!(engine.hold(&[unit("x")]).unwrap()[..], [Verdict::Keep { .. }]));
+    scratch.write("shared", "from w");
+    while engine.event(None).unwrap().is_some() {}
+    let r = engine.hold(&[needs("r", &["w"])]).unwrap();
+    assert!(matches!(r[..], [Verdict::Run(_)]), "r read 1, and shared is from w now: {r:?}");
+}
+
+/// Contract draft 29, condition 1: an output that the engine puts back ends what was looked at before. `p`'s output is
+/// gone and is put back; `q` needs `p` and reads that file by its path: it sees the file that was put back, and is kept.
+#[test]
+fn an_output_that_was_put_back_is_seen_by_a_unit_decided_after_it() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let run = |name: &str| match name {
+        "p" => {
+            scratch.write("p.out", &scratch.read("in"));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "p.out")
+        }
+        _ => {
+            scratch.write("q.out", &scratch.read("p.out"));
+            with_path(done(name, vec![Asked::Alone(file("p.out"))]), "text", "q.out")
+        }
+    };
+    let mut plugin = Closures::new(vec![unit("p"), needs("q", &["p"])], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    fs::remove_file(scratch.path("p.out")).unwrap();
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["p"], End::Restored(_)), "{ends:?}");
+    assert!(matches!(ends["q"], End::Kept(_)), "q sees what was put back: {ends:?}");
+}
+
+/// Contract draft 29, condition 2: the stamp and the content that are kept come from the same look. `a` and `b` read
+/// `in`, and `in` is edited after the engine looked at it for `a` and before `b` is decided. This run may keep `b` on what
+/// it saw; the next run must run it. `in` is older than a tick, so the engine keeps its stamp with its content: a stamp of
+/// a later look kept with the content of the earlier one would be trusted in the next run.
+#[test]
+fn a_file_edited_after_its_look_and_before_a_decision_runs_the_unit_in_the_next_run() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    later();
+    let edit = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(unit) if unit == "b" => asks(&[own("tool", "b"), file("in")]),
+        Question::Asks(_) => asks(&[file("in")]),
+        Question::Own(..) => {
+            if edit.replace(false) {
+                scratch.write("in", "2");
+            }
+            found("same")
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let out = format!("{name}.out");
+        scratch.write(&out, &scratch.read("in"));
+        let mut asked = vec![Asked::Alone(file("in"))];
+        if name == "b" {
+            asked.push(got(own("tool", "b"), "same"));
+        }
+        with_path(done(name, asked), "text", &out)
+    };
+    let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], answer, run);
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    edit.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(!edit.get(), "nothing was edited while `b` was decided: {ends:?}");
+    let next = scratch.drive(&mut plugin);
+    assert!(matches!(next["b"], End::Ran(..)), "{ends:?}, then {next:?}");
+    assert_eq!(scratch.read("b.out"), "2");
+}
+
+/// Contract draft 29, condition 2: the time that counts for a look is the look's, not that of a later decision that it
+/// serves. `a` reads `in`, so the engine looks at it in the first turn; the plug-in edits `in` while it answers for `m`, in
+/// the second; in the third it answers `b`'s own question from the new `in`, and says that the answer rests on `in`, which
+/// the engine has from the look of the first. `b` has a record of `in` as 2 from the first run, so nothing runs that would
+/// ask that question again. The answer must not be kept on the old `in`: once `in` is 1 again, `b` must give 1.
+#[test]
+fn an_answer_read_after_an_edit_is_not_kept_on_a_look_from_before_it() {
+    let scratch = Scratch::new();
+    scratch.write("in", "2");
+    let (edit, rests) = (Cell::new(false), Cell::new(false));
+    let text = own("text", "in");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(unit) if unit == "a" => asks(&[file("in")]),
+        Question::Asks(unit) if unit == "m" => asks(&[own("tool", "m")]),
+        Question::Asks(_) => asks(std::slice::from_ref(&text)),
+        Question::Own(_, of) if of == "m" => {
+            if edit.replace(false) {
+                scratch.write("in", "2");
+            }
+            found("m")
+        }
+        // Before the third run the answer rests on nothing, so that no layer of it is there yet.
+        _ if *asked == text && rests.get() => layer(&scratch.read("in"), &[file("in")]),
+        _ if *asked == text => found(&scratch.read("in")),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let out = format!("{name}.out");
+        let asked = match name {
+            "m" => {
+                scratch.write(&out, "m");
+                vec![got(own("tool", "m"), "m")]
+            }
+            "a" => {
+                scratch.write(&out, &scratch.read("in"));
+                vec![Asked::Alone(file("in"))]
+            }
+            _ => {
+                let seen = scratch.read("in");
+                scratch.write(&out, &seen);
+                vec![got(text.clone(), &seen)]
+            }
+        };
+        with_path(done(name, asked), "text", &out)
+    };
+    let units = vec![unit("a"), needs("m", &["a"]), needs("b", &["m"])];
+    let mut plugin = Closures::new(units, answer, run);
+    scratch.drive(&mut plugin);
+    scratch.write("in", "1");
+    later();
+    scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("b.out"), "1");
+    edit.set(true);
+    rests.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(!edit.get(), "{ends:?}");
+    assert_eq!(scratch.read("b.out"), "2", "{ends:?}");
+    later();
+    scratch.write("in", "1");
+    let next = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("b.out"), "1", "b is kept on an answer of `in` as 2: {ends:?}, then {next:?}");
+}
+
+/// Contract draft 29, condition 2: what the store keeps of a file for the next run, its stamp and its content, is of one
+/// read. `a` reads `in` as 1; the plug-in edits `in` to 2 while it answers for `m`; then a layer of `b` that rests on `in`
+/// makes the engine look at `in` anew. A look taken anew serves no decision and goes into nothing that is kept: the next
+/// run, with nothing changed, finds `in` as 2 and runs `a`. Were the new stamp kept beside the content that was read before
+/// it, the next run would take `in` for 1 and keep `a`.
+#[test]
+fn a_look_taken_anew_puts_no_stamp_beside_content_that_was_read_before_it() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    later();
+    let (edit, rests) = (Cell::new(false), Cell::new(false));
+    let text = own("text", "in");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(unit) if unit == "a" => asks(&[file("in")]),
+        Question::Asks(unit) if unit == "m" => asks(&[own("tool", "m")]),
+        Question::Asks(_) => asks(std::slice::from_ref(&text)),
+        Question::Own(_, of) if of == "m" => {
+            if edit.replace(false) {
+                scratch.write("in", "2");
+            }
+            found("m")
+        }
+        _ if *asked == text && rests.get() => layer(&scratch.read("in"), &[file("in")]),
+        _ if *asked == text => found(&scratch.read("in")),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let out = format!("{name}.out");
+        let asked = match name {
+            "m" => {
+                scratch.write(&out, "m");
+                vec![got(own("tool", "m"), "m")]
+            }
+            "a" => {
+                scratch.write(&out, &scratch.read("in"));
+                vec![Asked::Alone(file("in"))]
+            }
+            _ => {
+                let seen = scratch.read("in");
+                scratch.write(&out, &seen);
+                vec![got(text.clone(), &seen)]
+            }
+        };
+        with_path(done(name, asked), "text", &out)
+    };
+    let units = vec![unit("a"), needs("m", &["a"]), needs("b", &["m"])];
+    let mut plugin = Closures::new(units, answer, run);
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    edit.set(true);
+    rests.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(!edit.get() && matches!(ends["a"], End::Kept(_)), "{ends:?}");
+    let next = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("a.out"), "2", "a is kept on `in` as 1: {ends:?}, then {next:?}");
+}
+
+/// Contract draft 29: with nothing changed, each path is looked at once in the whole run, however many units ask it and in
+/// however many turns they are decided.
+#[test]
+fn with_nothing_changed_each_path_is_looked_at_once_in_a_run() {
+    let scratch = Scratch::new();
+    for name in ["a", "b", "c"] {
+        scratch.write(&format!("{name}.py"), name);
+    }
+    let run = |name: &str| {
+        let out = format!("{name}.out");
+        scratch.write(&out, name);
+        let asked = ["a.py", "b.py", "c.py"].map(|path| Asked::Alone(file(path)));
+        with_path(done(name, asked.to_vec()), "text", &out)
+    };
+    let units = vec![unit("one"), needs("two", &["one"]), needs("three", &["two"]), unit("four")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    let mut engine = scratch.engine(&mut plugin);
+    let ends = drive(&mut engine, &[], 4).unwrap();
+    assert!(ends.values().all(|end| matches!(end, End::Kept(_))), "{ends:?}");
+    assert_eq!(engine.looked_again(), 0, "a path was looked at again: {ends:?}");
+}
+
+/// The same for `status`, which runs nothing and writes nothing: many units that read the same files look at each once.
+/// (Pivot's `status` took 4.17 s where a run with nothing to do took 2.23 s: each unit looked at every file again.)
+#[test]
+fn status_looks_at_each_path_once() {
+    let scratch = Scratch::new();
+    const FILES: usize = 10;
+    for file in 0..FILES {
+        scratch.write(&format!("lib/{file}.py"), "same");
+    }
+    let run = |name: &str| {
+        let out = format!("{name}.out");
+        scratch.write(&out, name);
+        let asked = (0..FILES).map(|n| Asked::Alone(file(&format!("lib/{n}.py"))));
+        with_path(done(name, asked.collect()), "text", &out)
+    };
+    let units = vec![unit("one"), needs("two", &["one"]), unit("three"), unit("four")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let mut engine = scratch.engine(&mut plugin);
+    let now = status(&mut engine, &[]).unwrap();
+    assert!(now.values().all(|one| matches!(one, Now::Holds(_))), "{now:?}");
+    assert!(engine.paths_looked_at() >= FILES, "{} paths", engine.paths_looked_at());
+    assert_eq!(engine.looked_again(), 0, "a path was looked at again: {now:?}");
+}
+
+/// A record holds up to its first note that does not, and nothing after that note decides. `u` ran with its own code as 1, 2
+/// and 3, and each run read files of its own after it asked its code; its code is 4 now. The engine looks at no file of a
+/// record after the code that changed: it looks only at the files of the newest record, which it keeps to compare after the
+/// run. The reason why `u` runs is the same as when it looked at all.
+#[test]
+fn what_a_record_read_after_its_own_code_that_changed_is_not_looked_at() {
+    let scratch = Scratch::new();
+    const FILES: usize = 20;
+    for code in 1..=3 {
+        for file in 0..FILES {
+            scratch.write(&format!("read{code}/{file}"), "same");
+        }
+    }
+    let code = Cell::new(1);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        // The run reads more than this, so its asks are not all.
+        Question::Asks(_) => value(json!(Asks { asks: vec![own("code", "u")], complete: Complete::Unsaid })),
+        Question::Own(..) => found(&code.get().to_string()),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        scratch.write("u.out", &code.get().to_string());
+        let mut asked = vec![got(own("code", "u"), &code.get().to_string())];
+        asked.extend((0..FILES).map(|n| Asked::Alone(file(&format!("read{}/{n}", code.get())))));
+        with_path(done(name, asked), "text", "u.out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    for each in 1..=3 {
+        code.set(each);
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
+    }
+    code.set(4);
+    let mut engine = scratch.engine(&mut plugin);
+    engine.share_looks();
+    let verdicts = engine.hold(&[unit("u")]).unwrap();
+    let why = match &verdicts[..] {
+        [Verdict::Run(Why::Changed { question, then, now, .. })] => (question.clone(), then.clone(), now.clone()),
+        other => panic!("{other:?}"),
+    };
+    let text = |text: &str| Answer::Found(text.to_owned());
+    assert_eq!(why, (own("code", "u"), text("3"), text("4")), "the reason is that of the newest record");
+    let looked = engine.paths_looked_at();
+    assert!(looked < 2 * FILES, "{looked} paths were looked at for {FILES} files of the newest record");
+}
+
+/// Contract draft 29: a new stamp with the same content is no change. Another environment that hard-links a file from the
+/// same cache, again and again while the unit is decided, changes the file's change time and nothing else: the unit is
+/// kept. Other bytes put in at the same place make it run, in this run or the next.
+#[test]
+fn a_hard_link_made_while_a_unit_is_decided_keeps_it_and_other_bytes_run_it() {
+    for links in [true, false] {
+        let scratch = Scratch::new();
+        scratch.write("lib.py", "one");
+        let (armed, made) = (Cell::new(false), Cell::new(0));
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => asks(&[own("tool", "x"), file("lib.py")]),
+            Question::Own(..) => {
+                // The plug-in is asked in each turn of the decision, before the engine looks at the file.
+                if armed.get() {
+                    made.set(made.get() + 1);
+                    if links {
+                        let other = scratch.path(&format!("other-{}.py", made.get()));
+                        std::fs::hard_link(scratch.path("lib.py"), other).unwrap();
+                    } else {
+                        scratch.write("lib.py", "two");
+                    }
+                }
+                found("same")
+            }
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            scratch.write("out", &scratch.read("lib.py"));
+            let asked = vec![Asked::Alone(file("lib.py")), got(own("tool", "x"), "same")];
+            with_path(done(name, asked), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        scratch.drive(&mut plugin);
+        armed.set(true);
+        let ends = scratch.drive(&mut plugin);
+        assert!(made.get() > 0, "nothing was done while the unit was decided");
+        if links {
+            assert!(matches!(ends["u"], End::Kept(_)), "a hard link is no change: {ends:?}");
+        } else {
+            // This run may keep what it looked at before the edit; the next one runs it (draft 29).
+            armed.set(false);
+            let next = scratch.drive(&mut plugin);
+            assert!(matches!(next["u"], End::Ran(..)), "other bytes are a change: {ends:?}, then {next:?}");
+            assert_eq!(scratch.read("out"), "two");
+        }
+    }
 }
 
 #[test]
@@ -753,6 +1328,7 @@ fn a_unit_that_a_check_runs_beside_what_it_needs() {
                 _ => asked.push(Asked::Alone(Question::Output("a".to_owned(), "text".to_owned()))),
             }
             self.events.push_back(Event::Done(id));
+            settle(&[self.scratch.path(&format!("{name}.out"))]);
             Ok(Some(Event::Ran(with_path(done(&name, asked), "text", &format!("{name}.out")))))
         }
         fn restart(&mut self) -> Result<()> {
@@ -869,6 +1445,53 @@ fn an_output_that_is_not_there_fails_its_unit_and_no_other() {
     assert!(matches!(&ends["bad"], End::Failed(_, why) if why.contains("nowhere")), "{ends:?}");
     assert!(matches!(ends["behind"], End::CannotRun(_)) && ends["good"].is_good(), "{ends:?}");
     assert_eq!(scratch.drive(&mut plugin)["good"], KEPT);
+}
+
+/// An output that the engine can not put back, here because a file lies where its directory was: its unit fails without a
+/// run, and says the output, the path and the reason; a unit that needs it does not run, and all others go on.
+#[test]
+fn an_output_that_can_not_be_put_back_fails_its_unit_and_no_other() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out/{name}/made.txt"), name);
+        with_path(done(name, Vec::new()), "text", &format!("out/{name}/made.txt"))
+    };
+    let units = vec![unit("bad"), needs("behind", &["bad"]), unit("good")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    assert!(scratch.drive(&mut plugin).values().all(End::is_good));
+    fs::remove_dir_all(scratch.path("out/bad")).unwrap();
+    scratch.write("out/bad", "a file where the directory was");
+    let ends = scratch.drive(&mut plugin);
+    let says = |why: &str| why.starts_with("its output text can not be put back: ") && why.contains("out/bad: ");
+    assert!(matches!(&ends["bad"], End::Unplaced(why) if says(why) && why.contains("os error")), "{ends:?}");
+    assert!(matches!(ends["behind"], End::CannotRun(_)) && ends["good"] == KEPT, "{ends:?}");
+    assert_eq!(scratch.read("out/bad"), "a file where the directory was");
+}
+
+/// The same through the command line, where `ci` and scripts read only what it printed and its exit code: it says which unit
+/// failed and why, and ends with 1, as where a unit failed.
+#[test]
+fn a_run_in_which_an_output_can_not_be_put_back_says_so_and_ends_with_1() {
+    // With its load the plug-in's answers hold in the second run, so the engine puts the output back.
+    let scratch = Scratch::new();
+    scratch.write("pipeline.txt", "a=one\n");
+    scratch.write("in/a.txt", " two");
+    let run = || {
+        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+        engine.args(["--", env!("CARGO_BIN_EXE_loader-plugin"), "--load"]);
+        engine.env_remove("INCREMENTAL_PROFILE").output().unwrap()
+    };
+    let first = run();
+    assert_eq!(first.status.code(), Some(0), "{}", String::from_utf8_lossy(&first.stderr));
+    fs::remove_dir_all(scratch.path("out")).unwrap();
+    scratch.write("out", "a file where the directory was");
+    let done = run();
+    let (said, errors) = (String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    assert_eq!(done.status.code(), Some(1), "{said}{errors}");
+    let line = said.lines().find(|line| line.starts_with("failed    a: its output out can not be put back: "));
+    assert!(line.is_some_and(|line| line.contains("/out: ") && line.contains("os error")), "{said}");
+    assert_eq!(scratch.read("out"), "a file where the directory was");
 }
 
 #[test]
@@ -1446,13 +2069,14 @@ fn what_came_and_went_while_the_unit_ran() {
     type Kind = fn(String, (String, Vec<String>)) -> Question;
     let mine = || ("d".to_owned(), vec!["mine".to_owned()]);
     let path = |scratch: &Scratch| scratch.path("d/new").display().to_string();
-    let kinds: [Kind; 6] = [
+    let kinds: [Kind; 7] = [
         |path, _| Question::File(path),
         |path, _| Question::Link(path),
         |path, _| Question::Program(path),
         |_, (dir, _)| Question::Dir(dir),
         |_, (dir, mine)| Question::DirWithout(dir, mine),
         |_, (dir, mine)| Question::OthersIn(dir, mine),
+        |path, _| Question::OnPath(path),
     ];
     for (place, kind) in kinds.into_iter().enumerate() {
         for says in ["the question alone", "nothing, since it was known", "what it got"] {
@@ -1577,6 +2201,92 @@ fn a_run_that_says_what_it_got_is_kept_whatever_else_came_into_the_directory() {
     }
 }
 
+/// A run that names the moment at which it looked. It wrote in the directory before that, and what changed before counts for
+/// nothing. What changed after it does, and so does a moment that is not past.
+#[test]
+fn a_run_that_names_the_moment_of_its_look() {
+    let questions = [
+        Question::DirWithout("d".to_owned(), vec!["mine".to_owned()]),
+        Question::Dir("d".to_owned()),
+        file("d/none"),
+        file("d/other"),
+        Question::Link("d/none".to_owned()),
+    ];
+    let system = |at: SystemTime| u64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()).unwrap();
+    for question in questions {
+        for (after, named, holds) in
+            [(false, true, true), (true, true, false), (false, false, false), (true, false, false)]
+        {
+            let scratch = Scratch::new();
+            scratch.write("d/other", "1");
+            let run = |name: &str| {
+                let write = |text: &str| {
+                    scratch.write("d/other", text);
+                    scratch.write("d/for a moment", "");
+                    fs::remove_file(scratch.path("d/for a moment")).unwrap();
+                };
+                later();
+                write("2");
+                sleep(2 * TICK);
+                let as_of = if named { system(SystemTime::now()) } else { u64::MAX };
+                sleep(2 * TICK);
+                if after {
+                    write("3");
+                }
+                done(name, vec![Asked::AsOf { question: question.clone(), as_of, wrote_there: false }])
+            };
+            let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+            for turn in 0..2 {
+                let mut engine = scratch.engine(&mut plugin);
+                engine.force(["u".to_owned()]);
+                drive(&mut engine, &[], 1).unwrap();
+                drop(engine);
+                let complete = scratch.store().records("u")[0].complete.clone();
+                assert_eq!(complete == Complete::Yes, holds, "{question:?}, {after}, {named}, {turn}: {complete:?}");
+            }
+        }
+    }
+}
+
+/// A run that puts its file into a directory under another name first, on each run, and doesn't know what it saw there. Its
+/// own names come and go each time, so the times of the directory never settle, and the answer from before the run counts.
+#[test]
+fn a_run_that_wrote_where_it_looked() {
+    let kinds = [
+        Question::DirWithout("d".to_owned(), vec!["mine".to_owned()]),
+        file("d/none"),
+        Question::Link("d/none".to_owned()),
+    ];
+    for question in kinds {
+        for (wrote_there, another) in [(true, false), (true, true), (false, false)] {
+            let scratch = Scratch::new();
+            scratch.write("d/old", "");
+            let comes = Cell::new(false);
+            let run = |name: &str| {
+                let as_of = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+                sleep(2 * TICK);
+                scratch.write("d/for a moment", "");
+                fs::rename(scratch.path("d/for a moment"), scratch.path("d/mine")).unwrap();
+                if comes.get() {
+                    scratch.write("d/none", "");
+                }
+                let as_of = u64::try_from(as_of).unwrap();
+                done(name, vec![Asked::AsOf { question: question.clone(), as_of, wrote_there }])
+            };
+            let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+            for (turn, holds) in [(0, false), (1, wrote_there && !another)] {
+                comes.set(another && turn == 1);
+                scratch.drive(&mut plugin);
+                let complete = scratch.store().records("u")[0].complete.clone();
+                let what = format!("{question:?}, {wrote_there}, {another}, {turn}: {complete:?}");
+                assert_eq!(complete == Complete::Yes, holds, "{what}");
+            }
+            let end = &scratch.drive(&mut plugin)["u"];
+            assert_eq!(*end == KEPT, wrote_there && !another, "{question:?}, {wrote_there}, {another}: {end:?}");
+        }
+    }
+}
+
 /// Both units are in one request. The first has read the file when the second writes it, and both end after that.
 #[test]
 fn a_unit_that_read_what_another_one_wrote_after_it() {
@@ -1594,4 +2304,180 @@ fn a_unit_that_read_what_another_one_wrote_after_it() {
     let ends = scratch.drive(&mut plugin);
     assert_eq!(plugin.started.borrow()[0].len(), 2, "they are in one request");
     assert_eq!(scratch.read("copy"), "2", "the same run makes it right: {ends:?}");
+}
+
+/// While the unit runs, `d` trades names with `e` and back, so that the run reads `e/in`, and then `d` gets an entry. `d/in`
+/// is a known question, and the run does not give the answer that it got. The new entry gives `d` two equal times again, so
+/// the rename shows only in that its parent changed too.
+#[test]
+fn a_directory_that_was_another_one_while_the_unit_ran_and_then_got_an_entry() {
+    for (swaps, entry) in [(true, true), (true, false), (false, true)] {
+        let scratch = Scratch::new();
+        scratch.write("d/in", "right");
+        scratch.write("e/in", "wrong");
+        later();
+        let first = Cell::new(true);
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => value(json!({"asks": [file("d/in")]})),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            let swaps = first.take() && swaps;
+            let swap = || {
+                for (from, to) in [("d", "x"), ("e", "d"), ("x", "e")] {
+                    fs::rename(scratch.path(from), scratch.path(to)).unwrap();
+                }
+            };
+            later();
+            if swaps {
+                swap();
+            }
+            scratch.write("seen", &scratch.read("d/in"));
+            if swaps {
+                swap();
+            }
+            if entry {
+                scratch.write("d/entry", "");
+            }
+            with_path(done(name, Vec::new()), "text", "seen")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        scratch.drive(&mut plugin);
+        later();
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen"), "right", "swaps {swaps}, entry {entry}: {ends:?}");
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "swaps {swaps}, entry {entry}");
+    }
+}
+
+/// A process that starts once reads `conf` and does the units of two requests, `a` and then `b`. `conf` changes between the
+/// two. Its shared list has the question, alone or with the answer that it got; `b` writes what the process read.
+#[test]
+fn a_warm_process_that_shares_what_it_read_at_its_start_without_the_answer() {
+    for (what, says) in [("the question alone", false), ("control: with the answer that it got", true)] {
+        let scratch = Scratch::new();
+        scratch.write("conf", "old");
+        let conf = file("conf");
+        let mut plugin =
+            Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+        {
+            let mut engine = scratch.engine(&mut plugin);
+            engine.hold(&[unit("a")]).unwrap();
+            let warm = scratch.read("conf");
+            let answer = World::new(scratch.path("")).answer(&conf).unwrap();
+            let asked = if says { Asked::Got(conf.clone(), answer) } else { Asked::Alone(conf.clone()) };
+            engine.hear(Event::Shared("process 1".to_owned(), vec![asked])).unwrap();
+            let shares = |name: &str| {
+                let mut ran = done(name, Vec::new());
+                ran.shared.push("process 1".to_owned());
+                scratch.write(&format!("{name}.out"), &warm);
+                settle(&[scratch.path(&format!("{name}.out"))]);
+                with_path(ran, "text", &format!("{name}.out"))
+            };
+            engine.hear(Event::Ran(shares("a"))).unwrap();
+            later();
+            scratch.write("conf", "new");
+            later();
+            engine.hold(&[unit("b")]).unwrap();
+            engine.hear(Event::Ran(shares("b"))).unwrap();
+            engine.finish_all().unwrap();
+        }
+        later();
+        let mut engine = scratch.engine(&mut plugin);
+        let verdict = engine.hold(&[unit("b")]).unwrap();
+        assert!(matches!(verdict[..], [Verdict::Run(_)]), "{what}: b has {:?}: {verdict:?}", scratch.read("b.out"));
+        if !says {
+            let records = scratch.store().records("b").to_vec();
+            let Complete::No(why) = &records[0].complete else { panic!("{what}: {:?}", records[0].complete) };
+            assert!(why.contains(r#"{"file":"conf"} is shared without the answer"#), "{what}: {why}");
+        }
+    }
+}
+
+/// The unit wrote its output and its `ran` line, which got its time when it came. Before the engine takes that line, somebody
+/// edits the output. The control edits it after the engine took the line.
+#[test]
+fn an_output_that_changed_after_its_unit_ended_and_before_the_engine_took_the_line() {
+    for (what, early) in [("edited before the engine takes the line", true), ("control: edited after it", false)] {
+        let scratch = Scratch::new();
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+        {
+            let mut engine = scratch.engine(&mut plugin);
+            engine.hold(&[unit("u")]).unwrap();
+            scratch.write("out", "made");
+            let mut ran = with_path(done("u", Vec::new()), "text", "out");
+            settle(&[scratch.path("out")]);
+            ran.said_at = Some(engine.clock().take(ran.outputs.values()));
+            later();
+            if early {
+                scratch.write("out", "edited");
+            }
+            engine.hear(Event::Ran(ran)).unwrap();
+            if !early {
+                scratch.write("out", "edited");
+            }
+            engine.finish_all().unwrap();
+        }
+        later();
+        let ends = scratch.drive(&mut plugin);
+        let (end, out) = (&ends["u"], scratch.read("out"));
+        if early {
+            assert!(matches!(end, End::Ran(..)), "{what}: {end:?}, out is {out:?}");
+        } else {
+            assert_eq!((end, out.as_str()), (&RESTORED, "made"), "{what}");
+        }
+    }
+}
+
+/// Somebody writes to an output while the store takes it. Whatever the store then has under a digest has that digest: the
+/// digest is that of the bytes that it wrote, not of a reading before or after them. With another order the store holds other
+/// bytes under the digest of the first ones, each later run keeps them, another project that uses the store gets them, and
+/// nothing ever puts it right. (Pivot read an output for its hash and copied it into its cache afterwards.)
+#[test]
+fn what_the_store_has_under_a_digest_has_it_also_where_the_output_is_written_meanwhile() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const SIZE: usize = 1 << 18;
+    let scratch = Scratch::new();
+    scratch.write("tree/out", &"a".repeat(SIZE));
+    let (store, world) = (scratch.store(), World::new(scratch.path("")));
+    let (path, ends) = (scratch.path("tree/out"), std::sync::Arc::new(AtomicBool::new(false)));
+    let writer = spawn({
+        let ends = ends.clone();
+        move || {
+            let mut file = fs::File::options().write(true).open(path).unwrap();
+            let mut count = 0;
+            while !ends.load(Ordering::Relaxed) {
+                for letter in b'a'..=b'z' {
+                    std::os::unix::fs::FileExt::write_all_at(&file, &vec![letter; SIZE], 0).unwrap();
+                    count += 1;
+                }
+            }
+            std::io::Write::flush(&mut file).unwrap();
+            count
+        }
+    });
+    let mut contents = std::collections::BTreeSet::new();
+    for _ in 0..30 {
+        // As a file, and as part of a directory.
+        for what in ["tree/out", "tree"] {
+            contents.extend(store.put(&scratch.path(what), &mut world.places().search()).unwrap());
+        }
+    }
+    ends.store(true, Ordering::Relaxed);
+    let written = writer.join().unwrap();
+    assert!(
+        written > 26 && contents.len() > 10,
+        "{written} writes gave {} contents, so none came meanwhile",
+        contents.len()
+    );
+    let objects = names(&scratch.store_dir().join("objects"));
+    assert!(!objects.is_empty());
+    for name in objects {
+        let bytes = fs::read(scratch.store_dir().join("objects").join(&name)).unwrap();
+        assert_eq!(incremental::world::digest(&bytes), name, "the store has other bytes under this digest");
+    }
+    // And each of them comes back whole.
+    for content in contents {
+        assert!(store.restore(&content, &scratch.path("back")).unwrap(), "{content} does not come back");
+    }
 }

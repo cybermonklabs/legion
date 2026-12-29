@@ -6,7 +6,8 @@
 //! gets the first line of that as an argument, and the plug-in has no question for it: a fault that the kit has to find. A unit
 //! `asks:` asks it for that line, and it says that only the ends of units change it: another such fault. `memory` is a
 //! directory of its own that every unit reads and writes, and it answers for that. It answers for `gone` too, which a unit
-//! can make and remove.
+//! can make and remove. Before it says that a unit with a file ended, it waits until the clock moved after that file was
+//! written, as every plug-in has to.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -37,6 +38,7 @@ fn work(how: &str, what: &str) -> Value {
         "where" => {
             let at = std::env::current_dir().expect("a directory").display().to_string();
             std::fs::write(what, at.to_uppercase()).expect("its output");
+            incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
         "shell" => {
@@ -47,7 +49,43 @@ fn work(how: &str, what: &str) -> Value {
         "copy" => {
             let made = format!("{what}.made");
             std::fs::write(&made, text(std::fs::read_to_string(what)).to_uppercase()).expect("its output");
+            incremental::clock::settle(&[PathBuf::from(&made)]);
             return json!({"file": {"path": made}});
+        }
+        // The same without the wait: a fault that the kit has to find.
+        "hasty" => {
+            let made = format!("{what}.made");
+            std::fs::write(&made, text(std::fs::read_to_string(what)).to_uppercase()).expect("its output");
+            return json!({"file": {"path": made}});
+        }
+        // Looks for its cache without following a link, and writes it where nothing lies, as an interpreter does.
+        "cache" => {
+            if std::fs::symlink_metadata(what).is_err() {
+                std::fs::write(what, "cache").expect("its cache");
+            }
+            "cached".to_owned()
+        }
+        // Looks there as "cache" does, and writes nothing.
+        "peek" => if std::fs::symlink_metadata(what).is_ok() { "found" } else { "absent" }.to_owned(),
+        // Looks there as "cache" does, and writes its cache too where it says so. Then it says in its memory that it looked,
+        // and waits until somebody else puts a file there, or changes the one that it wrote.
+        "wait" | "waitcache" => {
+            let found = std::fs::symlink_metadata(what).is_ok();
+            if !found && how == "waitcache" {
+                std::fs::write(what, "cache").expect("its cache");
+            }
+            std::fs::write("memory/looked", "").expect("its memory");
+            let is_done = || match how {
+                "wait" => std::fs::symlink_metadata(what).is_ok(),
+                _ => std::fs::read_to_string(what).is_ok_and(|now| now != "cache"),
+            };
+            for _ in 0..3000 {
+                if is_done() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if found { "found" } else { "absent" }.to_owned()
         }
         _ => panic!("no unit works like {how}"),
     };
@@ -93,7 +131,11 @@ fn main() {
     }
     units.retain(|unit| unit.contains('='));
     let how_of = |name: &str| units.iter().find_map(|unit| unit.strip_prefix(name)?.strip_prefix('=')).expect("a unit");
-    say(&json!({"plugin": {"speaks": 3, "name": "marked", "version": "1"}}));
+    // With a unit that only looks, two requests can be open, and the one with that unit ends after the next one: another
+    // unit then works while the first has not ended.
+    let takes = if units.iter().any(|unit| unit.contains("=peek:")) { 2 } else { 1 };
+    say(&json!({"plugin": {"speaks": 3, "name": "marked", "version": "1", "takes": takes}}));
+    let mut late = Vec::new();
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
         if let Some(asked) = request["answer"]["questions"].as_array() {
@@ -122,10 +164,19 @@ fn main() {
                 let done =
                     std::process::Command::new(std::env::current_exe().expect("this")).args(["work", &whole]).output();
                 let outputs: Value = serde_json::from_slice(&done.expect("a worker").stdout).expect("what it made");
-                let files = if what.contains("gone") { json!(["memory", "gone"]) } else { json!(["memory"]) };
+                let files = match how {
+                    "cache" | "peek" | "wait" | "waitcache" => json!(["memory", what]),
+                    _ if what.contains("gone") => json!(["memory", "gone"]),
+                    _ => json!(["memory"]),
+                };
                 let asked = if how == "asks" { json!([[{"own": ["line", "plan.txt"]}, what]]) } else { json!([]) };
                 let parts = json!([{"files": files, "asked": asked}]);
-                say(&json!({"ran": {"unit": name, "ended": "done", "outputs": outputs, "parts": parts}}));
+                let ran = json!({"ran": {"unit": name, "ended": "done", "outputs": outputs, "parts": parts}});
+                if how == "peek" {
+                    late.push(ran)
+                } else {
+                    say(&ran)
+                }
                 continue;
             }
             // One that runs nothing, and one that says the same though something ran.
@@ -152,6 +203,17 @@ fn main() {
             }
             say(&json!({"ran": ran}));
         }
-        say(&json!({"done": request["run"]["id"]}));
+        let done = json!({"done": request["run"]["id"]});
+        if late.is_empty() {
+            say(&done);
+        } else if late.len() == 1
+            && late[0]["ran"].is_object()
+            && request["run"]["units"].as_array().map(Vec::len) == Some(1)
+        {
+            late.push(done);
+        } else {
+            late.drain(..).for_each(|one| say(&one));
+            say(&done);
+        }
     }
 }

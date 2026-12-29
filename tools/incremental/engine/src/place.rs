@@ -10,8 +10,9 @@ use crate::message::Question;
 use crate::{Error, Result};
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Display};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// The name of the first place.
@@ -62,6 +63,7 @@ impl Display for Below {
 }
 
 /// Where each place is.
+#[derive(Clone, Debug)]
 pub struct Places(BTreeMap<String, PathBuf>);
 
 impl Places {
@@ -73,6 +75,11 @@ impl Places {
     /// The root.
     pub fn root(&self) -> &Path {
         &self.0[ROOT]
+    }
+
+    /// Whether no place is named beside the root.
+    pub fn only_root(&self) -> bool {
+        self.0.len() == 1
     }
 
     /// Takes the places that a plug-in names, by their paths from the root.
@@ -115,26 +122,38 @@ impl Places {
         Some(place.to_string_lossy().into_owned())
     }
 
-    /// The places whose location a question names. A question about a path below the root says where the root is only if it
-    /// has the whole path.
-    pub fn named_by<'a>(&'a self, question: &Question) -> impl Iterator<Item = &'a str> {
-        let path = match question {
-            Question::File(path)
+    /// The places whose location these questions name. A question about a path below the root says where the root is only
+    /// if it has the whole path. A whole path names a place also where it reaches it by a link, as its real parent shows.
+    pub fn named_by<'q>(&self, questions: impl IntoIterator<Item = &'q Question>) -> BTreeSet<String> {
+        let mut real: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+        let mut named = BTreeSet::new();
+        for question in questions {
+            let (Question::File(path)
             | Question::Link(path)
             | Question::Dir(path)
             | Question::DirWithout(path, _)
             | Question::OthersIn(path, _)
-            | Question::Tree(path) => Some(Path::new(path)),
-            _ => None,
-        };
-        let is_whole = path.is_some_and(Path::is_absolute);
-        let path = path.map(|path| lexical(&self.root().join(path)));
-        let places = path.into_iter().flat_map(move |path| {
-            let is_named =
-                move |(name, place): &(&String, &PathBuf)| (is_whole || *name != ROOT) && path.starts_with(place);
-            self.0.iter().filter(is_named)
-        });
-        places.map(|(name, _)| name.as_str())
+            | Question::Tree(path)) = question
+            else {
+                continue;
+            };
+            let is_whole = Path::new(path).is_absolute();
+            let path = lexical(&self.root().join(path));
+            let mut name = |path: &Path| {
+                let is_named =
+                    |(name, place): &(&String, &PathBuf)| (is_whole || *name != ROOT) && path.starts_with(place);
+                named.extend(self.0.iter().filter(is_named).map(|(name, _)| name.clone()));
+            };
+            name(&path);
+            if let Some(parent) = path.parent().filter(|_| is_whole) {
+                let real =
+                    real.entry(parent.to_owned()).or_insert_with(|| real_path(parent).filter(|real| real != parent));
+                if let Some(real) = real {
+                    name(&real.join(path.strip_prefix(parent).unwrap_or(&path)));
+                }
+            }
+        }
+        named
     }
 
     /// A search for the locations of all places. A short one is found in much that does not mean it, and its units then run
@@ -204,6 +223,11 @@ fn is_below(place: &Path, path: &str) -> bool {
     parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
 }
 
+/// A path with no link in it, as far as it is there: the rest of it stays as it is.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find_map(|at| Some(fs::canonicalize(at).ok()?.join(path.strip_prefix(at).ok()?)))
+}
+
 /// A path without `.` and `..`, by its text alone.
 fn lexical(path: &Path) -> PathBuf {
     let mut to = PathBuf::new();
@@ -261,7 +285,7 @@ mod tests {
     #[test]
     fn a_question_names_the_place_in_which_its_path_is() {
         let places = places();
-        let named = |question: Question| places.named_by(&question).map(str::to_owned).collect::<Vec<_>>();
+        let named = |question: Question| places.named_by([&question]).into_iter().collect::<Vec<_>>();
         assert_eq!(named(Question::File("build/lib/x".to_owned())), ["lib"]);
         assert_eq!(named(Question::Dir("build/../build/lib".to_owned())), ["lib"]);
         assert_eq!(named(Question::Link("/work/a/build/lib/x".to_owned())), [ROOT, "lib"]);

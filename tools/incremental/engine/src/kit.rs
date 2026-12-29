@@ -5,12 +5,16 @@
 //! what the engine keeps then has to be what a new run gives.
 //!
 //! [`in_another_place`]: what the engine keeps where the work is done somewhere else has to be what a new run gives there.
+//!
+//! [`unwaited`]: a plug-in waits until the clock moved after a unit's last write before it says that the unit ended. One that
+//! does not leaves records that say so, and these units are never kept.
 
+use crate::clock::UNWAITED;
 use crate::drive::{End, Rerun, drive, rerun, status};
 use crate::engine::Engine;
-use crate::message::{Answer, Question};
+use crate::message::{Answer, Complete, Question};
 use crate::plugin::Program;
-use crate::store::{Maker, Store, remove};
+use crate::store::{Maker, Store, remove, write_whole};
 use crate::today::{Answers, Difference};
 use crate::world::{Moment, World};
 use crate::{Error, On, Result};
@@ -97,13 +101,14 @@ pub struct Report {
     pub stopped: Vec<(String, Change, String)>,
 }
 
-/// Puts a file back when it goes away. The last is where the store has the file, for an engine that is killed before that.
-struct Put(PathBuf, Vec<u8>, fs::Metadata, PathBuf);
+/// Puts a file back when it goes away: its path, its content, how it was, where the store has the content for an engine that
+/// is killed before that, and the directory of the store's notes of halves.
+struct Put(PathBuf, Vec<u8>, fs::Metadata, PathBuf, PathBuf);
 
 impl Drop for Put {
     fn drop(&mut self) {
         // The same bytes under the old time: nothing of the project is another one afterwards.
-        if fs::write(&self.0, &self.1).is_ok() {
+        if write_whole(&self.4, &self.0, &self.1).is_ok() {
             let _ = remove(&self.3);
         }
         if let (Ok(time), Ok(file)) = (self.2.modified(), fs::File::options().write(true).open(&self.0)) {
@@ -122,8 +127,8 @@ fn put(world: &World, store: &Store, file: &str, change: Change) -> Result<Optio
     let content = fs::read(&at).on(at.display())?;
     let Some(changed) = change.of(&content) else { return Ok(None) };
     let original = store.keep_original(&at, &content, &changed)?;
-    let put = Put(at, content, there, original);
-    fs::write(&put.0, changed).on(put.0.display())?;
+    let put = Put(at, content, there, original, store.halves());
+    store.write_whole(&put.0, &changed)?;
     Ok(Some(put))
 }
 
@@ -234,7 +239,7 @@ pub fn in_another_place(moved: &mut Engine, fresh: &mut Engine, jobs: usize) -> 
         let outputs = |engine: &Engine| engine.outputs(&unit).cloned().unwrap_or_default();
         let (kept, now) = (outputs(moved), outputs(fresh));
         let failed = match ran.remove(&unit) {
-            Some(End::Failed(_, why) | End::CannotRun(why)) => Some(why),
+            Some(End::Failed(_, why) | End::CannotRun(why) | End::Unplaced(why)) => Some(why),
             Some(_) => None,
             None => Some("there is no such unit".to_owned()),
         };
@@ -243,6 +248,20 @@ pub fn in_another_place(moved: &mut Engine, fresh: &mut Engine, jobs: usize) -> 
         }
     }
     Ok((count, differ))
+}
+
+/// The units of these, or of all where none is given, whose newest record says that an output had the time of the unit's line
+/// ([`UNWAITED`]), with what it says, and how many of them have a record. Such a plug-in does not wait for the clock before it
+/// says that a unit ended, unless somebody changed the output right then.
+pub fn unwaited(engine: &mut Engine, wanted: &[String]) -> Result<(usize, Vec<(String, String)>)> {
+    let units = status(engine, wanted)?.into_keys();
+    let newest: Vec<_> =
+        units.filter_map(|unit| Some((engine.store().records(&unit).first()?.complete.clone(), unit))).collect();
+    let unwaited = newest.iter().filter_map(|(complete, unit)| match complete {
+        Complete::No(why) if why.contains(UNWAITED) => Some((unit.clone(), why.clone())),
+        _ => None,
+    });
+    Ok((newest.len(), unwaited.collect()))
 }
 
 #[cfg(test)]

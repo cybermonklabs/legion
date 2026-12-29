@@ -6,6 +6,7 @@
 //! Wherever a message has a [`Named`] question, it is the question itself or its number. Only `names` lines give numbers:
 //! from 0 on, over all `names` lines of one side since the plug-in started. Each side has its own numbers.
 
+use crate::clock::Said;
 use crate::place::Below;
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
@@ -128,7 +129,9 @@ pub enum Question {
     OthersIn(String, Vec<String>),
     /// `{"tree": "path"}`: a directory with all that is below it. The engine answers it.
     Tree(String),
-    /// `{"variable": "NAME"}`: an environment variable, as the plug-in has it. The engine answers it.
+    /// `{"variable": "NAME"}`: an environment variable, as the plug-in has it. The engine answers it, with a digest: it can
+    /// hold a password, and an answer goes into the store ([`hidden`](crate::hidden)). Where a plug-in says the value, the
+    /// engine takes the digest of it.
     Variable(String),
     /// `{"variables": null}`: the names of the variables that the plug-in has. The engine answers it, and puts it into the
     /// record of each run that it watched: no other question says that a variable was not there.
@@ -138,13 +141,17 @@ pub enum Question {
     Arguments(()),
     /// `{"host": "cpus"}`: a fact of the machine that no path names. It has the same answer each time on one machine: `uname`
     /// (the kernel), `cpus` (how many the process may use), `memory` (how much it is given), `identity` (its user, its groups
-    /// and its umask), `limits`, and `interfaces` (of the network). The engine answers it.
+    /// and its umask), `limits` (its 16 limits), `nice` (its priority, where it asked for its own), and `interfaces` (of the
+    /// network). The engine answers it.
     Host(String),
     /// `{"accepted": "host: cpus"}`: something that a run used, and that the engine could not see or does not compare,
     /// because the client accepts that. The engine answers it, with a text for as long as the client still accepts it.
     Accepted(String),
     /// `{"program": "name"}`: the file that `PATH` gives for this name, and its content. The engine answers it.
     Program(String),
+    /// `{"on_path": "name"}`: the file that `PATH` gives for this name, without its content. A path below the root is given
+    /// from the root. The engine answers it.
+    OnPath(String),
     /// `{"place": "name"}`: where a place is ([`Reply::Plugin::places`]), or the root with the empty name. The engine answers
     /// it, and adds it to the record of each unit that knows it: one whose questions name it, or whose outputs have it in
     /// their bytes.
@@ -166,6 +173,22 @@ pub enum Question {
     MayKeep(String),
     /// `{"own": ["kind", "of what"]}`: a question of the plug-in. The engine only compares its two texts.
     Own(String, String),
+    /// `{"load": "project"}`: all that the load program read ([`Reply::Plugin::load`]), with what it started. A plug-in
+    /// names it among what an answer rests on, where that answer comes from its load of the project. The engine answers it.
+    Load(String),
+}
+
+/// The program that loads the project, in the first line of the plug-in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Load {
+    /// The program and its arguments. It starts in the root, with the variables of the plug-in. Its first line is that of
+    /// the plug-in, with the same name and version; then it answers `answer` requests until its input ends. It marks nothing.
+    pub command: Vec<String>,
+    /// The paths of what it reads and does not count, each with all below it, such as a directory that each run writes to.
+    /// A path is from the root, or absolute. A question of an answer that names a path there still counts.
+    #[serde(default)]
+    pub leaves_out: Vec<String>,
 }
 
 /// A question with its answer: `[question, answer]`.
@@ -328,6 +351,10 @@ pub enum Reply {
         /// An output below one of them is named `{"path": ["lib", "…"]}`, and is put back wherever the place is then.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         places: BTreeMap<String, String>,
+        /// A program that loads the project as the plug-in does, and answers the questions whose answers rest on
+        /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, in each run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        load: Option<Load>,
     },
     /// The next questions of the plug-in that have numbers.
     Names(Vec<Question>),
@@ -414,6 +441,21 @@ pub enum Asked<Q = Question> {
     Got(Q, Answer),
     /// `[question, answer, text]`: with [`Full::text`].
     Said(Q, Answer, String),
+    /// `{"question": question, "as_of": time}`: as [`Asked::Alone`], from a plug-in that knows a moment at which the
+    /// answer was all that the run had got until then, and after which the run did not look again. It is a time of the
+    /// system clock in nanoseconds. What changed before it is then no doubt, such as what the run itself wrote before it
+    /// looked, or what changed while the unit waited in its process.
+    AsOf {
+        /// The question in full.
+        question: Question,
+        /// That moment.
+        as_of: u64,
+        /// Whether the run itself made, moved or removed names there, so that the times of that place say nothing of
+        /// anybody else. The answer is then taken where it is the same as before the run. Where the engine has none from
+        /// before, which is so for a question that no record of the unit has yet, the times count all the same.
+        #[serde(default, skip_serializing_if = "is_false")]
+        wrote_there: bool,
+    },
     /// The question alone, in full, where the engine is the one that answers it. The engine finds the answer after the run.
     Alone(Question),
 }
@@ -449,6 +491,9 @@ pub enum Observer {
     Engine,
     /// `"plug-in"`: the plug-in, or the language, knows of no way in which this unit can use something unseen.
     PlugIn,
+    /// `"user"`: nobody ran the unit. The user gave these outputs as its result, for the answers of that moment, and nobody
+    /// knows what else a run would use.
+    User,
 }
 
 /// How a unit ran.
@@ -471,6 +516,12 @@ pub struct Ran<Q = Question> {
     /// The files that it or its process opened and that it used only in part.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part<Q>>,
+    /// The questions whose answer this run itself changed. The answer of after the run counts, and the next run compares with
+    /// it. One of the plug-in is which run of this unit was the last, for a unit that adds to its last result: `asked` has its
+    /// answer. One of the engine is `{"file": "path"}` for a file that the unit read and also wrote and that is no output,
+    /// such as a counter: the engine looks there once the unit ended, so it is not in `asked`.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<Q>,
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
@@ -479,12 +530,40 @@ pub struct Ran<Q = Question> {
     #[serde(default)]
     pub complete: Complete,
     /// Who saw everything that the process did, and vouches that no use is missing. A plug-in can say only
-    /// [`Observer::PlugIn`], and the engine says the other. Where it is left out nobody did, and the record is never used.
+    /// [`Observer::PlugIn`], or [`Observer::User`] for a result that no run made, and the engine says the other. Where it is
+    /// left out nobody did, and the record is never used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_by: Option<Observer>,
     /// How long it took.
     #[serde(default)]
     pub took_ms: u64,
+    /// The time of each file system of its outputs when the engine got this line ([`crate::clock`]). The plug-in waited until
+    /// the clock moved after the unit's last write, so an output with this time or a later one changed after the unit ended.
+    /// The engine sets it, or takes it when it hears of the end where nobody did.
+    #[serde(skip)]
+    pub said_at: Option<Said>,
+}
+
+impl<Q> Ran<Q> {
+    /// What the unit made or changed: its outputs, and the files in `sets`, whose path `file` gives.
+    pub(crate) fn wrote_where(&self, file: impl Fn(&Q) -> Option<String>) -> Vec<Output> {
+        let below = |path| Output::Path(Below { place: String::new(), path });
+        self.outputs.values().cloned().chain(self.sets.iter().filter_map(file).map(below)).collect()
+    }
+}
+
+impl Ran {
+    /// What the unit made or changed: its outputs, and the files in `sets`.
+    pub fn wrote(&self) -> Vec<Output> {
+        self.wrote_where(Question::file)
+    }
+}
+
+impl Question {
+    /// The path of `{"file": "path"}`.
+    pub(crate) fn file(&self) -> Option<String> {
+        if let Self::File(path) = self { Some(path.clone()) } else { None }
+    }
 }
 
 /// An output of a unit.
@@ -589,7 +668,7 @@ pub enum Kept {
     Text(String),
 }
 
-/// Why a unit runs. This is what is wrong with its newest record.
+/// Why a unit runs. This is what is wrong with its newest record, and with that of its last good run where it has one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {

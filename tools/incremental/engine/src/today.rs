@@ -3,14 +3,16 @@
 use crate::decide::holds;
 use crate::facts::{Map, Note, NoteNo, Numbers, QuestionNo, Set};
 use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
-use crate::place::Search;
+use crate::place::{Below, Search};
 use crate::plugin::Plugin;
 use crate::store::{Maker, Store, output};
 use crate::world::{Moment, Since, World, digest};
 use crate::{Error, Result};
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 /// The number of an asker.
 pub type AskerNo = u32;
@@ -48,6 +50,10 @@ impl Found {
 pub struct Settled {
     /// How many decisions there had been by then. What a later one finds can rest on them.
     pub turn: u64,
+    /// The moment of the first decision after it was settled, once there is one. Nobody who reads its outputs started before
+    /// it, and what changes them after it has this time or a later one in the file system. The clock of the system can be
+    /// ahead of that of the file system, so the moment at which the unit was settled is no such time.
+    pub at: Option<Moment>,
     /// The outputs.
     pub outputs: BTreeMap<String, Kept>,
 }
@@ -85,6 +91,10 @@ pub struct Counts {
 #[derive(Default)]
 pub struct Today {
     found: Map<Key, Found>,
+    /// What the engine itself found with the looks that have the number `of_looks`. It stays from one attempt to the next
+    /// while those looks are kept, because no look gives another answer before.
+    steady: Map<QuestionNo, Found>,
+    of_looks: Option<u64>,
     layers: Map<Key, Layer>,
     askers: Numbers<String>,
     /// The answers that a host gave, in whatever form it writes them.
@@ -94,8 +104,13 @@ pub struct Today {
     ended: u64,
     /// Whether units run that the plug-in of this engine does not run, so that it never says when one ends.
     pub others_run: bool,
+    /// When the plug-in was last asked: what it answered may rest on what it read after then ([`World::anew_since`]).
+    asked_at: Cell<Option<SystemTime>>,
     /// What the layers did.
     pub counts: Counts,
+    /// Each answer to "may it be kept" in this run that said all that it rests on, with what that is. It is never a layer,
+    /// and the load program is asked it where it rests on the load.
+    grounds: Map<Key, (Answer, Vec<NoteNo>)>,
 }
 
 /// An answer of a layer that holds, to which the plug-in has another one.
@@ -120,7 +135,7 @@ pub enum Made {
     Counts,
     /// Those that a plug-in names with [`Question::Made`]. They are none while no unit ends.
     Named,
-    /// Those, and what is at the path of an output of a unit that ended.
+    /// Those, and what is at the path of an output of a unit that ended and did not change since then.
     All,
 }
 
@@ -156,9 +171,33 @@ impl Today {
         Ok(Self { layers, askers, ..Self::default() })
     }
 
-    /// Keeps the layers in the store.
+    /// Keeps the layers in the store, but none that rests on the load of the project, by itself or through another layer:
+    /// what the load read is known only at the end of a run, and nothing keeps it for the next one (contract, draft 34). In
+    /// this run such a layer still serves, as the answer to the load stays the same in it.
     pub fn close(&self, store: &Store, maker: &Maker) -> Result<()> {
-        store.keep_layers(maker, self.askers.all(), &self.layers)
+        let facts = &store.facts;
+        let mut on_load: Set<QuestionNo> = Set::default();
+        loop {
+            let rests = |note: &NoteNo| {
+                let question = facts.notes.get(*note).question;
+                on_load.contains(&question) || matches!(facts.questions.get(question), Question::Load(_))
+            };
+            let more = self
+                .layers
+                .iter()
+                .filter(|((_, question), layer)| !on_load.contains(question) && layer.notes.iter().any(rests));
+            let more: Vec<QuestionNo> = more.map(|((_, question), _)| *question).collect();
+            if more.is_empty() {
+                break;
+            }
+            on_load.extend(more);
+        }
+        if on_load.is_empty() {
+            return store.keep_layers(maker, self.askers.all(), &self.layers);
+        }
+        let kept = self.layers.iter().filter(|((_, question), _)| !on_load.contains(question));
+        let kept: Map<Key, Layer> = kept.map(|(key, layer)| (*key, layer.clone())).collect();
+        store.keep_layers(maker, self.askers.all(), &kept)
     }
 
     /// The number of an asker.
@@ -167,8 +206,13 @@ impl Today {
     }
 
     /// Forgets each answer, but no layer. An answer counts for a unit only if it was given, or what it rests on was looked
-    /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled.
-    pub fn begin(&mut self, now: Moment, ended: u64) {
+    /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled. `looks` is
+    /// the number of the looks that are kept ([`World::looks_number`]): what was found with these stays. `now` is no later
+    /// than each of them.
+    pub fn begin(&mut self, now: Moment, ended: u64, looks: Option<u64>) {
+        if self.of_looks != looks {
+            (self.steady, self.of_looks) = (Map::default(), looks);
+        }
         self.ended = ended;
         self.found = Map::default();
         self.given = Set::default();
@@ -183,6 +227,19 @@ impl Today {
 
     /// How an answer that was found is since a moment, as far as that shows in what it rests on.
     pub fn since(&self, from: &Sources, key: Key, moment: Moment, made: Made, seen: &mut Map<Key, Since>) -> Since {
+        self.since_that(from, key, moment, made, false, seen)
+    }
+
+    /// The same. `is_known` says that what the engine found with the looks that are kept was so at that moment and is so now.
+    fn since_that(
+        &self,
+        from: &Sources,
+        key: Key,
+        moment: Moment,
+        made: Made,
+        is_known: bool,
+        seen: &mut Map<Key, Since>,
+    ) -> Since {
         let key = self.key(key.0, key.1);
         if let Some(is) = seen.get(&key) {
             return *is;
@@ -191,28 +248,31 @@ impl Today {
         let question = from.store.facts.questions.get(key.1);
         let is = match question {
             Question::Made(()) if made != Made::Counts => Since::Same,
-            Question::Output(unit, name) => match from.settled.get(unit).and_then(|one| one.outputs.get(name)) {
-                None => Since::CannotTell,
-                Some(Kept::Text(_)) => Since::Same,
-                Some(Kept::Path(path, content)) => {
-                    match from.world.since(&from.world.question(path, content), moment, false) {
-                        Since::Same => Since::Same,
-                        _ if made == Made::All && from.world.has(path, content) => Since::Same,
-                        is => is,
+            Question::Output(unit, name) => {
+                match from.settled.get(unit).and_then(|one| Some((one, one.outputs.get(name)?))) {
+                    None => Since::CannotTell,
+                    Some((_, Kept::Text(_))) => Since::Same,
+                    Some((one, Kept::Path(path, content))) => {
+                        match from.world.since(&from.world.question(path, content), moment, false) {
+                            Since::Same => Since::Same,
+                            _ if made == Made::All && from.is_as_made(one, path, content) => Since::Same,
+                            is => is,
+                        }
                     }
                 }
-            },
+            }
             Question::Own(..) | Question::Units(_) | Question::Asks(_) => {
                 match self.found.get(&key).and_then(|found| found.under.clone()) {
                     None => Since::CannotTell,
                     Some(under) => {
-                        let below = under.iter().map(|one| self.since(from, (key.0, *one), moment, made, seen));
+                        let below =
+                            under.iter().map(|one| self.since_that(from, (key.0, *one), moment, made, is_known, seen));
                         below.max().unwrap_or(Since::Same)
                     }
                 }
             }
             Question::MayKeep(_) | Question::Made(()) => Since::CannotTell,
-            _ => match from.world.since(question, moment, false) {
+            _ => match from.world.since(question, moment, is_known && self.is_steady(key.1)) {
                 Since::Same => Since::Same,
                 _ if made == Made::All && from.is_made(question) => Since::Same,
                 is => is,
@@ -224,18 +284,34 @@ impl Today {
 
     /// The answers of this attempt that something changed since it began. An answer of the plug-in counts only where it
     /// said what that rests on.
+    ///
+    /// What the engine answers itself is read again, and only another answer counts: a new stamp with the same content,
+    /// kind, mode and target is no change, as when another environment hard-links the same file (contract, draft 29). An
+    /// answer of the plug-in that rests on a file that changed since the attempt began still counts as changed: the plug-in
+    /// may have read other content than the engine did, and nobody can compare that.
+    ///
+    /// Where looks are kept, what the engine found with them is the answer of the look, and is not asked again.
     pub fn changed(&self, from: &Sources) -> Set<Key> {
         let Some(began) = self.began else { return Set::default() };
-        let mut seen = Map::default();
+        let (mut seen, mut other) = (Map::default(), Set::default());
         for key in self.found.keys() {
             let question = from.store.facts.questions.get(key.1);
             if World::answers(question) && !self.given.contains(key) {
                 let is_same = from.world.answer(question).as_ref() == Some(&self.found[key].answer);
+                if !is_same {
+                    other.insert(*key);
+                }
                 seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
             }
         }
         let changed = |key: &&Key| {
-            !self.given.contains(*key) && self.since(from, **key, began, Made::Named, &mut seen) == Since::Changed
+            let question = from.store.facts.questions.get(key.1);
+            !self.given.contains(*key)
+                && if World::answers(question) {
+                    other.contains(*key)
+                } else {
+                    self.since_that(from, **key, began, Made::Named, true, &mut seen) == Since::Changed
+                }
         };
         self.found.keys().filter(changed).copied().collect()
     }
@@ -247,7 +323,7 @@ impl Today {
         for (asker, question) in self.layers.keys() {
             of_asker.entry(*asker).or_default().push(*question);
         }
-        self.begin(now, ended);
+        self.begin(now, ended, from.world.looks_number());
         for (asker, questions) in &of_asker {
             self.find(from, *asker, questions)?;
         }
@@ -301,7 +377,7 @@ impl Today {
         asked: &BTreeMap<Option<AskerNo>, Vec<QuestionNo>>,
     ) -> Result<Answers> {
         let layers = std::mem::take(&mut self.layers);
-        self.begin(now, ended);
+        self.begin(now, ended, from.world.looks_number());
         let done = asked.iter().try_for_each(|(asker, questions)| self.find(from, *asker, questions));
         self.layers = layers;
         done?;
@@ -356,12 +432,48 @@ impl Today {
 
     /// The answer for all, if there is one already.
     pub fn for_all(&self, question: QuestionNo) -> Option<&Found> {
-        self.found.get(&(None, question))
+        self.found.get(&(None, question)).or_else(|| self.steady.get(&question))
+    }
+
+    /// Whether the answer to this question stays the same for as long as the looks that are kept now.
+    pub fn is_steady(&self, question: QuestionNo) -> bool {
+        self.steady.contains_key(&question) && !self.found.contains_key(&(None, question))
+    }
+
+    /// Each answer that rests on this note, as a layer or as an answer to "may it be kept" of this run, with who asks it.
+    pub fn resting_on(&self, note: NoteNo) -> Vec<(Key, Answer)> {
+        let layers = self.layers.iter().filter(|(_, layer)| layer.notes.contains(&note));
+        let mut all: Vec<(Key, Answer)> = layers.map(|(key, layer)| (*key, layer.found.answer.clone())).collect();
+        let grounds =
+            self.grounds.iter().filter(|(key, (_, notes))| notes.contains(&note) && !self.layers.contains_key(key));
+        all.extend(grounds.map(|(key, (answer, _))| (*key, answer.clone())));
+        all.sort_unstable_by_key(|(key, _)| *key);
+        all
+    }
+
+    /// Whether the answer to this question for this asker rests on one of which `is` holds, by what the answers of this
+    /// attempt say that they rest on, also through other answers. The question itself counts.
+    pub fn rests_on(&self, asker: Option<AskerNo>, question: QuestionNo, is: impl Fn(QuestionNo) -> bool) -> bool {
+        let (mut next, mut seen) = (vec![question], Set::default());
+        while let Some(question) = next.pop() {
+            if is(question) {
+                return true;
+            }
+            if seen.insert(question) {
+                let found = [self.key(asker, question), (None, question)].map(|key| self.found.get(&key));
+                next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
+            }
+        }
+        false
     }
 
     /// The answer for this asker. What nobody found is not known.
     pub fn answer(&self, asker: Option<AskerNo>, question: QuestionNo) -> &Answer {
-        self.found.get(&self.key(asker, question)).map_or(&Answer::Unknown, |found| &found.answer)
+        let found = match self.key(asker, question) {
+            (None, question) => self.for_all(question),
+            key => self.found.get(&key),
+        };
+        found.map_or(&Answer::Unknown, |found| &found.answer)
     }
 
     fn key(&self, asker: Option<AskerNo>, question: QuestionNo) -> Key {
@@ -406,6 +518,8 @@ impl Today {
             let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone());
             Asker { asker: self.askers.get(*asker).clone(), questions: questions.collect() }
         };
+        self.asked_at.set(Some(SystemTime::now()));
+        plugin.look(from.world.looks_number());
         let given = plugin.answer_many(asks.iter().map(of_asker).collect())?;
         for ((asker, asks), given) in asks.into_iter().zip(given) {
             let mut open = Set::default();
@@ -429,6 +543,7 @@ impl Today {
             }
             self.settle(from, None, &for_all, open)?;
         };
+        let keeps = self.of_looks.is_some() && self.of_looks == from.world.looks_number();
         let mut layered = Set::default();
         let mut ask = Vec::new();
         for key in keys {
@@ -444,6 +559,9 @@ impl Today {
                 from.world.answer(question)
             };
             match answer {
+                Some(answer) if keeps && World::answers(question) => {
+                    self.steady.insert(key.1, Found::plain(answer));
+                }
                 Some(answer) => drop(self.found.insert(key, Found::plain(answer))),
                 None if from.plugin.is_some() && !matches!(question, Question::Made(())) => {
                     ask.push((key.1, Vec::new()));
@@ -513,7 +631,8 @@ impl Today {
         let mut next: Vec<QuestionNo> = questions.iter().rev().copied().collect();
         while let Some(question) = next.pop() {
             let key = self.key(asker, question);
-            if self.found.contains_key(&key) || open.contains(&key) || !seen.insert(key) {
+            let is_found = self.found.contains_key(&key) || self.steady.contains_key(&question);
+            if is_found || open.contains(&key) || !seen.insert(key) {
                 continue;
             }
             if key.0.is_none() && asker.is_some() {
@@ -541,7 +660,8 @@ impl Today {
         Ok(())
     }
 
-    /// Takes these answers, and finds all on which they rest. Gives the questions that have to be asked again.
+    /// Takes these answers, and finds all on which they rest. Gives the questions that have to be asked again. An answer that
+    /// is kept also rests on each place whose location shows in it, or in what it rests on.
     fn take(
         &mut self,
         from: &mut Sources,
@@ -552,10 +672,13 @@ impl Today {
     ) -> Result<Vec<Ask>> {
         self.counts.asked += asks.len();
         let mut again: Vec<Ask> = Vec::new();
-        let mut layers: Vec<(Key, Found, Vec<QuestionNo>)> = Vec::new();
+        // Each with whether it is a layer: "may it be kept" never is, but the load program may be asked it.
+        let mut layers: Vec<(Key, Found, Vec<QuestionNo>, bool)> = Vec::new();
         let mut below = Vec::new();
         for ((question, mut with), given) in asks.into_iter().zip(given) {
             let key = (asker, question);
+            // What this run said before of what it rests on is no more.
+            self.grounds.remove(&key);
             match given {
                 Given::Answer(answer) => drop(self.found.insert(key, Found::plain(answer))),
                 Given::First { first } => {
@@ -570,17 +693,23 @@ impl Today {
                 }
                 Given::Full(mut full) => {
                     let rests_on = std::mem::take(&mut full.rests_on);
-                    let is_layer = full.complete == Complete::Yes;
-                    let mut found = found(from, question, full)?;
+                    let is_complete = full.complete == Complete::Yes;
+                    let is_layer =
+                        is_complete && !matches!(from.store.facts.questions.get(question), Question::MayKeep(_));
+                    let mut search = if is_complete { from.world.places().search() } else { Search::nothing() };
+                    let mut found = found(from, question, full, &mut search)?;
                     if asker.is_some() && found.by_asker {
                         return Err(wrong(from, question, "that it depends on who asks, and it was asked for one"));
                     }
+                    let mut places = search.found();
+                    places.extend(from.world.places().named_by(&rests_on));
                     let number = |one| from.store.facts.questions.number(one);
-                    let rests_on: Vec<QuestionNo> = rests_on.into_iter().map(number).collect();
-                    if is_layer && !matches!(from.store.facts.questions.get(question), Question::MayKeep(_)) {
+                    let rests_on = rests_on.into_iter().chain(places.into_iter().map(Question::Place));
+                    let rests_on: Vec<QuestionNo> = rests_on.map(number).collect();
+                    if is_complete {
                         found.under = Some(rests_on.iter().copied().collect());
                         below.extend(&rests_on);
-                        layers.push((key, found, rests_on));
+                        layers.push((key, found, rests_on, is_layer));
                     } else {
                         self.found.insert(key, found);
                     }
@@ -612,18 +741,36 @@ impl Today {
         let values = values.collect();
         let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone()).collect();
         let asker = asker.map(|asker| self.askers.get(asker).as_str());
+        self.asked_at.set(Some(SystemTime::now()));
         match from.plugin.as_deref_mut() {
-            Some(plugin) => plugin.answer(asker, questions, values),
+            Some(plugin) => {
+                plugin.look(from.world.looks_number());
+                plugin.answer(asker, questions, values)
+            }
             None => Err(Error::new("there is no plug-in to ask")),
         }
     }
 
     /// Takes these answers, and keeps those as layers that rest on what is known and is the same since this attempt began.
-    /// Something that changed since then may have been looked at before, and the plug-in may have read it after.
-    fn keep(&mut self, from: &mut Sources, asker: Option<AskerNo>, mut layers: Vec<(Key, Found, Vec<QuestionNo>)>) {
+    /// Something that changed since then may have been looked at before, and the plug-in may have read it after. So where
+    /// the run keeps its looks, what the layer rests on is looked at anew if the kept look is older than the request: a
+    /// layer is for the next run, and an edit after the look counts there (contract, draft 29).
+    ///
+    /// A plug-in that names a load may answer from what it read at the start of its process, which can be before this
+    /// attempt began. A layer pairs its answer with the looks of today, so it rests on what is the same since that start:
+    /// an edit between the two would pair an answer from before it with a look after it, and that layer would hold in each
+    /// later run.
+    ///
+    /// A steady answer to "may it be kept", which is no layer, is kept with what it rests on for this run alone.
+    fn keep(
+        &mut self,
+        from: &mut Sources,
+        asker: Option<AskerNo>,
+        mut layers: Vec<(Key, Found, Vec<QuestionNo>, bool)>,
+    ) {
         while asker.is_none() {
             let count = layers.len();
-            layers.retain(|(key, found, rests_on)| {
+            layers.retain(|(key, found, rests_on, _)| {
                 let mut rests = rests_on.iter().filter_map(|rest| self.for_all(*rest));
                 let lost = !found.by_asker && rests.any(|rest| rest.by_asker);
                 if lost {
@@ -635,38 +782,66 @@ impl Today {
                 break;
             }
         }
-        for (key, found, _) in &layers {
+        for (key, found, ..) in &layers {
             self.found.insert(*key, found.clone());
         }
-        let mut seen = Map::default();
+        let (mut seen, mut seen_by_layers) = (Map::default(), Map::default());
         let made = self.made(from);
-        for (key, found, rests_on) in layers {
+        let fresh = self.asked_at.get();
+        let read_from = from.plugin.as_deref().and_then(Plugin::reads_from);
+        let layers_began = self.began.map(|began| read_from.map_or(began, |(then, at)| began.back_to(then, at)));
+        for (key, found, rests_on, is_layer) in layers {
+            let (began, seen) = if is_layer { (layers_began, &mut seen_by_layers) } else { (self.began, &mut seen) };
             let mut steady = found.answer != Answer::Unknown || found.by_asker;
             let mut notes = Vec::with_capacity(rests_on.len());
             for rest in rests_on {
                 let answer = self.answer(asker, rest).clone();
-                let since = self.began.map(|began| self.since(from, (asker, rest), began, made, &mut seen));
+                let since = began.map(|began| {
+                    let from = &*from;
+                    from.world.anew_since(fresh, || self.since(from, (asker, rest), began, made, seen))
+                });
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));
             }
-            if steady {
-                self.layers.insert(key, Layer { found, notes });
+            if !steady {
+                continue;
             }
+            if !is_layer {
+                if key.0.is_none() {
+                    self.grounds.insert(key, (found.answer, notes));
+                }
+                continue;
+            }
+            self.layers.insert(key, Layer { found, notes });
         }
+    }
+
+    /// When the plug-in was last asked, if ever.
+    pub fn asked_at(&self) -> Option<SystemTime> {
+        self.asked_at.get()
     }
 }
 
 impl Sources<'_> {
-    /// Whether a unit that is settled made what is at the path of this question.
+    /// Whether what is at the path of this question is what a unit that is settled made there.
     fn is_made(&self, question: &Question) -> bool {
         let (Question::File(path) | Question::Tree(path) | Question::Link(path)) = question else { return false };
         let path = self.world.place(path);
-        self.settled.values().flat_map(|one| one.outputs.values()).any(|kept| match kept {
+        let outputs = self.settled.values().flat_map(|one| one.outputs.values().map(move |kept| (one, kept)));
+        outputs.into_iter().any(|(one, kept)| match kept {
             Kept::Path(output, content) => {
-                self.world.places().at(output).is_some_and(|at| path.starts_with(at)) && self.world.has(output, content)
+                self.world.places().at(output).is_some_and(|at| path.starts_with(at))
+                    && self.is_as_made(one, output, content)
             }
             Kept::Text(_) => false,
         })
+    }
+
+    /// Whether nobody changed this output since its unit was settled, not even for a while.
+    fn is_as_made(&self, unit: &Settled, output: &Below, content: &str) -> bool {
+        let question = self.world.question(output, content);
+        self.world.has(output, content)
+            && unit.at.is_some_and(|at| self.world.since(&question, at, true) == Since::Same)
     }
 }
 
@@ -676,13 +851,16 @@ fn wrong(from: &Sources, question: QuestionNo, what: &str) -> Error {
     Error::new(format!("{name}: of {question} it says {what}"))
 }
 
-/// An answer with all that came beside it, but what it rests on.
-pub fn found(from: &mut Sources, question: QuestionNo, full: Full) -> Result<Found> {
+/// An answer with all that came beside it, but what it rests on. `search` looks in it for places.
+pub fn found(from: &mut Sources, question: QuestionNo, full: Full, search: &mut Search) -> Result<Found> {
     let back = match (full.value, full.file) {
         (Some(_), Some(_)) => return Err(wrong(from, question, "both a value and a file")),
         (Some(value), None) => Some(Back::Value(Rc::new(value))),
         (None, Some(path)) => {
-            let content = from.store.put(&from.world.place(&path.to_string_lossy()), &mut Search::nothing())?;
+            let content = from.store.put(&from.world.place(&path.to_string_lossy()), search)?;
+            if !from.store.written_to().is_empty() {
+                return Err(wrong(from, question, "a file that somebody still has open for writing"));
+            }
             Some(Back::File(content.ok_or_else(|| wrong(from, question, "a file that is not there"))?))
         }
         (None, None) => None,
@@ -694,8 +872,27 @@ pub fn found(from: &mut Sources, question: QuestionNo, full: Full) -> Result<Fou
         (None, None) if full.by_asker => Answer::Unknown,
         (None, None) => return Err(wrong(from, question, "no answer and no value")),
     };
+    if let Answer::Found(text) = &answer {
+        search.whole(text.as_bytes());
+    }
+    if let Some(Back::Value(value)) = &back {
+        texts(value, &mut |text| search.whole(text.as_bytes()));
+    }
     if let Some(text) = full.text {
         from.store.facts.say(question, answer.clone(), text);
     }
     Ok(Found { answer, by_asker: full.by_asker, back, under: None })
+}
+
+/// Gives each text in a value, and each name.
+fn texts(value: &Value, see: &mut dyn FnMut(&str)) {
+    match value {
+        Value::String(text) => see(text),
+        Value::Array(all) => all.iter().for_each(|one| texts(one, see)),
+        Value::Object(all) => all.iter().for_each(|(name, one)| {
+            see(name);
+            texts(one, see);
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
 }

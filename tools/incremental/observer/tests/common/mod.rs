@@ -51,7 +51,7 @@ pub fn run(root: &Path, settings: &Settings, line: &str) -> (i32, Seen) {
     }
     let mut watched = observer::start(&command, root, &env, settings, false).expect("the work starts");
     let ended = watched.wait().expect("the work ends");
-    (ended, watched.whole())
+    (ended, watched.whole(&[]))
 }
 
 /// Starts a program that takes a line of standard input for each unit and writes one back.

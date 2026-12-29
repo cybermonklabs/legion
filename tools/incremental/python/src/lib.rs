@@ -1,0 +1,792 @@
+//! Trial: the engine as a module of Python. It decides and stores inside the process that calls it, and asks that process by
+//! calls, with no program beside it while nothing has to run.
+//!
+//! What is the same as in the program: the whole library `incremental`, its order (`drive`), its store and its records. What
+//! is another: [`Inside`] stands where `plugin::Program` stands, and the recorder starts with the first unit that runs.
+
+mod contents;
+mod unchanged;
+
+use incremental::clock::Clock;
+use incremental::drive::{End, Now, drive, status};
+use incremental::engine::Engine;
+use incremental::hidden::Key;
+use incremental::message::{Do, Given, Handed, Kept, Observer, Question, Ran, Why};
+use incremental::plugin::{Event, Plugin, watched};
+use incremental::profile::{self, Class, Span};
+use incremental::say::{because, seen};
+use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
+use incremental::store::{Maker, Store};
+use incremental::world::{self, World};
+use incremental::{Error, Result};
+use pyo3::create_exception;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyBytes;
+use pythonize::{depythonize, pythonize};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+create_exception!(
+    incremental_python,
+    ReadTooEarly,
+    PyRuntimeError,
+    "A unit made something anew that the host had read before the run: what it was used for may have the old one."
+);
+
+/// What a host says of the units that it runs, in the words of `message::Reply`.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Said {
+    Ran(Box<Ran>),
+    Done(u64),
+}
+
+/// What the host is asked to run, in the words of `message::Request`.
+#[derive(Serialize)]
+struct Work<'a> {
+    id: u64,
+    units: &'a [Do],
+}
+
+type Times = Arc<Mutex<Option<Clock>>>;
+
+/// Where a host says what became of the units.
+#[pyclass(frozen)]
+struct Sink {
+    to: Mutex<Sender<Result<Said>>>,
+    clock: Times,
+}
+
+#[pymethods]
+impl Sink {
+    /// Takes `{"ran": …}` or `{"done": …}`. An output has the time of this call, as a line has the time when it comes.
+    fn say(&self, py: Python, said: Bound<PyAny>) -> PyResult<()> {
+        let mut said: Said = depythonize(&said)?;
+        py.detach(|| {
+            if let Said::Ran(ran) = &mut said
+                && let Some(clock) = self
+                    .clock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+            {
+                ran.said_at = Some(clock.take(ran.outputs.values()));
+            }
+            let _ = self
+                .to
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .send(Ok(said));
+        });
+        Ok(())
+    }
+
+    /// Ends the call that settles: nothing more is decided.
+    fn stop(&self) {
+        let _ = self
+            .to
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(Err(Error::new("it was told to stop")));
+    }
+}
+
+/// What starts the program that starts the units. The recorder is made with the first unit that runs.
+enum Starter {
+    Watched(Watch),
+    Plain(Plain),
+}
+
+/// The process that called, as a plug-in.
+struct Inside {
+    host: Py<PyAny>,
+    name: String,
+    version: String,
+    takes: usize,
+    /// The number of the engine's looks ([`Plugin::look`]).
+    look: Option<u64>,
+    loaded: (Instant, SystemTime, Vec<Question>),
+    root: PathBuf,
+    from: Receiver<Result<Said>>,
+    events: VecDeque<Event>,
+    open: HashMap<u64, HashSet<String>>,
+    ended: u64,
+    /// What starts the program that starts the units, until it did: the recorder, or nobody that watches.
+    starter: Option<Starter>,
+    command: Vec<OsString>,
+    process: Option<(Box<dyn Started>, Option<Pipes>)>,
+    clock: Times,
+}
+
+fn python(error: impl std::fmt::Display) -> Error {
+    Error::new(format!("the host: {error}"))
+}
+
+impl Inside {
+    fn end(mut self) -> Result<()> {
+        let _span = Span::new(Class::End);
+        let Some((mut process, pipes)) = self.process.take() else {
+            return Ok(());
+        };
+        drop(pipes);
+        match process.wait()? {
+            None => Ok(()),
+            Some(how) => Err(Error::new(format!(
+                "what starts the units ended with {how}"
+            ))),
+        }
+    }
+
+    fn take(&mut self, said: Said) -> Result<()> {
+        let event = match said {
+            Said::Ran(ran) => {
+                if !self.open.values_mut().any(|units| units.remove(&ran.unit)) {
+                    return Err(python(format!(
+                        "it says that {} ended, which does not run",
+                        ran.unit
+                    )));
+                }
+                self.ended += 1;
+                match &mut self.process {
+                    Some((process, _)) => watched(
+                        &mut **process,
+                        &self.root,
+                        &BTreeMap::new(),
+                        &mut self.events,
+                        *ran,
+                    ),
+                    None => Event::Ran(*ran),
+                }
+            }
+            Said::Done(id) => match self.open.remove(&id) {
+                None => {
+                    return Err(python(format!(
+                        "no request that is open has the number {id}"
+                    )));
+                }
+                Some(units) if units.is_empty() => Event::Done(id),
+                Some(units) => {
+                    let units: Vec<String> = units.into_iter().collect();
+                    return Err(python(format!(
+                        "it did not say how these ended: {}",
+                        units.join(", ")
+                    )));
+                }
+            },
+        };
+        self.events.push_back(event);
+        Ok(())
+    }
+}
+
+impl Plugin for Inside {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn version(&self) -> &str {
+        &self.version
+    }
+
+    fn takes(&self) -> usize {
+        self.takes
+    }
+
+    fn ended(&self) -> u64 {
+        self.ended
+    }
+
+    fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
+        Some(self.loaded.clone())
+    }
+
+    fn look(&mut self, number: Option<u64>) {
+        self.look = number;
+    }
+
+    fn answer(
+        &mut self,
+        _: Option<&str>,
+        questions: Vec<Question>,
+        _: Vec<Handed>,
+    ) -> Result<Vec<Given>> {
+        let count = questions.len();
+        let span = Span::new(Class::Plugin);
+        let answers: Vec<Given> = Python::attach(|py| {
+            let asked = {
+                let _span = Span::new(Class::Text);
+                pythonize(py, &questions)?
+            };
+            let answers = self
+                .host
+                .bind(py)
+                .call_method1("answer", (asked, self.look))?;
+            let _span = Span::new(Class::Text);
+            PyResult::Ok(depythonize(&answers)?)
+        })
+        .map_err(python)?;
+        drop(span);
+        profile::note("requests", 1);
+        if answers.len() != count {
+            return Err(python(format!(
+                "it gave {} answers to {count} questions",
+                answers.len()
+            )));
+        }
+        Ok(answers)
+    }
+
+    fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
+        if let Some(starter) = self.starter.take() {
+            let _span = Span::new(Class::Start);
+            let mut process = match starter {
+                Starter::Watched(watch) => recorder(watch)?.start(&self.command, &self.root)?,
+                Starter::Plain(mut plain) => plain.start(&self.command, &self.root)?,
+            };
+            let pipes = process.pipes();
+            self.process = Some((process, pipes));
+        }
+        self.open
+            .insert(id, units.iter().map(|unit| unit.unit.clone()).collect());
+        Python::attach(|py| {
+            let work = pythonize(py, &Work { id, units: &units })?;
+            self.host.bind(py).call_method1("run", (work,))?;
+            PyResult::Ok(())
+        })
+        .map_err(python)
+    }
+
+    fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
+        loop {
+            if let Some(event) = self.events.pop_front() {
+                return Ok(Some(event));
+            }
+            let _span = Span::new(Class::Plugin);
+            let said = match until {
+                None => self.from.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(until) => self
+                    .from
+                    .recv_timeout(until.saturating_duration_since(Instant::now())),
+            };
+            match said {
+                Ok(said) => self.take(said?)?,
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) => return Err(python("it is gone")),
+            }
+        }
+    }
+
+    fn restart(&mut self) -> Result<()> {
+        // Trial: the units of a host cannot be ended from here yet.
+        Err(python("it cannot start anew"))
+    }
+
+    fn clock(&mut self, clock: &Clock) {
+        *self.clock.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock.clone());
+    }
+}
+
+/// All that a call says, as the program gets it from its command line and from the first line of its plug-in.
+struct Asked {
+    does_run: bool,
+    store: PathBuf,
+    root: PathBuf,
+    wanted: Vec<String>,
+    jobs: usize,
+    watch: bool,
+    given: Vec<String>,
+    accepted: Vec<String>,
+    command: Vec<OsString>,
+    name: String,
+    version: String,
+    /// What the host read of the project before, and since when.
+    loaded: (Instant, SystemTime, Vec<Question>),
+    /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
+    keep_from: Vec<PathBuf>,
+    /// With which the values of variables are hidden ([`World::hiding`]).
+    key: Option<Key>,
+    plain: Vec<String>,
+}
+
+/// What became of a unit: how, its name, and why.
+type Told = (String, String, Reason);
+
+/// Why, for the host: of a unit that a run would run the same as `host.run` gives, so that the host can say it in words of
+/// its own, and else a text.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reason {
+    Text(String),
+    Why(Why),
+}
+
+fn whole(
+    asked: Asked,
+    host: Py<PyAny>,
+    from: Receiver<Result<Said>>,
+    clock: Times,
+) -> Result<Vec<Told>> {
+    let open = Span::new(Class::Open);
+    let mut store = Store::open(&asked.store)?;
+    for other in &asked.keep_from {
+        store.also_from(other)?;
+    }
+    for refused in &store.refused {
+        eprintln!("not used: {refused}");
+    }
+    let root = asked
+        .root
+        .canonicalize()
+        .map_err(|error| Error::new(format!("{}: {error}", asked.root.display())))?;
+    let world = World::new(root)
+        .accepting(asked.accepted.clone())
+        .starting(Some(asked.given.clone()), asked.command.clone())
+        .hiding(asked.key.clone(), asked.plain.clone());
+    let _lock = world.lock()?;
+    for (path, was) in store.put_back(world.root())? {
+        eprintln!(
+            "{} was changed by a check that was killed, and since; it was {}",
+            path.display(),
+            was.display()
+        );
+    }
+    let starter = if asked.command.is_empty() {
+        None // the host starts the units itself
+    } else if asked.watch {
+        Some(Starter::Watched(Watch {
+            given: asked.given,
+            accepted: asked.accepted,
+            stamps: store.stamps()?,
+            unmarked: false,
+        }))
+    } else {
+        Some(Starter::Plain(Plain {
+            given: Some(asked.given),
+        }))
+    };
+    let mut plugin = Inside {
+        host,
+        name: asked.name,
+        version: asked.version,
+        takes: asked.jobs,
+        look: None,
+        loaded: asked.loaded,
+        root: world.place(""),
+        from,
+        events: VecDeque::new(),
+        open: HashMap::new(),
+        ended: 0,
+        starter,
+        command: asked.command,
+        process: None,
+        clock,
+    };
+    drop(open);
+    let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
+    let told = if asked.does_run {
+        drive(&mut engine, &asked.wanted, asked.jobs)?
+            .into_iter()
+            .map(|(unit, end)| ended(unit, end))
+            .collect()
+    } else {
+        status(&mut engine, &asked.wanted)?
+            .into_iter()
+            .map(|(unit, now)| is(unit, now))
+            .collect()
+    };
+    for why in engine.clocks() {
+        eprintln!("nothing here can be kept: {why}");
+    }
+    profile::note("questions_to_the_plug_in", engine.counts().asked as u64);
+    profile::note("paths_looked_at", engine.paths_looked_at() as u64);
+    {
+        let _span = profile::Span::new(profile::Class::Free);
+        drop(engine);
+    }
+    plugin.end()?;
+    Ok(told)
+}
+
+/// Settles units, or says what would become of each, with the project's own process as the plug-in: `host.began(sink)` gives
+/// it the way to say what became of a unit, `host.answer(questions, look)` gives the answers, and `host.run(work)` begins to
+/// run units and comes back at once. While `look` is the same number, what the host read of the project for one answer serves
+/// the others ([`Plugin::look`]); where it is `None`, nothing does.
+///
+/// `command` starts the units, and starts itself with the first one that runs. Where it is empty the host starts them, and
+/// then nobody can watch. Where `watch` is true it runs under the general
+/// recorder, which says what each unit used beside what the host says. Where it is false nobody watches, and a unit is kept
+/// only where the host vouches for its record.
+///
+/// `loaded` holds questions about what the host read of the project before this call and answers from, and `loaded_since`
+/// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
+/// this raises `ReadTooEarly` ([`Plugin::loaded`]), with its text, that unit, what it made and the units that were restored.
+///
+/// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
+#[pyfunction]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new()))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "they are named where it is called"
+)]
+fn settle(
+    py: Python,
+    does_run: bool,
+    store: PathBuf,
+    root: PathBuf,
+    wanted: Vec<String>,
+    jobs: usize,
+    watch: bool,
+    given: Vec<String>,
+    accepted: Vec<String>,
+    command: Vec<OsString>,
+    name: String,
+    version: String,
+    host: Py<PyAny>,
+    loaded: Bound<PyAny>,
+    loaded_since: (u64, u64),
+    keep_from: Vec<PathBuf>,
+    key: Option<Vec<u8>>,
+    plain: Vec<String>,
+) -> PyResult<Py<PyAny>> {
+    let began = Instant::now();
+    let (since, then) = moment(loaded_since);
+    let loaded = (since, then, depythonize(&loaded)?);
+    profile::begin();
+    let (to, from) = channel();
+    let clock = Times::default();
+    let sink = Sink {
+        to: Mutex::new(to),
+        clock: Arc::clone(&clock),
+    };
+    host.bind(py).call_method1("began", (sink,))?;
+    let asked = Asked {
+        does_run,
+        store,
+        root,
+        wanted,
+        jobs,
+        watch,
+        given,
+        accepted,
+        command,
+        name,
+        version,
+        loaded,
+        keep_from,
+        key: key_of(key)?,
+        plain,
+    };
+    let told = py.detach(|| whole(asked, host, from, clock));
+    if profile::is_on() {
+        profile::write(began);
+    }
+    let told = told.map_err(|error| match error.early() {
+        Some(early) => ReadTooEarly::new_err((
+            error.to_string(),
+            early.unit.clone(),
+            early.read.clone(),
+            early.restored.clone(),
+        )),
+        None => PyRuntimeError::new_err(error.to_string()),
+    })?;
+    Ok(pythonize(py, &told)?.unbind())
+}
+
+/// The digests of what a pickle holds and of the places of its code in the source files ([`contents::contents`]).
+/// `random` holds the names that differ in each process, `is_named(name, number)` says whether a class of that name lies at
+/// that address, and `places` names the directories that may lie elsewhere, one that lies in another one first.
+#[pyfunction]
+#[pyo3(signature = (pickle, *, random, is_named, places))]
+fn pickle_digests(
+    pickle: &[u8],
+    random: HashSet<String>,
+    is_named: Bound<PyAny>,
+    places: Vec<Vec<u8>>,
+) -> PyResult<(String, String)> {
+    let mut is_named = |name: &str, number: u64| {
+        let told = is_named.call1((name, number)).and_then(|is| is.is_truthy());
+        told.map_err(|error| error.to_string())
+    };
+    let leaves = contents::Leaves {
+        random: &random,
+        is_named: &mut is_named,
+        places: &places,
+    };
+    contents::contents(pickle, leaves).map_err(PyValueError::new_err)
+}
+
+/// What the host put into the newest record of each of these units with a question of its own of this kind: the second text of
+/// the question. A unit whose newest record has none is left out.
+#[pyfunction]
+fn noted(
+    py: Python,
+    store: PathBuf,
+    kind: String,
+    units: Vec<String>,
+) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            let mut notes = record.notes.iter().flat_map(|list| list.iter());
+            notes.find_map(|note| match store.facts.question(*note) {
+                Question::Own(own, text) if *own == kind => Some(text.clone()),
+                _ => None,
+            })
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The name of a record's file, that file, and the names of its objects.
+type OnePacked<'py> = (String, Bound<'py, PyBytes>, Vec<String>);
+
+/// The newest record of a good run of this unit, to be carried to another machine: the name of its file, that file, and the
+/// names of the objects of its outputs ([`Store::packed`]).
+#[pyfunction]
+fn packed<'py>(py: Python<'py>, store: PathBuf, unit: String) -> PyResult<Option<OnePacked<'py>>> {
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(store) => store.packed(&unit),
+        None => Ok(None),
+    });
+    let found = found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))?;
+    Ok(found.map(|one| {
+        let objects = one.objects.into_iter().collect();
+        (one.name, PyBytes::new(py, &one.bytes), objects)
+    }))
+}
+
+/// What the newest record of each of these units asked of the world, as a list in JSON of its questions without their answers.
+/// Those of the host's own are left out, and so is a unit without a record.
+#[pyfunction]
+fn asked(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            let notes = record.notes.iter().flat_map(|list| list.iter());
+            let questions = notes.map(|note| store.facts.question(*note));
+            let questions: Vec<&Question> = questions
+                .filter(|question| !matches!(question, Question::Own(..)))
+                .collect();
+            serde_json::to_string(&questions).ok()
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// When the user gave the result of each of these units, in milliseconds since 1970, where its newest record is of no run
+/// (`"observed_by": "user"`). Each other unit is left out.
+#[pyfunction]
+fn given_by_hand(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, u64>> {
+    let found = py.detach(|| {
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            (record.observed_by == Some(Observer::User)).then_some(record.at_ms)
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|at| (unit, at)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Whether the outputs of the newest record of each of these units are in their places as that run left them, also where the
+/// unit has to run for another reason. A unit without a record is left out.
+#[pyfunction]
+fn outputs_in_place(
+    py: Python,
+    store: PathBuf,
+    root: PathBuf,
+    units: Vec<String>,
+) -> PyResult<HashMap<String, bool>> {
+    let found = py.detach(|| {
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let world = World::new(root);
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            let has = |kept: &Kept| match kept {
+                Kept::Path(path, content) => world.has(path, content),
+                Kept::Text(_) => true,
+            };
+            Some(record.outputs.values().all(has))
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|is| (unit, is)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Names files that this process never opens from now on: those of a database that the host has open ([`world::never_open`]).
+#[pyfunction]
+fn never_open(paths: Vec<PathBuf>) {
+    paths.into_iter().for_each(world::never_open);
+}
+
+/// The digest of a file's bytes, read as the engine reads each file: this process loses no lock of `fcntl(2)` by it, as it
+/// does when it opens the file itself and closes it. `None` where the file is there and was not read ([`world::never_open`]),
+/// and with `unwritten` also where somebody has it open for writing.
+#[pyfunction]
+#[pyo3(signature = (path, *, unwritten = false))]
+fn file_digest(py: Python, path: PathBuf, unwritten: bool) -> PyResult<Option<String>> {
+    let read = || {
+        if unwritten {
+            world::Object::File(&path).digest()
+        } else {
+            world::copy(&path, None)
+        }
+    };
+    match py.detach(read) {
+        Err(error) if error.kind() == ErrorKind::ResourceBusy => Ok(None),
+        found => Ok(Some(found?)),
+    }
+}
+
+/// Notes a run of `settle` in which nothing ran and nothing was put back, for [`unchanged`]: `asked` is what `settle` was
+/// given and what the host answered ([`unchanged::Asked`]), and `read` what the host read since `read_since`. False where
+/// something that it read changed since, or can have.
+#[pyfunction]
+#[pyo3(signature = (path, asked, *, read, read_since, key = None))]
+fn note_unchanged(
+    py: Python,
+    path: PathBuf,
+    asked: Bound<PyAny>,
+    read: Bound<PyAny>,
+    read_since: (u64, u64),
+    key: Option<Vec<u8>>,
+) -> PyResult<bool> {
+    let key = key_of(key)?;
+    let (then, at) = moment(read_since);
+    let (asked, read) = (depythonize(&asked)?, depythonize(&read)?);
+    py.detach(|| unchanged::note(&path, asked, key, read, then, at))
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// What the host said of the run that is noted at `path`, where a run now would keep every unit too. It needs no host, and
+/// gives `None` where it can't tell ([`unchanged::unchanged`]).
+#[pyfunction]
+#[pyo3(signature = (path, same, *, key = None))]
+fn unchanged_since(
+    py: Python,
+    path: PathBuf,
+    same: Vec<String>,
+    key: Option<Vec<u8>>,
+) -> PyResult<Option<String>> {
+    let key = key_of(key)?;
+    profile::begin();
+    let began = Instant::now();
+    let said = py.detach(|| unchanged::unchanged(&path, &same, key));
+    if profile::is_on() {
+        profile::write(began);
+    }
+    said.map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The key that the host gave, which has 32 bytes.
+fn key_of(bytes: Option<Vec<u8>>) -> PyResult<Option<Key>> {
+    let key = |bytes: Vec<u8>| {
+        Key::new(&bytes).ok_or_else(|| PyValueError::new_err("the key has not 32 bytes"))
+    };
+    bytes.map(key).transpose()
+}
+
+/// The moment so many nanoseconds ago, which the system's clock gave as the second number.
+fn moment((age, then): (u64, u64)) -> (Instant, SystemTime) {
+    let now = Instant::now();
+    let since = now.checked_sub(Duration::from_nanos(age)).unwrap_or(now);
+    (since, SystemTime::UNIX_EPOCH + Duration::from_nanos(then))
+}
+
+// The words of the program (`main.rs`), so that a run says the same in both forms.
+
+fn told(how: &str, unit: String, why: String) -> Told {
+    (how.to_owned(), unit, Reason::Text(why))
+}
+
+fn ended(unit: String, end: End) -> Told {
+    match end {
+        End::Kept(by) => told("kept", unit, seen(by).to_owned()),
+        End::Restored(by) => told("restored", unit, seen(by).to_owned()),
+        End::Ran(why, None) => told("ran", unit, because(&why)),
+        End::Ran(why, Some(word)) => told("ran", format!("{unit} ({word})"), because(&why)),
+        End::Failed(why, word) => told(
+            "failed",
+            unit,
+            format!("{word}; it ran, because {}", because(&why)),
+        ),
+        End::CannotRun(why) => told("no run", unit, why),
+        End::Unplaced(word) => told("failed", unit, word),
+    }
+}
+
+fn is(unit: String, now: Now) -> Told {
+    match now {
+        Now::Holds(by) => told("holds", unit, seen(by).to_owned()),
+        Now::Restores => told("restores", unit, String::new()),
+        Now::Runs(why) => ("runs".to_owned(), unit, Reason::Why(why)),
+        Now::Waits(need) => told("waits", unit, format!("it needs {need}")),
+        Now::Unknown => told(
+            "unknown",
+            unit,
+            "it rests on the load of the project".to_owned(),
+        ),
+    }
+}
+
+/// The shared object of `watch/watch.c`, compiled for this target, or `None` where it could not be: then programs that a
+/// stage starts are not watched.
+#[pyfunction]
+fn watch_library(py: Python) -> Option<Bound<PyBytes>> {
+    WATCH_LIBRARY.map(|library| PyBytes::new(py, library))
+}
+
+#[cfg(watch_library)]
+const WATCH_LIBRARY: Option<&[u8]> = Some(include_bytes!(concat!(env!("OUT_DIR"), "/watch.so")));
+#[cfg(not(watch_library))]
+const WATCH_LIBRARY: Option<&[u8]> = None;
+
+/// The module.
+#[pymodule]
+fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
+    module.add_class::<Sink>()?;
+    module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
+    module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
+    module.add_function(wrap_pyfunction!(noted, module)?)?;
+    module.add_function(wrap_pyfunction!(asked, module)?)?;
+    module.add_function(wrap_pyfunction!(packed, module)?)?;
+    module.add_function(wrap_pyfunction!(file_digest, module)?)?;
+    module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
+    module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;
+    module.add_function(wrap_pyfunction!(never_open, module)?)?;
+    module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
+    module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
+    module.add_function(wrap_pyfunction!(watch_library, module)?)?;
+    module.add_function(wrap_pyfunction!(settle, module)?)
+}

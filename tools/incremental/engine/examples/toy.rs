@@ -5,6 +5,8 @@
 //! - `upper` writes lines.txt in capitals to upper.txt. All that it asks is known before it runs.
 //! - `count` counts the lines of upper.txt, so it needs `upper`. Nothing is known before it runs.
 //! - `first` repeats the first line of lines.txt. It asks a question of this language: `["line", "1"]`.
+//!
+//! Each answer says all that it rests on, so the engine keeps it, and next time asks only what it rests on.
 
 use serde_json::{Value, json};
 use std::fs;
@@ -23,14 +25,16 @@ fn line(number: &str) -> Value {
 
 fn answer(question: &Value) -> Value {
     if question.get("units").is_some() {
-        return json!({"value": [{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}, {"unit": "first"}]});
+        let units = json!([{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}, {"unit": "first"}]);
+        return json!({"value": units, "rests_on": [], "complete": true});
     }
     if question.get("may_keep").is_some() {
-        return json!("yes");
+        return json!({"answer": "yes", "rests_on": [], "complete": true});
     }
     if let Some(unit) = question.get("asks") {
         let known = json!({"asks": [{"file": "lines.txt"}], "complete": true});
-        return if unit == "upper" { json!({"value": known}) } else { json!({"value": {}}) };
+        let value = if unit == "upper" { known } else { json!({}) };
+        return json!({"value": value, "rests_on": [], "complete": true});
     }
     match question["own"][1].as_str() {
         Some(number) if question["own"][0] == "line" => {
@@ -43,7 +47,12 @@ fn answer(question: &Value) -> Value {
 fn run(unit: &str) -> Value {
     match unit {
         "upper" => match fs::write("upper.txt", read("lines.txt").to_uppercase()) {
-            Ok(()) => json!({"unit": unit, "ended": "done", "outputs": {"text": {"path": "upper.txt"}}}),
+            Ok(()) => {
+                // Before it says that a unit with a file ended, a plug-in waits until the clock of the file system moved
+                // after that file was written. The longest tick of a kernel's clock is 10 ms.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                json!({"unit": unit, "ended": "done", "outputs": {"text": {"path": "upper.txt"}}})
+            }
             Err(error) => json!({"unit": unit, "ended": "failed", "word": error.to_string()}),
         },
         "count" => {

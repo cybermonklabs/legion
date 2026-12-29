@@ -5,6 +5,12 @@ use crate::Want;
 use std::fs;
 use std::os::unix::net::UnixListener;
 
+/// What the record says where the work asks for the priority of another process, which is never kept.
+const PRIORITY: &str = "process: it asks for the priority of another process";
+
+/// The question where it asks for its own.
+const NICE: &str = r#"{"host":"nice"}"#;
+
 /// Another process has a lock on `l`.
 fn held(d: &std::path::Path) {
     let lock = fs::File::create(d.join("l")).unwrap();
@@ -68,13 +74,9 @@ pub fn cases() -> Vec<Case> {
         // Other processes.
         odd("the group of another process", &["probe", "getpgid", &me], gap("process: it asks for a process")),
         odd("the session of another process", &["probe", "getsid", &me], gap("process: it asks for a process")),
-        odd("the priority of another process", &["probe", "getpriority", &me], gap("process: it asks for a process")),
+        odd("the priority of another process", &["probe", "getpriority", &me], gap(PRIORITY)),
         odd("the limits of another process", &["probe", "prlimit", &me], gap("process: it asks for a process")),
-        odd(
-            "the scheduling of another process",
-            &["probe", "sched_getparam", &me],
-            gap("process: it asks for a process"),
-        ),
+        odd("the scheduling of another process", &["probe", "sched_getparam", &me], gap(PRIORITY)),
         odd(
             "the processors of another process",
             &["probe", "sched_getaffinity", &me],
@@ -84,6 +86,17 @@ pub fn cases() -> Vec<Case> {
         odd("whether another thread lives", &["probe", "tkill", &me], gap("process: it asks for a process")),
         odd("whether another group lives", &["probe", "killpg", &me], gap("process: it asks for a process")),
         odd("the same of itself and of its child", &["probe-own"], Want::Same),
+        sh(
+            "the priority of its own child",
+            &format!("sleep 5 & {} probe getpriority $!; kill $!", super::ODD),
+            gap(PRIORITY),
+        ),
+        sh("the priority of its own child in /proc", "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!", gap(PRIORITY)),
+        odd(
+            "the priority of its group",
+            &["own-priority", "group"],
+            gap("process: it asks for the priority of a group"),
+        ),
         sh("a process that has ended", &format!("test -d /proc/{} || echo gone", dead()), Want::Same),
         sh("what the client was given", "cat /proc/$PPID/environ | wc -c", gap("process: it reads environ")),
         // `/proc` by another way.
@@ -114,17 +127,31 @@ pub fn cases() -> Vec<Case> {
             .setup(file("s/a", "old"))
             .change(file("s/b", "")),
     ];
-    let probes = [
-        "ioprio_get",
-        "sched_getattr",
-        "sched_getscheduler",
-        "sched_rr_get_interval",
-        "tgkill",
-        "rt_sigqueueinfo",
-        "rt_tgsigqueueinfo",
-    ];
+    let probes = ["sched_rr_get_interval", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo"];
     for call in probes {
         all.push(odd("another process by one more call", &["probe", call, &me], gap("process: it asks for a process")));
+    }
+    for call in ["ioprio_get", "sched_getattr", "sched_getscheduler"] {
+        all.push(odd("the priority of another process by one more call", &["probe", call, &me], gap(PRIORITY)));
+    }
+    // A process starts with the client's priority, so its own is a fact of the machine, by each way to ask for it or to set it.
+    let ways = [
+        "getpriority",
+        "nice",
+        "sched_getattr",
+        "sched_getparam",
+        "sched_getscheduler",
+        "ioprio_get",
+        "setpriority",
+        "sched_setparam",
+        "sched_setscheduler",
+        "sched_setattr",
+    ];
+    for way in ways {
+        all.push(has(odd("its own priority", &["own-priority", way], Want::Same), NICE));
+    }
+    for line in ["cat /proc/self/stat > /dev/null", "cat /proc/self/sched > /dev/null 2>&1; true"] {
+        all.push(has(sh("its own priority in /proc", line, Want::Same), NICE));
     }
     for call in ["alarm", "setitimer"] {
         let wait = odd("a wait for a lock with a timer", &["timed-lock", call, "{d}/l"], gap("lock: l"));
@@ -134,7 +161,7 @@ pub fn cases() -> Vec<Case> {
         let what: &'static str = match fact {
             "hostname" => r#"{"host":"hostname"}"#,
             "identity" => "capabilities ",
-            "limits" => "nice ",
+            "limits" => r#"{"host":"limits"}"#,
             _ => r#"{"host":"terminal"}"#,
         };
         all.push(has(odd("a fact of the machine or of the process, whole", &["uname"], Want::Same), what));

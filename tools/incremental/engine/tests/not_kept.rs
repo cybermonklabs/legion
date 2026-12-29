@@ -99,13 +99,13 @@ fn a_result_that_was_withdrawn_and_allowed_again_before_it_was_given_out() {
     let mut engine = scratch.engine(&mut plugin);
     let units = [unit("u")];
     assert!(matches!(engine.hold(&units).unwrap()[..], [Verdict::Keep { .. }]));
-    assert!(matches!(engine.give("u").unwrap(), Verdict::Keep { .. }));
+    assert!(matches!(engine.give("u").unwrap(), Ok(Verdict::Keep { .. })));
     let other = scratch.store();
     assert_eq!(other.withdraw(&Withdrawal::Off { why: "a doubt".to_owned() }).unwrap(), 1);
     assert_eq!(other.withdraw(&Withdrawal::On).unwrap(), 2);
-    assert!(matches!(engine.give("u").unwrap(), Verdict::Run(Why::Excluded(_))));
+    assert!(matches!(engine.give("u").unwrap(), Ok(Verdict::Run(Why::Excluded(_)))));
     assert!(matches!(engine.hold(&units).unwrap()[..], [Verdict::Keep { .. }]));
-    assert!(matches!(engine.give("u").unwrap(), Verdict::Keep { .. }));
+    assert!(matches!(engine.give("u").unwrap(), Ok(Verdict::Keep { .. })));
 }
 
 #[test]
@@ -320,7 +320,7 @@ fn a_unit_that_failed_and_for_which_nothing_changed() {
     let mut plugin = Closures::new(vec![unit("u"), needs("v", &["u"])], |_, asked| yes(asked), run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    let why = Why::Excluded("it failed: skipped".to_owned());
+    let why = Why::Excluded("it failed".to_owned());
     assert_eq!(ends["u"], End::Failed(why, "skipped".to_owned()));
     assert!(matches!(ends["v"], End::CannotRun(_)));
 }
@@ -625,4 +625,67 @@ fn two_units_that_read_what_the_other_makes_are_still_decided() {
     }
     let ends = scratch.drive(&mut plugin);
     assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+/// `makes` writes `x` in one mode and `y` in another, and `reads` reads `x` without naming `makes`. When a mode comes back, an
+/// older record of `makes` holds and brings back its `x`: `reads` has to be decided after that.
+#[test]
+fn a_unit_that_reads_what_an_older_record_of_another_one_brings_back() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        if name == "makes" {
+            let mode = scratch.read("mode");
+            let (path, text) = mode.split_once(' ').unwrap();
+            scratch.write(path, text);
+            return with_path(done(name, vec![got(own("mode", ""), &mode)]), "text", path);
+        }
+        scratch.write("seen", &scratch.read("x"));
+        with_path(done(name, vec![Asked::Alone(file("x"))]), "text", "seen")
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => found(&scratch.read("mode")),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("makes"), unit("reads")], answer, run);
+    for mode in ["x one", "x two", "y three", "x one", "x one"] {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        scratch.write("mode", mode);
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen"), scratch.read("x"), "{mode}: {ends:?}");
+    }
+}
+
+/// The same where it is a record of `reads` that is older than the newest ones which says that it reads `x`.
+#[test]
+fn a_unit_whose_older_record_reads_what_another_one_brings_back() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        if name == "makes" {
+            let mode = scratch.read("mode");
+            scratch.write("x", &mode);
+            return with_path(done(name, vec![got(own("mode", ""), &mode)]), "text", "x");
+        }
+        let reads = scratch.read("reads");
+        scratch.write("seen", &scratch.read(&reads));
+        with_path(done(name, vec![got(own("reads", ""), &reads), Asked::Alone(file(&reads))]), "text", "seen")
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(kind, _) => found(&scratch.read(kind)),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("makes"), unit("reads")], answer, run);
+    let mut builds = vec![("one", "z".to_owned()), ("two", "x".to_owned())];
+    // So many that the record which reads `x` is among the older ones that a decision looks at, and not the newest.
+    builds.extend((0..17).map(|other| ("two", format!("z{other}"))));
+    builds.extend([("one", "x".to_owned()), ("one", "x".to_owned())]);
+    for (mode, reads) in builds {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        scratch.write("mode", mode);
+        scratch.write("reads", &reads);
+        if reads != "x" {
+            scratch.write(&reads, &format!("{reads} is made by nobody"));
+        }
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen"), scratch.read(&reads), "{mode} {reads}: {ends:?}");
+    }
 }

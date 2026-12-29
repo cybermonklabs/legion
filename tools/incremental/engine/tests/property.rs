@@ -1,5 +1,8 @@
 //! After each edit, a run with the old store leaves what a run from nothing leaves, and no unit runs again with what an
 //! earlier run of it has read. The plug-in is this file, started again. It notes each thing that it reads.
+//!
+//! The second test edits the project while the engine works. Each line between the engine and the plug-in lies between two
+//! looks at the project, so it makes an edit at each of these moments in turn, and undoes it at a later one or not.
 #![allow(missing_docs)]
 
 use serde_json::{Value, json};
@@ -8,6 +11,21 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// One of the moments at which the project can change while the engine works. At those that `AIM` names, the project becomes
+/// the one in that file.
+fn moment() {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let now = COUNT.fetch_add(1, Ordering::Relaxed).to_string();
+    let aims = std::env::var("AIM").unwrap_or_default();
+    for file in aims.lines().filter_map(|aim| aim.strip_prefix(&now)?.strip_prefix(' ')) {
+        put(&serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap(), Path::new(""));
+    }
+    if let Some(moments) = std::env::var_os("MOMENTS") {
+        fs::write(moments, now).unwrap();
+    }
+}
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
@@ -98,6 +116,14 @@ fn answer(question: &Value, asker: Option<&str>, has_values: bool) -> Value {
             let has = files.into_iter().filter(|path| lines(path).iter().any(|word| word == first));
             layer(has.collect::<Vec<_>>().join(" "), &rests_on)
         }
+        (_, "result") => {
+            let order = asker.map(|asker| lines(&format!("askers/{asker}")).join(" ")).unwrap_or_default();
+            let mut rests_on = vec![json!({ "made": null })];
+            rests_on.extend(asker.map(|asker| own("order", asker)));
+            let mut layer = layer(content(format!("out/{first}/text").as_ref()) + &order, &rests_on);
+            layer["by_asker"] = json!(asker.is_none());
+            layer
+        }
         (_, "order") => layer(lines(&format!("askers/{first}")).join(" "), &[file(&format!("askers/{first}"))]),
         _ => {
             let order = asker.map(|asker| lines(&format!("askers/{asker}")));
@@ -133,6 +159,7 @@ fn run(unit: &str) -> Value {
             None => asked.push(question.clone()),
         }
     }
+    moment();
     let mut log = fs::File::options().append(true).create(true).open(std::env::var("LOG").unwrap()).unwrap();
     writeln!(log, "{}", json!([unit, all, definition["keep"] != false])).unwrap();
     if unit == "maker" {
@@ -143,6 +170,8 @@ fn run(unit: &str) -> Value {
     fs::create_dir_all(format!("{home}/tree/empty")).unwrap();
     fs::write(format!("{home}/text"), &all).unwrap();
     fs::write(format!("{home}/tree/{}", all.len() % 3), "").unwrap();
+    // The line comes after the clock moved since these writes, as with every plug-in.
+    incremental::clock::settle(&[format!("{home}/text").into(), format!("{home}/tree").into()]);
     let outputs = json!({"text": {"path": format!("{home}/text")}, "tree": {"path": format!("{home}/tree")}});
     json!({"ran": {"unit": unit, "ended": "done", "outputs": outputs, "asked": asked, "parts": parts, "complete": true,
         "observed_by": "plug-in"}})
@@ -155,11 +184,16 @@ fn the_plugin() {
         return;
     }
     let mut out = fs::File::options().write(true).open("/dev/fd/3").unwrap();
-    let mut say = |reply: Value| writeln!(out, "{reply}").unwrap();
+    let mut say = |reply: Value| {
+        moment();
+        writeln!(out, "{reply}").unwrap();
+        moment();
+    };
     let askers = std::env::var_os("ASKERS").is_some();
     say(json!({"plugin": {"speaks": 3, "name": "random", "version": "1", "askers": askers}}));
     for line in std::io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        moment();
         let (ask, run_these) = (&request["answer"], &request["run"]);
         if let Some(asked) = ask["questions"].as_array() {
             let answer = |question| answer(question, ask["asker"].as_str(), ask["values"] != json!([]));
@@ -196,7 +230,10 @@ impl Random {
         if number > 0 && self.below(3) > 0 {
             let need = self.below(number).to_string();
             unit["needs"] = json!([need]);
-            unit["reads"] = json!([unit["reads"][0], {"output": [need, self.pick(&["text", "tree"])]}]);
+            let output = json!({"output": [need, self.pick(&["text", "tree"])]});
+            unit["reads"] = json!([unit["reads"][0], if self.below(2) > 0 { own("result", &need) } else { output }]);
+            unit["asker"] = json!(["A", "B"][number % 2]);
+            unit["standpoint"] = own("order", text(&unit["asker"]));
         }
         for _ in 0..1 + self.below(3) {
             let (path, dir) = (self.pick(&FILES), self.pick(&["src", "src/d", "src/e"]));
@@ -244,9 +281,8 @@ fn edit(random: &mut Random, project: &mut Project, before: &mut Vec<Project>, r
     format!("{kind} {path} {number}")
 }
 
-/// Makes the files of the project what they should be, touches no other, and runs the engine. Gives what the plug-in ran:
-/// each unit, with all that it read and whether it may be kept.
-fn engine(project: &Project, root: &Path, jobs: usize) -> Vec<(String, String, bool)> {
+/// Makes the files of the project what they should be, and touches no other.
+fn put(project: &Project, root: &Path) {
     FILES.iter().filter(|path| !project.contains_key(**path)).for_each(|path| drop(fs::remove_file(root.join(path))));
     for (path, text) in project.iter().map(|(path, text)| (root.join(path), text)) {
         if fs::read_to_string(&path).ok().as_ref() != Some(text) {
@@ -254,6 +290,10 @@ fn engine(project: &Project, root: &Path, jobs: usize) -> Vec<(String, String, b
             fs::write(path, text).unwrap();
         }
     }
+}
+
+/// The engine for this project.
+fn command(project: &Project, root: &Path, jobs: usize) -> Command {
     let (store, log) = (root.with_file_name("store"), root.with_file_name("log"));
     let _ = fs::remove_file(&log);
     let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
@@ -263,15 +303,21 @@ fn engine(project: &Project, root: &Path, jobs: usize) -> Vec<(String, String, b
     if jobs.is_multiple_of(2) {
         engine.env("ASKERS", "");
     }
-    let output = engine.envs(project.get("$V").map(|text| ("V", text))).output().unwrap();
+    engine.envs(project.get("$V").map(|text| ("V", text)));
+    engine
+}
+
+/// Runs the engine for this project. Gives what the plug-in ran: each unit, with all that it read and whether it may be kept.
+fn engine(project: &Project, root: &Path, jobs: usize) -> Vec<(String, String, bool)> {
+    put(project, root);
+    let output = command(project, root, jobs).output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    let log = fs::read_to_string(&log).unwrap_or_default();
+    let log = fs::read_to_string(root.with_file_name("log")).unwrap_or_default();
     log.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
-fn holds_for(seed: u64, steps: usize) {
-    let dir = std::env::temp_dir().join(format!("incremental-property-{}-{seed}", std::process::id()));
-    let (root, fresh, mut random) = (dir.join("old/project"), dir.join("fresh/project"), Random(seed));
+/// A project with its first files.
+fn start(random: &mut Random) -> Project {
     let all = r#"{"unit": "all", "needs": ["maker"], "reads": [{"output": ["maker", "text"]}]}"#;
     let maker = r#"{"unit": "maker", "makes": true, "reads": [{"file": "src/a"}]}"#;
     let units = [("units/all", all), ("units/maker", maker)];
@@ -280,6 +326,18 @@ fn holds_for(seed: u64, steps: usize) {
     let always = ["askers/A", "askers/B", "src/d/always", "src/e/always"];
     project.extend(always.map(|path| (path.to_owned(), ORDERS[0].to_owned())));
     project.extend((0..8).map(|number| (format!("units/{number}"), random.unit(number))));
+    project
+}
+
+/// The outputs of each unit.
+fn outputs(root: &Path) -> BTreeMap<String, String> {
+    names(root.join("out")).into_iter().map(|unit| (unit.clone(), content(&root.join("out").join(unit)))).collect()
+}
+
+fn holds_for(seed: u64, steps: usize) {
+    let dir = std::env::temp_dir().join(format!("incremental-property-{}-{seed}", std::process::id()));
+    let (root, fresh, mut random) = (dir.join("old/project"), dir.join("fresh/project"), Random(seed));
+    let mut project = start(&mut random);
     let (mut before, mut edits) = (vec![project.clone()], vec!["start".to_owned()]);
     let mut read = BTreeMap::<String, Vec<String>>::new();
     for _ in 0..steps {
@@ -306,4 +364,72 @@ fn holds_for(seed: u64, steps: usize) {
 #[test]
 fn a_run_after_any_edit_leaves_what_a_run_from_nothing_leaves() {
     std::thread::scope(|scope| (1..=8).for_each(|seed| drop(scope.spawn(move || holds_for(seed, 12)))));
+}
+
+/// Makes an edit at every `step`th moment of a run, from the `first` on. Then two runs, for the edited project and for the one
+/// before, have to leave what runs from nothing leave. The second of them finds what the first did not look at.
+fn holds_at_each_moment(seed: u64, first: usize, step: usize) -> usize {
+    let dir = std::env::temp_dir().join(format!("incremental-aimed-{}-{seed}", std::process::id()));
+    let (root, mut random) = (dir.join("old/project"), Random(seed));
+    let mut project = start(&mut random);
+    let mut before = vec![project.clone()];
+    for _ in 0..3 {
+        engine(&project, &root, 1 + random.below(4));
+        edit(&mut random, &mut project, &mut before, &root);
+    }
+    let (jobs, mut edited, mut how) = (1 + random.below(4), project.clone(), String::new());
+    // A variable of a process does not change while it runs.
+    while edited == project || edited.get("$V") != project.get("$V") {
+        edited.clone_from(&project);
+        how = edit(&mut random, &mut edited, &mut before.clone(), &root);
+    }
+    let states = [&project, &edited].map(|state| {
+        let fresh = dir.join("fresh/project");
+        engine(state, &fresh, 1);
+        let judge = outputs(&fresh);
+        fs::remove_dir_all(dir.join("fresh")).unwrap();
+        (state, judge)
+    });
+    let files = ["before", "edited"].map(|name| dir.join(name));
+    for (file, (state, _)) in files.iter().zip(&states) {
+        fs::write(file, serde_json::to_string(state).unwrap()).unwrap();
+    }
+    let (case, moments) = (dir.join("case/project"), dir.join("moments"));
+    let aimed = |aims: &str| {
+        let _ = fs::remove_dir_all(dir.join("case"));
+        assert!(Command::new("cp").arg("-a").args([dir.join("old"), dir.join("case")]).status().unwrap().success());
+        put(&project, &case);
+        let done = command(&project, &case, jobs).env("AIM", aims).env("MOMENTS", &moments).output().unwrap();
+        assert_ne!(done.status.code(), Some(2), "seed {seed}, {how}, at {aims:?}: {done:?}");
+        fs::read_to_string(&moments).unwrap().parse::<usize>().unwrap()
+    };
+    let last = aimed("");
+    let mut count = 0;
+    for at in (first..=last).step_by(step) {
+        let undone = (random.below(2) > 0).then(|| at + 1 + random.below(last + 1 - at));
+        let undo = undone.map_or(String::new(), |undone| format!("{undone} {}\n", files[0].display()));
+        let ended = aimed(&format!("{at} {}\n{undo}", files[1].display()));
+        // The run can be shorter than the one without an edit.
+        let is_undone = undone.is_some_and(|undone| undone <= ended) || at > ended;
+        for (state, judge) in [usize::from(!is_undone), usize::from(is_undone)].map(|state| &states[state]) {
+            engine(state, &case, jobs);
+            let now = outputs(&case);
+            for (unit, judge) in judge {
+                let what =
+                    format!("seed {seed}, {how}, at {at} of {last}, undone at {undone:?}: the outputs of {unit}");
+                assert_eq!(now.get(unit), Some(judge), "{what}");
+            }
+        }
+        count += 1;
+    }
+    fs::remove_dir_all(dir).unwrap();
+    count
+}
+
+#[test]
+fn an_edit_at_any_moment_of_a_run_is_seen_by_the_next() {
+    // Each seed takes other moments, and all together every seventh.
+    std::thread::scope(|scope| {
+        (1..=8).for_each(|seed| drop(scope.spawn(move || holds_at_each_moment(seed, seed as usize % 7, 7))));
+    });
 }

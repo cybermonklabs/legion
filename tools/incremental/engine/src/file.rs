@@ -1,9 +1,10 @@
-//! The files that the engine writes for itself: records and layers.
+//! The files that the engine writes for itself: records, layers and stamps.
 //!
 //! The first line has the format and the SHA-256 of all that follows. Then come numbers, seven bits to a byte with the
 //! lowest first, and texts, each after its length. A file with anything wrong in it is refused whole.
 
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo};
+use crate::hidden::is_hidden;
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::place::{Below, ROOT};
 use crate::store::{Maker, Record};
@@ -16,8 +17,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-const RECORDS: &str = "incremental records 2";
-const LAYERS: &str = "incremental layers 2";
+const RECORDS: &str = "incremental records 4";
+const LAYERS: &str = "incremental layers 3";
 const STAMPS: &str = "incremental stamps 1";
 
 /// Bytes in the making.
@@ -96,6 +97,8 @@ impl Writer {
             Question::Variables(()) => (17, ["", ""]),
             Question::Arguments(()) => (18, ["", ""]),
             Question::Place(name) => (19, [name, ""]),
+            Question::Load(name) => (20, [name, ""]),
+            Question::OnPath(name) => (21, [name, ""]),
         };
         self.0.push(kind);
         texts.into_iter().for_each(|text| self.text(text));
@@ -293,6 +296,8 @@ impl<'a> Reader<'a> {
             17 if first.is_empty() => Question::Variables(()),
             18 if first.is_empty() => Question::Arguments(()),
             19 => Question::Place(first),
+            20 => Question::Load(first),
+            21 => Question::OnPath(first),
             _ => return None,
         })
     }
@@ -332,7 +337,10 @@ impl<'a> Table<'a> {
             table.notes.push(note);
         }
         for place in 0..table.notes.len() {
-            table.question(facts.notes.get(table.notes[place]).question);
+            let Note { question, answer, .. } = facts.notes.get(table.notes[place]);
+            let is_variable = matches!(facts.questions.get(*question), Question::Variable(_));
+            debug_assert!(!is_variable || is_hidden(answer), "the value of a variable goes into the store");
+            table.question(*question);
         }
         table
     }
@@ -350,22 +358,23 @@ impl<'a> Table<'a> {
         self.note_at[note as usize] as usize
     }
 
-    fn write(&mut self, to: &mut Writer) {
+    fn write(&mut self, to: &mut Writer, texts: Texts) {
         to.count(self.questions.len());
         for question in &self.questions {
             to.question(self.facts.questions.get(*question));
         }
         to.count(self.notes.len());
-        let mut texts = Vec::new();
+        let (mut said, says) = (Vec::new(), texts == Texts::With);
         for (place, note) in self.notes.iter().enumerate() {
             let note = self.facts.notes.get(*note);
             to.count(self.question_at[note.question as usize] as usize);
             to.answer(&note.answer);
             to.maybe(note.for_all.as_ref(), Writer::answer);
-            texts.extend(self.facts.text(note.question, &note.answer).map(|text| (place, text)));
+            let text = self.facts.text(note.question, &note.answer).filter(|_| says);
+            said.extend(text.map(|text| (place, text)));
         }
-        to.count(texts.len());
-        for (place, text) in texts {
+        to.count(said.len());
+        for (place, text) in said {
             to.count(place);
             to.text(text);
         }
@@ -388,8 +397,17 @@ impl<'a> Table<'a> {
     }
 }
 
+/// Whether a file has the texts that a plug-in gave for a reader.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Texts {
+    /// It has them.
+    With,
+    /// It has none: it goes to where more people read than the store.
+    Without,
+}
+
 /// These records as a file, with its name.
-pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record]) -> (String, Vec<u8>) {
+pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record], texts: Texts) -> (String, Vec<u8>) {
     let all =
         records.iter().flat_map(|record| record.notes.iter().flat_map(|list| list.iter()).chain(&record.standpoint));
     let mut table = Table::new(facts, all.copied());
@@ -404,7 +422,6 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
         rest.number(record.under);
         rest.number(record.took_ms);
         rest.0.push(u8::from(record.ended != Ended::Done));
-        rest.maybe(record.word.as_deref(), Writer::text);
         rest.maybe(
             match &record.complete {
                 Complete::Yes => None,
@@ -417,6 +434,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
             None => 0,
             Some(Observer::Engine) => 1,
             Some(Observer::PlugIn) => 2,
+            Some(Observer::User) => 3,
         });
         rest.count(record.outputs.len());
         for (name, kept) in &record.outputs {
@@ -450,7 +468,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
     let mut to = Writer::default();
     to.maker(maker);
     to.number(at_ms);
-    table.write(&mut to);
+    table.write(&mut to, texts);
     to.0.extend_from_slice(&all_lists.0);
     to.0.extend_from_slice(&rest.0);
     to.finish(RECORDS)
@@ -479,12 +497,12 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
             1 => Ended::Failed,
             _ => return None,
         };
-        let word = from.maybe(Reader::string)?;
         let complete = from.maybe(Reader::string)?.map_or(Complete::Yes, Complete::No);
         let observed_by = match from.byte()? {
             0 => None,
             1 => Some(Observer::Engine),
             2 => Some(Observer::PlugIn),
+            3 => Some(Observer::User),
             _ => return None,
         };
         let outputs = from.all(|from| {
@@ -509,7 +527,6 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
             under,
             took_ms,
             ended,
-            word,
             complete,
             observed_by,
             outputs,
@@ -546,7 +563,7 @@ pub fn write_layers(facts: &Facts, maker: &Maker, askers: &[Rc<String>], layers:
     }
     let mut to = Writer::default();
     to.maker(&Maker { by: BTreeMap::new(), ..maker.clone() });
-    table.write(&mut to);
+    table.write(&mut to, Texts::With);
     to.0.extend_from_slice(&rest.0);
     to.finish(LAYERS).1
 }

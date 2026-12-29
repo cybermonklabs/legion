@@ -2,6 +2,7 @@
 #![allow(missing_docs, dead_code)]
 
 use incremental::Result;
+use incremental::clock::{Clock, settle};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::message::{
@@ -16,7 +17,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 pub struct Scratch(PathBuf);
 
@@ -52,6 +53,7 @@ impl Scratch {
     }
 
     pub fn engine<'a>(&self, plugin: &'a mut Closures) -> Engine<'a> {
+        plugin.root = Some(self.path(""));
         Engine::new(World::new(self.path("")), self.store(), Some(plugin), Maker::default()).unwrap()
     }
 
@@ -81,8 +83,10 @@ pub struct Closures<'a> {
     pub units: Vec<Unit>,
     pub answer: AnswerWith<'a>,
     pub run: RunWith<'a>,
-    /// What each process shares.
+    /// What each process shares. A question alone gets the answer that it has when the process starts, where `root` is known.
     pub shared: Vec<Asked>,
+    /// The root of the project, which [`Scratch::engine`] sets.
+    pub root: Option<PathBuf>,
     /// Each question that was asked, with the asker.
     pub asked: RefCell<Vec<(Option<String>, Question)>>,
     /// For each request for several askers: who asks, and how many questions.
@@ -95,6 +99,12 @@ pub struct Closures<'a> {
     pub ended: Cell<u64>,
     /// The places that it names.
     pub places: BTreeMap<String, String>,
+    /// What it does at the start of each request for answers, as a plug-in that looks at the project once for each.
+    pub begin: Option<Box<dyn FnMut() + 'a>>,
+    /// What it read before the engine asked anything, and since when.
+    pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
+    /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
+    clock: Option<Clock>,
     events: VecDeque<Event>,
 }
 
@@ -110,18 +120,36 @@ impl<'a> Closures<'a> {
             answer: Box::new(answer),
             run: Box::new(run),
             shared: Vec::new(),
+            root: None,
             asked: RefCell::default(),
             many: RefCell::default(),
             handed: RefCell::default(),
             started: RefCell::default(),
             ended: Cell::new(0),
             places: BTreeMap::new(),
+            begin: None,
+            loaded: None,
+            clock: None,
             events: VecDeque::new(),
         }
     }
 
     pub fn times(&self, question: &Question) -> usize {
         self.asked.borrow().iter().filter(|(_, asked)| asked == question).count()
+    }
+
+    fn answer_now(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Vec<Given> {
+        self.handed.borrow_mut().extend(values);
+        let mut given = Vec::new();
+        for question in questions {
+            self.asked.borrow_mut().push((asker.map(str::to_owned), question.clone()));
+            given.push(match ((self.answer)(asker, &question), question) {
+                (Given::Answer(Answer::Unknown), Question::Units(None)) => value(json!(self.units)),
+                (Given::Answer(Answer::Unknown), Question::Asks(_)) => value(json!({})),
+                (given, _) => given,
+            });
+        }
+        given
     }
 }
 
@@ -146,38 +174,51 @@ impl Plugin for Closures<'_> {
         self.places.clone()
     }
 
+    fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
+        self.loaded.clone()
+    }
+
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
-        self.handed.borrow_mut().extend(values);
-        let mut given = Vec::new();
-        for question in questions {
-            self.asked.borrow_mut().push((asker.map(str::to_owned), question.clone()));
-            given.push(match ((self.answer)(asker, &question), question) {
-                (Given::Answer(Answer::Unknown), Question::Units(None)) => value(json!(self.units)),
-                (Given::Answer(Answer::Unknown), Question::Asks(_)) => value(json!({})),
-                (given, _) => given,
-            });
+        if let Some(begin) = &mut self.begin {
+            begin();
         }
-        Ok(given)
+        Ok(self.answer_now(asker, questions, values))
     }
 
     fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
         let sizes = asks.iter().map(|one| (one.asker.clone(), one.questions.len()));
         self.many.borrow_mut().push(sizes.collect());
-        asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect()
+        if let Some(begin) = &mut self.begin {
+            begin();
+        }
+        Ok(asks.into_iter().map(|one| self.answer_now(Some(&one.asker), one.questions, Vec::new())).collect())
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.started.borrow_mut().push(units.clone());
         let shared = format!("process {}", self.started.borrow().len());
+        let world = self.root.clone().map(World::new);
+        let got = |one: &Asked| match (one, &world) {
+            (Asked::Alone(question), Some(world)) => {
+                world.answer(question).map_or_else(|| one.clone(), |answer| Asked::Got(question.clone(), answer))
+            }
+            _ => one.clone(),
+        };
+        let shares: Vec<Asked> = self.shared.iter().map(got).collect();
         for unit in units {
             let mut ran = (self.run)(&unit.unit);
+            // As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
+            if let Some(clock) = &self.clock {
+                settle(&clock.paths(&ran.wrote()));
+                ran.said_at = Some(clock.take(&ran.wrote()));
+            }
             if !self.shared.is_empty() {
                 ran.shared.push(shared.clone());
             }
             self.events.push_back(Event::Ran(ran));
         }
         if !self.shared.is_empty() {
-            self.events.push_back(Event::Shared(shared, self.shared.clone()));
+            self.events.push_back(Event::Shared(shared, shares));
         }
         self.events.push_back(Event::Done(id));
         Ok(())
@@ -185,6 +226,10 @@ impl Plugin for Closures<'_> {
 
     fn event(&mut self, _: Option<Instant>) -> Result<Option<Event>> {
         Ok(self.events.pop_front())
+    }
+
+    fn clock(&mut self, clock: &Clock) {
+        self.clock = Some(clock.clone());
     }
 
     fn restart(&mut self) -> Result<()> {
@@ -265,10 +310,12 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         outputs: BTreeMap::new(),
         asked,
         parts: Vec::new(),
+        sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),
         took_ms: 1,
+        said_at: None,
     }
 }
 

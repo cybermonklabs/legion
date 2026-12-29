@@ -93,6 +93,11 @@ impl<T: Hash + Eq> Numbers<T> {
         number
     }
 
+    /// The number of this value, where it has one.
+    pub fn find(&self, value: &T) -> Option<u32> {
+        self.by_value.get(value).copied()
+    }
+
     /// The value with this number.
     pub fn get(&self, number: u32) -> &T {
         &self.all[number as usize]

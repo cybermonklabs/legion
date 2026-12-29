@@ -139,6 +139,35 @@ fn a_fact_of_the_machine_is_a_question() {
     assert_eq!(asked(&facts, &Ask::Host("identity".to_owned())), Some(answer::host("identity")));
 }
 
+/// A process starts with the client's priority, so a renice between two runs changes what it would find. Only a process that
+/// asks for its own has it as a question; one that asks for another's has a gap.
+#[test]
+fn only_a_process_that_asks_for_its_own_priority_has_it_as_a_question() {
+    let scratch = Scratch::new("priority");
+    let settings = settings(&scratch.at);
+    let odd = env!("CARGO_BIN_EXE_odd");
+    let nice = Ask::Host("nice".to_owned());
+    let lines = [
+        (format!("{odd} own-priority getpriority > /dev/null"), true),
+        ("cat /proc/self/stat > /dev/null".to_owned(), true),
+        ("uname > /dev/null".to_owned(), false),
+        ("cat /proc/self/status > /dev/null".to_owned(), false),
+    ];
+    for (line, asks) in lines {
+        let (ended, seen) = run(&scratch.at, &settings, &line);
+        assert!(ended == 0 && !seen.gaps.iter().any(|gap| gap.starts_with("process: ")), "{line}: {:?}", seen.gaps);
+        assert_eq!(asked(&all(&seen), &nice), asks.then(|| answer::host("nice")), "{line}");
+    }
+    let (_, seen) = run(&scratch.at, &settings, "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!");
+    let is_gap = |gap: &String| gap.starts_with("process: it asks for the priority of another process");
+    assert!(seen.gaps.iter().any(is_gap), "{:?}", seen.gaps);
+    let limits = answer::host("limits");
+    assert!(
+        matches!(&limits, Got::Found(text) if text.split(", ").count() == 16 && !text.contains("nice")),
+        "{limits:?}"
+    );
+}
+
 #[test]
 fn the_free_space_of_a_file_system_is_a_gap_and_no_question() {
     let scratch = Scratch::new("space");
