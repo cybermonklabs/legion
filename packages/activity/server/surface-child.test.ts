@@ -4,7 +4,13 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { openReadModel } from "./model";
 import { processRow } from "./process-row";
-import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
+import {
+  childProcesses,
+  serviceEntry,
+  serviceEnvironment,
+  serviceSettings,
+  startService,
+} from "./service.fixture";
 import { storeAnswer } from "./sources/store.fixture";
 import { residentBytes } from "./surface-child";
 import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
@@ -20,6 +26,30 @@ function alive(pid: number) {
     return false;
   }
 }
+
+// Fails if a service child takes the host's own activity store settings beside the test's store,
+// which the service refuses before it is ready.
+test("a service child takes the test's store settings and none of the host's", () => {
+  const host = {
+    TRANSCRIPT_STORE_URL: "https://store.example.test/",
+    TRANSCRIPT_STORE_TOKEN_FILE: "/host/token",
+    ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL: "https://identity.example.test/",
+  };
+  const before = Object.fromEntries(Object.keys(host).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, host);
+  try {
+    const env = serviceEnvironment({ ACTIVITY_TRANSCRIPT_STORE_URL: "http://127.0.0.1:1/" });
+    expect(Object.keys(env).filter((name) => name.includes("TRANSCRIPT_STORE_"))).toEqual([
+      "ACTIVITY_TRANSCRIPT_STORE_URL",
+    ]);
+    expect(env.PATH).toBe(process.env.PATH);
+  } finally {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
 
 // Fails if the reading is not the process's resident memory, or if a process that is gone reads
 // as zero instead of unknown.
@@ -143,7 +173,7 @@ processRow(
     const entry = await serviceEntry();
     const service = Bun.spawn({
       cmd: [process.execPath, entry.path],
-      env: { ...process.env, ...(await serviceSettings(temp(), store.url)) },
+      env: serviceEnvironment(await serviceSettings(temp(), store.url)),
       stdout: "pipe",
       stderr: "ignore",
     });

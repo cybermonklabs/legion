@@ -17,7 +17,13 @@ import {
   fixtureRoutes,
   recordedPool,
 } from "./read-pool.fixture";
-import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
+import {
+  childProcesses,
+  serviceEntry,
+  serviceEnvironment,
+  serviceSettings,
+  startService,
+} from "./service.fixture";
 import { createReader } from "./sources/store";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
@@ -1044,14 +1050,13 @@ processRow("the service process exits on SIGTERM with its writer and read worker
   });
   const service = Bun.spawn({
     cmd: [process.execPath, join(import.meta.dir, "index.ts")],
-    env: {
-      ...process.env,
+    env: serviceEnvironment({
       ACTIVITY_WEB_DIST: web,
       ACTIVITY_DB_PATH: join(directory, "data", "model.sqlite"),
       ACTIVITY_PORT: "0",
       ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
       ACTIVITY_REFRESH_SECONDS: "3600",
-    },
+    }),
     stdout: "pipe",
     stderr: "ignore",
   });

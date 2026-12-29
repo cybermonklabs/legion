@@ -178,6 +178,18 @@ export async function serviceSettings(directory: string, store: URL) {
   };
 }
 
+/**
+ * The environment of a service child process: this process's, without any activity store setting
+ * the host has for its own use, and then `settings`. The service refuses a store token or identity
+ * of one prefix beside a store URL of the other, so a host setting left in would stop the child.
+ */
+export function serviceEnvironment(settings: Record<string, string>) {
+  const inherited = Object.entries(process.env).filter(
+    ([name]) => !/^(?:ACTIVITY_)?TRANSCRIPT_STORE_/u.test(name)
+  );
+  return { ...Object.fromEntries(inherited), ...settings };
+}
+
 /** Starts the service in this process, with a store that returns no rows. */
 export async function startService(directory: string, entry?: ServiceEntry) {
   const store = Bun.serve({
