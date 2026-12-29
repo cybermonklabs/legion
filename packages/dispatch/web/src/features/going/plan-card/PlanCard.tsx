@@ -106,6 +106,8 @@ export const PLAN_TICK_ATTRIBUTE = "data-plan-tick";
 
 const LEFT_OUT = /^Left out:/u;
 
+const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was approved.";
+
 const ISSUE_KEY = new RegExp(`\\b(${issueKeyPattern})\\b`, "gu");
 
 const CHIP = "inline-flex max-w-full items-center gap-1 rounded-full px-2 text-xs";
@@ -221,7 +223,7 @@ function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
       <span className={textMutedOnSurfaceMuted}>{change.label}</span>
       {change.before.length === 0 ? null : (
         <span
-          className={`box-decoration-clone rounded-xs px-1 line-through decoration-2 ${diffRemovedBg} ${diffRemovedText}`}
+          className={`box-decoration-clone rounded-xs px-1 line-through ${partsText(change.before).length > 4 ? "decoration-2" : ""} ${diffRemovedBg} ${diffRemovedText}`}
         >
           <Parts parts={change.before} tone={diffRemovedText} />
         </span>
@@ -321,7 +323,7 @@ function NewIssueFields({
       className="flex min-w-0 flex-wrap items-end gap-x-2 gap-y-2 md:gap-y-1"
       data-plan-fields=""
     >
-      <div className="flex basis-full flex-col md:max-w-full md:flex-1 md:basis-auto">
+      <div className="flex min-w-0 max-w-full basis-full flex-col md:flex-1 md:basis-auto">
         <Field label="Title">
           <Input
             aria-label={`Title of the new issue in row ${row + 1}`}
@@ -332,7 +334,7 @@ function NewIssueFields({
         <span
           aria-hidden="true"
           // biome-ignore lint/plugin: the hidden measure takes the 16 px font the page gives every input below 80rem, so the title box stays as wide as its words.
-          className="invisible h-0 min-w-56 overflow-hidden whitespace-pre border-x px-4 text-sm max-xl:text-base"
+          className="invisible h-0 min-w-56 max-w-full overflow-hidden whitespace-pre border-x px-4 text-sm max-xl:text-base"
           data-plan-title-width=""
         >
           {fields.title}
@@ -767,7 +769,7 @@ function PlanFoot({
           >
             Reject
           </Button>
-          <span className={`hidden text-xs md:inline ${textMutedOnSurface}`}>
+          <span className={`text-xs ${textMutedOnSurface}`}>
             Nothing changes until you approve.
           </span>
         </>
@@ -1073,13 +1075,15 @@ export function RunHead({
 }): ReactNode {
   return (
     <div
-      className={`flex min-w-0 shrink-0 items-center gap-3 border-b px-3 py-2 ${borderDefault}`}
+      className={`flex min-w-0 shrink-0 items-start gap-3 border-b px-3 py-2 md:items-center ${borderDefault}`}
       data-plan-head=""
     >
-      <h2 className={`min-w-0 flex-1 truncate text-sm font-semibold ${textPrimaryOnSurface}`}>
-        {title}
+      <h2 className={`min-w-0 flex-1 text-sm font-semibold ${textPrimaryOnSurface}`}>
+        <span className="line-clamp-2 md:truncate">{title}</span>
         {issue === undefined ? null : (
-          <span className={`ml-2 font-normal ${textMutedOnSurface}`}>on the issue {issue}</span>
+          <span className={`block font-normal md:inline md:ml-2 ${textMutedOnSurface}`}>
+            on the issue {issue}
+          </span>
         )}
       </h2>
       <Button onClick={onClose} variant="secondary-compact">
@@ -1113,6 +1117,14 @@ export function RunView({
           {model.carried}
         </p>
       )}
+      {phase === "review" && model.changed.size > 0 ? (
+        <p
+          className={`min-w-0 rounded-md px-3 py-2 text-sm ${calloutDangerBg} ${textPrimaryOnSurface}`}
+          data-plan-moved=""
+        >
+          {PLAN_MOVED_WORDS}
+        </p>
+      ) : null}
       {plan === undefined ||
       phase === "working" ||
       phase === "question" ||

@@ -5,7 +5,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Kbd } from "@legion/design/ui";
+import { Button, Kbd } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
@@ -80,6 +80,7 @@ import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { BarBox } from "./BarBox";
 import { NEW_ISSUE_GROUP_ID, NEW_ISSUE_OPTION_ID, useNewIssueOffer } from "./NewIssueOffer";
+import { nextStep } from "./next-step";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
 import { type RecentItem, readRecents } from "./recents";
@@ -772,11 +773,10 @@ function PaletteDialog({
       };
     });
   const actionNamed = actionOptions.some((option) => option.leads);
+  const canAnswer = answersQuestions(capability);
   const asks =
-    answersQuestions(capability) &&
-    capability?.can_change === true &&
-    configured === true &&
-    login !== undefined;
+    canAnswer && capability?.can_change === true && configured === true && login !== undefined;
+  const question = nextStep(searchText, keyOrTitle) === "ask";
   const changeBar = usePlanBar({
     asks,
     canChange: capability?.can_change === true,
@@ -856,7 +856,7 @@ function PaletteDialog({
     firstHidden === undefined ? [] : [{ id: ALL_HITS_ID, kind: "all-hits" }];
   const newIssue = useNewIssueOffer({
     firstMessage: !answerCard,
-    offered: showHits && results.length === 0,
+    offered: showHits && results.length === 0 && !question,
     onOpen: (key) => {
       navigate(buildIssuePath({ key, kind: "issue" }));
       onClose();
@@ -1069,7 +1069,11 @@ function PaletteDialog({
   );
   const leadActive = lead !== undefined && activeRow?.id === lead.id;
   const answerCardShown =
-    answerAllowed && configured === true && login !== undefined && pausedAt !== undefined;
+    answerAllowed &&
+    canAnswer &&
+    configured === true &&
+    login !== undefined &&
+    pausedAt !== undefined;
   const answer = answerCardShown ? (
     <Suspense
       fallback={
@@ -1154,7 +1158,16 @@ function PaletteDialog({
           ref={dialog.containerRef}
           role="dialog"
         >
-          {changeBar.head === undefined ? null : (
+          {changeBar.head === undefined ? (
+            <div
+              className={`hidden shrink-0 items-center justify-end border-b px-3 py-2 touch-floor:flex ${borderDefault}`}
+              data-bar-close=""
+            >
+              <Button onClick={onClose} variant="secondary-compact">
+                Close
+              </Button>
+            </div>
+          ) : (
             <RunHead issue={changeBar.head.issue} onClose={onClose} title={changeBar.head.title} />
           )}
           {runOpen ? null : boxBlock}
@@ -1178,7 +1191,9 @@ function PaletteDialog({
             >
               {lead === undefined ? (
                 answer === null ? null : (
-                  <div className="p-3">{answer}</div>
+                  <div className="p-3" data-testid="going-answer-slot">
+                    {answer}
+                  </div>
                 )
               ) : (
                 <div
@@ -1188,7 +1203,11 @@ function PaletteDialog({
                   <div aria-label="Next step" id={NEXT_STEP_ID} role="listbox">
                     {stepOption(lead, false)}
                   </div>
-                  {answer === null ? null : <div className="px-3 pb-3">{answer}</div>}
+                  {answer === null ? null : (
+                    <div className="px-3 pb-3" data-testid="going-answer-slot">
+                      {answer}
+                    </div>
+                  )}
                 </div>
               )}
               {restRows === 0 ? null : (

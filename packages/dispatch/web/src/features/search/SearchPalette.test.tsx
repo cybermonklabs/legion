@@ -2686,6 +2686,50 @@ test("with the answer card preview on, the same question reads the capability an
   expect(on.note?.textContent).toBe("Answers are off on this Dispatch: it has no answering model.");
 });
 
+test("a server that plans changes but answers nothing draws no answer box at all", async () => {
+  const user = userOnFakeClock();
+  window.localStorage.setItem(ANSWER_CARD_KEY, "on");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: true, model: "stand-in" },
+    can_change: true,
+    model_configured: true,
+  });
+  const view = renderPalette({ queryClient: signedInClient() });
+  try {
+    await searchFor(user, "where does the astrolabe log stand");
+    await tick(MEANING_PAUSE_MS);
+    await settle();
+    expect(screen.queryByTestId("going-answer-slot")).toBeNull();
+    expect(screen.queryByTestId("going-answer")).toBeNull();
+    expect(screen.queryByTestId("going-cannot-answer")).toBeNull();
+  } finally {
+    window.localStorage.removeItem(ANSWER_CARD_KEY);
+    search.mockRestore();
+    capability.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("the bar with no run keeps a Close for a reader with no keyboard", async () => {
+  const closed = jest.fn();
+  const view = renderPalette({ onClose: closed });
+  try {
+    const close = document.querySelector("[data-bar-close]");
+    if (close === null) throw new Error("the bar has no way out");
+    expect(close.className).toContain("touch-floor:flex");
+    expect(close.className).toContain("hidden");
+    await userOnFakeClock().click(
+      within(close as HTMLElement).getByRole("button", { name: "Close" })
+    );
+    expect(closed).toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): Promise<T> {
   if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({

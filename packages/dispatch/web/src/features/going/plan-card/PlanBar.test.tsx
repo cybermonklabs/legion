@@ -254,6 +254,7 @@ test("the card has a head with the request and its issue, a You bubble, open ste
     const head = document.querySelector("[data-plan-head]");
     if (head === null) throw new Error("the card has no head");
     expect(head.querySelector("h2")?.textContent).toBe(ASKED);
+    expect(head.querySelector("h2 span")?.className).toContain("line-clamp-2");
     const turn = runView().querySelector<HTMLElement>("[data-plan-turn]");
     expect(turn?.textContent).toContain(`You${ASKED}`);
     const steps = runView().querySelector<HTMLElement>("[data-plan-steps]");
@@ -268,12 +269,99 @@ test("the card has a head with the request and its issue, a You bubble, open ste
   }
 });
 
+test("a short old value keeps the thin strike, and a long one the thick strike", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        planRow(0, { before: { priority: 3, priority_from: null, resolved_priority: 3 } }),
+        planRow(1, {
+          after: { title: "Hull plating survey, part two" },
+          before: { title: "Hull plating survey" },
+          fields: ["title"],
+        }),
+      ])
+    );
+    const short = planRowElement(0).querySelector(".line-through");
+    const long = planRowElement(1).querySelector(".line-through");
+    expect(short?.textContent).toBe("P3");
+    expect(short?.className).not.toContain("decoration-2");
+    expect(long?.className).toContain("decoration-2");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a new issue's title box stays inside the card", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        planRow(0, {
+          after: { title: "Parse footnotes" },
+          before: null,
+          class: "create_plain",
+          fields: ["title"],
+          tool: "dispatch_create_issue",
+        }),
+      ])
+    );
+    const fields = planRowElement(0).querySelector("[data-plan-fields]");
+    const measure = fields?.querySelector("[data-plan-title-width]");
+    expect(measure?.className).toContain("max-w-full");
+    expect(fields?.firstElementChild?.className).toContain("max-w-full");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a plan that moved under the approval says so on the screen, not only to a reader", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () => {
+    throw new ApiError(409, { code: "PLAN_MOVED", error: "the plan moved" });
+  });
+  try {
+    await planSeen(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        threeRows.map((row, at) =>
+          at === 0 ? { ...row, claim: { id: "ben@example.com", kind: "user" } } : row
+        ) as PlanRow[],
+        { state: "waiting", version: "v2" }
+      ),
+    });
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    const moved = runView().querySelector("[data-plan-moved]");
+    expect(moved?.textContent).toBe(
+      "The plan changed before your approval, and nothing was approved."
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the promise that nothing changes until an approval stands where there is no wide screen", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    const promise = within(planFoot()).getByText("Nothing changes until you approve.");
+    expect(promise.className).not.toContain("hidden");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("the old value is struck through with a line that carries on a dark card", async () => {
   const bar = openBar();
   try {
     await planSeen(bar);
     const struck = planRowElement(0).querySelector(".line-through");
     if (struck === null) throw new Error("no old value is struck through");
+    expect(struck.textContent).toBe("No priority");
     expect(struck.className).toContain("decoration-2");
     expect(struck.className).toContain("bg-badge-danger-raised");
     expect(struck.className).toContain("text-diff-removed-ink");

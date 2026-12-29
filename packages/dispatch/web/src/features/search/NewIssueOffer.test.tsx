@@ -146,6 +146,21 @@ async function offerFor(user: UserEvent): Promise<HTMLElement> {
   );
 }
 
+test("a question that matched nothing is left to the hits, and Enter files nothing", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  try {
+    await user.click(screen.getByRole("combobox", { name: "Search" }));
+    await user.paste("which evals are in this project");
+    await waitFor(() => expect(screen.getByText(/^No results for/u)).toBeTruthy());
+    expect(screen.queryByRole("option", { name: /^File as a new issue/u })).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(bar.createIssue).not.toHaveBeenCalled();
+  } finally {
+    bar.restore();
+  }
+});
+
 test("offers words that matched nothing as a new issue and writes nothing until it is pressed", async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "sess-1" });
