@@ -74,6 +74,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
 
+- The runtime suite (`internal/runtime/runtimetest`) checks the same process contract in tmux and Agent Sandbox for Oh My Pi and Claude Code.
+  A runtime that can freeze a place without replacing its processes also tests freeze and thaw through `runtime.Freezer`.
+
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.
 
@@ -436,8 +439,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   Each managed `gh` request uses the worker's signed Cipher GitHub session when that launch enables the route.
-  The daemon binds the session to the active step, and ending a delivery records an exact role retirement in the same transaction as the delivery's end.
-  The relay may use the target owner's token only after it establishes that Cipher was unreachable before the request was sent.
+  The daemon keeps the signed step for the role's lifetime across turns.
+  A change or end of the role records the exact step that Cipher must retire.
+  An unreachable Cipher session stops managed `gh` calls while the daemon retries session startup.
   The existing caller credentials and Airlock grants keep their own routes.
   The jj overlay and `legion git` write commit attribution.
 

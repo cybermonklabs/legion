@@ -9,7 +9,6 @@ import {
   approve,
   closeOnChecks,
   DELIVERY_DATE,
-  enterVerifying,
   file,
   handOver,
   linkPullRequest,
@@ -148,7 +147,7 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "status-events",
-      alt: "The issue after the phases ran: Retro in its header, and its Activity tab newest first: the Legion daemon's status update, the architect's acceptance, one update from the implementer, and alice's approval of the spec.",
+      alt: "The issue after the architect accepted it: In progress in its header, and its Activity tab newest first: the architect's acceptance, one update from the implementer, and alice's approval of the spec.",
       route: activity,
       viewport: "desktop",
       theme: "light",
@@ -184,10 +183,7 @@ const legion: ShotSet<LegionJourney> = {
       route: conversation,
       viewport: "desktop",
       theme: "light",
-      prepare: async (journey) => {
-        await enterVerifying(journey);
-        await closeOnChecks(journey);
-      },
+      prepare: closeOnChecks,
       ready: async (page) => {
         await expect(turns(page)).toContainText("Signed off.");
         await expect(statusOf(page)).toHaveAttribute("data-issue-status", "done");

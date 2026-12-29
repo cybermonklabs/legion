@@ -121,7 +121,7 @@ type Claim struct {
 	LeakCheckCause               string
 	PendingCause                 FailureCause
 	Pending                      *Delivery
-	GitHubRoleEnd                GitHubRoleEnd `json:"-"`
+	GitHubRole                   GitHubRole `json:"-"`
 	LastTurnStart                time.Time
 	LastTurnEnd                  time.Time
 	TurnOutcomes                 []TurnOutcome
@@ -653,6 +653,7 @@ type Machine struct {
 	enrollmentSent          bool
 	githubEnrollmentFailure enrollmentFailure
 	githubRoleRetry         string
+	githubRoleWrite         bool
 	heldNames               map[Hold]bool
 	unheldDelivery          string
 	staleHeldDelivery       string
@@ -3646,7 +3647,8 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.disarmAll()
 	m.githubEnrollmentFailure = enrollmentFailure{}
-	m.githubRoleRetry = ""
+	m.githubRoleRetry, m.githubRoleWrite = "", false
+	m.claim.GitHubRole = GitHubRole{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake, m.taskStartLet = nil, false
 	if m.sendUnproven() {
@@ -4247,6 +4249,9 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	}
 	if c.ProcessEnded != (EndedProcess{}) && c.ProcessEndedAt().IsZero() {
 		c.ProcessEnded, changed = EndedProcess{}, true
+	}
+	if c.GitHubRole.Step != "" && !c.GitHubRole.holds(*c) {
+		c.GitHubRole, changed = GitHubRole{}, true
 	}
 	if c.PodReplacement != (PodReplacementHold{}) && !c.PodReplacement.Matches(c.Locator) {
 		c.PodReplacement, changed = PodReplacementHold{}, true

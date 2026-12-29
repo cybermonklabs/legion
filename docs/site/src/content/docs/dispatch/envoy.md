@@ -108,6 +108,18 @@ It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_gro
 Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` copy.
 A body past the bus's maximum payload is stored as a marker that names the delivery and object.
 Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, which retains receipts for up to 72 hours.
+A receipt names its copy by sequence and by the epoch of the `ENVOY_CI_COPIES` stream that holds it: the stream's creation time in Unix microseconds.
+The listener takes the epoch before it publishes the copy, and after the stream acknowledges the copy it asks the stream's leader for the epoch again.
+It stores the receipt only when that answer is the epoch it took before the publish.
+When the answer is another epoch or no stream, or the read fails, the delivery gets a 503 and that attempt stores no receipt; `envoy-dispatch redeliver-webhooks` asks GitHub to send failed deliveries again.
+
+This check has a limit after a recreation.
+A reply to a stream delete is evidence only about the server that sent it: a member that sees no group leader can send it, and so can the metadata leader when every peer of the group is offline, and nothing retires every former replica.
+A server that still holds the deleted stream and counts itself its leader can then answer the read first with the old epoch, and the receipt names the old epoch with the new stream's sequence.
+Dispatch still applies the copy when its consumer reads it from the new stream.
+If that copy is lost first, the receipt cannot repair it: either Dispatch never records the delivery's CI state from events, or it keeps the receipt open and the merge window does not merge that head commit until a new push or until the operator clears the receipt.
+When an answer names an epoch whose stream a newer one had replaced before the read was sent, the listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts it in `envoy_listener_ci_copy_stale_epoch_answers_total`.
+Before you delete or recreate `ENVOY_CI_COPIES`, and when you see that line, follow [Recreating `ENVOY_CI_COPIES`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#recreating-envoy_ci_copies).
 
 Follow `notifications.github.<owner>.<repo>.ci.>` explicitly to receive these events; an ordinary repository wildcard receives neither the copy nor the receipt.
 The webhook listener writes session references and receipts only when a registered `ci` subscription matches the delivery. The subscription still matches while its session is disconnected.
@@ -260,6 +272,41 @@ Actions job on the default branch). Otherwise it is `ci-recorded` with the `reco
 changes any held records, `published` if it publishes another envelope, or `ignored`. A stored CI copy changes the outcome
 to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome, unless only its merge-state record failed, though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records` and `attempt`.
+
+Each CI record has a bound of 384 KiB. A write that would take a record past it first trims the
+record: it drops the runs of each completed GitHub Actions check suite whose jobs later runs
+superseded, keeps the suite and its workflow facts, records in the suite the attempt it trimmed
+(`trimmed_attempt`) and the highest check run it dropped (`trimmed_through`), and logs
+`ci record trimmed the runs of superseded check suites to stay within its bound` with `suites` and
+`runs`. A suite keeps its runs where they can still decide a check: for each job name, workflow
+file and event, the suite of the newest run, the suite of the newest completed run that was not
+skipped (a reader falls back to it if a newer run that has not completed ends skipped), the newest
+suite of each, and each suite that can supply the newest skipped run; a suite that
+holds a check's current run, a ci-ok run from before ci-ok's evidence end, a run that has not
+completed, two jobs of one name in one attempt, or runs of one name that did not conclude alike
+and that its attempts do not place apart; a suite whose workflow facts or path the record lacks;
+and a suite the record does not hold whole. A webhook delivery of a run, or of its job attempt
+or dropped-run note, or the listener's repair of a dropped run and its job attempt, at or below
+the suite's `trimmed_through` changes nothing, so a late or
+repeated delivery cannot put a dropped run back; a whole listing read from GitHub can, and the
+write trims again if it must. A later attempt of a trimmed suite, or a completion that counts
+more runs, is checked for its runs again. Where nothing is left to trim,
+the record keeps none of the delivery's observation and is marked overflowed; where the mark
+itself would pass the bound, the record also drops its run history, which no reader reads from an
+overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
+bytes, to at most 393,234 bytes: the bucket sets no value limit of its own, and the NATS server's
+`max_payload` is 1,048,576 bytes. The refusal logs `github ci record refused` (or its `suite`, `suite event` or
+`status` form), the line the webhook-refused alarm counts, whose error names the record's key,
+`<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery
+of it would meet the same full record. A redelivery that meets the refusal again logs the line
+behind `redelivery <delivery>: `, which the alarm does not count, so the alarm counts each
+delivery's first refusal only. An overflowed record refuses in the same way each later
+write that would change it; a refused job-attempt or dropped-run note logs `github CI job attempt
+refused` or `github dropped CI run note refused`, which the alarm also counts, and the note still
+goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no
+whole run list, and the record stays overflowed until the bucket's age limit removes it, 7 days
+after its last write, or the pull request gets a new head. A size refusal from NATS itself leaves
+no mark and answers `503`, so a redelivery can store the delivery once NATS accepts it.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
 record's `github ci record failed: <error>`), names after the error the delivery, its event and,
@@ -1560,6 +1607,12 @@ has not created its generation's retention durable, so it leaves the stream as i
 subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
+
+The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
+the stream holds it, and keeps atomic batches (`allow_atomic`) off. A start, a keeper pass and the
+switch to interest retention set no value of their own, and a listener of a lower stream
+generation, whose writes would drop it, leaves the stream as it is. A server that knows no fast
+batch reports no such setting, and the listener's writes carry none.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap

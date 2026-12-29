@@ -111,8 +111,8 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 	t.Parallel()
 	tester := "WIDGETS_TEST_SESSION"
 	reviewer := "WIDGETS_REVIEW_SESSION"
-	profile := func(name, role, contents string) string {
-		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":%q},"github":{"accounts":["acme"],"permissions":{"contents":%q,"metadata":"read"},"value":"installations"},"proxy":{"hosts":["api.github.com","uploads.github.com"],"headers":["Authorization"]}}`, name, role, contents)
+	profile := func(name, role, contents, maxGrant string) string {
+		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":%q},"github":{"accounts":["acme"],"permissions":{"contents":%q,"metadata":"read"},"value":"installations"},"proxy":{"hosts":["api.github.com","uploads.github.com"],"headers":["Authorization"]},"maxGrant":%q}`, name, role, contents, maxGrant)
 	}
 	var machine *requests.Machine
 	var local *memory.Store
@@ -121,7 +121,7 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 		local = d.Machine.Secrets.(*memory.Store)
 		local.Put(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store,
-			policytest.ProfilesFile(profile(tester, "tester", "read"), profile(reviewer, "reviewer", "write")), "legion-daemon")
+			policytest.ProfilesFile(profile(tester, "tester", "read", "5m500ms"), profile(reviewer, "reviewer", "write", "24h")), "legion-daemon")
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: "legion-daemon"}
 		d.Machine.GitHubAppFieldRequesters = []string{"legion-daemon"}
@@ -157,7 +157,7 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 			t.Fatalf("request %s = %d %s, want 403 %s", name, status, body, code)
 		}
 	}
-	grant := func(profile string) string {
+	grant := func(profile string, lifetime time.Duration) string {
 		t.Helper()
 		status, body := request("GITHUB_SESSION")
 		if status != http.StatusCreated && status != http.StatusOK {
@@ -169,6 +169,14 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 		}
 		if got := s.column(t, "select name from request_secrets where request_id=$1", created.RequestID); !reflect.DeepEqual(got, []string{profile}) {
 			t.Fatalf("selected profiles = %q, want [%s]", got, profile)
+		}
+		var grantedAt, expiresAt time.Time
+		if err := s.Store.Pool.QueryRow(t.Context(), `select created_at, expires_at from grants where id=$1`, *created.GrantID).
+			Scan(&grantedAt, &expiresAt); err != nil {
+			t.Fatalf("read the %s grant's expiry: %v", profile, err)
+		}
+		if got := expiresAt.Sub(grantedAt); got != lifetime {
+			t.Fatalf("role profile %s grant lifetime = %v, want %v", profile, got, lifetime)
 		}
 		return *created.GrantID
 	}
@@ -202,9 +210,20 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 	if status, body := s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{"request": signed}); status != http.StatusForbidden {
 		t.Fatalf("targeted session = %d %s, want refusal", status, body)
 	}
-	old := grant(tester)
-	if reused := grant(tester); reused != old {
+	old := grant(tester, 5*time.Minute)
+	if reused := grant(tester, 5*time.Minute); reused != old {
 		t.Fatalf("the current step did not reuse its grant: %s, want %s", reused, old)
+	}
+	tooLong := 301
+	signed, err = record.Sign(key, s.URL, []record.AuthorizationDetail{{
+		Type: record.KindAgentSecret, Identifier: "GITHUB_SESSION", Actions: []string{"inject"},
+	}}, "explicitly ask for a longer GitHub session", "", &tooLong, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{"request": signed}); status != http.StatusBadRequest ||
+		decode[wireError](t, body).Code != "GRANT_REQUIRES_LIFETIME" {
+		t.Fatalf("explicit 301-second request = %d %s, want 400 GRANT_REQUIRES_LIFETIME", status, body)
 	}
 	password := open(old, tester)
 	if grants, err := machine.ProxyGrantsOfEnrollment(t.Context(), id, "", []string{tester}); err != nil ||
@@ -219,11 +238,11 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 	if status, body := s.session(t, key, id, http.MethodPost, "/v1/grants/"+old+"/values", nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
 		t.Fatalf("release the previous role's grant = %d %s, want 403 GRANT_NOT_LIVE", status, body)
 	}
-	grant(reviewer)
+	grant(reviewer, 12*time.Hour)
 	update("N+1", "", "", false)
 	refuse("GITHUB_SESSION", "GITHUB_ROLE_STEP_REQUIRED")
 	update("N+2", "N+1", "tester", true)
-	currentGrant := grant(tester)
+	currentGrant := grant(tester, 5*time.Minute)
 	if currentGrant == old {
 		t.Fatal("returning to a role reused its earlier grant")
 	}

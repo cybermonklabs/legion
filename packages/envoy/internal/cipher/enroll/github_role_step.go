@@ -40,6 +40,9 @@ func (s *Service) SetGitHubRoleStep(ctx context.Context, cred Credential, id str
 	}
 
 	if !in.Active {
+		if _, err := tx.Exec(ctx, `insert into github_role_step_ends (enrollment_id, step) values ($1,$2) on conflict do nothing`, id, in.Step); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `update github_role_steps set active=false where enrollment_id=$1 and step=$2 and active`, id, in.Step); err != nil {
 			return err
 		}
@@ -60,6 +63,18 @@ func (s *Service) SetGitHubRoleStep(ctx context.Context, cred Credential, id str
 	}
 	if currentStep != in.PreviousStep {
 		return ErrGitHubRoleStepChanged
+	}
+	var ended bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from github_role_step_ends where enrollment_id=$1 and step=$2)`, id, in.Step).Scan(&ended); err != nil {
+		return err
+	}
+	if ended {
+		return ErrGitHubRoleStepChanged
+	}
+	if currentStep != "" {
+		if _, err := tx.Exec(ctx, `insert into github_role_step_ends (enrollment_id, step) values ($1,$2) on conflict do nothing`, id, currentStep); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(ctx, `insert into github_role_steps (enrollment_id, step, role, active) values ($1,$2,$3,true)
 		on conflict (enrollment_id) do update set step=excluded.step, role=excluded.role, active=true`, id, in.Step, in.Role); err != nil {

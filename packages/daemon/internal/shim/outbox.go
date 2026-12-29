@@ -141,3 +141,11 @@ func (o *outbox) detach(conn net.Conn) {
 		o.conn, o.w = nil, nil
 	}
 }
+
+func (o *outbox) reconnect() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.conn != nil {
+		_ = o.conn.Close()
+	}
+}

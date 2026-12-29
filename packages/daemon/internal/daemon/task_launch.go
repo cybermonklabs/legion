@@ -15,10 +15,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -167,7 +169,8 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
-	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	taskRole := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	role := taskRole
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
@@ -476,6 +479,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		string(c.Token) == queued.Claim && c.Issue == issue &&
 		int64(c.Pending.Generation) == queued.Generation && cmp.Or(c.Pending.Entry, c.Pending.PhaseAssignmentEntry) ==
 		cmp.Or(queued.Entry, queued.PhaseAssignmentEntry)
+	if pending := c.Pending; pending != nil && pending.TaskLaunch != nil && *pending.TaskLaunch == launch.TaskLaunch &&
+		pending.TaskLaunchProof == launch.TaskLaunchProof && pending.GitHubLeaseRole == "" &&
+		c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil {
+		resolved, err := selectedTaskGitHubRole(ctx, sup.deps, snapshot, attempt, taskRole)
+		if err != nil {
+			return err
+		}
+		if err := m.BindTaskGitHubRole(ctx, launch.TaskLaunch, launch.TaskLaunchProof, taskRole, resolved); err != nil {
+			return err
+		}
+		c = m.View().Claim
+	}
 	if c.State == supervise.StateWorking {
 		return nil
 	}
@@ -603,6 +618,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
 		Task: renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, sup.deps.CommentReviews), PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
+	if c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil && (binding.Session != "" || adoptQueued) {
+		delivery.Role = taskRole
+		delivery.GitHubLeaseRole, err = selectedTaskGitHubRole(ctx, sup.deps, snapshot, attempt, taskRole)
+		if err != nil {
+			return err
+		}
+	}
 	if binding.Session != "" {
 		if issue != snapshot.Issue {
 			if tracker, ok := sup.deps.Runtime.(runtime.TaskScopeTracker); ok {
@@ -760,6 +782,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
 	return err
+}
+
+func selectedTaskGitHubRole(ctx context.Context, deps supervise.Deps, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, role claim.Role) (string, error) {
+	definition := taskLaunchDefinition(snapshot, attempt)
+	roleType := attempt.RoleType
+	if definition.RolePrompt != nil {
+		roleType = definition.Type
+	}
+	if roleType != "" || claim.IsBuiltin(role) {
+		return appauth.LeaseRoleFor(role, appauth.Planned{Defines: true, Type: stepplan.Type(roleType)})
+	}
+	return deps.GitHubLeaseRole(ctx, snapshot.Issue, role)
 }
 
 // takeTaskReadmission has a task launch that reaches the worker take its issue's re-admission, a person's move

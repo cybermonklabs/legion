@@ -84,7 +84,7 @@ func (g *gitHubSession) stop() error {
 	}
 	g.step = ""
 	g.ready = false
-	for _, name := range []string{"github.sock", "hosts.yml", "config.yml", shimwire.GitHubCipherUnreachableFile} {
+	for _, name := range []string{"github.sock", "hosts.yml", "config.yml"} {
 		if err := os.Remove(filepath.Join(g.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -131,14 +131,17 @@ func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
 	}
 	g.step = frame.StepID
 	if frame.Unreachable {
-		return g.markUnreachable()
+		return runtime.ErrGitHubCipherUnreachable
 	}
 	ctx, cancel := context.WithCancel(s.commands)
 	g.cancel, g.done = cancel, make(chan struct{})
 	ready, done := make(chan error, 1), g.done
 	go func() {
-		defer close(done)
-		s.runGitHubSession(ctx, frame.Session, ready)
+		exited := s.runGitHubSession(ctx, frame.Session, ready)
+		close(done)
+		if exited && ctx.Err() == nil {
+			s.out.reconnect()
+		}
 	}()
 	if err := <-ready; errors.Is(err, runtime.ErrGitHubCipherUnreachable) {
 		return err
@@ -149,25 +152,18 @@ func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
 	return nil
 }
 
-func (g *gitHubSession) markUnreachable() error {
-	if err := os.WriteFile(filepath.Join(g.dir, shimwire.GitHubCipherUnreachableFile), []byte(g.brokerURL), 0o600); err != nil {
-		return err
-	}
-	return runtime.ErrGitHubCipherUnreachable
-}
-
 func (g *gitHubSession) enrollmentEnv(env []string) []string {
 	return append(shimwire.WithoutEnv(env, "AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_HELPER_SOCK", "AGENT_SECRETS_URL",
 		"OMP_SESSION_ID", "ENVOY_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"),
 		"AGENT_SECRETS_KEY_DIR="+g.keyDir, "AGENT_SECRETS_URL="+g.brokerURL)
 }
 
-func (s *shim) runGitHubSession(ctx context.Context, session string, started chan<- error) {
+func (s *shim) runGitHubSession(ctx context.Context, session string, started chan<- error) bool {
 	g := &s.github
 	ready, writer, err := os.Pipe()
 	if err != nil {
 		started <- err
-		return
+		return false
 	}
 	defer ready.Close()
 	defer writer.Close()
@@ -178,13 +174,13 @@ func (s *shim) runGitHubSession(ctx context.Context, session string, started cha
 	liveness, err := cmd.StdinPipe()
 	if err != nil {
 		started <- err
-		return
+		return false
 	}
 	defer liveness.Close()
 	pid, err := s.children.Start(cmd)
 	if err != nil {
 		started <- err
-		return
+		return false
 	}
 	_ = writer.Close()
 	wait := make(chan error, 1)
@@ -200,13 +196,13 @@ func (s *shim) runGitHubSession(ctx context.Context, session string, started cha
 		stopRead()
 		switch {
 		case err == nil && string(data) == "unreachable\n" && ctx.Err() == nil:
-			started <- g.markUnreachable()
+			started <- runtime.ErrGitHubCipherUnreachable
 		case err == nil && string(data) == "ready\n" && ctx.Err() == nil:
 			started <- nil
 			select {
 			case err := <-wait:
 				s.log.Printf("[worker-shim] Cipher GitHub socket stopped: %v", err)
-				return
+				return true
 			case <-ctx.Done():
 			}
 		default:
@@ -222,4 +218,5 @@ func (s *shim) runGitHubSession(ctx context.Context, session string, started cha
 		_ = cmd.Process.Kill()
 		<-wait
 	}
+	return false
 }

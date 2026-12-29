@@ -179,6 +179,7 @@ func TestTheDaemonsControllerStartsOnceWhenGitHubAuthorizationSucceeds(t *testin
 			const session = "ses_example_controller"
 			sh := dialHelloUntilAcked(t, record.address, shimwire.Hello2{BootToken: launch.BootToken, GitHubRoleStep: true})
 			var authorizations, prompts atomic.Int64
+			var socketStep atomic.Pointer[string]
 			sh.serve(func() {
 				for {
 					line, err := sh.lines.ReadBytes('\n')
@@ -199,7 +200,8 @@ func TestTheDaemonsControllerStartsOnceWhenGitHubAuthorizationSucceeds(t *testin
 					case shimwire.GitHubSessionStep:
 						if f.Active {
 							authorizations.Add(1)
-							if f.EnrollmentID != "example-enrollment" || f.StepID != "controller" || f.Session != session || f.Unreachable {
+							socketStep.Store(&f.StepID)
+							if f.EnrollmentID != controllerReadyEnrollment || f.StepID == "" || f.Session != session || f.Unreachable {
 								t.Errorf("controller GitHub session = %+v, want the signed controller session for %s", f, session)
 							}
 						}
@@ -268,6 +270,9 @@ func TestTheDaemonsControllerStartsOnceWhenGitHubAuthorizationSucceeds(t *testin
 			if n := authorizations.Load(); n != 1 {
 				t.Fatalf("the controller received %d active GitHub sessions, want one after authorization succeeded", n)
 			}
+			if step := socketStep.Load(); step == nil || *step != m.Claim().GitHubRole.Step {
+				t.Fatalf("controller socket step = %v, claim step = %q", step, m.Claim().GitHubRole.Step)
+			}
 			if state := d.stored(token)(); state != supervise.StateReady && state != supervise.StateWorking {
 				t.Errorf("the controller is durably %s, want ready or working after authorization succeeded", state)
 			}
@@ -316,8 +321,10 @@ type controllerReadyBroker struct {
 	step        string
 }
 
+const controllerReadyEnrollment = "d030d36a-7043-4193-8cbe-12a5480fb50a"
+
 func (*controllerReadyBroker) EnrollTmux(context.Context, string, int64, string) (string, error) {
-	return "example-enrollment", nil
+	return controllerReadyEnrollment, nil
 }
 
 func (b *controllerReadyBroker) GitHubRoleStep(context.Context, string) (string, bool, error) {
@@ -328,7 +335,7 @@ func (b *controllerReadyBroker) GitHubRoleStep(context.Context, string) (string,
 }
 
 func (b *controllerReadyBroker) SetGitHubRoleStep(_ context.Context, enrollment, step, previous, role string, active bool) error {
-	if enrollment != "example-enrollment" || step != "controller" || previous != b.step || role != "controller" || !active {
+	if enrollment != controllerReadyEnrollment || step == "" || previous != b.step || role != "controller" || !active {
 		return errors.New("unexpected controller role update")
 	}
 	b.step = step

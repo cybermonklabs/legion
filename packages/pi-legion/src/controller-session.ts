@@ -8,6 +8,7 @@ import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionControllerRegistration, LegionGrant } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
+  callReadyWithRetry,
   LegionDaemonApiError,
   type LegionDaemonClient,
   type StateReader,
@@ -328,12 +329,17 @@ export function createControllerSession(
     if (supervised) {
       markStartupTurnSent(sessionID);
       startTurnSession = sessionID;
-      await client.ready({
-        claimToken: registration.claimToken,
-        sessionId: sessionID,
-        secret: registration.secret,
-        generation: registration.generation,
-      });
+      await callReadyWithRetry(
+        "claims/ready for the controller",
+        () =>
+          client.ready({
+            claimToken: registration.claimToken,
+            sessionId: sessionID,
+            secret: registration.secret,
+            generation: registration.generation,
+          }),
+        { log: (line) => logger.warn(`[legion] ${line}`), signal: stopped.signal }
+      );
     }
     claimComplete = true;
     claimWidget?.clear();

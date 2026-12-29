@@ -97,6 +97,7 @@ type Delivery struct {
 	Generation              uint64
 	Entry                   int64
 	Role                    claim.Role
+	GitHubLeaseRole         string
 	PhaseAssignment         bool
 	PhaseAssignmentEntry    int64
 	PhaseAssignmentRevision WorkRevision
@@ -502,6 +503,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: request.StartAt}
+	d.GitHubLeaseRole = request.GitHubLeaseRole
 	if request.TaskLaunch != nil {
 		launch := *request.TaskLaunch
 		d.TaskLaunch, d.TaskLaunchProof = &launch, request.TaskLaunchProof
@@ -602,7 +604,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	p := m.claim.Pending
-	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
+	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil || m.waitsForTaskGitHubRole(p) {
 		return nil
 	}
 	if !asking && m.asked.delivery == p.ID {
@@ -621,7 +623,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	}
 	take := func(ctx context.Context, conn runtime.Conn) error {
 		if m.claim.Role != claim.RoleController {
-			if err := m.startGitHubRoleStep(ctx, conn, p.ID, p.Role); err != nil {
+			if err := m.startGitHubDelivery(ctx, conn, p); err != nil {
 				return err
 			}
 		}
@@ -991,7 +993,7 @@ func (m *Machine) AskExactTask(ctx context.Context, asker Claim, id string, laun
 	defer m.unlock()
 	p := m.claim.Pending
 	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
-		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
+		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() || m.waitsForTaskGitHubRole(p) ||
 		(m.claim.State != StateReady && m.claim.State != StateIdle) {
 		return AskedTask{}, nil
 	}
@@ -1001,12 +1003,16 @@ func (m *Machine) AskExactTask(ctx context.Context, asker Claim, id string, laun
 			if m.hasGitHubEnrollmentRoute() {
 				return AskedTask{}, nil
 			}
-		} else if err := m.startGitHubRoleStep(ctx, conn, id, p.Role); err != nil {
+		} else if err := m.startGitHubDelivery(ctx, conn, p); err != nil {
 			return AskedTask{}, err
 		}
 	}
 	m.asked = askedTask{delivery: id}
 	return AskedTask{Task: p.Task, DeliveryID: id}, nil
+}
+
+func (m *Machine) waitsForTaskGitHubRole(d *Delivery) bool {
+	return d.TaskLaunch != nil && d.GitHubLeaseRole == "" && m.hasGitHubEnrollmentRoute()
 }
 
 func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
@@ -1026,13 +1032,40 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 		return ErrDeliveryPending
 	}
 	launch := *request.TaskLaunch
-	next := Delivery{ID: id, Role: pending.Role, QueuedAt: pending.QueuedAt,
+	role := pending.Role
+	if request.Role != "" {
+		role = m.claim.otherRole(request.Role)
+	}
+	next := Delivery{ID: id, Role: role, GitHubLeaseRole: request.GitHubLeaseRole, QueuedAt: pending.QueuedAt,
 		Task: request.Task, PlanTask: request.PlanTask, Kept: pending.Kept, News: pending.News,
 		TaskLaunch: &launch, TaskLaunchProof: request.TaskLaunchProof}
 	if err := m.putDelivery(ctx, next); err != nil {
 		return err
 	}
 	m.claim.Pending = &next
+	return nil
+}
+
+// BindTaskGitHubRole records the source role for a task delivery queued by an earlier daemon.
+func (m *Machine) BindTaskGitHubRole(ctx context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof, role claim.Role, lease string) error {
+	m.mu.Lock()
+	defer m.unlock()
+	p := m.claim.Pending
+	if p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch || p.TaskLaunchProof != proof || p.GitHubLeaseRole != "" {
+		return nil
+	}
+	next := *p
+	next.Role, next.GitHubLeaseRole = m.claim.otherRole(role), lease
+	if err := m.putDelivery(ctx, next); err != nil {
+		return err
+	}
+	m.claim.Pending = &next
+	if m.hasGitHubEnrollmentRoute() && m.claim.State == StateWorking && !next.ConfirmedAt.IsZero() {
+		if err := m.wantGitHubRole(ctx, &next); err != nil {
+			return err
+		}
+		return m.restoreGitHubRole(ctx)
+	}
 	return nil
 }
 
@@ -1224,11 +1257,6 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
-	if id := m.gitHubEnrollmentID(); id != "" && m.claim.Role != claim.RoleController {
-		if _, ok := m.deps.Secrets.(githubRoleEnroller); ok {
-			retired.GitHubRoleEnd = GitHubRoleEnd{Enrollment: id, Step: p.ID}
-		}
-	}
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
@@ -1264,11 +1292,6 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	if errors.Is(err, ErrOtherDelivery) {
 		m.unsaved = true
 		return err
-	}
-	end := retired.GitHubRoleEnd
-	retired.GitHubRoleEnd = GitHubRoleEnd{}
-	if end.Enrollment != "" || m.githubRoleRetry == p.ID {
-		m.stopGitHubRoleStep(ctx, GitHubRoleEnd{Enrollment: end.Enrollment, Step: p.ID})
 	}
 	if err != nil && !errors.Is(err, ErrNoSuchDelivery) && m.sortWriteFailure("RetireDelivery", err) == WriteRefused {
 		m.recorded(ctx, err)
@@ -1312,7 +1335,6 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		m.oweWrite("RetireDelivery", err)
 		m.owedWrite.completion = completion
 		m.owedWrite.retire = p.ID
-		m.owedWrite.githubRoleEnd = end
 		m.recorded(ctx, err)
 		return err
 	}

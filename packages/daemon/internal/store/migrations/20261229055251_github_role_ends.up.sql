@@ -4,12 +4,50 @@
 -- Pending retirements stay available to a daemon that can send them.
 create table github_role_ends (
     project text not null,
+    tree text not null,
     enrollment uuid not null,
     step text not null,
     primary key (project, enrollment, step)
 );
 
 create trigger github_role_ends_tree_fence after insert or update or delete on github_role_ends
-  for each row execute function legion_tree_fence('exclusive');
+  for each row execute function legion_tree_fence('tree', 'tree');
 create trigger github_role_ends_truncate_fence before truncate on github_role_ends
   for each statement execute function legion_tree_fence();
+
+alter table claims add column github_role jsonb;
+
+create function legion_follow_github_role() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'DELETE' then
+        if old.agent_secrets_enrollment is not null and old.github_role is not null then
+            insert into github_role_ends (project, tree, enrollment, step)
+                values (old.project, old.tree, old.agent_secrets_enrollment::uuid, old.github_role->>'step') on conflict do nothing;
+        end if;
+        return old;
+    end if;
+
+    if new.github_role is not null and (
+        new.locator->>'incarnation' is distinct from new.github_role->>'incarnation' or
+        new.session is distinct from new.github_role->>'session' or
+        new.role is distinct from new.github_role->>'claimRole' or
+        new.state not in ('registered', 'ready', 'working', 'idle') or
+        new.process_ended_at is not null
+    ) then
+        new.github_role := null;
+    end if;
+    if old.agent_secrets_enrollment is not null and old.github_role is not null and (
+        old.github_role->>'step' is distinct from new.github_role->>'step' or
+        old.agent_secrets_enrollment is distinct from new.agent_secrets_enrollment
+    ) then
+        insert into github_role_ends (project, tree, enrollment, step)
+            values (old.project, old.tree, old.agent_secrets_enrollment::uuid, old.github_role->>'step') on conflict do nothing;
+    end if;
+    return new;
+end;
+$$;
+
+create trigger claims_github_role_changed before update of github_role, locator, session, role, state, process_ended_at, agent_secrets_enrollment on claims
+  for each row when (old.github_role is not null or new.github_role is not null) execute function legion_follow_github_role();
+create trigger claims_github_role_deleted before delete on claims
+  for each row when (old.github_role is not null) execute function legion_follow_github_role();

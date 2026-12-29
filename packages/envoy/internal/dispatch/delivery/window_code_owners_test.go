@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"reflect"
@@ -49,10 +50,34 @@ type codeOwnersGitHub struct {
 	changed           map[int]int
 	noCommit          bool
 	base              string
+	comparison        string
+	lostCommits       bool
+	comparisons       []string
 	slow              func()
 	slowFiles         func(number int)
 	slowQuery         func(repo, query string)
 	withoutRateLedger bool
+}
+
+func answerWindowComparison(t *testing.T, w http.ResponseWriter, status string) {
+	t.Helper()
+	switch status {
+	case "":
+		status = "behind"
+	case "gone":
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "Not Found"})
+		return
+	case "unrelated":
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "No common ancestor between base-2 and base."})
+		return
+	case "refused":
+		w.WriteHeader(http.StatusBadGateway)
+		mustEncode(t, w, map[string]any{"message": "Server Error"})
+		return
+	}
+	mustEncode(t, w, map[string]any{"status": status})
 }
 
 func codeOwnersRule(parameters map[string]any) map[string]any {
@@ -172,6 +197,22 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			t.Errorf("the pass sent a query the fake does not answer: %s", body.Query)
 		}
 		mustEncode(t, w, map[string]any{"data": data})
+	})
+	fake.handle("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, req *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.comparisons = append(g.comparisons, req.PathValue("basehead"))
+		answerWindowComparison(t, w, g.comparison)
+	})
+	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.lostCommits {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			mustEncode(t, w, map[string]any{"message": "No commit found for SHA: " + req.PathValue("sha")})
+			return
+		}
+		_, _ = io.WriteString(w, req.PathValue("sha"))
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
 		g.mu.Lock()

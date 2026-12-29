@@ -9,11 +9,10 @@ import (
 )
 
 type owedClaimWrite struct {
-	reports       []owedReport
-	retire        string
-	githubRoleEnd GitHubRoleEnd
-	completion    PhaseCompletion
-	after         afterRecord
+	reports    []owedReport
+	retire     string
+	completion PhaseCompletion
+	after      afterRecord
 }
 
 type owedReport struct {
@@ -117,7 +116,6 @@ func (m *Machine) repairWrite(ctx context.Context) bool {
 
 func (m *Machine) repairRetirement(ctx context.Context) {
 	id, c := m.owedWrite.retire, m.stored()
-	c.GitHubRoleEnd = m.owedWrite.githubRoleEnd
 	if completion := m.owedWrite.completion; completion.Revision != 0 && completion.Revision == c.WorkRevision && completion.Session == c.Session {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
@@ -161,10 +159,9 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 		return
 	}
 	reports, retire, completion, after := m.owedWrite.reports, m.owedWrite.retire, m.owedWrite.completion, m.owedWrite.after
-	end := m.owedWrite.githubRoleEnd
 	m.owedWrite = nil
 	if retire != "" {
-		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion, githubRoleEnd: end}
+		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion}
 	}
 	m.log.Info(repairedWriteLine, "store", method)
 	m.act(ctx, after)

@@ -92,12 +92,14 @@
   Run at most 3 of the batch's REST calls in parallel.
   A subagent reports the batch's count and reason to its caller before it starts the batch.
   Send direct API requests with `gh api --include` to see the status and headers in the original response.
-  An answer with HTTP 403 or 429 starts a wait.
-  An error message with the words `rate limit`, `rate-limit`, `abuse detection` or `try again later`, in any letter case, starts a wait.
-  These words start no wait when a documented top-level REST or git error message only quotes them, for example in a name, as in `Resource not accessible by integration for 'secondary rate limit'`.
-  This exception covers no other message.
+  An HTTP 429 always starts a wait.
+  A 403 whose body gives a documented permission refusal starts no wait, regardless of its rate-limit headers, unless the body also reports a rate limit.
+  Permission refusals include `Resource not accessible by integration` and `Must have admin rights`.
+  A rate-limit phrase quoted in a permission error's resource name does not count as a report of a rate limit.
+  Any other HTTP 403 starts a wait.
+  An error message with the words `rate limit`, `rate-limit`, `abuse detection` or `try again later`, in any letter case, starts a wait except when a documented top-level REST or git error message only quotes them.
   A GraphQL answer starts a wait if any entry of its top-level `errors` array has the type `RATE_LIMITED`, also beside other errors.
-  An answer with `x-ratelimit-remaining: 0` starts a wait, also when the call succeeded.
+  Except for the permission refusals above, an answer with `x-ratelimit-remaining: 0` starts a wait, also when the call succeeds.
   A wait holds the calls sent with one owner's token: the token that sent the refused call.
   Find that owner as `legion gh` does, in the steps below.
   A `gh api graphql` call names an owner only in an `owner`, `org`, `organization` or `login` field, not in its query text.
@@ -114,8 +116,8 @@
   Until the wait ends, send no GitHub call with that owner's token.
   The wait lasts at least 60 s from the answer.
   If the answer has a `Retry-After` header, the wait also lasts until that time.
-  For HTTP 403 or 429 with no `Retry-After`, wait until `X-RateLimit-Reset` when the answer gives it.
-  If the answer shows `x-ratelimit-remaining: 0` and gives `x-ratelimit-reset`, wait until that reset too.
+  For a 403 or 429 that starts a wait and has no `Retry-After`, wait until `X-RateLimit-Reset` when the answer gives it.
+  If an answer that starts a wait shows `x-ratelimit-remaining: 0` and gives `x-ratelimit-reset`, wait until that reset too.
   The rate-limit headers describe the installation's shared budget.
   To measure your own use, count the calls you make, including each page and resend.
   An answer that starts a wait, and whose own error message has the words `API rate limit` and `exceeded`, is a primary refusal.
@@ -139,16 +141,17 @@
   A wake before that time does not end the wait.
   If you declared a wait, declare the same wait again.
   If the call that started the wait got its data (a 2xx answer with no `errors` entry), keep the result and go on with the next call after the wait.
-  If `gh pr view` or `gh run view` returned HTTP 403 or 429 without the wait headers, use one `gh api --include` read after the wait when you already know the repository and numeric pull request number or run ID.
+  If `gh pr view` or `gh run view` returned a 403 or 429 that started a wait without wait headers, use one `gh api --include` read after the wait when you know the repository and the numeric pull request or run ID.
   If either identifier is unknown, record the hold, stop and report the read as unread.
   For a pull request, send `gh api --include repos/OWNER/REPO/pulls/NUMBER`.
   For an Actions run, send `gh api --include 'repos/OWNER/REPO/actions/runs/ID?exclude_pull_requests=true'`.
   Use that response's wait headers and count that read as the only resend.
-  If GitHub refuses that read, write the new hold, stop and report the read as unread.
-  For other refused calls, resend after the wait and make at most 2 resends.
-  If GitHub refuses the first resend, a new wait starts, and it lasts at least twice as long as the first wait.
-  Send the second resend after that wait.
-  If GitHub refuses the second resend, write the hold for that wait, stop, and report that call as unread.
+  If that read starts another wait, write the new hold, stop and report the read as unread.
+  For other calls that started a wait, resend after the wait and make at most 2 resends.
+  If the first resend starts another wait, wait at least twice as long as the first wait.
+  If it gives a permission refusal, report the call as refused and stop.
+  Send the second resend after the new wait.
+  If it starts another wait, write the hold for that wait, stop and report that call as unread.
   Never use `--paginate`, in a direct command, in a script or in a subagent's read.
   Get one page with each call.
   Before you ask for the next page, check the status, headers and body of the last page, and read `wait-until.d/<owner>/` again.

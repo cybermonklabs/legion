@@ -1515,18 +1515,20 @@ func TestGitHubRoleRetirementUsesTheProjectGateAndClearsOnlyTheExactEnd(t *testi
 	}
 	first := open("Fixture/Test")
 	foreign := open("Foreign")
-	if _, err := base.Pool().Exec(ctx, `insert into github_role_ends (project, enrollment, step) values
-		('fixturetest', '11111111-1111-4111-8111-111111111111', 'other-step'),
-		('fixturetest', '22222222-2222-4222-8222-222222222222', 'retired-step'),
-		('foreign', '11111111-1111-4111-8111-111111111111', 'retired-step')`); err != nil {
+	if _, err := base.Pool().Exec(ctx, `insert into github_role_ends (project, tree, enrollment, step) values
+		('fixturetest', 'LEGION-208', '11111111-1111-4111-8111-111111111111', 'other-step'),
+		('fixturetest', 'LEGION-208', '22222222-2222-4222-8222-222222222222', 'retired-step'),
+		('foreign', 'LEGION-208', '11111111-1111-4111-8111-111111111111', 'retired-step')`); err != nil {
 		t.Fatal(err)
 	}
 	c := tmuxClaim("legion-fixturetest-legion-209-implementer")
 	c.Project = "fixturetest"
+	c.Enrollment = &supervise.Enrollment{ID: "11111111-1111-4111-8111-111111111111", Incarnation: c.Locator.Incarnation}
+	c.GitHubRole = supervise.GitHubRole{Step: "retired-step", LeaseRole: "implementer", TaskRole: c.Role,
+		ClaimRole: c.Role, Session: c.Session, Incarnation: c.Locator.Incarnation}
 	if _, err := first.PutClaimAndDelivery(ctx, c, supervise.Delivery{ID: "retired-step", Task: "old task", QueuedAt: at(3)}); err != nil {
 		t.Fatal(err)
 	}
-	c.GitHubRoleEnd = supervise.GitHubRoleEnd{Enrollment: "11111111-1111-4111-8111-111111111111", Step: "retired-step"}
 	if _, err := first.RetireDelivery(ctx, c, "retired-step"); err != nil {
 		t.Fatalf("retire the old delivery: %v", err)
 	}
@@ -1545,22 +1547,34 @@ func TestGitHubRoleRetirementUsesTheProjectGateAndClearsOnlyTheExactEnd(t *testi
 			}
 		}
 	}
-	wantEnds(first, "fixturetest", old, otherStep, otherEnrollment)
+	wantEnds(first, "fixturetest", otherStep, otherEnrollment)
+	if got, found, err := first.ReadClaim(ctx, c.Token); err != nil || !found || got.Pending != nil || got.GitHubRole != c.GitHubRole {
+		t.Fatalf("retiring the delivery changed the live role: role %+v, pending %+v, found %t, err %v", got.GitHubRole, got.Pending, found, err)
+	}
 	if err := first.PutDelivery(ctx, c.Token, supervise.Delivery{ID: "current-step", Task: "new task", QueuedAt: at(4)}); err != nil {
 		t.Fatal(err)
 	}
+	previous := c.GitHubRole
+	c.GitHubRole.Step, c.GitHubRole.LeaseRole, c.GitHubRole.TaskRole = "current-step", "reviewer", claim.RoleReviewer
 	if _, err := first.RetireDelivery(ctx, c, "retired-step"); !errors.Is(err, supervise.ErrOtherDelivery) {
 		t.Fatalf("repeat retirement while the claim holds a new delivery: %v", err)
 	}
-	c.GitHubRoleEnd.Step = "current-step"
-	if _, err := foreign.RetireDelivery(ctx, c, "current-step"); err == nil {
-		t.Fatal("retired the current delivery through another project's gate")
+	wantEnds(first, "fixturetest", otherStep, otherEnrollment)
+	if _, err := foreign.PutClaim(ctx, c); err == nil {
+		t.Fatal("changed the live role through another project's gate")
 	}
 	relabeled := c
 	relabeled.Project = "foreign"
-	if _, err := foreign.RetireDelivery(ctx, relabeled, "current-step"); err == nil {
-		t.Fatal("retired the current delivery after relabeling the claim's project")
+	if _, err := foreign.PutClaim(ctx, relabeled); err == nil {
+		t.Fatal("changed the live role after relabeling the claim's project")
 	}
+	if got, found, err := first.ReadClaim(ctx, c.Token); err != nil || !found || got.GitHubRole != previous {
+		t.Fatalf("refused role transitions changed the current role: %+v, found %t, err %v", got.GitHubRole, found, err)
+	}
+	if _, err := first.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	wantEnds(first, "fixturetest", old, otherStep, otherEnrollment)
 	next := open("Fixture/Test")
 	if err := first.ClearGitHubRoleEnd(ctx, "fixturetest", old); !errors.Is(err, pg.ErrDeposed) {
 		t.Fatalf("clear from the old leader = %v, want %v", err, pg.ErrDeposed)
@@ -1582,6 +1596,25 @@ func TestGitHubRoleRetirementUsesTheProjectGateAndClearsOnlyTheExactEnd(t *testi
 	if got, found, err := next.ReadClaim(ctx, c.Token); err != nil || !found || got.Pending == nil || got.Pending.ID != "current-step" {
 		t.Fatalf("the claim's current delivery = %v, found %t, error %v", got.Pending, found, err)
 	}
+	if got, found, err := next.ReadClaim(ctx, c.Token); err != nil || !found || got.GitHubRole != c.GitHubRole {
+		t.Fatalf("replacement role after restart and acknowledgement: %+v, found %t, err %v", got.GitHubRole, found, err)
+	}
+	if err := Transact(ctx, next.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var trees []string
+		err := tx.QueryRow(ctx, `select legion_take_trees('Fixture/Test', '{}', '{}', array[$1]::text[], '{}', '{}', '{}')`, c.Tree).Scan(&trees)
+		if err != nil || !slices.Equal(trees, []string{c.Tree}) {
+			t.Fatalf("take the claim's tree: %q, %v", trees, err)
+		}
+		_, err = tx.Exec(ctx, `update claims set state='queued', locator=null, agent_secrets_enrollment=null,
+			agent_secrets_enrollment_incarnation=null where token=$1`, c.Token)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := next.ReadClaim(ctx, c.Token); err != nil || !found || got.GitHubRole != (supervise.GitHubRole{}) {
+		t.Fatalf("role after release under its tree's fence: %+v, found %t, err %v", got.GitHubRole, found, err)
+	}
+	wantEnds(next, "fixturetest", otherStep, otherEnrollment, supervise.GitHubRoleEnd{Enrollment: old.Enrollment, Step: "current-step"})
 }
 
 func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {

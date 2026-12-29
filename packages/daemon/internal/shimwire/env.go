@@ -7,10 +7,9 @@ const WarmCodegraphEnv = "LEGION_WARM_CODEGRAPH"
 const OpWarmCodegraphPodRun = "warm-codegraph-pod-run"
 
 const (
-	GitHubCipherEnabled         = "LEGION_GH_CIPHER"
-	GitHubCipherDir             = "LEGION_GH_CIPHER_DIR"
-	GitHubCipherLaunchFile      = "LEGION_GH_CIPHER_LAUNCH_FILE"
-	GitHubCipherUnreachableFile = "cipher-unreachable"
+	GitHubCipherEnabled    = "LEGION_GH_CIPHER"
+	GitHubCipherDir        = "LEGION_GH_CIPHER_DIR"
+	GitHubCipherLaunchFile = "LEGION_GH_CIPHER_LAUNCH_FILE"
 )
 
 type TmuxGitHubLaunch struct {

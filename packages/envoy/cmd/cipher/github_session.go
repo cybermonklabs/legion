@@ -274,8 +274,7 @@ func openGitHubSessionDir(dir string, ancestorOwner func(path string, uid int) i
 		if ok && ancestorOwner != nil {
 			owner = ancestorOwner(parent, owner)
 		}
-		if !ok || owner != 0 && owner != os.Geteuid() ||
-			info.Mode().Perm()&0022 != 0 && info.Mode()&os.ModeSticky == 0 {
+		if !ok || !githubSessionAncestorSafe(parent, info.Mode(), owner, os.Geteuid()) {
 			return nil, errors.New("--runtime-dir is not a private directory: an ancestor can be replaced by another user")
 		}
 		child = parent
@@ -300,6 +299,14 @@ func openGitHubSessionDir(dir string, ancestorOwner func(path string, uid int) i
 		return nil, errors.New("--runtime-dir is not empty or could not be read")
 	}
 	return root, nil
+}
+
+func githubSessionAncestorSafe(path string, mode os.FileMode, owner, euid int) bool {
+	writable := mode.Perm()&0022 != 0
+	if path == "/" {
+		return !writable
+	}
+	return (owner == 0 || owner == euid) && (!writable || mode&os.ModeSticky != 0)
 }
 
 type githubSessionRoute struct {

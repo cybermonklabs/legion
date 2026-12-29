@@ -299,14 +299,7 @@ func tmuxGitHubBroker(cfg config.Config, reads tmuxReads, log *slog.Logger) (*ci
 	if err != nil {
 		return nil, "", nil, err
 	}
-	client := &cipher.Client{URL: broker.Raw(), HTTP: httpClient, Log: log}
-	client.MachineLauncher = func(ctx context.Context) (string, *ecdsa.PrivateKey, error) {
-		token, err := trade.Token(ctx)
-		if err != nil {
-			return "", nil, err
-		}
-		return token.CredentialID, key, nil
-	}
+	client := &cipher.Client{URL: broker.Raw(), HTTP: httpClient, Log: log, MachineLauncher: trade}
 	keepLogin := func(ctx context.Context) {
 		if err := trade.Run(ctx, func(context.Context, *cipherclient.Token) error { return nil }); err != nil && ctx.Err() == nil {
 			log.Error("tmux GitHub launcher login stopped", "error", err)

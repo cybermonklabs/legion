@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlsalert"
@@ -58,7 +59,7 @@ type Client struct {
 	Service         string
 	Log             *slog.Logger
 	Machine         MachineIdentity
-	MachineLauncher func(context.Context) (string, *ecdsa.PrivateKey, error)
+	MachineLauncher *cipherclient.Client
 
 	state             atomic.Pointer[loginState]
 	changed           chan struct{}
@@ -124,7 +125,8 @@ type APIError struct {
 	Code    string
 	Message string
 
-	beforeProof bool
+	beforeProof     bool
+	launcherRefused bool
 }
 
 func (e *APIError) Error() string {
@@ -132,7 +134,8 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) Permanent() bool {
-	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.MachineTokenExpired() && !e.RegistrarNotListed()
+	return e.Status >= 400 && e.Status < 500 && !e.launcherRefused && !httpoutage.Is(e.Status) &&
+		!e.TokenExpired() && !e.MachineTokenExpired() && !e.RegistrarNotListed()
 }
 
 func (e *APIError) MachineTokenExpired() bool { return e.Code == "MACHINE_TOKEN_EXPIRED" }
@@ -379,9 +382,11 @@ func (b enrollmentBody) withoutNewFields() enrollmentBody {
 }
 
 func refusesAnUnknownField(status int, raw []byte, cut bool) bool {
-	var api *APIError
-	return status == http.StatusBadRequest && errors.As(refusal(status, raw, cut), &api) &&
-		api.Code == "INVALID_ENROLLMENT" && strings.Contains(api.Message, "unknown field")
+	if status != http.StatusBadRequest {
+		return false
+	}
+	api := refusal(status, raw, cut)
+	return api.Code == "INVALID_ENROLLMENT" && strings.Contains(api.Message, "unknown field")
 }
 
 type enrollmentAnswer struct {
@@ -726,15 +731,18 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 		}
 	}
 	cred := c.snapshot().cred
+	var machineToken *cipherclient.Token
 	if c.MachineLauncher != nil {
-		id, key, err := c.MachineLauncher(ctx)
+		token, err := c.MachineLauncher.Token(ctx)
 		if err != nil {
 			return 0, nil, false, err
 		}
-		if id == "" || key == nil {
+		key := c.MachineLauncher.Key()
+		if token.CredentialID == "" || key == nil {
 			return 0, nil, false, errors.New("Cipher did not issue a daemon launcher credential")
 		}
-		cred = &credential{id: id, key: key}
+		machineToken = token
+		cred = &credential{id: token.CredentialID, key: key}
 	} else if !cred.live(c.clockOrReal().Now()) {
 		c.wake()
 		unavailable := c.noCredentialError()
@@ -748,10 +756,18 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 	status, _, raw, cut, err := c.do(ctx, method, path, body, limit, func(req *http.Request) {
 		req.Header.Set("Proof", proof)
 	})
+	if status == http.StatusUnauthorized && machineToken != nil {
+		c.MachineLauncher.Drop(machineToken)
+		if err == nil {
+			refused := refusal(status, raw, cut)
+			refused.launcherRefused = true
+			err = refused
+		}
+	}
 	if err != nil {
 		return 0, nil, false, err
 	}
-	if status == http.StatusUnauthorized && c.MachineLauncher == nil {
+	if status == http.StatusUnauthorized {
 		c.update(func(cur loginState) (loginState, bool) {
 			return loginState{failure: "the broker refused the daemon's launcher credential; logging in again"}, cur.cred == cred
 		})
@@ -966,7 +982,7 @@ func (c *Client) closeRoute(path string, status int, header http.Header, raw []b
 	if wait <= 0 {
 		return
 	}
-	outage, _ := refusal(status, raw, cut).(*APIError)
+	outage := refusal(status, raw, cut)
 	c.gateMu.Lock()
 	defer c.gateMu.Unlock()
 	if c.gates == nil {
@@ -992,7 +1008,7 @@ func (c *Client) awaitRoute(ctx context.Context, method, path string) error {
 	}
 }
 
-func refusal(status int, raw []byte, cut bool) error {
+func refusal(status int, raw []byte, cut bool) *APIError {
 	var body struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`

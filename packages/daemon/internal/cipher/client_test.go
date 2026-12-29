@@ -29,6 +29,8 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -584,6 +586,114 @@ func TestARefusedProofLogsInAgain(t *testing.T) {
 	eventually(t, func() bool { return broker.loginCount() == 2 && c.snapshot().cred != nil }, "the login loop to log in again")
 	if got, err := c.Enroll(ctx, podEnrollment); err != nil || got.ID != "enr-2" {
 		t.Fatalf("Enroll after logging in again = %+v, %v; want enr-2", got, err)
+	}
+}
+
+type tmuxMachineIdentity struct{}
+
+func (tmuxMachineIdentity) Token(context.Context) (string, string, error) {
+	return "machine-identity", "urn:envoy:params:oauth:token-type:google-identity", nil
+}
+
+func (tmuxMachineIdentity) Describe() string { return "the tmux daemon's machine identity" }
+
+func TestMachineLauncherLoginRefusal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, code, nextCredential string
+		status                     int
+		renewBeforeReply           bool
+		trades                     int32
+	}{
+		{"current 401", "LAUNCHER_INVALID", "launcher-2", http.StatusUnauthorized, false, 2},
+		{"stale 401 with the same credential ID", "LAUNCHER_INVALID", "launcher-1", http.StatusUnauthorized, true, 2},
+		{"403", "NOT_ENROLLING_CREDENTIAL", "launcher-1", http.StatusForbidden, false, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			clock := clocktest.New(outageStart)
+			const enrollment = "27f2e027-1876-42bb-9285-c409f45aa3d1"
+			var trades, proofs atomic.Int32
+			started, reply := make(chan struct{}), make(chan struct{})
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/oauth/token", func(w http.ResponseWriter, _ *http.Request) {
+				n := trades.Add(1)
+				id := "launcher-1"
+				if n > 1 {
+					id = row.nextCredential
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token": fmt.Sprintf("tmux-token-%d", n), "token_type": "DPoP", "expires_in": 3600,
+					"credential_id": id, "credential_expires_at": clock.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+				})
+			})
+			mux.HandleFunc("GET /v1/enrollments/"+enrollment+"/github-role-step", func(w http.ResponseWriter, r *http.Request) {
+				n := proofs.Add(1)
+				_, payload, err := decodeCompactJWSRaw(r.Header.Get("Proof"))
+				want := row.nextCredential
+				if n == 1 {
+					want = "launcher-1"
+				}
+				if err != nil || payload["lid"] != want {
+					t.Errorf("role-step proof %d carried launcher %v (%v), want %s", n, payload["lid"], err, want)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if n == 1 {
+					if row.renewBeforeReply {
+						close(started)
+						select {
+						case <-reply:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					w.WriteHeader(row.status)
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": row.code, "error": "refused"})
+					return
+				}
+				_, _ = io.WriteString(w, `{"step":"step-1","previous_step":"","role":"implementer","active":true}`)
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+			trade, err := cipherclient.New(cipherclient.Config{
+				BrokerURL: cipheraddr.New(server.URL), Key: mustTestKey(t), HTTP: server.Client(), Now: clock.Now,
+				Subject: tmuxMachineIdentity{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &Client{URL: server.URL, HTTP: server.Client(), MachineLauncher: trade}
+			refusal := make(chan error, 1)
+			go func() {
+				_, _, err := c.GitHubRoleStep(ctx, enrollment)
+				refusal <- err
+			}()
+			if row.renewBeforeReply {
+				testwait.Receive(t, "the first role-step proof", started)
+				clock.Advance(31 * time.Minute)
+				if token, err := trade.Token(ctx); err != nil || token.AccessToken != "tmux-token-2" {
+					t.Fatalf("renewal while the first proof was in flight = %v, %v", token, err)
+				}
+				close(reply)
+			}
+			err = testwait.Receive(t, "the broker's first role-step response", refusal)
+			var api *APIError
+			if !errors.As(err, &api) || api.Status != row.status || api.Code != row.code {
+				t.Fatalf("first role-step read = %v, want %d %s", err, row.status, row.code)
+			}
+			wantPermanent := row.status != http.StatusUnauthorized
+			if got := IsPermanent(err); got != wantPermanent {
+				t.Errorf("role-step refusal %v has permanence %t, want %t", err, got, wantPermanent)
+			}
+			if step, active, err := c.GitHubRoleStep(ctx, enrollment); err != nil || step != "step-1" || !active {
+				t.Fatalf("next role-step read = %q, %t, %v, want active step-1", step, active, err)
+			}
+			if got := trades.Load(); got != row.trades {
+				t.Errorf("broker traded the tmux launcher login %d times, want %d", got, row.trades)
+			}
+		})
 	}
 }
 

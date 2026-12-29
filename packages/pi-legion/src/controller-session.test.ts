@@ -296,6 +296,44 @@ test("a daemon-launched controller whose registration the daemon refuses with no
   }
 });
 
+test("a daemon-launched controller retries claims/ready after HTTP 503", async () => {
+  const firstReady = Promise.withResolvers<void>();
+  let readyAttempts = 0;
+  const run = daemonLaunchedController({
+    ready: () => {
+      readyAttempts += 1;
+      if (readyAttempts > 1) return new Response(null, { status: 204 });
+      firstReady.resolve();
+      return Response.json(
+        { error: "temporary Cipher GitHub authorization failure; try the ready again" },
+        { status: 503, headers: { "Retry-After": "5" } }
+      );
+    },
+  });
+  jest.useFakeTimers();
+  try {
+    const claiming = run.controller.handleSessionStart(run.context);
+    await settledInRealTime(
+      "the controller's first claims/ready request or the end of startup",
+      Promise.race([firstReady.promise, claiming])
+    );
+    await turn();
+    jest.advanceTimersByTime(5_000);
+    await settledInRealTime("the controller to finish startup", claiming);
+
+    expect(run.exits).toEqual([]);
+    expect(run.posted).toEqual([
+      "/healthz",
+      "/legion/v1/claims/register",
+      "/legion/v1/claims/ready",
+      "/legion/v1/claims/ready",
+    ]);
+  } finally {
+    jest.useRealTimers();
+    run.stopSink();
+  }
+});
+
 const readyRefused = (): Response =>
   Response.json({ error: "this claim's process was retired" }, { status: 409 });
 

@@ -40,6 +40,7 @@ go_test(
         "carried_test.go",
         "daemon_carry_test.go",
         "enroll_test.go",
+        "github_role_step_test.go",
         "holds_for_its_session_test.go",
         "identity_policy_test.go",
         "issuers_test.go",

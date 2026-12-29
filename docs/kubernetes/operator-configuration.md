@@ -139,7 +139,7 @@ each issue's pod (every role of it alike) and the image probe's.
   With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
-  A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses ([its way back](../rollbacks/20261205230000_launch_profile.md#rolling-back-the-release-that-records-each-launchs-role-profile)).
+  A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses.
 
 - **The Legion machine-user sign-in.**
   `legion model-token` is a model `apiKey` command that signs a pod in to Cognito with its projected service-account token and prints the access token;
@@ -595,7 +595,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The `plan-length` example above mounts a whole ConfigMap with no `items`, whose files a kept pod's template does not show: a pod made with the record tells its roles the arm's files that the record lists, and a pod made before the record tells none of them ("A kept pod with no record" above).
 
 - **Where an arm shows.**
-  Every issue of `GET /legion/v1/state` carries `assignments`, one `{experiment, variant, mode, drawnAt}` per answer that applies to it, in the order the project declares the experiments: the `memory` block's experiment first, unless `experiments.memory` declares it instead, then the `experiments` key's own in the file's order, then any the file no longer names (daemon API contract 141, [Rolling back the upgrade](../rollbacks/sections/rolling-back-the-upgrade.md#rolling-back-the-upgrade)).
+  Every issue of `GET /legion/v1/state` carries `assignments`, one `{experiment, variant, mode, drawnAt}` per answer that applies to it, in the order the project declares the experiments: the `memory` block's experiment first, unless `experiments.memory` declares it instead, then the `experiments` key's own in the file's order, then any the file no longer names (daemon API contract 141).
   From daemon API contract 220 an answer of an experiment that sets how its issues are done also carries `plan`, the group its arm set at the draw, which the issue runs on whatever the file says later; a caller below 220 is served the answers without it.
   `settings.projects.<KEY>.experiments` carries the `experiments` key's declaration itself, and `settings.projects.<KEY>.memory` the block's.
   `legion state` prints one line per declared experiment, counting the issues that hold each arm; every project declares the `memory` experiment — one that writes neither the `memory` block nor `experiments.memory` declares it at mode `off`, and one that writes `experiments.memory` declares it at that key's own mode — so there is always a line, and `memory: none` is what a deployment reads until a tree is drawn.
@@ -624,7 +624,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The default is `false`, so a daemon can deploy alongside a broker that serves enrollment and lacks the GitHub role-step route.
   Set it to `true` after the worker image supports GitHub role sessions, every broker replica serves the role-step route, and the profiles for every launched role are active.
   A running worker keeps the setting from its own launch.
-  While the route is enabled, the worker may use its existing target-owner token only after a verified Cipher outage before the request was sent.
+  If Cipher is unreachable while the route is enabled, managed `gh` calls fail with a Cipher error.
 
 - For an off-cluster daemon, put a ServiceAccount token in `token_file`.
   Use a dedicated ServiceAccount that no running daemon uses and that `BROKER_SERVICE_LOGINS` lists for the service `launcher_service` names.

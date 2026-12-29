@@ -1,13 +1,11 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"net"
+	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -16,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const ghQuotaGapMsg = "legion_gh_quota_gap"
@@ -86,47 +83,12 @@ func (r *ghRelay) usesOwnerToken(request *http.Request) bool {
 	return err == nil && ghAuthUsesToken(request.Header, token)
 }
 
-func ghCipherDialFailed(ctx context.Context, raw string) bool {
-	origin, err := url.Parse(raw)
-	if err != nil || origin.Hostname() == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" {
-		return false
-	}
-	port := origin.Port()
-	switch origin.Scheme {
-	case "https":
-		if port == "" {
-			port = "443"
-		}
-	case "http":
-		if port == "" {
-			port = "80"
-		}
-	default:
-		return false
-	}
-	dialer := net.Dialer{Timeout: 2 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(origin.Hostname(), port))
-	if err == nil {
-		_ = conn.Close()
-		return false
-	}
-	var op *net.OpError
-	return ctx.Err() == nil && errors.As(err, &op) && op.Op == "dial"
-}
-
 func (r *ghRelay) cipherRoundTrip(request *http.Request) (*http.Response, error) {
 	githubAPI := request.URL.Host == ghQuotaHost || request.URL.Host == "uploads.github.com"
 	auth := request.Header.Values("Authorization")
 	if githubAPI && r.kind == ghKindRun && len(auth) == 1 && auth[0] != "" &&
 		auth[0] == r.owner.explicitAuthorization && !r.usesOwnerToken(request) {
 		return nil, nil
-	}
-	if origin, err := os.ReadFile(filepath.Join(r.cipherDir, shimwire.GitHubCipherUnreachableFile)); err == nil &&
-		ghCipherDialFailed(request.Context(), string(origin)) {
-		if githubAPI && r.usesOwnerToken(request) {
-			return nil, nil
-		}
-		return nil, errors.New("Cipher is unreachable and this request has no owner-scoped fallback")
 	}
 	proxied := request.Clone(request.Context())
 	proxied.URL.Scheme = "http"
@@ -141,26 +103,14 @@ func (r *ghRelay) cipherRoundTrip(request *http.Request) (*http.Response, error)
 	}
 	response, err := r.cipher.RoundTrip(proxied)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Cipher GitHub session: %w", err)
 	}
-	unreachable := response.StatusCode == http.StatusBadGateway && response.Header.Get(ghCipherUnavailableHeader) == "1"
+	if response.StatusCode == http.StatusBadGateway && response.Header.Get(ghCipherUnavailableHeader) == "1" {
+		response.Body.Close()
+		return nil, errors.New("Cipher is unreachable")
+	}
 	response.Header.Del(ghCipherUnavailableHeader)
-	if !unreachable || !githubAPI || !r.usesOwnerToken(request) {
-		return response, nil
-	}
-	if request.Body != nil && request.Body != http.NoBody {
-		if request.GetBody == nil {
-			return response, nil
-		}
-		body, err := request.GetBody()
-		if err != nil {
-			response.Body.Close()
-			return nil, err
-		}
-		request.Body = body
-	}
-	response.Body.Close()
-	return nil, nil
+	return response, nil
 }
 
 func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {

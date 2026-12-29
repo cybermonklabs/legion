@@ -22,6 +22,11 @@ type Locator struct {
 	GitHubRoleSessions         bool            `json:"-"`
 }
 
+// HasGitHubRoleRoute reports whether this process needs a Cipher GitHub role step.
+func (l *Locator) HasGitHubRoleRoute() bool {
+	return l != nil && (l.GitHubEnrollmentThumbprint != "" || l.GitHubRoleSessions)
+}
+
 type TmuxLocator struct {
 	Window string `json:"window"`
 	Pane   string `json:"pane"`

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -35,6 +36,22 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 	for _, first := range []string{"source reconcile", "team lifecycle", "operator"} {
 		t.Run(first, func(t *testing.T) { checkProductionOutsideTaskRelease(t, first, "build") })
 	}
+}
+
+func TestOutsideTaskDeliveryStoresTheSourceGitHubRole(t *testing.T) {
+	t.Parallel()
+	checkProductionOutsideTaskRelease(t, "gitHub role", "build")
+}
+
+type outsideTaskCheckout struct{}
+
+func (outsideTaskCheckout) SpawnSpec(ctx context.Context, _ supervise.Claim) (runtime.SpawnSpec, error) {
+	task, ok := taskLaunchFrom(ctx)
+	if !ok {
+		return runtime.SpawnSpec{}, errors.New("the outside worker needs a task placement")
+	}
+	repo, err := ghrepo.Parse("task placement repository", task.Placement.Repository)
+	return runtime.SpawnSpec{Repository: repo}, err
 }
 
 func TestFoldedSourceKeepsItsOutsideWorkerUntilTheTeamStops(t *testing.T) {
@@ -446,7 +463,17 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 		}
 		return record.PlanRole{}, false, nil
 	})
+	if firstActor == "gitHub role" {
+		rig.sup.deps.GitHubLeaseRole = apps.LeaseRole
+		rig.sup.deps.Specs = outsideTaskCheckout{}
+	}
 	scope := &outsideScopeFixture{Runtime: rig.rt, onSpawn: func(ctx context.Context, spec runtime.SpawnSpec) {
+		if firstActor == "gitHub role" {
+			rig.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+				Runtime: runtime.RuntimeTmux, Claim: spec.Claim, Incarnation: "31001:900001",
+				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}, GitHubEnrollmentThumbprint: "fixture-role-key",
+			}})
+		}
 		if app, err := apps.Of(ctx, spec.Issue, spec.Role); err != nil || app != appauth.Implement {
 			t.Errorf("outside implementation worker received App %q, error %v", app, err)
 		}
@@ -585,6 +612,50 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	if err != nil || !found || launch.TaskLaunch != (claim.TaskLaunch{Issue: sourceIssue, Task: "build", Attempt: attemptID, Launch: 1}) ||
 		launch.ProcessGeneration == 0 || launch.ProcessLocator == nil {
 		t.Fatalf("original launch = %+v, %t, %v", launch, found, err)
+	}
+	if firstActor == "gitHub role" {
+		machine, ok := rig.sup.Machine(launch.Claim)
+		if !ok {
+			t.Fatal("the executing team's worker is not supervised")
+		}
+		conn := fake.NewConn()
+		rig.conns.Register(launch.Claim, conn)
+		const session = "outside-github-role-session"
+		for _, event := range []supervise.Event{
+			supervise.RequestRegister{Claim: launch.Claim, Generation: launch.ProcessGeneration,
+				Session: session, SessionFile: "/sessions/outside.jsonl", PluginContract: api.DaemonAPIVersion()},
+			supervise.RequestReady{Claim: launch.Claim, Generation: launch.ProcessGeneration, Session: session},
+		} {
+			if err := machine.Handle(ctx, event); err != nil {
+				t.Fatalf("ready outside worker: %v", err)
+			}
+		}
+		rig.conns.Remove(launch.Claim)
+		source.Attempts[0].Launches = []dispatch.WorkflowLaunch{
+			{Number: launch.Launch, Placement: &report.Placement{Repository: "example/project", Workspace: "issue", PlaceKey: sourceIssue}},
+		}
+		current := machine.View().Claim
+		held, err := st.TaskClaimLaunches(ctx, launch.Claim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.State != supervise.StateReady || !current.Locator.HasGitHubRoleRoute() ||
+			!outsideTaskSessionOwnsLaunch(current, launch, team.TeamRun) ||
+			!taskSessionPlacementMatches(source, current, held, launch, source.Attempts[0], "example/project") {
+			t.Fatalf("ready outside session lacks its routed launch placement: state %s, locator %+v, repository %v, session %q",
+				current.State, current.Locator, current.WorkingRepository, current.Session)
+		}
+		if err := work.runSelectedTask(ctx, client, source, source.Tasks[0], source.Attempts[0]); err != nil {
+			t.Fatalf("queue the confirmed outside task: %v", err)
+		}
+		machine.Wait()
+		worker, found, err := st.ReadClaim(ctx, launch.Claim)
+		if err != nil || !found || worker.Pending == nil || worker.Pending.ID != launch.BindingID ||
+			worker.Pending.GitHubLeaseRole != "implementer" {
+			t.Fatalf("outside launch %s: stored delivery %+v, found %t, error %v. The source's generator is an implementer and the team's generator is a tester",
+				launch.BindingID, worker.Pending, found, err)
+		}
+		return
 	}
 	if closed.Load() != 0 || opened.Load() != 0 || len(rig.rt.CallsOf("Stop")) != 0 {
 		t.Fatal("source backlog released the executing team's process")

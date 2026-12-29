@@ -239,6 +239,30 @@ func TestGitHubSessionReportsUnreleasedGrantDecisions(t *testing.T) {
 	}
 }
 
+func TestGitHubSessionAncestorAcceptsOnlyANonWritableNamespaceRoot(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, path string
+		mode       os.FileMode
+		owner      int
+		want       bool
+	}{
+		{name: "unmapped namespace root", path: "/", mode: 0755, owner: 65534, want: true},
+		{name: "group-writable namespace root", path: "/", mode: 0775 | os.ModeSticky, owner: 65534},
+		{name: "other-writable namespace root", path: "/", mode: 0757, owner: 65534},
+		{name: "unmapped ordinary ancestor", path: "/work", mode: 0755, owner: 65534},
+		{name: "read-only root owned by another user", path: "/", mode: 0555, owner: 1001, want: true},
+		{name: "other-writable root", path: "/", mode: 0777 | os.ModeSticky},
+		{name: "sticky temporary ancestor", path: "/tmp", mode: 0777 | os.ModeSticky, want: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := githubSessionAncestorSafe(row.path, row.mode, row.owner, 1000); got != row.want {
+				t.Errorf("ancestor %s with mode %s and owner %d accepted = %t, want %t", row.path, row.mode, row.owner, got, row.want)
+			}
+		})
+	}
+}
+
 func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 	parent := githubSessionTestDirWithRoom(t, filepath.Join(strings.Repeat("x", 24), githubSessionSocket))
 	t.Setenv("TMPDIR", parent)
@@ -248,11 +272,18 @@ func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 	}
 	logGitHubSessionFixtureModes(t, "same candidate before chmod", rejected)
 	owner := githubSessionTestAncestorOwner(parent)
-	if owner != nil {
-		if root, err := openGitHubSessionDir(rejected, nil); err == nil {
-			root.Close()
-			t.Fatal("control: the production check accepted an untrusted ancestor owner")
+	untrustedParent := func(path string, uid int) int {
+		if path == parent {
+			return os.Geteuid() + 1
 		}
+		if owner != nil {
+			return owner(path, uid)
+		}
+		return uid
+	}
+	if root, err := openGitHubSessionDir(rejected, untrustedParent); err == nil {
+		root.Close()
+		t.Fatal("control: the production check accepted an untrusted ancestor owner")
 	}
 	root, err := openGitHubSessionDir(rejected, owner)
 	if err != nil {

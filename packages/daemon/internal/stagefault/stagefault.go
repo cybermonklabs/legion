@@ -197,7 +197,11 @@ func (d droppingConns) Conn(token claim.Token) (runtime.Conn, bool) {
 	if !ok {
 		return nil, false
 	}
-	return droppingConn{Conn: conn, token: token, seam: d.seam, claims: d.claims}, true
+	wrapped := droppingConn{Conn: conn, token: token, seam: d.seam, claims: d.claims}
+	if roleConn, ok := conn.(githubRoleConn); ok {
+		return droppingRoleConn{droppingConn: wrapped, githubRoleConn: roleConn}, true
+	}
+	return wrapped, true
 }
 
 const WithheldPrompt = "A check of this session: reply with the single word ready, call no tool, and end your turn."
@@ -207,6 +211,16 @@ type droppingConn struct {
 	token  claim.Token
 	seam   *Seam
 	claims ClaimReader
+}
+
+type githubRoleConn interface {
+	SupportsGitHubRoleStep() bool
+	GitHubSessionStep(context.Context, string, string, string, bool, bool) error
+}
+
+type droppingRoleConn struct {
+	droppingConn
+	githubRoleConn
 }
 
 var ErrLost = errors.New("stagefault: the send of this task was lost on its way to the session")

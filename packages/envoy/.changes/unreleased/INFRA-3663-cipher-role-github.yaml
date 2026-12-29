@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    Cipher can issue a GitHub session from the profile for the role the Legion daemon registers.
+    The session uses the installation for each repository owner and the permissions configured for that role.
+time: 2026-12-29T15:18:34Z
+custom:
+    Issue: INFRA-3663

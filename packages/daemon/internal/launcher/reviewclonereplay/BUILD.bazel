@@ -33,7 +33,10 @@ go_binary(
 go_test(
     name = "reviewclonereplay_test",
     size = "small",  # keep
-    srcs = ["rolearg_test.go"],
+    srcs = [
+        "github_session_test.go",
+        "rolearg_test.go",
+    ],
     embed = [":reviewclonereplay_lib"],
     deps = [
         "//packages/daemon/internal/execfile",
