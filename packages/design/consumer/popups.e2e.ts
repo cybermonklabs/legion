@@ -166,8 +166,10 @@ for (const width of [1440, 390]) {
       await nextFrames(page);
       await expect(details).toBeFocused();
       await page.keyboard.press("Shift+Tab");
+      await nextFrames(page);
       await expect(close, "backward Tab stays inside the modal").toBeFocused();
       await page.keyboard.press("Tab");
+      await nextFrames(page);
       await expect(details, "forward Tab stays inside the modal").toBeFocused();
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
