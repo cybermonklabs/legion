@@ -45,6 +45,20 @@ No scrape reads `abandoned`: it counts the lines still queued at the end of a sh
 A SIGKILL or an out-of-memory kill loses the queued lines and counts none.
 Dispatch writes its other log lines synchronously, so a pipe that stops reading still stalls whatever writes one, the shutdown included, until Kubernetes ends the pod at its grace period.
 
+## Upload alignment
+
+Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
+
+```text
+msg="dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided" artifact=<artifact-id> orphans=<count>
+```
+
+`orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget.
+It includes fallen-back parts and unfinished searches in degraded parts, not anchors whose text the upload deleted elsewhere.
+A markless open anchor counts when its stored block id identifies one such live block.
+An upload under the bound logs zero, even when it deletes anchored text.
+An upload whose transaction rolls back writes no line, and a document created from Markdown, which holds no anchors yet, writes none.
+
 ## Handler error lines
 
 A line with an `error.types` field must never hold the error's message, beyond the fixed words of `error.sentinel` and `error.refusal`, or a Postgres error's detail.

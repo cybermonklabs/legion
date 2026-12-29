@@ -653,7 +653,7 @@ func TestPendingAnchorBuilderFailureKeepsTheExecutedEventPrefix(t *testing.T) {
 	if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
 		t.Fatalf("queue refresh: %v", err)
 	}
-	if err := ledger.runQueue(ctx, nil); err != error(refused) {
+	if err := ledger.writes.Send(ctx); err != error(refused) {
 		t.Fatalf("write error=%v, want the builder's original refusal %v", err, refused)
 	}
 	if len(ledger.events) != 1 {

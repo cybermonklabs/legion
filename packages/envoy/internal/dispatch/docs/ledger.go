@@ -41,6 +41,7 @@ type Ledger struct {
 	rebuilds        []string
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
+	uploads         []uploadOrphans
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	roomSyncSends   map[string]int
@@ -272,12 +273,19 @@ func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
 	return nil
 }
 
+type AnchorRefresh struct {
+	Anchor         model.Anchor
+	ClearedBlockID string
+	OrphanedBefore bool
+}
+
 type PendingAnchor struct {
 	ID     string
 	Kind   MarkKind
 	Anchor model.Anchor
 	Open   bool
-	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+	Writes RefreshWrites
+	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed AnchorRefresh) (model.Event, error), error)
 }
 
 func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
@@ -296,6 +304,15 @@ func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
 		}
 	}
 	l.anchors[artifactID] = append(l.anchors[artifactID], &row)
+}
+
+func (l *Ledger) RefreshedAnchor(artifactID, id string) (model.Anchor, bool) {
+	for _, registered := range l.anchors[artifactID] {
+		if registered.ID == id {
+			return registered.Anchor, true
+		}
+	}
+	return model.Anchor{}, false
 }
 
 func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
@@ -668,6 +685,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	l.countRoomSyncSends()
 	l.flushes = nil
 	l.creditRooms()
+	l.logUploads()
 	return nil
 }
 
@@ -786,6 +804,7 @@ func (l *Ledger) release() {
 	l.flushes = nil
 	l.readBacks = nil
 	l.wholeTexts = nil
+	l.uploads = nil
 	l.latest = nil
 	l.blockIndexes = nil
 	l.referenced = nil
@@ -1024,6 +1043,27 @@ func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, r
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
 	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
+}
+
+type uploadOrphans struct {
+	artifactID string
+	orphans    int
+}
+
+func (l *Ledger) uploaded(artifactID string, orphans int) {
+	if l == nil {
+		return
+	}
+	l.uploads = append(l.uploads, uploadOrphans{artifactID: artifactID, orphans: orphans})
+}
+
+func (l *Ledger) logUploads() {
+	uploads := l.uploads
+	l.uploads = nil
+	for _, upload := range uploads {
+		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided",
+			"artifact", upload.artifactID, "orphans", upload.orphans)
+	}
 }
 
 func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {

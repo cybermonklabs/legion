@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/poolguard"
@@ -177,7 +178,7 @@ func uploadCommittedNotPublished(t *testing.T, service *Service, artifactID, mar
 		ledger.Discard()
 		t.Fatalf("upload the document: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload: %v", err)
 	}
 	testcleanup.Add(t, ledger.publish)
@@ -190,7 +191,7 @@ func commitTheStampAlone(t *testing.T, service *Service, artifactID string, move
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
 	ctx := openStageTransaction(t, settle, parent)
-	settle.ledger.writer = settle.tx
+	settle.ledger.openQueue(settle.tx, writequeue.Hooks{})
 	step, outcome = settle.readLocked(ctx, parent)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	if repairs := pmdoc.BlockIDRepairCount(settle.read); repairs != 1 {
