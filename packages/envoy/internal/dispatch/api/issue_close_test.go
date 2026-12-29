@@ -686,6 +686,78 @@ func TestAVerifiedCloseRefusesAnAttributedPullRequestStillOpen(t *testing.T) {
 	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 }
 
+func TestALinkElsewhereNamesNoMerge(t *testing.T) {
+	t.Parallel()
+	const (
+		foreignRepo = "elsewhere/tools"
+		foreignPull = 90
+		ownPull     = 91
+		task        = "work"
+	)
+	rig := newCloseRig(t, "VCLFL")
+	foreignIssue := issueInRepository(t, rig.handler, "VCLFR", foreignRepo, "Work in the linked repository").Key
+	seedExec(t, rig.database, "the linked repository's default branch",
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		 values ($1, 'main', 'base', '{}', now())`, foreignRepo)
+
+	plan := map[string]any{"tasks": []any{closeTask(task, map[string]any{"merges": true})}}
+	wantStatus(t, "register the separately merging task", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+	rig.seedAttempt(t, task, uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":%d}`, closeRepo, ownPull))
+
+	land := func(issue, repo string, number int, merge string) {
+		t.Helper()
+		at := databaseNow(t, rig.database.Pool)
+		pull := withTestPullIDs(delivery.PullRequestHead{
+			Repo: repo, Number: number, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
+			State: "merged", HeadSHA: headCommit, HeadRef: "legion/work", BaseRef: "main", MergeCommitSHA: merge,
+			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+			VerifiedHeadRepository: repo, EventAt: &at, CheckedAt: &at, MergedAt: &at,
+		})
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, pull); err != nil {
+			t.Fatalf("record the merge of %s#%d: %v", repo, number, err)
+		}
+		var finalized delivery.PullRequestFinalizedEventPayload
+		if err := rig.database.Pool.QueryRow(t.Context(), `select payload from events where issue_key = $1 and type = $2`,
+			issue, delivery.FinalizedEventType).Scan(&finalized); err != nil {
+			t.Fatalf("read the finalized merge of %s#%d on %s: %v", repo, number, issue, err)
+		}
+		want := delivery.PullRequestFinalizedEventPayload{
+			Repository: repo, Number: number, Head: headCommit, Merge: merge, State: "merged", Base: "main", Protected: true,
+		}
+		if finalized != want {
+			t.Fatalf("%s recorded finalization %+v, want %+v", issue, finalized, want)
+		}
+	}
+
+	foreignURL := fmt.Sprintf("https://github.com/%s/pull/%d", foreignRepo, foreignPull)
+	linkPullRequests(t, rig.handler, rig.issue, foreignURL)
+	if got := countRows(t, rig.database, `select count(*) from issue_external_links where issue_key = $1 and url = $2`, rig.issue, foreignURL); got != 1 {
+		t.Fatalf("%s has %d links to %s, want 1", rig.issue, got, foreignURL)
+	}
+	land(foreignIssue, foreignRepo, foreignPull, integrationCommit)
+
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, task, "default branch")
+	state := rig.closeState(t, rig.daemon)
+	if state.State != "open" || len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseDeliveryMissing.Name() ||
+		state.Blockers[0].Count != 1 || !slices.Equal(state.Blockers[0].Keys, []string{task}) {
+		t.Fatalf("after the foreign merge, %s has close state %+v, want open with only task %s missing delivery", rig.issue, state, task)
+	}
+	if got := rig.events(t, delivery.FinalizedEventType); got != 0 {
+		t.Fatalf("the foreign link gave %s %d pull request finalizations, want none", rig.issue, got)
+	}
+
+	seedExec(t, rig.database, "bind the task to its own pull request", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ($1, $2, $3, $4)`, closeRepo, ownPull, rig.issue, "default/"+task)
+	land(rig.issue, closeRepo, ownPull, mergeCommit)
+	request := uuid.NewString()
+	wantClosed(t, rig.close(t, rig.daemon, request, rig.revision(t)), closeOutcomeClosed)
+	mark := rig.closedMark(t)
+	if status := rig.status(t); status != "done" || mark == nil || mark.Disposition != model.IssueCloseVerified ||
+		mark.RequestID == nil || *mark.RequestID != request {
+		t.Fatalf("after the bound merge, %s is %s with close mark %+v, want done and verified by %s", rig.issue, status, mark, request)
+	}
+}
+
 func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 	t.Parallel()
 	t.Run("nothing merged and no check", func(t *testing.T) {
