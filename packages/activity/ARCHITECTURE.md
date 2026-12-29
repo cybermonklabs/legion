@@ -41,7 +41,7 @@ A worker handler keeps no in-memory state that another request needs, because ea
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.
 A surface's `mainRoutes` handlers run in the main process and may keep state between requests, such as a job.
-They get no read model, sources or store, because a read on the main event loop delays every request.
+They get no read model, sources or store. The service gives them one read-only lookup of the latest issue visibility withdrawal.
 A main route starts its surface's child process with `spawnSurface` to read or to work longer than a request, and the service kills its children when it stops.
 One writer publishes the core generation and the surface writes it keeps in one transaction.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
@@ -51,10 +51,11 @@ When a read fails, the rows it gave before the failure are staged, so a refresh 
 When the code that handles a read's rows throws, the refresh fails, and the writes left do not run.
 The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
-Every read-model connection waits up to 5 s for a lock.
+Read workers, surface children and the writer wait up to 5 s for a SQLite lock. The main process's visibility lookup has zero busy timeout.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
+If the writer observes that the source withdrew project or repository visibility, Timeline withholds saved stage visits and pull openings and reports unknown coverage. The last certified checkpoint stays available for recovery.
 The observation cut includes loads committed before it.
 Each refresh samples the readable backing tables' replication status before reading source rows, and accepts answers only from the backend that answered the checks.
 A readable source with replica lag or a response from another backend leaves the saved data, its age and its read checkpoint in place.
@@ -364,10 +365,11 @@ On a generation conflict, restart the list rather than joining pages from differ
 ## Ask
 
 Ask runs each question as a job.
-`POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` are Ask's `mainRoutes`: they hold the job table and read nothing.
+`POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` keep the job table in the main process.
 `POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask `surfaceProcess` per question, and answers at once.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
+When a question copies issue events, the child reads the last visibility withdrawal in the same transaction. The main process checks that value before it returns or reuses the saved answer. If the value changed, the job reports `source_unavailable` even after a new generation is published.
 The name checks and the answer's reads are separate reads, so a publish between them can change the generation the answer reports.
 Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens.
 `admit` in `server/surfaces/ask/read.ts` accepts it only when it compiles as a subquery and its plan uses only read opcodes; `readModel` admits it again before it runs.
