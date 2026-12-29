@@ -45,6 +45,8 @@ Four questions exist for every language:
 - `{"units": null}`: the units of work, and what each needs from other units.
   Give them as a value: `{"value": [{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}]}`.
   For a unit with `"makes": true` the engine asks `{"units": "<its name>"}` once it is settled.
+  A unit that needs such a one waits for all that it makes too, and does not run where one of those failed.
+  With `"needed_alone": true` beside it, such a unit waits only until those are listed, and names each of them that it needs.
   Use this if running a unit decides which units there are or what they need.
   A unit that has no result yet can say where its run writes, as its outputs are named: `"writes": ["out/new.txt"]`.
   A status then says that a unit that read there, and that nothing orders after it, waits for it; without `writes`, nobody waits for a unit that never ran.
