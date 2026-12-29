@@ -20,8 +20,9 @@ body: |-
   (or no test invocation where `Build and test` succeeded), a job
   with no status, a run with no artifact whose jobs hold no steps, or a run whose latest attempt
   is not 1 gives UNKNOWN. `--record` writes a window record that `--from-file` replays. A live
-  read of either mode needs `--shared-cache required|none`, and the record keeps it; a record
-  without it is judged as `required`, and a record whose `shared_cache` is neither gives UNKNOWN.
+  read of either mode takes `--shared-cache required|none`, `none` when the flag is absent, and
+  the record keeps it; a record without it is judged as `required`, and a record whose
+  `shared_cache` is neither gives UNKNOWN.
 time: 2026-12-25T12:09:43Z
 custom:
   Issue: INFRA-7964

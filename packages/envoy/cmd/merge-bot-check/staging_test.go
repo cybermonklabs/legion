@@ -330,9 +330,9 @@ func TestStagingSharedCacheArgument(t *testing.T) {
 		args  []string
 		fault string
 	}{
-		{"a run read without it", []string{"--run", "101"}, "--shared-cache"},
-		{"a window read without it", []string{"--ref-prefix", "automation/merge-bot/", "--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z"}, "--shared-cache"},
 		{"an unknown setting", []string{"--run", "101", "--shared-cache", "maybe"}, "--shared-cache"},
+		{"an empty setting", []string{"--run", "101", "--shared-cache="}, "--shared-cache"},
+		{"an empty setting on a recorded read", []string{"--from-file", filepath.Join("testdata", "staging", "synthetic-pass.json"), "--shared-cache="}, "--shared-cache"},
 		{"a recorded read", []string{"--from-file", filepath.Join("testdata", "staging", "synthetic-pass.json"), "--shared-cache", "none"}, "--shared-cache"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

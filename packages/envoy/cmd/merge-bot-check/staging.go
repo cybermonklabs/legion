@@ -18,7 +18,7 @@ import (
 func stagingCommand() subcommand {
 	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of .github/workflows/ci.yaml at its expected SHA. This does not read the deployment's legion/full-suite status.
 The run and its ci-ok job, or its sole ci job, must pass. The actor and triggering actor must be the bot user of App 5341240.
-Each build, test or run invocation must follow --shared-cache, whether the deployment's CI runs Bazel with a shared remote cache. Under required, it must name a remote cache and enable native cache writes. Under none, it must name no remote cache. It must not disable cache reads or test result reuse. The record keeps the setting; a record without one was taken under required.
+Each build, test or run invocation must follow --shared-cache, whether the deployment's CI runs Bazel with a shared remote cache; a live read without the flag is judged under none. Under required, it must name a remote cache and enable native cache writes. Under none, it must name no remote cache. It must not disable cache reads or test result reuse. The record keeps the setting; a record without one was taken under required.
 Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. For a one-job run, the check reads the complete invocation from root bep.json in bazel-bep. For a split run, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
 		collectStaging, checkStaging)
 	command.flags = func(fs *flag.FlagSet, o *options) {
@@ -27,7 +27,13 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window instead of one run: the pushes under refs/heads/<prefix> in GitHub's repository activity, such as automation/merge-bot/; refuses --run and --sha")
 		fs.StringVar(&o.since, "since", "", "with --ref-prefix, the window's start, RFC 3339")
 		fs.StringVar(&o.until, "until", "", "with --ref-prefix, the window's end, RFC 3339, after --since")
-		fs.StringVar(&o.sharedCache, "shared-cache", "", "required or none: whether the deployment's CI runs Bazel with a shared remote cache; a live read needs it")
+		fs.Func("shared-cache", "required or none: whether the deployment's CI runs Bazel with a shared remote cache; a live read without it uses none", func(value string) error {
+			if err := checkSharedCacheFlag(value); err != nil {
+				return err
+			}
+			o.sharedCache = value
+			return nil
+		})
 	}
 	command.args = func(o *options) error {
 		if o.sharedCache != "" && o.fromFile != "" {
@@ -36,6 +42,9 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		return nil
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if o.sharedCache == "" {
+			o.sharedCache = sharedCacheNone
+		}
 		if o.refPrefix == "" {
 			if o.run <= 0 {
 				return errors.New("--run is required")

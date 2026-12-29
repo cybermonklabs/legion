@@ -303,17 +303,21 @@ func TestStagingWindowArguments(t *testing.T) {
 	}
 }
 
-func windowBEPArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache, buildOff bool) {
+func windowBEPArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache, buildOff, uncached bool) {
 	t.Helper()
 	z := zip.NewWriter(w)
-	invocations := evidence.Invocations
-	if len(invocations) > 1 {
-		build := invocations[0]
-		if buildOff {
-			build.Options = maps.Clone(build.Options)
-			delete(build.Options, "remote_cache")
+	invocations := slices.Clone(evidence.Invocations)
+	for i := range invocations {
+		if uncached || (buildOff && i == 0 && len(invocations) > 1) {
+			invocations[i].Options = maps.Clone(invocations[i].Options)
+			delete(invocations[i].Options, "remote_cache")
 		}
-		writeWindowStream(t, z, "build.json", []cacheInvocation{build})
+		if uncached {
+			delete(invocations[i].Options, "remote_upload_local_results")
+		}
+	}
+	if len(invocations) > 1 {
+		writeWindowStream(t, z, "build.json", invocations[:1])
 		invocations = invocations[1:]
 	}
 	writeWindowStream(t, z, "bep.json", invocations)
@@ -349,6 +353,7 @@ type windowStandIn struct {
 	runsReads  []string
 	fail       string
 	buildOff   bool
+	uncached   bool
 	hiddenRuns int
 }
 
@@ -427,7 +432,7 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "artifacts": list})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/artifacts/%d/zip", &id) && id > 100000 && id < 200000:
-			windowBEPArchive(t, w, *runs[id-100000].BazelBEP, s.buildOff)
+			windowBEPArchive(t, w, *runs[id-100000].BazelBEP, s.buildOff, s.uncached)
 		case r.URL.Path == "/api/v2/merge-bot/staging":
 			if query.Get("repo") != "acme/widgets" {
 				t.Errorf("journal read for another repository: %s", r.URL)
@@ -532,6 +537,44 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 				if !bytes.Equal(got, want) {
 					t.Errorf("recorded %s\n%s\nwant\n%s", part.name, got, want)
 				}
+			}
+		})
+	}
+}
+
+// TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone: the window line with no --shared-cache
+// reads CI that runs Bazel with no shared remote cache, passes, and records none. The same
+// evidence under required still fails for the missing cache.
+func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
+	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+	for _, tc := range []struct {
+		name, fault, recorded string
+		flags                 []string
+		code                  int
+	}{
+		{"no-flag", "PASS: staging", "none", nil, 0},
+		{"required", "has no remote cache", "required", []string{"--shared-cache", "required"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer((&windowStandIn{uncached: true}).handler(t, fixture))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "window.json")
+			args := append([]string{"staging", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z"}, tc.flags...)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, "--github-api", server.URL, "--record", record), &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded stagingWindowRecord
+			if err := json.Unmarshal(data, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			if recorded.SharedCache != tc.recorded {
+				t.Errorf("record names shared cache %q, want %q", recorded.SharedCache, tc.recorded)
 			}
 		})
 	}

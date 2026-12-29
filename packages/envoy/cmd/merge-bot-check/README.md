@@ -3,7 +3,7 @@
 Run from `packages/envoy`:
 
 ```sh
-go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit> --shared-cache <required|none>
+go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit> [--shared-cache required|none]
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before ruleset-before.json --workflow .github/workflows/verify.yml \
   --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID
@@ -11,7 +11,7 @@ git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
-go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339> --shared-cache <required|none>
+go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339> [--shared-cache required|none]
 ```
 
 These commands only read. `required-set` requires `--repo owner/name` for a live read.
@@ -38,9 +38,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `build.json` or test logs. For a run with `ci-ok`, it reads each `bazel-bep-<job>-<leg>`
   artifact's `ordinary/bep.json` or `empty-part` marker. Each artifact must name this run
   and head, and the run must have no later attempt that could replace the evidence.
-  Missing, incomplete or replaced evidence gives UNKNOWN. A live read needs `--shared-cache`,
-  `required` or `none`: whether the deployment's CI runs Bazel with a shared remote cache. The
-  record keeps the setting, and a record without one is judged as `required`. Under `required`,
+  Missing, incomplete or replaced evidence gives UNKNOWN. A live read takes `--shared-cache`,
+  `required` or `none`, and uses `none` without it: whether the deployment's CI runs Bazel with a
+  shared remote cache. The record keeps the setting, and a record without one is judged as
+  `required`. Under `required`,
   each build, test or run invocation must name a remote cache and enable
   `--remote_upload_local_results`. Under `none`, an invocation that names a remote cache fails,
   and native writes are not judged. Disabled cache reads or test-result reuse fail the check.
