@@ -2454,6 +2454,314 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "publish-order",
+      "kind": "quint",
+      "protocol": "The publish order of Dispatch's outbox: each committed event of an owner reaches each of its destinations once and in order, over fast batches, lost answers, a lost stream leader and a hold that changes process. The one exception to the order is a copy that was lost with its leader after a process without the hold counted it as stored.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": [
+        "packages/envoy/internal/dispatch/outbox"
+      ],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_ci",
+        "tests": [
+          "publish_order_test.qnt",
+          "publish_order_session_test.qnt"
+        ]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "inOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "sessionInOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "violate",
+          "stage": "exhaustive",
+          "depths": [
+            "deep"
+          ]
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        },
+        {
+          "name": "sessionBatch",
+          "kind": "witness",
+          "stage": "simulate"
+        },
+        {
+          "name": "outboxAgrees",
+          "kind": "hold",
+          "go_test": "replay"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/outbox",
+          "run": "^TestTheOutboxKeepsTheModelsPublishOrder$",
+          "tags": [
+            "testhooks"
+          ],
+          "postgres": true
+        }
+      ],
+      "faults": [
+        {
+          "name": "publish-before-commit",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/publish-before-commit.patch",
+          "violates": "onlyCommitted"
+        },
+        {
+          "name": "session-before-topic",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/session-before-topic.patch",
+          "violates": "sessionInOrder"
+        },
+        {
+          "name": "batch-past-a-gap",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-past-a-gap.patch",
+          "violates": "inOrder",
+          "tests": [
+            "batchPastAGapTest"
+          ]
+        },
+        {
+          "name": "batch-of-sent-events",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-of-sent-events.patch",
+          "violates": "nothingLost",
+          "tests": [
+            "batchOfSentEventsTest"
+          ]
+        },
+        {
+          "name": "highest-id-read-in-the-take",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/highest-id-read-in-the-take.patch",
+          "violates": "nothingLost",
+          "tests": [
+            "highestIdReadInTheTakeTest"
+          ]
+        },
+        {
+          "name": "mark-after-the-hold",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/mark-after-the-hold.patch",
+          "violates": "nothingLost",
+          "tests": [
+            "markAfterTheHoldTest"
+          ]
+        },
+        {
+          "name": "excuse-without-a-loss",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/excuse-without-a-loss.patch",
+          "violates": "inOrder",
+          "tests": [
+            "noLossIsNoExcuseTest"
+          ]
+        },
+        {
+          "name": "excuse-any-copy",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/excuse-any-copy.patch",
+          "violates": "inOrder",
+          "tests": [
+            "onePairExcusesNothingElseTest"
+          ]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "legs": [
+            {
+              "name": "quint",
+              "stages": [
+                "typecheck",
+                "test",
+                "simulate"
+              ]
+            },
+            {
+              "name": "go-tests",
+              "stages": [
+                "go-tests"
+              ]
+            }
+          ],
+          "simulate": {
+            "seed": "0x7177",
+            "samples": 5000,
+            "steps": 50
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 100000,
+            "steps": 60
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "publish_order_deep",
+            "timeouts": {
+              "hold": "60m",
+              "violate": "30m",
+              "witness": "15m",
+              "fault": "30m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-small",
+      "kind": "quint",
+      "protocol": "This instance of the publish-order model is searched whole: two events and one fault of any kind, which leave the order no exception.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": [
+        "packages/envoy/internal/dispatch/outbox"
+      ],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_small",
+        "tests": []
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "everyEventPublished",
+          "kind": "hold",
+          "temporal": true,
+          "depths": [
+            "deep"
+          ]
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G"
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "publish_order_small_deep",
+            "temporal_module": "publish_order_small",
+            "timeouts": {
+              "hold": "90m",
+              "temporal": "60m",
+              "witness": "15m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-release",
+      "kind": "quint",
+      "protocol": "This instance of the publish-order model is a release that is searched whole: a process of the build before fast batches beside one of the new build with its batches off.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": [
+        "packages/envoy/internal/dispatch/outbox"
+      ],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_release",
+        "tests": [
+          "publish_order_release_test.qnt"
+        ]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "batches-beside-the-earlier-build",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batches-beside-the-earlier-build.patch",
+          "violates": "nothingLost",
+          "tests": [
+            "batchesBesideTheEarlierBuildTest"
+          ]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G"
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "publish_order_release_deep",
+            "timeouts": {
+              "hold": "60m",
+              "witness": "15m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
     }
   ]
 }

@@ -1,0 +1,15 @@
+# mark-after-the-hold: a record that counts a fast batch's answer after its take lost the hold violates nothingLost.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -272,9 +272,8 @@
+   /// gone ends the process's turn.
+   action record(p: str): bool = {
+     val q = process.get(p)
+-    val counts = if (mine(p)) q.has else q.has.exclude(q.batched)
+-    val marks = q.due.filter(e => DESTS.forall(d => goesTo(e, d) implies q.has.contains({ event: e, to: d }))
+-      and (mine(p) or DESTS.forall(d => not(q.batched.contains({ event: e, to: d })))))
++    val counts = q.has
++    val marks = q.due.filter(e => DESTS.forall(d => goesTo(e, d) implies q.has.contains({ event: e, to: d })))
+     all {
+       finished(q),
+       rows' = {

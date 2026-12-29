@@ -1,0 +1,12 @@
+# excuse-any-copy: an exception for one copy that excuses each other copy too lets inOrder pass any later order fault.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -429,7 +429,7 @@
+       .map(i => { later: l[i], lost: l[j] })).flatten()
+ 
+   /// Each inversion must be a pair of its own in allowed. A pair for another copy excuses nothing.
+-  pure def excusedBy(found: Set[Pair], allowed: Set[Pair]): bool = found.subseteq(allowed)
++  pure def excusedBy(found: Set[Pair], allowed: Set[Pair]): bool = found == Set() or allowed != Set()
+ 
+   def outOfPlace: Set[Pair] = inversions(log.slice(0, safe))
+ 

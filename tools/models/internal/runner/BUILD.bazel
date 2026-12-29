@@ -203,6 +203,7 @@ go_test_part(
     data = [
         ":manifest_source_paths",
         "//packages/envoy/internal/ciphertoken:all_files",
+        "//packages/envoy/internal/dispatch/outbox:publish_order_model",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/store:all_files",

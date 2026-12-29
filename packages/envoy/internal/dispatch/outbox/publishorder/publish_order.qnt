@@ -1,0 +1,568 @@
+/// The publish order of Dispatch's outbox: one owner's events, from their commit to their place in
+/// the stream, over two processes that take one hold in turn. README.md says what it assumes of
+/// NATS and what it leaves out.
+module publish_order {
+  const EVENTS: int           // ids 1 to EVENTS, in the order the owner's transactions take them
+  const FAULTS: int           // how many faults one run has at most
+  const SECOND: Set[int]      // the events that also go to the second destination
+  const MIN_BATCH: int        // the shortest run that goes as one fast batch
+  const EARLIER: Set[str]     // the processes that run the build before fast batches
+
+  pure val TOPIC = "topic"      // the owner's topic, which every event goes to
+  pure val SESSION = "session"  // the second destination, whose reader hears the topic too
+  pure val DESTS = Set(TOPIC, SESSION)
+  pure val PROCESSES = Set("p1", "p2")
+
+  type Copy = { event: int, to: str }
+
+  /// later is in the stream, and lost can only come after it.
+  type Pair = { later: Copy, lost: Copy }
+
+  /// What one process has under way to one destination: a fast batch, or one publish. The stream
+  /// takes its messages in the events' order.
+  type Flight = {
+    to: str,
+    batch: bool,
+    events: Set[int],         // the messages with no answer yet
+    arrived: Set[int],        // the messages that reached the stream's leader
+    skipped: Set[int],        // the part of arrived whose id it already held: a batch counts them as stored
+    open: bool,               // the leader still takes the rest
+    past: Set[Copy],          // the uncommitted copies that its process, without the hold, counted as stored
+  }
+
+  type Process = {
+    take: int,                // the take of the hold it works under, 0 for none
+    waits: bool,              // its take waits for the hold's row
+    through: int,             // the highest event id it read after its take, -1 before that read
+    sent: Set[int],           // the events it handed to NATS and has not seen marked
+    busy: bool,               // it is in a pass; the fields below are the pass's
+    due: Set[int],
+    alone: Set[Copy],         // the copies that go one at a time
+    todo: str -> Set[int],
+    out: str -> Flight,
+    handed: Set[int],         // the events of the pass that it handed to NATS
+    has: Set[Copy],           // what each event of the pass has reached
+    batched: Set[Copy],       // the part of has that a fast batch's answer covered
+  }
+
+  type Rows = {
+    next: int,                // the event whose transaction is open
+    committed: Set[int],
+    marked: Set[int],         // published_at
+    got: Set[Copy],           // published_destinations
+    later: Set[int],          // next_attempt_at is still to come
+  }
+
+  var rows: Rows
+  var hold: { take: int, live: bool }
+  var process: str -> Process
+  var log: List[Copy]         // the stream leader's log
+  var safe: int               // how many of its messages the stream has committed
+  var late: Set[Flight]       // messages in the network that no process waits for any more
+  var faults: int             // the faults left
+
+  /// The stated exception to the order, one pair for each copy it lets out of place: a process
+  /// without the hold counted lost as stored and sent later, and lost went with its leader.
+  var residual: Set[Pair]
+
+  pure def none(d: str): Flight =
+    { to: d, batch: false, events: Set(), arrived: Set(), skipped: Set(), open: true, past: Set() }
+
+  pure val IDLE: Process = {
+    take: 0, waits: false, through: -1, sent: Set(), busy: false, due: Set(), alone: Set(),
+    todo: DESTS.mapBy(_ => Set()), out: DESTS.mapBy(d => none(d)),
+    handed: Set(), has: Set(), batched: Set(),
+  }
+
+  pure def first(events: Set[int]): int = events.fold(EVENTS + 1, (a, b) => if (a < b) a else b)
+  pure def highest(events: Set[int]): int = events.fold(0, (a, b) => if (a > b) a else b)
+  pure def copies(events: Set[int], d: str): Set[Copy] = events.map(e => { event: e, to: d })
+  pure def goesTo(e: int, d: str): bool = d == TOPIC or SECOND.contains(e)
+  pure def allOf(l: List[Copy]): Set[Copy] = l.indices().map(i => l[i])
+
+  def stored: Set[Copy] = allOf(log.slice(0, safe))
+  def holds(q: Process): bool = hold.live and q.take == hold.take
+  def mine(p: str): bool = holds(process.get(p))
+
+  // What a process hands to NATS.
+
+  /// Hands off d's next send, if nothing of d is in flight: the run that may go as one fast batch,
+  /// or its first event alone. A copy for the session waits until every earlier event that this
+  /// pass sends to the topic is stored there. Of a batch, only the first message goes before the
+  /// stream answers it.
+  def handOff(p: Process, d: str): Process = {
+    val unsettled = p.todo.get(TOPIC).union(p.out.get(TOPIC).events)
+    val ready = p.todo.get(d).filter(e => d == TOPIC or unsettled.forall(x => x >= e))
+    val together = ready.filter(e => ready.forall(x => x <= e implies not(p.alone.contains({ event: x, to: d }))))
+    val batch = together.size() >= MIN_BATCH
+    val goes = if (batch) together else Set(first(ready))
+    val past = if (holds(p)) Set() else p.batched.exclude(stored)
+    if (p.out.get(d).events != Set() or ready == Set()) p else {
+      ...p,
+      todo: p.todo.setBy(d, s => s.exclude(goes)),
+      out: p.out.set(d, { ...none(d), batch: batch, events: goes, past: past }),
+      handed: p.handed.union(Set(first(goes))),
+    }
+  }
+
+  def handOffs(p: Process): Process = p.handOff(TOPIC).handOff(SESSION)
+
+  /// d's first send without an answer failed, and holds back what follows it: the rest of d and,
+  /// if it is a topic send, each session copy of a later event.
+  pure def failed(p: Process, d: str): Process = {
+    val e = first(p.out.get(d).events)
+    val kept = if (d == TOPIC) p.todo.get(SESSION).filter(x => x <= e) else Set()
+    { ...p, out: p.out.set(d, none(d)), todo: p.todo.set(d, Set()).set(SESSION, kept) }
+  }
+
+  /// What can still reach the stream of a flight that its process gives up.
+  pure def leftOf(p: Process, d: str): Set[Flight] = {
+    val f = p.out.get(d)
+    val sent = if (f.batch and f.arrived == Set()) Set(first(f.events)) else f.events
+    val left = sent.exclude(f.arrived)
+    if (f.open and left != Set()) Set({ ...f, events: left }) else Set()
+  }
+
+  // The owner's transactions.
+
+  action commit = all {
+    rows.next <= EVENTS,
+    rows' = { ...rows, next: rows.next + 1, committed: rows.committed.union(Set(rows.next)) },
+    same_process, same_stream, faults' = faults, hold' = hold,
+  }
+
+  action rollBack = all {
+    rows.next <= EVENTS, faults > 0,
+    rows' = { ...rows, next: rows.next + 1 },
+    same_process, same_stream, faults' = faults - 1, hold' = hold,
+  }
+
+  action same_process = process' = process
+  action same_stream = all { log' = log, safe' = safe, late' = late, residual' = residual }
+  action same_rest = all { rows' = rows, same_stream, faults' = faults, hold' = hold }
+
+  // The hold.
+
+  pure def taker(n: int): Process = { ...IDLE, take: n }
+
+  def waiting: Set[str] = PROCESSES.filter(p => process.get(p).waits)
+
+  /// A process asks for the hold: it takes it if nobody has it, and waits for its row otherwise.
+  action ask(p: str): bool = all {
+    not(process.get(p).busy), not(mine(p)), waiting == Set(),
+    process' = process.set(p, if (hold.live) { ...IDLE, waits: true } else taker(hold.take + 1)),
+    hold' = if (hold.live) hold else { take: hold.take + 1, live: true },
+    rows' = rows, same_stream, faults' = faults,
+  }
+
+  /// The hold runs out, and a take that waited for its row gets it.
+  action runOut(cost: int): bool = all {
+    hold.live,
+    hold' = if (waiting == Set()) { ...hold, live: false } else { take: hold.take + 1, live: true },
+    process' = PROCESSES.mapBy(p => if (waiting.contains(p)) taker(hold.take + 1) else process.get(p)),
+    faults' = faults - cost, rows' = rows, same_stream,
+  }
+
+  def orphaned: bool = PROCESSES.forall(p => process.get(p).take != hold.take)
+
+  /// The holder lives, in a pass or between two, and may know nothing of it: its clock stopped.
+  action lapse = all { not(orphaned), faults > 0, runOut(1) }
+
+  /// Nobody renews the hold of a process that ended, so this always comes.
+  action expire = all { orphaned, runOut(0) }
+
+  /// The highest id, read by a statement of its own after the take.
+  action readHighest(p: str): bool = all {
+    mine(p), process.get(p).through == -1,
+    process' = process.setBy(p, q => { ...q, through: highest(rows.committed) }),
+    same_rest,
+  }
+
+  // A pass.
+
+  def readable: Set[int] = rows.committed.exclude(rows.marked)
+
+  /// The earlier build's read asks only the process's own clock for the hold, and no highest id.
+  def mayRead(p: str): bool =
+    if (EARLIER.contains(p)) process.get(p).take > 0 else mine(p) and process.get(p).through >= 0
+
+  /// Reads the owner's unmarked events and hands off what can go at once. An event that is not due
+  /// yet holds back each later one from what it still owes, and from everything while it owes the
+  /// topic.
+  action read(p: str): bool = {
+    val q = process.get(p)
+    val due = readable.exclude(rows.later)
+    val alone = due.filter(e => EARLIER.contains(p) or e <= q.through or q.sent.contains(e))
+    def owes(e, d) = goesTo(e, d) and not(rows.got.contains({ event: e, to: d }))
+    def heldBack(e, d) = readable.intersect(rows.later).exists(x => x < e and (owes(x, d) or owes(x, TOPIC)))
+    all {
+      mayRead(p), not(q.busy), due != Set(),
+      process' = process.set(p, {
+        ...q,
+        busy: true, due: due,
+        alone: copies(alone, TOPIC).union(copies(alone, SESSION)),
+        todo: DESTS.mapBy(d => due.filter(e => owes(e, d) and not(heldBack(e, d)))),
+        has: rows.got.filter(c => due.contains(c.event)),
+      }.handOffs()),
+      same_rest,
+    }
+  }
+
+  /// The stream said that it stored d's first open send, or a batch that it skipped it.
+  def answered(f: Flight): bool = {
+    val e = first(f.events)
+    f.skipped.contains(e) or (f.arrived.contains(e) and stored.contains({ event: e, to: f.to }))
+  }
+
+  /// The pass takes one answer, and hands off at once what it frees.
+  action hear(p: str, d: str): bool = {
+    val q = process.get(p)
+    val f = q.out.get(d)
+    val heard = Set(first(f.events))
+    val rest = f.events.exclude(heard)
+    all {
+      answered(f),
+      process' = process.set(p, {
+        ...q,
+        out: q.out.set(d, if (rest == Set()) none(d) else { ...f, events: rest }),
+        has: q.has.union(copies(heard, d)),
+        batched: if (f.batch) q.batched.union(copies(heard, d)) else q.batched,
+      }.handOffs()),
+      same_rest,
+    }
+  }
+
+  /// The pass gives its flight to d up. This is a fault while the leader can still answer it.
+  action giveUp(p: str, d: str, after: Process): bool = {
+    val f = process.get(p).out.get(d)
+    all {
+      f.events != Set(), not(f.open) or faults > 0,
+      process' = process.set(p, after.handOffs()),
+      late' = late.union(process.get(p).leftOf(d)),
+      faults' = if (f.open) faults - 1 else faults,
+      rows' = rows, hold' = hold, log' = log, safe' = safe, residual' = residual,
+    }
+  }
+
+  /// No answer comes for d's first open send. Later copies stay behind it.
+  action noAnswer(p: str, d: str): bool = giveUp(p, d, process.get(p).failed(d))
+
+  /// The stream stopped the batch: its rest goes again in the same pass, one event at a time. The
+  /// leader that follows a lost one says so only if it holds a message of the batch.
+  action stop(p: str, d: str): bool = {
+    val q = process.get(p)
+    val f = q.out.get(d)
+    all {
+      f.batch, f.open or f.arrived.exists(e => not(f.skipped.contains(e))),
+      giveUp(p, d, {
+        ...q, alone: q.alone.union(copies(f.events, d)), out: q.out.set(d, none(d)),
+        todo: q.todo.setBy(d, s => s.union(f.events)),
+      }),
+    }
+  }
+
+  def finished(q: Process): bool =
+    q.busy and DESTS.forall(d => q.todo.get(d) == Set() and q.out.get(d).events == Set())
+
+  pure def passOver(q: Process, sent: Set[int]): Process =
+    { ...IDLE, take: q.take, through: q.through, sent: sent }
+
+  /// Marks each event that reached all its destinations and puts the others off. What a fast
+  /// batch's answer covered counts only while this take has the hold. A record that finds the hold
+  /// gone ends the process's turn.
+  action record(p: str): bool = {
+    val q = process.get(p)
+    val counts = if (mine(p)) q.has else q.has.exclude(q.batched)
+    val marks = q.due.filter(e => DESTS.forall(d => goesTo(e, d) implies q.has.contains({ event: e, to: d }))
+      and (mine(p) or DESTS.forall(d => not(q.batched.contains({ event: e, to: d })))))
+    all {
+      finished(q),
+      rows' = {
+        ...rows,
+        marked: rows.marked.union(marks), got: rows.got.union(counts),
+        later: (if (mine(p)) rows.later.union(q.due) else rows.later).exclude(marks),
+      },
+      process' = process.set(p, if (mine(p)) q.passOver(q.sent.union(q.handed).exclude(marks)) else IDLE),
+      same_stream, faults' = faults, hold' = hold,
+    }
+  }
+
+  action recordFails(p: str): bool = {
+    val q = process.get(p)
+    all {
+      finished(q), faults > 0,
+      process' = process.set(p, q.passOver(q.sent.union(q.handed))),
+      rows' = rows, same_stream, faults' = faults - 1, hold' = hold,
+    }
+  }
+
+  action comeDue = all {
+    rows.later != Set(),
+    rows' = { ...rows, later: Set() },
+    same_process, same_stream, faults' = faults, hold' = hold,
+  }
+
+  /// The process ends, in a pass or between two, and another starts in its place. What it handed to
+  /// NATS can still land.
+  action kill(p: str): bool = all {
+    faults > 0, process.get(p).take > 0,
+    late' = late.union(DESTS.map(d => process.get(p).leftOf(d)).flatten()),
+    process' = process.set(p, IDLE),
+    faults' = faults - 1, rows' = rows, hold' = hold, log' = log, safe' = safe, residual' = residual,
+  }
+
+  // The stream.
+
+  pure def appended(l: List[Copy], c: Copy): List[Copy] = if (allOf(l).contains(c)) l else l.append(c)
+
+  def canArrive(f: Flight): bool = f.open and not(f.events.subseteq(f.arrived))
+
+  def landed(f: Flight): Flight = {
+    val e = Set(first(f.events.exclude(f.arrived)))
+    val known = copies(e, f.to).subseteq(allOf(log))
+    { ...f, arrived: f.arrived.union(e), skipped: if (f.batch and known) f.skipped.union(e) else f.skipped }
+  }
+
+  /// Whether a reader that gets a first gets b out of place: b is not later than a at one
+  /// destination, or b is an earlier event on the topic and the session heard a.
+  pure def inverted(a: Copy, b: Copy): bool = or {
+    a.to == b.to and a.event >= b.event,
+    a.to == SESSION and b.to == TOPIC and a.event > b.event,
+  }
+
+  /// What the leader's log lets out of place as it takes c of f: each copy that c's process counted
+  /// as stored and that a lost leader took with it.
+  def overtaken(f: Flight, c: Copy): Set[Pair] =
+    if (allOf(log).contains(c)) Set() else
+      f.past.exclude(allOf(log)).filter(m => m != c and inverted(c, m)).map(m => { later: c, lost: m })
+
+  /// The next message of a flight reaches the stream's leader, which appends it unless it holds its
+  /// id already. If that copy is not committed yet, a single publish is refused, so its send fails;
+  /// a fast batch counts it as stored.
+  action arrive(p: str, d: str): bool = {
+    val q = process.get(p)
+    val f = q.out.get(d)
+    val copy = { event: first(f.events.exclude(f.arrived)), to: d }
+    val refused = not(f.batch) and allOf(log).contains(copy) and not(stored.contains(copy))
+    all {
+      canArrive(f),
+      log' = log.appended(copy),
+      residual' = residual.union(overtaken(f, copy)),
+      process' = process.set(p, if (refused) q.failed(d).handOffs() else {
+        ...q, out: q.out.set(d, landed(f)), handed: if (f.batch) q.handed.union(f.events) else q.handed,
+      }),
+      rows' = rows, safe' = safe, late' = late, faults' = faults, hold' = hold,
+    }
+  }
+
+  pure def pending(flights: Set[Flight], committed: Set[Copy]): Set[Flight] =
+    flights.filter(f => not(copies(f.events, f.to).subseteq(committed)))
+
+  action arriveLate(f: Flight): bool = {
+    val e = first(f.events)
+    val copy = { event: e, to: f.to }
+    all {
+      log' = log.appended(copy),
+      residual' = residual.union(overtaken(f, copy)),
+      late' = late.exclude(Set(f)).union(pending(Set({ ...landed(f), events: f.events.exclude(Set(e)) }), stored)),
+      rows' = rows, same_process, safe' = safe, faults' = faults, hold' = hold,
+    }
+  }
+
+  /// Enough of the stream's servers hold the log.
+  action replicate = all {
+    safe < log.length(),
+    safe' = log.length(),
+    late' = late.pending(allOf(log)),
+    rows' = rows, same_process, log' = log, residual' = residual, faults' = faults, hold' = hold,
+  }
+
+  /// Whether the next leader knows nothing of the last message of f that arrived. It knows of a
+  /// batch the last message that it holds for it, and takes only the message after that one.
+  def cutOff(f: Flight): bool =
+    f.arrived != Set() and (f.skipped.contains(highest(f.arrived))
+      or not(stored.contains({ event: highest(f.arrived), to: f.to })))
+
+  def afterTheLoss(f: Flight): Flight = if (not(cutOff(f))) f else {
+    ...f, open: false,
+    arrived: f.arrived.filter(e => f.skipped.contains(e) or stored.contains({ event: e, to: f.to })),
+  }
+
+  /// The stream loses its leader, and with it what was not committed. A pair ends with its later
+  /// copy, so it excuses nothing that happens after that.
+  action loseLeader = all {
+    safe < log.length(), faults > 0,
+    log' = log.slice(0, safe),
+    process' = PROCESSES.mapBy(p => {
+      ...process.get(p), out: DESTS.mapBy(d => afterTheLoss(process.get(p).out.get(d))),
+    }),
+    late' = late.filter(f => not(cutOff(f))),
+    residual' = residual.filter(x => stored.contains(x.later)),
+    faults' = faults - 1, rows' = rows, safe' = safe, hold' = hold,
+  }
+
+  /// One process has the hold, and the table is empty.
+  action init = all {
+    rows' = { next: 1, committed: Set(), marked: Set(), got: Set(), later: Set() },
+    hold' = { take: 1, live: true },
+    process' = PROCESSES.mapBy(p => if (p == "p1") { ...IDLE, take: 1, through: 0 } else IDLE),
+    log' = [], safe' = 0, late' = Set(), faults' = FAULTS, residual' = Set(),
+  }
+
+  action step = {
+    nondet p = PROCESSES.oneOf()
+    nondet d = DESTS.oneOf()
+    any {
+      commit, rollBack, comeDue, lapse, expire, replicate, loseLeader,
+      ask(p), readHighest(p), read(p), record(p), recordFails(p), kill(p),
+      arrive(p, d), hear(p, d), noAnswer(p, d), stop(p, d),
+      all { late != Set(), nondet f = late.oneOf() arriveLate(f) },
+    }
+  }
+
+  // The properties.
+
+  val onlyCommitted = allOf(log).forall(c => rows.committed.contains(c.event))
+
+  pure def inversions(l: List[Copy]): Set[Pair] =
+    l.indices().map(j => l.indices().filter(i => i < j and inverted(l[i], l[j]))
+      .map(i => { later: l[i], lost: l[j] })).flatten()
+
+  /// Each inversion must be a pair of its own in allowed. A pair for another copy excuses nothing.
+  pure def excusedBy(found: Set[Pair], allowed: Set[Pair]): bool = found.subseteq(allowed)
+
+  def outOfPlace: Set[Pair] = inversions(log.slice(0, safe))
+
+  /// Each destination holds each event once and in the owner's order.
+  val inOrder = outOfPlace.filter(x => x.later.to == x.lost.to).excusedBy(residual)
+
+  /// The session, which reads both subjects, hears no event before an earlier one.
+  val sessionInOrder = outOfPlace.filter(x => x.later.to != x.lost.to).excusedBy(residual)
+
+  /// Both, with nothing excused.
+  val strictOrder = outOfPlace == Set()
+
+  /// Nothing sends a marked event again, so it is at each of its destinations.
+  val nothingLost = rows.marked.forall(e => DESTS.forall(d => goesTo(e, d) implies stored.contains({ event: e, to: d })))
+
+  /// Every event is committed or rolled back, and each committed one is marked.
+  val published = rows.next > EVENTS and rows.committed == rows.marked
+
+  val sessionBatch = PROCESSES.exists(p => process.get(p).out.get(SESSION).batch)
+
+  val vars = (rows, hold, process, log, safe, late, faults, residual)
+
+  /// Every committed event is published in the end, if each step that is no fault comes in time.
+  temporal everyEventPublished = and {
+    weakFair(commit, vars), weakFair(comeDue, vars), weakFair(replicate, vars), weakFair(expire, vars),
+    PROCESSES.forall(p => and {
+      weakFair(ask(p), vars), weakFair(readHighest(p), vars), weakFair(read(p), vars), weakFair(record(p), vars),
+      DESTS.forall(d => and {
+        weakFair(arrive(p, d), vars), weakFair(hear(p, d), vars), weakFair(noAnswer(p, d), vars),
+      }),
+    }),
+  } implies eventually(published)
+}
+
+/// Three events that all go to the session too: the fewest that make a fast batch of its copies.
+module publish_order_ci {
+  import publish_order(EVENTS = 3, FAULTS = 2, SECOND = Set(1, 2, 3), MIN_BATCH = 2, EARLIER = Set()) as M
+  action init = M::init
+  action step = M::step
+  val onlyCommitted = M::onlyCommitted
+  val inOrder = M::inOrder
+  val sessionInOrder = M::sessionInOrder
+  val nothingLost = M::nothingLost
+  val strictOrder = M::strictOrder
+  val published = M::published
+  val sessionBatch = M::sessionBatch
+}
+
+/// Two faults, which the exception to the order needs: a lapsed hold and a lost leader.
+module publish_order_deep {
+  import publish_order(EVENTS = 2, FAULTS = 2, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set()) as M
+  action init = M::init
+  action step = M::step
+  val onlyCommitted = M::onlyCommitted
+  val inOrder = M::inOrder
+  val sessionInOrder = M::sessionInOrder
+  val nothingLost = M::nothingLost
+  val strictOrder = M::strictOrder
+  val published = M::published
+}
+
+/// One fault, so no exception: the order is strict.
+module publish_order_small {
+  import publish_order(EVENTS = 2, FAULTS = 1, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set()) as M
+  action init = M::init
+  action step = M::step
+  val onlyCommitted = M::onlyCommitted
+  val strictOrder = M::strictOrder
+  val nothingLost = M::nothingLost
+  val published = M::published
+  temporal everyEventPublished = M::everyEventPublished
+}
+
+module publish_order_small_deep {
+  import publish_order(EVENTS = 3, FAULTS = 1, SECOND = Set(2, 3), MIN_BATCH = 2, EARLIER = Set()) as M
+  action init = M::init
+  action step = M::step
+  val onlyCommitted = M::onlyCommitted
+  val strictOrder = M::strictOrder
+  val nothingLost = M::nothingLost
+  val published = M::published
+}
+
+/// A release: p1 runs the earlier build, and p2 the new one with its batches off.
+module publish_order_release {
+  import publish_order(EVENTS = 2, FAULTS = 1, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set("p1")) as M
+  action init = M::init
+  action step = M::step
+  val onlyCommitted = M::onlyCommitted
+  val strictOrder = M::strictOrder
+  val nothingLost = M::nothingLost
+  val published = M::published
+}
+
+module publish_order_release_deep {
+  import publish_order(EVENTS = 2, FAULTS = 2, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set("p1")) as M
+  action init = M::init
+  action step = M::step
+  val onlyCommitted = M::onlyCommitted
+  val strictOrder = M::strictOrder
+  val nothingLost = M::nothingLost
+  val published = M::published
+}
+
+/// The outbox as it is built, whose shortest batch has three sends.
+module publish_order_replay {
+  import publish_order(EVENTS = 5, FAULTS = 4, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set()) as M
+  action init = M::init
+  action step = M::step
+}
+
+/// Random steps seldom make a fast batch for the session. This goes straight to one, and then on at
+/// random: one pass reads all five events, and the topic's answers for the first four come before
+/// the session's first.
+module publish_order_session_replay {
+  import publish_order(EVENTS = 5, FAULTS = 4, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set()) as M
+  action init = M::init
+
+  action towardsTheBatch = {
+    val q = M::process.get("p1")
+    val topic = q.out.get(M::TOPIC)
+    val session = q.out.get(M::SESSION)
+    if (M::rows.next <= 5) M::commit
+    else if (not(q.busy)) M::read("p1")
+    else if (topic.arrived.size() < 4) M::arrive("p1", M::TOPIC)
+    else if (M::canArrive(session)) M::arrive("p1", M::SESSION)
+    else if (M::safe < M::log.length()) M::replicate
+    else if (topic.events.contains(4)) M::hear("p1", M::TOPIC)
+    else M::hear("p1", M::SESSION)
+  }
+
+  action step =
+    if (M::faults == 4 and not(M::sessionBatch) and not(M::allOf(M::log).contains({ event: 3, to: M::SESSION })))
+      towardsTheBatch
+    else M::step
+}

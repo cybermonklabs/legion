@@ -1,0 +1,12 @@
+# batches-beside-the-earlier-build: a new build that sends fast batches while an earlier build can still send violates nothingLost.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -94,7 +94,7 @@
+     val unsettled = p.todo.get(TOPIC).union(p.out.get(TOPIC).events)
+     val ready = p.todo.get(d).filter(e => d == TOPIC or unsettled.forall(x => x >= e))
+     val together = ready.filter(e => ready.forall(x => x <= e implies not(p.alone.contains({ event: x, to: d }))))
+-    val batch = together.size() >= MIN_BATCH
++    val batch = together.size() > 1
+     val goes = if (batch) together else Set(first(ready))
+     val past = if (holds(p)) Set() else p.batched.exclude(stored)
+     if (p.out.get(d).events != Set() or ready == Set()) p else {

@@ -1,0 +1,12 @@
+# publish-before-commit: a pass that reads an event whose transaction is still open violates onlyCommitted.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -180,7 +180,7 @@
+ 
+   // A pass.
+ 
+-  def readable: Set[int] = rows.committed.exclude(rows.marked)
++  def readable: Set[int] = rows.committed.union(1.to(EVENTS).intersect(Set(rows.next))).exclude(rows.marked)
+ 
+   /// The earlier build's read asks only the process's own clock for the hold, and no highest id.
+   def mayRead(p: str): bool =

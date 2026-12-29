@@ -17,6 +17,7 @@ _CATALOG_READS = [
     "//:bazel_pins",
     "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
     "//packages/envoy/internal/ciphertoken:all_files",
+    "//packages/envoy/internal/dispatch/outbox:publish_order_model",
     "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
@@ -95,6 +96,14 @@ filegroup(
         "//packages/envoy/internal/ciphertoken:formal_model_go_srcs",
     ],
     visibility = ["//packages/envoy/internal/ciphertoken:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "publish_order_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/outbox:__pkg__"],
 )
 
 with_tools_test(

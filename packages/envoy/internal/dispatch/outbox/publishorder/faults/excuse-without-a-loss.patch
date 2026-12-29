@@ -1,0 +1,12 @@
+# excuse-without-a-loss: an exception for a copy that the leader still holds lets inOrder pass an order fault that no loss made.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -334,7 +334,7 @@
+   /// as stored and that a lost leader took with it.
+   def overtaken(f: Flight, c: Copy): Set[Pair] =
+     if (allOf(log).contains(c)) Set() else
+-      f.past.exclude(allOf(log)).filter(m => m != c and inverted(c, m)).map(m => { later: c, lost: m })
++      f.past.filter(m => m != c and inverted(c, m)).map(m => { later: c, lost: m })
+ 
+   /// The next message of a flight reaches the stream's leader, which appends it unless it holds its
+   /// id already. If that copy is not committed yet, a single publish is refused, so its send fails;
