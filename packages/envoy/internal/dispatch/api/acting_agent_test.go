@@ -10,11 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -170,9 +173,16 @@ func TestABrokerTokensAnswerActsAsTheSessionTheBrokerProved(t *testing.T) {
 	}
 }
 
+// TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt also checks whom each answer is charged
+// to and how its access line names it: a session the request names (in ?session= or the body)
+// under a personal token, and a session a broker-issued token proves, are charged to that session
+// and logged as it, with the token as the line's credential; a personal token that names none is
+// charged to its own id and logged as its owner.
 func TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRig(t)
+	logged, logger := serverLog()
+	shares, charged := newObservedShares(metrics.New(), clock.Real())
+	rig := newBrokerTokenRigOn(t, testServerOptions{store: flooredStore(t), logger: logger, shares: shares})
 	caller := newBrokerCaller(t)
 	const brokerToken = "a-dev-box-token-whose-session-is-proven"
 	rig.broker.Says(brokerToken, personScopedTokenAnswer(caller.jkt))
@@ -182,43 +192,64 @@ func TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt(t *testing.T) {
 		body["expected_edited_at"] = nil
 		return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer"+query, brokerToken, body))
 	}
+	namesTheTokensSession := []string{"caller_kind=session caller=" + actingSession + " ", "credential=token:" + brokerTestPerson}
+	namesTheBrokersSession := []string{"caller_kind=session caller=" + brokerTestSession + " ", "credential=broker-token:"}
 
 	for _, answer := range []struct {
 		name          string
 		send          func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder
 		session       string
 		sessionProven bool
+		charge        accesslogtest.Charge
+		line          []string
 	}{
 		{"a personal token naming its session in ?session=", func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
 			return answerAsToken(t, rig.handler, askID, personal.Token, actingSession, body)
-		}, actingSession, false},
+		}, actingSession, false, accesslogtest.Charge{Kind: "session", Key: actingSession}, namesTheTokensSession},
 		{"a personal token naming its session in the body", func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
 			body["actor"] = map[string]any{"kind": "session", "id": actingSession}
 			return answerAsToken(t, rig.handler, askID, personal.Token, "", body)
-		}, actingSession, false},
+		}, actingSession, false, accesslogtest.Charge{Kind: "session", Key: actingSession}, namesTheTokensSession},
 		{"a personal token whose body says its session is proven", func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
 			body["actor"] = map[string]any{
 				"kind": "session", "id": actingSession, "proven": true,
 				"act": map[string]any{"session": actingSession, "session_proven": true},
 			}
 			return answerAsToken(t, rig.handler, askID, personal.Token, "", body)
-		}, actingSession, false},
+		}, actingSession, false, accesslogtest.Charge{Kind: "session", Key: actingSession}, namesTheTokensSession},
+		{"a personal token naming no session", func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
+			return answerAsToken(t, rig.handler, askID, personal.Token, "", body)
+		}, "", false, accesslogtest.Charge{Kind: "token", Key: personal.ID}, []string{"caller_kind=token caller=" + brokerTestPerson + " "}},
 		{"a broker-issued token naming no session", func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
 			return presenting(t, askID, "", body)
-		}, brokerTestSession, true},
+		}, brokerTestSession, true, accesslogtest.Charge{Kind: "session", Key: brokerTestSession}, namesTheBrokersSession},
 		{"a broker-issued token naming its own session in ?session=", func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
 			return presenting(t, askID, "?session="+brokerTestSession, body)
-		}, brokerTestSession, true},
+		}, brokerTestSession, true, accesslogtest.Charge{Kind: "session", Key: brokerTestSession}, namesTheBrokersSession},
 		{"a broker-issued token naming its own session in the body", func(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
 			body["actor"] = map[string]any{"kind": "session", "id": brokerTestSession}
 			return presenting(t, askID, "", body)
-		}, brokerTestSession, true},
+		}, brokerTestSession, true, accesslogtest.Charge{Kind: "session", Key: brokerTestSession}, namesTheBrokersSession},
 	} {
 		t.Run(answer.name, func(t *testing.T) {
 			askID := openAskAs(t, rig.handler, fixture.issue, "session-asking", "Which option for "+answer.name+"?")
+			lines, charges := len(accessLines(t, logged)), len(charged.all())
 			answered := answer.send(t, askID, map[string]any{"selected": []string{"Yes"}})
 			if answered.Code != http.StatusOK {
 				t.Fatalf("answer: status=%d body=%s", answered.Code, answered.Body.String())
+			}
+			made := charged.all()[charges:]
+			if len(made) != 1 || made[0].Kind != answer.charge.Kind || made[0].Key != answer.charge.Key {
+				t.Errorf("the answer made the charges %+v, want one to %s %s", made, answer.charge.Kind, answer.charge.Key)
+			}
+			written := accessLines(t, logged)[lines:]
+			if len(written) != 1 {
+				t.Fatalf("the answer wrote %d access-log lines, want 1:\n%s", len(written), strings.Join(written, "\n"))
+			}
+			for _, want := range answer.line {
+				if !strings.Contains(written[0], want) {
+					t.Errorf("the answer's access line does not carry %q: %s", want, written[0])
+				}
 			}
 			event := latestAskEventActor(t, rig.database, askID, "ask.answered")
 			requirePersonActor(t, "the ask.answered event's", event, brokerTestPerson)
@@ -510,6 +541,40 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 			}
 			carries(t, lines[0], test.want...)
 		})
+	}
+}
+
+// TestACommandRunATokenStartsForItsSessionIsLoggedAsTheSessionAndKeepsItsPersonAsTheOrigin: a
+// personal token that names its session in ?session= when it starts a command run is logged, and
+// charged, as that session with the token as the line's credential, while the run's origin, which
+// its answerer's search records carry, keeps the token and its person (accesslog.Caller).
+func TestACommandRunATokenStartsForItsSessionIsLoggedAsTheSessionAndKeepsItsPersonAsTheOrigin(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
+	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+	before := len(accessLines(t, logged))
+
+	started := agentRequest(t, handler, http.MethodPost, commandBarRuns+"?session="+actingSession, map[string]any{"words": "What changed?"}, token.Token)
+	if started.Code != http.StatusCreated {
+		t.Fatalf("start a run with a personal token naming its session: status=%d body=%s", started.Code, started.Body.String())
+	}
+	run := decodeBody[struct{ ID string }](t, started).ID
+	lines := accessLines(t, logged)[before:]
+	if len(lines) != 1 {
+		t.Fatalf("the start wrote %d access-log lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	for _, want := range []string{"caller_kind=session caller=" + actingSession + " ", "credential=token:alice"} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("the start's access line does not carry %q: %s", want, lines[0])
+		}
+	}
+	var kind, id string
+	if err := database.Pool.QueryRow(context.Background(), `select caller_kind, caller_id from going_runs where id = $1::uuid`, run).Scan(&kind, &id); err != nil {
+		t.Fatalf("read run %s's origin: %v", run, err)
+	}
+	if kind != "token" || id != "alice" {
+		t.Errorf("run %s's origin is %s %q, want token %q: the token's person, which its search records' visibility reads", run, kind, id, "alice")
 	}
 }
 
