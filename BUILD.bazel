@@ -248,9 +248,14 @@ tool_harness_test(
     data = [
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_required_test.py",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -262,6 +267,7 @@ tool_harness_test(
         ".github/actions/setup-bazel/action.yml",
         ".github/scripts/ci-selection-inputs.py",
         ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
         ".github/workflows/main-cache.yaml",
         "//bazel/sh:test-lib.sh",
     ],
