@@ -50,6 +50,13 @@ func unreadableSubject(t *testing.T, conn *natsgo.Conn, bucket, key string) *gua
 	}}
 }
 
+func (f *guardFixture) unlistedOnce(t *testing.T) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers[guardStreamInfo] = append([]string{guardLeaderInfo(t, f.stream)}, f.answers[guardStreamInfo]...)
+}
+
 func (f *guardFixture) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
 	var request struct {
 		SubjectsFilter string `json:"subjects_filter"`
@@ -79,8 +86,12 @@ func (f *guardFixture) RequestWithContext(ctx context.Context, subject string, d
 	return &natsgo.Msg{Subject: subject, Data: []byte(answers[0])}, nil
 }
 
-func guardLeaderInfo(t *testing.T, stream, subject string) string {
+func guardLeaderInfo(t *testing.T, stream string, listed ...string) string {
 	t.Helper()
+	subjects := map[string]uint64{}
+	for _, subject := range listed {
+		subjects[subject] = 1
+	}
 	peer := func(name string) map[string]any {
 		return map[string]any{"name": name, "current": true, "active": 1_000_000, "lag": 0}
 	}
@@ -94,7 +105,7 @@ func guardLeaderInfo(t *testing.T, stream, subject string) string {
 		"state": map[string]any{
 			"messages": 4, "bytes": 812, "first_seq": 3, "first_ts": "2026-12-24T00:00:00Z",
 			"last_seq": 6, "last_ts": "2026-12-24T00:00:05Z", "num_subjects": 4, "consumer_count": 0,
-			"subjects": map[string]uint64{subject: 1},
+			"subjects": subjects,
 		},
 		"cluster": map[string]any{
 			"name":         "hub",
@@ -196,7 +207,8 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		t.Parallel()
 		const sessionID, principal = "ses_guarded_known", "person:example"
 		registry := metrics.New()
-		known := openGuardedKnown(t, unreadableSubject(t, setupHeldNATS(t).Conn, bus.KnownSessionBucket, sessionID), registry)
+		fixture := unreadableSubject(t, setupHeldNATS(t).Conn, bus.KnownSessionBucket, sessionID)
+		known := openGuardedKnown(t, fixture, registry)
 		if count := guardSeries(t, registry, knownStream, "known_session_record"); count != 0 {
 			t.Fatalf("before any write the series of the known-session record's writer reads %d, want 0", count)
 		}
@@ -209,8 +221,16 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 			t.Fatalf("after a record that writes nothing the series of the known-session record's writer reads %d, want 0", count)
 		}
 		admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+		if !errors.Is(err, ErrPrincipalUnrecorded) || !errors.Is(err, bus.ErrUnreadableSubject) {
+			t.Fatalf("the admission of a session whose record the leader lists and cannot read answered %+v, %v; want ErrPrincipalUnrecorded from an unreadable subject, since the record may name another", admission, err)
+		}
+		if count := guardSeries(t, registry, knownStream, "known_session_read"); count != 1 {
+			t.Fatalf("after the refused admission the series of the known-session read reads %d, want 1", count)
+		}
+		fixture.unlistedOnce(t)
+		admission, err = known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
 		if err != nil || admission.Revision() != 0 {
-			t.Fatalf("the admission of a session whose record the leader holds no readable message of answered revision %d, %v; want revision 0", admission.Revision(), err)
+			t.Fatalf("the admission of a session whose record the leader does not list answered revision %d, %v; want revision 0", admission.Revision(), err)
 		}
 		err = known.RecordRegistrationWithin(ctx, admission, KnownSession{SessionID: sessionID, Principal: principal}, nil)
 		if !errors.Is(err, ErrPrincipalUnrecorded) || !errors.Is(err, bus.ErrUnreadableSubject) {

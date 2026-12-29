@@ -10,7 +10,9 @@ body: |-
   never another writer's win. The reads of the session registry, the known-session record, the
   redelivery state and the CI pending jobs that find no value confirm that answer through the
   stream's leader (`bus.ReadSubject`), and answer the store unavailable where the leader cannot
-  read the key. The listener and Dispatch count each such answer on
+  read the key. A registration whose known-session record the leader lists but cannot read is so
+  refused `503` before its consumer, its interests or its session entry is written, where it was
+  admitted as one no record names another person for. The listener and Dispatch count each such answer on
   `envoy_unreadable_subject_total` under the writer's own label, beside the listener's
   `listener_session` and `listener_role` stored-message reads and, under `dispatch`, Dispatch's
   own stored-message reads of the notification stream, and export the series of every
