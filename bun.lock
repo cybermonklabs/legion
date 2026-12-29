@@ -317,6 +317,7 @@
       "dependencies": {
         "@hocuspocus/provider": "^2.15.2",
         "@legion/contracts": "workspace:*",
+        "@legion/design": "workspace:*",
         "@milkdown/core": "catalog:",
         "@milkdown/ctx": "catalog:",
         "@milkdown/kit": "catalog:",
