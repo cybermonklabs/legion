@@ -29,14 +29,15 @@ type tourRefusal struct {
 	Change           func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
 	Code             apicode.Code
 	ExplicitResponse bool
+	OwnSetup         bool
 }
 
 var tourRefusals = map[string][]tourRefusal{
 	"PUT /api/v2/going-runs/{id}/plan-review": {
-		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true, OwnSetup: true},
 	},
 	"PUT /api/v2/going-runs/{id}/reversal": {
-		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true, OwnSetup: true},
 		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
 	},
 	"GET /api/v2/source-maps/{file}": {
@@ -49,7 +50,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
 	},
 	"GET /api/v2/agents/{session_id}/artifacts": {
-		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch, OwnSetup: true},
 	},
 	"GET /api/v2/agents/{session_id}/stream/history": {
 		{Name: "a session_id that is not a UUID", Change: refusalPath("session_id", "no session"), Code: apicode.SessionIDInput},
@@ -57,8 +58,8 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a cursor the session did not answer", Change: refusalQueryReplaced("before", "unanswered"), Code: apicode.AgentHistoryNoAnswer},
 	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
-		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
-		{Name: "the blocks of a version outside the schema", Change: refusalStoredVersion(tourMarkdownRefused), Code: apicode.DocSchema},
+		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent, OwnSetup: true},
+		{Name: "the blocks of a version outside the schema", Change: refusalStoredVersion(tourMarkdownRefused), Code: apicode.DocSchema, OwnSetup: true},
 	},
 	"GET /api/v2/known-sessions": {
 		{Name: "an id that is no session id", Change: refusalQuery("id", "no session"), Code: apicode.InvalidQuery},
@@ -110,7 +111,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
 	},
 	"POST /api/v2/going-requests": {
-		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},
+		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound, OwnSetup: true},
 	},
 	"POST /api/v2/priorities": {
 		{Name: "a blank title", Change: refusalBody("title", "  "), Code: apicode.PriorityInput},
@@ -124,13 +125,13 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a variant without its experiment", Change: refusalBody("experiment", nil), Code: apicode.StepInput},
 		{Name: "neither the experiment nor the variant", Change: refusalWithoutExperiment, Code: apicode.StepInput},
 		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + "OTHER"}), Code: apicode.StepWriter},
-		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
+		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue, OwnSetup: true},
 	},
 	"PUT /api/v2/issues/{key}/steps/{id}/commit-set": {
 		{Name: "a start_commit that is no whole commit id", Change: refusalBody("start_commit", headX[:39]), Code: apicode.StepInput},
 		{Name: "a fix_check of a run named a retro", Change: refusalBody("kind", "retro"), Code: apicode.StepInput},
 		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + "OTHER"}), Code: apicode.StepWriter},
-		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
+		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue, OwnSetup: true},
 	},
 	"POST /api/v2/artifacts/{id}/edits": {
 		{Name: "a precondition behind the document", Change: refusalBody("precondition", map[string]any{"document": tourStaleDocumentToken}), Code: apicode.PreconditionFailed},
@@ -170,7 +171,7 @@ var tourRefusals = map[string][]tourRefusal{
 				tourStatusChild(t, tour, tourIssue{Key: key})
 				request.Body = map[string]any{"status": "done", "dry_run": true}
 				return request
-			}, Code: apicode.ParentStatusConflict},
+			}, Code: apicode.ParentStatusConflict, OwnSetup: true},
 		{Name: "a keyed status change with no credential", Change: refusalKeyedStatusChange, Code: apicode.NoIdentity},
 		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
@@ -178,77 +179,87 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a spec that is no Proof document", Change: refusalBody("spec", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
 		{Name: "a spec whose ask breaks its content rule", Change: refusalBody("spec", tourAskBlockBroken), Code: apicode.InvalidAskBlock},
 		{Name: "a spec whose check breaks a rule of a check CI proves", Change: refusalBody("spec", tourCICheckBroken), Code: apicode.InvalidCICheck},
-		{Name: "a token that names another project, into a private project it does not name", Change: refusalCreateInAPrivateProject, Code: apicode.NotFound},
+		{Name: "a token that names another project, into a private project it does not name", Change: refusalCreateInAPrivateProject, Code: apicode.NotFound, OwnSetup: true},
 		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
 	"POST /api/v2/issues/{key}/artifacts": {
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
 		{Name: "an ask that breaks its content rule", Change: refusalBody("content", tourAskBlockBroken), Code: apicode.InvalidAskBlock},
 		{Name: "a check that breaks a rule of a check CI proves", Change: refusalBody("content", tourCICheckBroken), Code: apicode.InvalidCICheck},
-		{Name: "a precondition behind the document it replaces", Change: refusalStaleIssueUpload, Code: apicode.PreconditionFailed},
-		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/issues/{key}/artifacts"), Code: apicode.PreconditionFailed},
+		{Name: "a precondition behind the document it replaces", Change: refusalStaleIssueUpload, Code: apicode.PreconditionFailed, OwnSetup: true},
+		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/issues/{key}/artifacts"), Code: apicode.PreconditionFailed, OwnSetup: true},
 	},
 	"POST /api/v2/projects/{key}/artifacts": {
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
-		{Name: "a precondition behind the document it replaces", Change: refusalStaleProjectUpload, Code: apicode.PreconditionFailed},
-		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/projects/{key}/artifacts"), Code: apicode.PreconditionFailed},
+		{Name: "a precondition behind the document it replaces", Change: refusalStaleProjectUpload, Code: apicode.PreconditionFailed, OwnSetup: true},
+		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/projects/{key}/artifacts"), Code: apicode.PreconditionFailed, OwnSetup: true},
 	},
 	"POST /api/v2/agents/{session_id}/artifacts": {
-		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/agents/{session_id}/artifacts"), Code: apicode.PreconditionFailed},
+		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/agents/{session_id}/artifacts"), Code: apicode.PreconditionFailed, OwnSetup: true},
 	},
 	"POST /api/v2/agents/{session_id}/interrupts": {
 		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
 		{Name: "an empty turn id", Change: refusalBody("turn_id", ""), Code: apicode.InterruptInput},
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
-		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch, OwnSetup: true},
 	},
 	"GET /api/v2/credential-grants": {
-		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/grants", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
+		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/grants", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired, OwnSetup: true},
 	},
 	"DELETE /api/v2/credential-grants/{id}": {
-		{Name: "a grant the broker saw move", Change: brokerRefuses(http.MethodPost, "/v1/grants/{id}/revoke-by-approver", "GRANT_MOVING", http.StatusConflict), Code: apicode.GrantMoving},
-		{Name: "a code of the broker's the route does not declare", Change: brokerRefuses(http.MethodPost, "/v1/grants/{id}/revoke-by-approver", "GRANT_SHIFTING", http.StatusConflict), Code: apicode.AgentSecretsRefusalUndeclared},
+		{Name: "a grant the broker saw move", Change: brokerRefuses(http.MethodPost, "/v1/grants/{id}/revoke-by-approver", "GRANT_MOVING", http.StatusConflict), Code: apicode.GrantMoving, OwnSetup: true},
+		{Name: "a code of the broker's the route does not declare", Change: brokerRefuses(http.MethodPost, "/v1/grants/{id}/revoke-by-approver", "GRANT_SHIFTING", http.StatusConflict), Code: apicode.AgentSecretsRefusalUndeclared, OwnSetup: true},
 	},
 	"GET /api/v2/credential-requests": {
-		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput},
+		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput, OwnSetup: true},
 	},
 	"PUT /api/v2/credential-requests/{id}/state": {
-		{Name: "a code that is not the login's", Change: brokerRefuses(http.MethodPost, "/v1/credential-requests/{id}/approve", "CODE_MISMATCH", http.StatusForbidden), Code: apicode.CodeMismatch},
+		{Name: "a code that is not the login's", Change: brokerRefuses(http.MethodPost, "/v1/credential-requests/{id}/approve", "CODE_MISMATCH", http.StatusForbidden), Code: apicode.CodeMismatch, OwnSetup: true},
 		{Name: "a secret request, decided on the broker's page", Change: brokerAnswers(http.MethodPost, "/v1/credential-requests/{id}/approve", http.StatusForbidden, map[string]string{
 			"code": "DECIDE_ON_BROKER_PAGE", "error": "decide it on the broker's page", "approve_url": "https://secrets.example.com/approve/tour", "answer_id": "tour-broker-answer",
-		}), Code: apicode.DecideOnBrokerPage},
+		}), Code: apicode.DecideOnBrokerPage, OwnSetup: true},
 	},
 	"POST /api/v2/machine-login-lookups": {
-		{Name: "a code no machine login has", Change: brokerRefuses(http.MethodPost, "/v1/machine-logins/lookup", "NO_SUCH_CODE", http.StatusNotFound), Code: apicode.NoSuchCode},
+		{Name: "a code no machine login has", Change: brokerRefuses(http.MethodPost, "/v1/machine-logins/lookup", "NO_SUCH_CODE", http.StatusNotFound), Code: apicode.NoSuchCode, OwnSetup: true},
 	},
 	"GET /api/v2/machine-logins": {
-		{Name: "Dispatch's own account, which the broker does not list", Change: brokerRefuses(http.MethodGet, "/v1/launcher-credentials", "ACCOUNT_NOT_LISTED", http.StatusForbidden), Code: apicode.AccountNotListed},
+		{Name: "Dispatch's own account, which the broker does not list", Change: brokerRefuses(http.MethodGet, "/v1/launcher-credentials", "ACCOUNT_NOT_LISTED", http.StatusForbidden), Code: apicode.AccountNotListed, OwnSetup: true},
 	},
 	"DELETE /api/v2/machine-logins/{id}": {
-		{Name: "a machine login the caller did not approve", Change: brokerRefuses(http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", "NOT_APPROVER", http.StatusForbidden), Code: apicode.NotApprover},
+		{Name: "a machine login the caller did not approve", Change: brokerRefuses(http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", "NOT_APPROVER", http.StatusForbidden), Code: apicode.NotApprover, OwnSetup: true},
 	},
 	"GET /api/v2/me/signins": {
-		{Name: "the broker's refusal of the person", Change: brokerRefuses(http.MethodGet, "/v1/person-signins", "PERSON_REQUIRED", http.StatusBadRequest), Code: apicode.PersonRequired},
+		{Name: "the broker's refusal of the person", Change: brokerRefuses(http.MethodGet, "/v1/person-signins", "PERSON_REQUIRED", http.StatusBadRequest), Code: apicode.PersonRequired, OwnSetup: true},
 	},
 	"DELETE /api/v2/me/signins/{id}": {
-		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
-		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
+		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput, OwnSetup: true},
+		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited, OwnSetup: true},
 	},
 	"PUT /api/v2/comments/{id}/body": {
 		{Name: "no If-Match", Change: refusalWithoutHeader("If-Match"), Code: apicode.PreconditionRequired},
 		{Name: "If-Match: *", Change: refusalHeader("If-Match", "*"), Code: apicode.PreconditionRequired},
-		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
+		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed, OwnSetup: true},
 		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
 	},
 }
 
+// TestV2RouteTourRefusalsAreListedOnTheirOperations sends refused requests along the route tour
+// and holds each answer to its operation's x-refusal-codes and declared responses. Each step's
+// subtest sends its refusals on one setup. The refusals tourRefusals lists for a route run beside
+// the subtest of its first step, as subtests of their own: each refusal whose Change only rewrites
+// the request is sent on that step's setup, and each that names OwnSetup, a Change that writes a row
+// or tells a stub an answer, on a setup of its own. If the first step's subtest stops before its
+// refusals, each is sent after the walk on a setup of its own.
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRoute) {
 	tour := newRouteTour(t).walking(table)
 	contract := newTourContract(t)
 	steps := tourSteps()
 	first := map[string]tourStep{}
+	refused := map[string]bool{}
+	walk, walked := t, tour
 	for _, step := range steps {
-		if _, seen := first[step.route()]; !seen {
+		_, seen := first[step.route()]
+		if !seen {
 			first[step.route()] = step
 		}
 		t.Run(step.name(), func(t *testing.T) {
@@ -272,27 +283,49 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRout
 					contract.holdRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
 				})
 			}
+			if !seen {
+				refused[step.route()] = true
+				contract.holdListedRefusals(walk, walked, tour, step, route, setup)
+			}
 		})
 	}
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
 		step, stepped := first[name]
-		if !stepped {
+		switch {
+		case !stepped:
 			t.Errorf("tourRefusals names %s, which no step of the route tour calls", name)
-			continue
-		}
-		for _, refusal := range tourRefusals[name] {
-			t.Run(name+": "+refusal.Name, func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				tour, setup := step.setup(t, tour)
-				request := refusal.Change(t, tour, setup)
-				if refusal.ExplicitResponse && openAPIAt(contract.document, "paths", route.Pattern,
-					strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
-					t.Errorf("%s does not declare a response at %d", name, refusal.Code.Status())
-				}
-				contract.holdRefusal(t, route, tour, request, refusal.Code)
-			})
+		case !refused[name]:
+			for _, refusal := range tourRefusals[name] {
+				t.Run(name+": "+refusal.Name, func(t *testing.T) {
+					route := tour.stepRoute(t, step)
+					tour, setup := step.setup(t, tour)
+					contract.holdListedRefusal(t, route, tour, refusal.Change(t, tour, setup), name, refusal)
+				})
+			}
 		}
 	}
+}
+
+func (contract *tourContract) holdListedRefusals(walk *testing.T, walked, stepTour *routeTour, step tourStep, route apiRoute, stepSetup tourRequest) {
+	name := step.route()
+	for _, refusal := range tourRefusals[name] {
+		walk.Run(name+": "+refusal.Name, func(t *testing.T) {
+			tour, setup := stepTour, stepSetup
+			if refusal.OwnSetup {
+				tour, setup = step.setup(t, walked)
+			}
+			contract.holdListedRefusal(t, route, tour, refusal.Change(t, tour, setup), name, refusal)
+		})
+	}
+}
+
+func (contract *tourContract) holdListedRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, name string, refusal tourRefusal) {
+	t.Helper()
+	if refusal.ExplicitResponse && openAPIAt(contract.document, "paths", route.Pattern,
+		strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
+		t.Errorf("%s does not declare a response at %d", name, refusal.Code.Status())
+	}
+	contract.holdRefusal(t, route, tour, request, refusal.Code)
 }
 
 func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
@@ -343,6 +376,7 @@ func refusalReversalWithBody(_ *testing.T, _ *routeTour, request tourRequest) to
 	request.Key = "tour-reversal-with-body"
 	return request
 }
+
 func refusalPath(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Path = maps.Clone(request.Path)

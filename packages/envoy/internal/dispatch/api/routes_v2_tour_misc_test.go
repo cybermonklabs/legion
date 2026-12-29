@@ -69,14 +69,14 @@ func miscTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/block-links", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				spec := "dispatch://" + tour.issue(t).Key + "/spec"
+				spec := "dispatch://" + tour.readIssue(t).Key + "/spec"
 				return tourRequest{Query: url.Values{"from": {spec}, "to": {spec}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/reference-targets", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := "dispatch://" + tour.issue(t).Key
+				issue := "dispatch://" + tour.readIssue(t).Key
 				return tourRequest{Query: url.Values{"ref": {issue, "dispatch://NOPE-1"}}, As: alice}
 			},
 		},

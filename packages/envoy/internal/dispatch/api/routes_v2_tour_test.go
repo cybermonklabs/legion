@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -201,6 +202,7 @@ func declaredQueryKeys(query any) []string {
 }
 
 type tourContract struct {
+	mu       sync.Mutex
 	location string
 	document map[string]any
 	compiler *jsonschema.Compiler
@@ -280,6 +282,8 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 		pointer.WriteString("/" + url.PathEscape(strings.NewReplacer("~", "~0", "/", "~1").Replace(token)))
 	}
 	location := contract.location + "#" + pointer.String()
+	contract.mu.Lock()
+	defer contract.mu.Unlock()
 	if schema, compiled := contract.compiled[location]; compiled {
 		return schema
 	}

@@ -3,21 +3,30 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type routeTour struct {
@@ -36,7 +45,10 @@ type routeTour struct {
 	personToken, scopelessToken string
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
+	commits                     *tourCommitTracer
 	keys                        atomic.Int32
+	sharedIssueMu               sync.Mutex
+	sharedIssue                 *tourIssue
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
@@ -88,6 +100,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	)
 	agentStream := agentstream.NewMemory()
 	statements := &statementCounter{}
+	commits := &tourCommitTracer{statements: statements}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
@@ -109,7 +122,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
 		admins:                   []string{"alice"},
-		tracer:                   statements,
+		tracer:                   commits,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,
 	})
@@ -123,6 +136,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 		statements:     statements,
+		commits:        commits,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", runLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
@@ -171,8 +185,319 @@ func (tour *routeTour) issue(t *testing.T) tourIssue {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := decodeBody[tourIssue](t, created)
-	awaitSettled(t, tour.database, issue.Document)
+	tour.awaitSettled(t, issue.Document)
 	return issue
+}
+
+func (tour *routeTour) readIssue(t *testing.T) tourIssue {
+	t.Helper()
+	tour.sharedIssueMu.Lock()
+	defer tour.sharedIssueMu.Unlock()
+	if tour.sharedIssue == nil {
+		issue := tour.issue(t)
+		tour.sharedIssue = &issue
+	}
+	return *tour.sharedIssue
+}
+
+func (tour *routeTour) awaitPendingSettlements(t *testing.T) {
+	t.Helper()
+	var pending []string
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(artifact_id::text order by artifact_id), '{}') from doc_settlements_pending
+	`).Scan(&pending); err != nil {
+		t.Fatalf("read pending settlements: %v", err)
+	}
+	if len(pending) > 0 {
+		tour.awaitSettled(t, pending...)
+	}
+}
+
+func (tour *routeTour) awaitSettled(t *testing.T, documents ...string) {
+	t.Helper()
+	if tour.commits == nil {
+		awaitSettled(t, tour.database, documents...)
+		return
+	}
+	testwait.UntilChanged(t, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool, <-chan struct{}) {
+		committed := tour.commits.next()
+		var pending int
+		if err := tour.database.Pool.QueryRow(context.Background(), `
+			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
+		`, documents).Scan(&pending); err != nil {
+			t.Fatalf("read pending settlements: %v", err)
+		}
+		return pending, pending == 0, committed
+	})
+}
+
+type tourCommitTracer struct {
+	statements *statementCounter
+	mu         sync.Mutex
+	committed  chan struct{}
+	pending    map[*pgx.Conn][]tourWrite
+	watches    []*tourWriteWatch
+}
+
+type tourWrite struct {
+	watch     *tourWriteWatch
+	statement string
+}
+
+type tourWriteWatch struct {
+	mu      sync.Mutex
+	name    string
+	written []string
+	told    int
+}
+
+type tourWatchKey struct{}
+
+type tourStatementKey struct{}
+
+var tourBookkeeping = map[string]bool{
+	strings.Join(strings.Fields(`insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
+		on conflict (jti, htu) do update set expires_at = excluded.expires_at
+		where dpop_proofs.expires_at <= coalesce($4::timestamptz, now())
+		returning true`), " "): true,
+	strings.Join(strings.Fields(`update agent_tokens set last_used_at = now()
+		where token_hash = $1
+		  and revoked_at is null
+		  and expires_at > now()
+		  and (last_used_at is null or last_used_at < now() - interval '1 minute')`), " "): true,
+	strings.Join(strings.Fields(`
+		with locked as (
+			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
+		), written as (
+			insert into session_owners (session_id, login)
+			select $1, $2 from locked
+			where not exists (
+				select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2)
+			returning 1
+		)
+		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written`), " "): true,
+}
+
+var (
+	tourWritingWith = regexp.MustCompile(`(?is)^\s*with\b.*\b(?:insert\s+into|update\s+\S+(?:\s+(?:as\s+)?\w+)?\s+set|delete\s+from|merge\s+into)\b`)
+	tourDollarTag   = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$`)
+)
+
+func tourSQLWords(statement string) string {
+	var words strings.Builder
+	afterWord := false
+	for at := 0; at < len(statement); {
+		rest := statement[at:]
+		tag := ""
+		if !afterWord && rest[0] == '$' {
+			tag = tourDollarTag.FindString(rest)
+		}
+		switch {
+		case strings.HasPrefix(rest, "--"):
+			if end := strings.IndexByte(rest, '\n'); end >= 0 {
+				at += end
+			} else {
+				at = len(statement)
+			}
+			words.WriteByte(' ')
+		case strings.HasPrefix(rest, "/*"):
+			for depth := 0; ; {
+				switch {
+				case at >= len(statement):
+				case strings.HasPrefix(statement[at:], "/*"):
+					depth, at = depth+1, at+2
+					continue
+				case strings.HasPrefix(statement[at:], "*/"):
+					depth, at = depth-1, at+2
+				default:
+					at++
+					continue
+				}
+				if depth <= 0 || at >= len(statement) {
+					break
+				}
+			}
+			words.WriteByte(' ')
+		case rest[0] == '\'' || rest[0] == '"':
+			quote := rest[0]
+			for at++; at < len(statement); at++ {
+				if statement[at] == quote {
+					if at+1 < len(statement) && statement[at+1] == quote {
+						at++
+						continue
+					}
+					at++
+					break
+				}
+			}
+			if quote == '"' {
+				words.WriteString(" q ")
+			} else {
+				words.WriteByte(' ')
+			}
+		case tag != "":
+			if end := strings.Index(rest[len(tag):], tag); end >= 0 {
+				at += len(tag) + end + len(tag)
+			} else {
+				at = len(statement)
+			}
+			words.WriteByte(' ')
+		default:
+			character := rest[0]
+			words.WriteByte(character)
+			afterWord = character == '_' || character == '$' || '0' <= character && character <= '9' ||
+				'a' <= character|0x20 && character|0x20 <= 'z'
+			at++
+			continue
+		}
+		afterWord = false
+	}
+	return words.String()
+}
+
+var tourWrittenTable = regexp.MustCompile(`(?is)\b(?:insert\s+into|update|delete\s+from|merge\s+into|copy\s+into)\s+(?:only\s+)?(?:"?[a-z_][a-z0-9_]*"?\s*\.\s*)?"?([a-z_][a-z0-9_]*)`)
+
+func (tour *routeTour) sendWatched(t *testing.T, route apiRoute, request tourRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	return tour.serveWatched(t, tour.request(t, route, request, ""))
+}
+
+func (tour *routeTour) serveWatched(t *testing.T, sending *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	if tour.commits == nil {
+		return tour.serve(sending)
+	}
+	watch := tour.commits.watch(t.Name())
+	response := tour.serve(sending.WithContext(context.WithValue(sending.Context(), tourWatchKey{}, watch)))
+	for _, problem := range watch.problems() {
+		t.Errorf("%s", problem)
+	}
+	return response
+}
+
+func (c *tourCommitTracer) next() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.committed == nil {
+		c.committed = make(chan struct{})
+	}
+	return c.committed
+}
+
+func (c *tourCommitTracer) watch(name string) *tourWriteWatch {
+	watch := &tourWriteWatch{name: name}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.watches = append(c.watches, watch)
+	return watch
+}
+
+func (c *tourCommitTracer) untold() []string {
+	c.mu.Lock()
+	watches := slices.Clone(c.watches)
+	c.mu.Unlock()
+	var problems []string
+	for _, watch := range watches {
+		for _, problem := range watch.problems() {
+			problems = append(problems, watch.name+": "+problem)
+		}
+	}
+	return problems
+}
+
+func (c *tourCommitTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return tourStatement(c.statements.TraceQueryStart(ctx, conn, data), data.SQL)
+}
+
+func (c *tourCommitTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	statement, _ := ctx.Value(tourStatementKey{}).(string)
+	c.ended(ctx, conn, statement, data.CommandTag, data.Err)
+}
+
+func (c *tourCommitTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return c.statements.TraceBatchStart(ctx, conn, data)
+}
+
+func (c *tourCommitTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	c.ended(ctx, conn, data.SQL, data.CommandTag, data.Err)
+}
+
+func (c *tourCommitTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	c.ended(ctx, conn, "", pgconn.CommandTag{}, data.Err)
+}
+
+func (c *tourCommitTracer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	return tourStatement(ctx, "copy into "+data.TableName.Sanitize())
+}
+
+func (c *tourCommitTracer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromEndData) {
+	statement, _ := ctx.Value(tourStatementKey{}).(string)
+	c.ended(ctx, conn, statement, data.CommandTag, data.Err)
+}
+
+func tourStatement(ctx context.Context, statement string) context.Context {
+	if ctx.Value(tourWatchKey{}) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, tourStatementKey{}, statement)
+}
+
+func (c *tourCommitTracer) ended(ctx context.Context, conn *pgx.Conn, statement string, tag pgconn.CommandTag, err error) {
+	watch, _ := ctx.Value(tourWatchKey{}).(*tourWriteWatch)
+	wrote := watch != nil && err == nil && (tag.RowsAffected() > 0 &&
+		(tag.Insert() || tag.Update() || tag.Delete() || strings.HasPrefix(tag.String(), "MERGE") || strings.HasPrefix(statement, "copy into ")) ||
+		tag.Select() && tourWritingWith.MatchString(tourSQLWords(statement)))
+	c.mu.Lock()
+	if wrote {
+		if c.pending == nil {
+			c.pending = map[*pgx.Conn][]tourWrite{}
+		}
+		c.pending[conn] = append(c.pending[conn], tourWrite{watch: watch, statement: statement})
+	}
+	var landed []tourWrite
+	switch {
+	case tag.String() == "ROLLBACK":
+		delete(c.pending, conn)
+	case conn.PgConn().TxStatus() == 'I':
+		landed = c.pending[conn]
+		delete(c.pending, conn)
+	}
+	var committed chan struct{}
+	if tag.String() == "COMMIT" {
+		committed, c.committed = c.committed, nil
+	}
+	c.mu.Unlock()
+	for _, write := range landed {
+		write.watch.add(write.statement)
+	}
+	if committed != nil {
+		close(committed)
+	}
+}
+
+func (watch *tourWriteWatch) add(statement string) {
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	watch.written = append(watch.written, statement)
+}
+
+func (watch *tourWriteWatch) problems() []string {
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	var problems []string
+	for _, statement := range watch.written[watch.told:] {
+		if tourBookkeeping[strings.Join(strings.Fields(statement), " ")] {
+			continue
+		}
+		table := ""
+		if match := tourWrittenTable.FindStringSubmatch(statement); match != nil {
+			table = strings.ToLower(match[1])
+		}
+		problems = append(problems, fmt.Sprintf("committed a write to table %q, on the setup contract sends its own request on: %.200s",
+			table, strings.Join(strings.Fields(statement), " ")))
+	}
+	watch.told = len(watch.written)
+	return problems
 }
 
 func (tour *routeTour) ask(t *testing.T, issue tourIssue) string {

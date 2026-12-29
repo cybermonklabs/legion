@@ -20,7 +20,7 @@ func roleHoldersTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-set", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, As: tourPerson("alice")}
+				return tourRequest{Path: map[string]string{"key": tour.readIssue(t).Key}, As: tourPerson("alice")}
 			},
 			Missing: issueMissing,
 		},
@@ -44,7 +44,7 @@ func roleHoldersTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-session-set", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, As: tourPerson("alice")}
+				return tourRequest{Path: map[string]string{"key": tour.readIssue(t).Key}, As: tourPerson("alice")}
 			},
 			Missing: issueMissing,
 		},

@@ -216,6 +216,7 @@ func threadsTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Name: "the unread ones", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.directMessage(t)
 				return tourRequest{Path: map[string]string{"session_id": tourRecipient}, Query: url.Values{"unread": {"true"}}, As: alice}
 			},
 		},
