@@ -253,8 +253,14 @@ whole() {
 
 echo "case: MODULE.bazel edits that change no statement"
 narrowed "a comment in the module" '1i # A comment.'
+narrowed "a comment deleted" '/^# No registration names/d'
 narrowed "a call laid out over more lines" 's/^sdk(name = "sdk", version = "1")$/sdk(\n    name = "sdk",\n    version = "1",\n)/'
-narrowed "a string in other quotes" "s/\"v1\\.0\\.0\"/'v1.0.0'/"
+
+echo "case: MODULE.bazel edits that Python reads as no change and Bazel reads as one"
+# Bazel ends a comment at a line feed alone, and takes the bytes of a literal as they are written.
+whole "a comment that swallows a statement after a carriage return" '1s/^/# A comment.\r/'
+whole "a literal written with an escape" 's/version = "v1\.0\.0"/version = "v1.0.\\060"/'
+whole "a string in other quotes" "s/\"v1\\.0\\.0\"/'v1.0.0'/"
 
 echo "case: MODULE.bazel statements that only define or import repositories"
 # Bazel-diff's query does not show which toolchain a test resolves, so these select every target.

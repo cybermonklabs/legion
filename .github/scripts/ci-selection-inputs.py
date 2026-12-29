@@ -15,10 +15,10 @@ division of main's selection into parts. The CI tool pins count where a row that
 or a key beside the row lists, differs: Bazel-diff follows the file itself to every target that
 holds it or uses a tool that a repository rule fetches by it.
 MODULE.bazel counts where one of its statements changes, and not where only its comments or layout
-change (module_statements). Bazel-diff cannot follow a changed statement to every test it reaches:
-its query does not show which toolchain a test resolves, and a registered toolchain's
-implementation can read any repository, so a new definition of one repository can change a test
-that names no label of it.
+change (module_statements; a carriage return or another spelling of a literal counts). Bazel-diff
+cannot follow a changed statement to every test it reaches: its query does not show which
+toolchain a test resolves, and a registered toolchain's implementation can read any repository, so
+a new definition of one repository can change a test that names no label of it.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
@@ -175,8 +175,19 @@ def module_files(commit):
 
 
 def module_statements(text):
-    """The statements of a module file, without its comments and layout."""
-    return [ast.dump(statement) for statement in ast.parse(text).body]
+    """The statements of a module file without its comments and layout, for a comparison.
+
+    Python's parser reads some text differently from Bazel's, so these count as a change too: a
+    carriage return anywhere (it ends a comment for Python and not for Bazel, and Python drops it
+    from a string), and another spelling of a literal (Python decodes an escape such as \\303 to a
+    code point, where Bazel takes a byte).
+    """
+    if '\r' in text:
+        return [text]
+    module = ast.parse(text)
+    return ([ast.dump(statement) for statement in module.body]
+            + [ast.get_source_segment(text, node) for node in ast.walk(module)
+               if isinstance(node, ast.Constant)])
 
 
 def rc_lines(text):
