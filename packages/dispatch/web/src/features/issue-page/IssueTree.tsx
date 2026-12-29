@@ -604,7 +604,13 @@ export function IssueTree({
         held.done = true;
         if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
         held.next = undefined;
-        addressActs?.current?.abort();
+        taken.current?.acts.abort();
+        if (
+          held.landing?.signal.aborted === false ||
+          landingAsked.current?.signal.aborted === false
+        ) {
+          onScreenHold.current?.abort();
+        }
       },
       { capture: true, signal: listening.signal }
     );
