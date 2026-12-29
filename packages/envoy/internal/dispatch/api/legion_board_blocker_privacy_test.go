@@ -197,3 +197,72 @@ func TestALegionBoardCountsNoHiddenIssue(t *testing.T) {
 		}
 	}
 }
+
+// TestTheDaemonsSettingsReachOnlyAReaderOfEveryProject stores settings that name an issue of another project in a field that Dispatch
+// does not know, beside a P0 count that only the daemon can give and a wait for a question that Dispatch does not have. While every
+// project is public each full member gets the settings as they are stored. Once the other project is private, the one person who still
+// sees every project keeps their whole board. For anyone else the settings are those of a daemon that reported none.
+func TestTheDaemonsSettingsReachOnlyAReaderOfEveryProject(t *testing.T) {
+	t.Parallel()
+	world := newBlockedAcrossProjects(t)
+	database := world.rig.database
+	at := time.Date(2026, 12, 20, 9, 1, 0, 0, time.UTC)
+	asking := seedLegionIssue(t, database, "SEEN", 2, "Waits for a question that is gone", "b", nil, "")
+	settings := fmt.Sprintf(`{"some_new_field":{"about":%q}}`, world.blocker)
+	for _, row := range []struct{ issue, field, value string }{
+		{asking, legion.FieldPhase, `"awaiting_person"`},
+		{asking, legion.FieldWaitingOn, `{"kind":"ask","ask":"00000000-0000-4000-8000-000000000001"}`},
+		{legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"cap":3,"p0Holders":3,"active":[%q]}`, world.held)},
+		{legion.AdmissionKey, legion.FieldSettings, settings},
+	} {
+		seedLegionObservation(t, database, "SEEN", row.issue, row.field, row.value, at)
+	}
+	boards := func(login string) map[string]string {
+		t.Helper()
+		bodies := map[string][]byte{"the live view": world.liveBoard(t, login)}
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/projects/SEEN/legion/board"
+			response := dispatchRequest(t, world.rig.handler, http.MethodGet, path, nil, login)
+			requireTaken(t, login+" reads "+path, response, http.StatusOK)
+			bodies["GET "+path] = response.Body.Bytes()
+		}
+		kept := map[string]string{}
+		for what, body := range bodies {
+			var board legionBoardResponse
+			if err := json.Unmarshal(body, &board); err != nil {
+				t.Fatalf("%s of %s: %v: %s", what, login, err, body)
+			}
+			board.ComputedAt, board.Telemetry = time.Time{}, legionBoardTelemetry{}
+			encoded, err := json.Marshal(board)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept[what] = string(encoded)
+		}
+		return kept
+	}
+	require := func(when, login, want string) {
+		t.Helper()
+		for what, board := range boards(login) {
+			if !strings.Contains(board, `"settings":`+want+`,`) {
+				t.Errorf("%s, %s of %s does not give the settings as %s: %s", when, what, login, want, board)
+			}
+			if want == "{}" && strings.Contains(board, "some_new_field") {
+				t.Errorf("%s, %s of %s names a setting: %s", when, what, login, board)
+			}
+		}
+	}
+	public := boards("alice")
+	require("with every project public", "alice", settings)
+	require("with every project public", "full@example.com", settings)
+	require("with every project public", "limited@example.com", "{}")
+	takeProjectFromTheReader(t, database, world.rig.deps.Events, "HIDE")
+	require("with the other project private", "alice", settings)
+	require("with the other project private", "full@example.com", "{}")
+	require("with the other project private", "limited@example.com", "{}")
+	for what, board := range boards("alice") {
+		if board != public[what] {
+			t.Errorf("%s of a reader of every project changes as a project becomes private:\n%s\nwas\n%s", what, board, public[what])
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,27 +51,40 @@ const legionObservationsFrom = `
    and ($4::text is null or issue_key = $4)
    and ($5::text is null or field = $5)`
 
-const LegionObservationsCountQuery = `select count(*)` + legionObservationsFrom
+const legionObservationsWithoutSettings = legionObservationsFrom + `
+   and field <> '` + legion.FieldSettings + `'`
 
 const (
-	legionObservationsPage  = `select issue_key, field, value, observed_at` + legionObservationsFrom
+	legionObservationsCount = `select count(*)`
+	legionObservationsPage  = `select issue_key, field, value, observed_at`
 	legionObservationsOrder = `
  order by observed_at, id
  limit $8 offset $9`
 )
 
-const LegionObservationsPageQuery = legionObservationsPage + legionObservationsOrder
+const LegionObservationsCountQuery = legionObservationsCount + legionObservationsFrom
+
+const LegionObservationsPageQuery = legionObservationsPage + legionObservationsFrom + legionObservationsOrder
+
+const (
+	legionSeenObservationsCount = legionObservationsCount + legionObservationsWithoutSettings + `
+   and issue_key = any($8::text[]) and id <> all($9::bigint[])`
+	legionSeenObservationsPage = legionObservationsPage + legionObservationsWithoutSettings + `
+   and issue_key = any($10::text[]) and id <> all($11::bigint[])` + legionObservationsOrder
+)
 
 const legionObservationForm = `case
 	when field in ('` + legion.FieldPhase + `', '` + legion.FieldStepRole + `') or starts_with(field, '` + legion.ClaimFieldPrefix + `') then 'string'
 	when field in ('` + legion.FieldSlot + `', '` + legion.FieldGeneration + `') then 'number'
 	when starts_with(field, '` + legion.InTurnFieldPrefix + `') then 'boolean'
-	when field = '` + legion.FieldSettings + `' then 'object'
 end`
 
+const legionObservationsBatch = 100
+
 const legionObservationsBefore = `
+declare repeated_observations no scroll cursor for
 select held.id, held.issue_key, held.field, held.value, earlier.value
-  from (select id, project, issue_key, field, value, observed_at` + legionObservationsFrom + `
+  from (select id, project, issue_key, field, value, observed_at` + legionObservationsWithoutSettings + `
            and issue_key = any($8::text[])
            and jsonb_typeof(value) is distinct from ` + legionObservationForm + `) held
  cross join lateral (
@@ -96,42 +111,33 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	window := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo}
-	counted, paged := window, append(slices.Clone(window), query.Limit, query.Offset)
-	count, page := LegionObservationsCountQuery, LegionObservationsPageQuery
 	reader, err := s.requestViewer(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	misses, err := missesProject(r.Context(), pool, reader)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if misses {
-		seen, err := seenObservedIssues(r.Context(), pool, window)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		repeated, err := repeatedObservations(r.Context(), pool, reader, append(slices.Clone(window), seen))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		counted, paged = append(slices.Clone(window), seen, repeated), append(paged, seen, repeated)
-		count += ` and issue_key = any($8::text[]) and id <> all($9::bigint[])`
-		page = legionObservationsPage + ` and issue_key = any($10::text[]) and id <> all($11::bigint[])` + legionObservationsOrder
-	}
+	var items []legionObservationItem
 	var total int
-	if err := pool.QueryRow(r.Context(), count, counted...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if access.SeesEveryRow(reader) {
+		items, total, err = readLegionObservations(r.Context(), pool, LegionObservationsCountQuery, LegionObservationsPageQuery, query, window)
+	} else {
+		items, total, err = readSeenLegionObservations(r.Context(), pool, project, query, window)
 	}
-	rows, err := pool.Query(r.Context(), page, paged...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
+}
+
+func readLegionObservations(ctx context.Context, q store.Queryer, count, page string, query legionObservationsQuery, window []any, sight ...any) ([]legionObservationItem, int, error) {
+	var total int
+	if err := q.QueryRow(ctx, count, slices.Concat(window, sight)...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := q.Query(ctx, page, slices.Concat(window, []any{query.Limit, query.Offset}, sight)...)
+	if err != nil {
+		return nil, 0, err
 	}
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (legionObservationItem, error) {
 		var item legionObservationItem
@@ -139,17 +145,42 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		item.ObservedAt = item.ObservedAt.UTC()
 		return item, err
 	})
+	return items, total, err
+}
+
+func readSeenLegionObservations(ctx context.Context, pool *store.Pool, project string, query legionObservationsQuery, window []any) ([]legionObservationItem, int, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, 0, err
 	}
-	if misses {
-		if err := holdObservationsToSight(r.Context(), pool, reader, items); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	defer tx.Rollback(ctx)
+	ctx, reader, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return nil, 0, err
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
+	if !viewerReads(reader, project) {
+		return nil, 0, errProjectNotFound()
+	}
+	misses, err := missesProject(ctx, tx, reader)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !misses {
+		return readLegionObservations(ctx, tx, LegionObservationsCountQuery, LegionObservationsPageQuery, query, window)
+	}
+	issues, err := seenObservedIssues(ctx, tx, window)
+	if err != nil {
+		return nil, 0, err
+	}
+	repeated, err := repeatedObservations(ctx, tx, reader, slices.Concat(window, []any{issues}))
+	if err != nil {
+		return nil, 0, err
+	}
+	items, total, err := readLegionObservations(ctx, tx, legionSeenObservationsCount, legionSeenObservationsPage, query, window, issues, repeated)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, holdObservationsToSight(ctx, tx, reader, items)
 }
 
 func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]string, error) {
@@ -165,36 +196,40 @@ func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]s
 	return append(seen, legion.AdmissionKey), err
 }
 
-func repeatedObservations(ctx context.Context, q store.Queryer, reader model.Viewer, window []any) ([]int64, error) {
-	rows, err := q.Query(ctx, legionObservationsBefore, window...)
-	if err != nil {
-		return nil, err
+func repeatedObservations(ctx context.Context, tx pgx.Tx, reader model.Viewer, window []any) ([]int64, error) {
+	if _, err := tx.Exec(ctx, legionObservationsBefore, window...); err != nil {
+		return nil, fmt.Errorf("walk the observations that a reader may find unchanged: %w", err)
 	}
-	defer rows.Close()
-	var ids []int64
-	var pairs []legionObservationItem
-	for rows.Next() {
-		var id int64
-		var held, earlier legionObservationItem
-		if err := rows.Scan(&id, &held.Issue, &held.Field, &held.Value, &earlier.Value); err != nil {
+	repeated := []int64{}
+	for {
+		rows, err := tx.Query(ctx, fmt.Sprintf(`fetch %d from repeated_observations`, legionObservationsBatch), pgx.QueryExecModeExec)
+		if err != nil {
 			return nil, err
 		}
-		earlier.Issue, earlier.Field = held.Issue, held.Field
-		ids, pairs = append(ids, id), append(pairs, held, earlier)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := holdObservationsToSight(ctx, q, reader, pairs); err != nil {
-		return nil, err
-	}
-	repeated := make([]int64, 0, len(ids))
-	for index, id := range ids {
-		if bytes.Equal(pairs[2*index].Value, pairs[2*index+1].Value) {
-			repeated = append(repeated, id)
+		var pairs []legionObservationItem
+		ids, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int64, error) {
+			var id int64
+			var held, earlier legionObservationItem
+			err := row.Scan(&id, &held.Issue, &held.Field, &held.Value, &earlier.Value)
+			earlier.Issue, earlier.Field = held.Issue, held.Field
+			pairs = append(pairs, held, earlier)
+			return id, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := holdObservationsToSight(ctx, tx, reader, pairs); err != nil {
+			return nil, err
+		}
+		for index, id := range ids {
+			if bytes.Equal(pairs[2*index].Value, pairs[2*index+1].Value) {
+				repeated = append(repeated, id)
+			}
+		}
+		if len(ids) < legionObservationsBatch {
+			return repeated, nil
 		}
 	}
-	return repeated, nil
 }
 
 func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.Viewer, items []legionObservationItem) error {
@@ -232,10 +267,7 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 		shown := false
 		switch field := item.Field; {
 		case field == legion.FieldAdmission:
-			filterLegionAdmission(admissions[index], seenKeys)
-			if admissions[index] != nil {
-				admissions[index].P0Holders = nil
-			}
+			filterLegionAdmission(admissions[index], seenKeys, nil)
 			item.Value, shown = legion.AdmissionValue(admissions[index]), true
 		case field == legion.FieldWaitingOn:
 			if wait := waits[index]; wait != nil && (wait.Ask == "" || seenAsks[wait.Ask]) {
@@ -245,9 +277,7 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 				shown = true
 			}
 		case field == legion.FieldTree:
-			shown = seenKeys[legion.JSONString(item.Value)]
-		case field == legion.FieldSettings:
-			shown = decodesAs[map[string]json.RawMessage](item.Value)
+			shown = decodesAs[string](item.Value) && seenKeys[legion.JSONString(item.Value)]
 		case field == legion.FieldPhase, field == legion.FieldStepRole, strings.HasPrefix(field, legion.ClaimFieldPrefix):
 			shown = decodesAs[string](item.Value)
 		case field == legion.FieldSlot, field == legion.FieldGeneration:

@@ -38,7 +38,8 @@ type State struct {
 	Admission *Admission `json:"admission,omitempty"`
 	// Settings is the settings the daemon reports, which hold no secret, each value kept as the
 	// bytes the daemon sent: the board carries them and Dispatch models none of them, so a key
-	// added to legion.yaml is recorded the day a daemon sends it.
+	// added to legion.yaml is recorded the day a daemon sends it. Any of them can name a project or
+	// an issue, so only a reader who sees every project is given them.
 	Settings map[string]json.RawMessage `json:"settings,omitempty"`
 	// Daemon is the daemon block, which no observation records: a whole read (fetchWhole) checks
 	// the state is the setting's project's and takes the starting point it reflects from it.
@@ -76,8 +77,9 @@ type Admission struct {
 	// Cap is the deployment's admission cap, the slots the header counts against.
 	Cap *int `json:"cap,omitempty"`
 	// P0Holders is how many of the issues holding a slot are P0 and hold it outside the cap, the
-	// daemon's own count (dispatch://INFRA-5636), which the board's header copies and never
-	// counts itself. It is absent from the state of a daemon before that change and from the body
+	// daemon's own count (dispatch://INFRA-5636), which the board's header copies for a reader who
+	// sees every project. For any other reader Dispatch counts the holders they see, by the
+	// priority it stores. It is absent from the state of a daemon before that change and from the body
 	// a daemon serves a caller below that contract, so none stays none here rather than 0.
 	P0Holders *int `json:"p0Holders,omitempty"`
 	// Active is every issue holding a slot, which a daemon may widen to children as well as

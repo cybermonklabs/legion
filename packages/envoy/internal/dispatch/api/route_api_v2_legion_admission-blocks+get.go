@@ -60,36 +60,22 @@ func admissionBlocksSeen(ctx context.Context, q store.Queryer, reader model.View
 	}
 	projects = slices.DeleteFunc(projects, func(block legion.AdmissionBlock) bool { return !viewerReads(reader, block.Project) })
 	var keys []string
-	for _, block := range projects {
+	admissions := make([]*legion.Admission, len(projects))
+	for index, block := range projects {
+		admissions[index] = block.Admission
 		keys = append(keys, legionAdmissionIssueKeys(block.Admission)...)
 	}
 	seen, err := seenIssues(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
-	var holders []string
-	for _, block := range projects {
-		filterLegionAdmission(block.Admission, seen)
-		if block.Admission != nil && block.Admission.P0Holders != nil {
-			holders = append(holders, block.Admission.Active...)
-		}
-	}
-	p0, err := p0Among(ctx, q, holders)
+	p0, err := p0SlotHolders(ctx, q, admissions...)
 	if err != nil {
 		return nil, err
 	}
-	for index, block := range projects {
+	for index, admission := range admissions {
+		filterLegionAdmission(admission, seen, p0)
 		projects[index].ObservedAt = nil
-		if block.Admission == nil || block.Admission.P0Holders == nil {
-			continue
-		}
-		held := 0
-		for _, key := range block.Admission.Active {
-			if p0[key] {
-				held++
-			}
-		}
-		block.Admission.P0Holders = &held
 	}
 	return projects, nil
 }
