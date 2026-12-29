@@ -461,3 +461,162 @@ func TestConfirmFromPlanSettlesWhenSessionEntryChangesUnderSameInterestRevision(
 	rig.store(t, "notifications.dispatch.issue.PLANSESSIONCHANGE.comment")
 	rig.awaitPending(t, sessionID, 1)
 }
+
+// TestConfirmFromPlanSettledFilterKeepsStalePlanAfterRemoval exercises the settled path's
+// blind spot: a concurrent authoritative removal changes the interest row, but Ensure
+// settles because the consumer already has the plan topics. The fence short-circuits on
+// filterWriteSettled and never reads storedTopics, so the row-moved condition is not
+// detected. The consumer keeps the stale plan filter — both topicA and topicB — even though
+// the authoritative Remove took topicB out of the row. The test verifies that:
+// (1) the confirmation settles on one pass (the row change is invisible to the plan path),
+// (2) the consumer still filters on the removed topic (the stale filter persists),
+// (3) a message on the removed topic IS delivered (the consumer still matches it),
+// (4) a message on the kept topic IS delivered (the consumer matches it too).
+// This is the negative control for ConcurrentInterestChange: without the consumer deletion
+// that forces Ensure to create (and thus triggers the fence), the settled path cannot
+// detect a concurrent row change.
+func TestConfirmFromPlanSettledFilterKeepsStalePlanAfterRemoval(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_plan_stale_settled"
+	const topicA = "notifications.dispatch.issue.PLANSETTLEDA.>"
+	const topicB = "notifications.dispatch.issue.PLANSETTLEDB.>"
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topicA, topicB))
+	freezeRegistrationBudgets(rig.deps)
+
+	ctx := testwait.Context(t)
+	var once sync.Once
+	var passes atomic.Int32
+	rig.deps.consumers.beforeRepairPlan = func() {
+		passes.Add(1)
+		once.Do(func() {
+			// Authoritative removal: take topicB out of the interest row. The row's
+			// revision advances, but the consumer is NOT deleted, so Ensure sees the
+			// consumer already has the plan filter and settles.
+			if _, err := rig.harness.registry.Remove(ctx, sessionID, []string{topicB}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+				t.Errorf("remove topicB from %s's interest row under the confirmation: %v", sessionID, err)
+			}
+		})
+	}
+
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topicA, topicB))
+	rig.deps.consumers.beforeRepairPlan = nil
+
+	// The confirmation must settle on the first pass: Ensure sees the consumer's filter
+	// matches the plan topics and returns filterWriteSettled. The fence does not read
+	// storedTopics, so the row's new revision is not detected.
+	if made := passes.Load(); made != 1 {
+		t.Fatalf("confirmRegisteredFromPlan made %d passes, want exactly 1: the plan-based path settled because the consumer already had the plan filter, so the fence never read the row", made)
+	}
+
+	// The consumer still filters on BOTH topics, including the removed topicB: the settled
+	// path did not re-read the row to learn that topicB was removed.
+	requireFilters(t, rig, sessionID, topicA, topicB)
+
+	// A message on the removed topicB IS delivered: the consumer's stale filter still
+	// matches it. This proves the settled path's blind spot — the session's next heartbeat
+	// re-registers and sets the filter from the bucket, which no longer holds topicB.
+	rig.store(t, "notifications.dispatch.issue.PLANSETTLEDB.comment")
+	rig.awaitPending(t, sessionID, 1)
+
+	// A message on the kept topicA is also delivered: the stale filter includes it.
+	rig.store(t, "notifications.dispatch.issue.PLANSETTLEDA.comment")
+	rig.awaitPending(t, sessionID, 2)
+}
+
+// TestConfirmFromPlanOrphanDeleteRaceDeletesReplacementConsumer exercises the TOCTOU between
+// the leader guard's RefreshFromLeader returning ErrKeyNotFound and the orphan delete's
+// DeleteAnswered. Listener A registers a session, then registers it again. The first hook
+// (beforeRepairPlan, first call) deletes the entry and consumer so Ensure creates one
+// (Created=true, planCreated=true). The plan-based pass falls through to the full path.
+// The full path's registeredTarget reads the entry from the bucket, finds it gone
+// (repair.gone=true). The leader guard's RefreshFromLeader also finds it gone
+// (ErrKeyNotFound). Between that leader read and DeleteAnswered, the deleteSendFault
+// on the delivery SessionConsumers fires: B registers the session on a second listener,
+// writing a new entry and updating the consumer. The fault returns nil, so DeleteAnswered
+// proceeds and deletes B's consumer. The test verifies:
+// (1) the beforeOrphanDelete hook fired (the leader guard path was reached),
+// (2) the deleteSendFault fired (the TOCTOU window was exercised),
+// (3) the consumer is absent after the race (B's consumer was deleted).
+// This is the TOCTOU the leader guard cannot prevent: the guard reads the leader, but
+// another listener can recreate the entry and consumer between that read and the delete.
+// The session's next heartbeat on B re-registers and creates its consumer again.
+func TestConfirmFromPlanOrphanDeleteRaceDeletesReplacementConsumer(t *testing.T) {
+	t.Parallel()
+	a := newSessionConsumerRig(t)
+	b := newSessionConsumerRig(t)
+	const sessionID = "ses_plan_toctou"
+	const topic = "notifications.dispatch.issue.PLANTOCTOU.>"
+	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	freezeRegistrationBudgets(a.deps, b.deps)
+
+	ctx := testwait.Context(t)
+
+	// Hook 1: beforeRepairPlan. First call deletes the entry and consumer so Ensure
+	// creates one (Created=true). Later calls are no-ops.
+	var deleteHookRan atomic.Int32
+	a.deps.consumers.beforeRepairPlan = func() {
+		if deleteHookRan.Add(1) == 1 {
+			if err := a.harness.sessions.Delete(ctx, sessionID); err != nil {
+				t.Errorf("delete the session entry of %s under A's confirmation: %v", sessionID, err)
+			}
+			if _, _, err := a.consumers.DeleteAnswered(ctx, sessionID, nil); err != nil {
+				t.Errorf("delete the consumer of %s under A's confirmation: %v", sessionID, err)
+			}
+		}
+	}
+
+	// Hook 2: beforeOrphanDelete fires after repair.gone && planCreated, before the
+	// leader read. This confirms the leader guard path was reached.
+	var guardReached atomic.Int32
+	a.deps.consumers.beforeOrphanDelete = func() {
+		guardReached.Add(1)
+	}
+
+	// Hook 3: deleteSendFault on the delivery SessionConsumers fires inside
+	// delete() BEFORE the actual consumerRequest(DELETE). This is the TOCTOU
+	// window: B's registration recreates the entry and consumer, then the
+	// DELETE removes B's consumer. The fault fires for every delete call on
+	// this consumer client, so it checks the consumer name before acting.
+	var faultFired atomic.Int32
+	consumerName, _ := bus.SessionConsumerName(sessionID)
+	a.deps.consumers.consumers.SetDeleteSendFault(func(consumer string) error {
+		if consumer == consumerName && faultFired.Add(1) == 1 {
+			b.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+		}
+		return nil
+	})
+
+	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	a.deps.consumers.beforeRepairPlan = nil
+	a.deps.consumers.beforeOrphanDelete = nil
+	a.deps.consumers.consumers.SetDeleteSendFault(nil)
+
+	if n := deleteHookRan.Load(); n == 0 {
+		t.Fatalf("the beforeRepairPlan hook was never called; the entry/consumer deletion was not exercised")
+	}
+	if n := guardReached.Load(); n == 0 {
+		t.Fatalf("the beforeOrphanDelete hook was never called; the leader guard was not reached (planCreated or repair.gone was false)")
+	}
+	if n := faultFired.Load(); n == 0 {
+		t.Fatalf("the deleteSendFault was never called; the TOCTOU window between the leader read and the delete was not reached")
+	}
+
+	// B's consumer was deleted by A's orphan delete: the TOCTOU between the leader
+	// read (which found the entry gone) and the delete (which removed B's consumer)
+	// allowed the deletion of a consumer that another listener just created. The
+	// session's next heartbeat on B re-registers and creates its consumer again.
+	_, err := a.consumers.Info(ctx, sessionID)
+	if err == nil {
+		t.Fatalf("consumer of %s exists after the TOCTOU race; want it absent because A's orphan delete removed the consumer B created between the leader read and the delete", sessionID)
+	}
+	if !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("consumer info of %s: %v; want ErrSessionConsumerNotFound", sessionID, err)
+	}
+
+	// B's entry must still be present: the orphan delete only deletes the consumer,
+	// not the session entry. B wrote the entry during its registration.
+	if _, err := a.harness.sessions.Refresh(ctx, sessionID); err != nil {
+		t.Fatalf("session entry of %s after the TOCTOU race: %v; want the entry B wrote", sessionID, err)
+	}
+}
