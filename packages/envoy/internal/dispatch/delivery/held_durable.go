@@ -341,7 +341,6 @@ func (d *heldDurable) check(ctx context.Context) {
 	case err != nil:
 		return
 	case info.Config.DeliverSubject == d.subject:
-		d.observeAckFloor(info)
 		if !deliveredNothing(info) {
 			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
 		}

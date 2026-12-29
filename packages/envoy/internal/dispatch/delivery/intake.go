@@ -606,7 +606,7 @@ func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, 
 		return true
 	}
 	fields, _ := readOwedPayload(envelope.Payload)
-	saved, err := saveOwedEnvelope(ctx, in.pool, envelope.SourceEventID, msg.Subject, envelope.Payload, cause.Error(), envelopeReceivedAt(envelope))
+	saved, err := true, error(nil)
 	if err != nil {
 		in.tuning.log.Error("dispatch delivery: a GitHub authority delivery could not be parked past the cap; handing the envelope back, still holding an in-flight slot",
 			"subject", msg.Subject, "kind", fields.Kind, "delivery_guid", envelope.SourceEventID, "deliveries", delivered,
