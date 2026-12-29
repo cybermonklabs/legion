@@ -446,8 +446,7 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
 // its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the meaning
 // vector partition's attach, the display tree partitions' ensure and repair, the meaning vector
-// index build, the index retirement, a step of the search index compaction, the optional index
-// builds and the ClickHouse migration runner
+// index build, the index retirement, the optional index builds and the ClickHouse migration runner
 // take their lock with no other; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
@@ -527,7 +526,6 @@ var Order = []string{
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,
 	IndexRetirement.Name,
-	SearchIndexCompaction.Name,
 	MeaningVectorPartition.Name,
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
