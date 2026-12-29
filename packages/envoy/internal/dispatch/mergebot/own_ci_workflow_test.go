@@ -155,6 +155,10 @@ const (
 	selectionBlock    = selectionStep + "        run: bazel-diff get-impacted-targets --output \"$RUNNER_TEMP/affected-targets.txt\"\n"
 	byChosenDir       = "        working-directory: ${{ steps.integration.outputs.dir }}\n"
 	byChosenMode      = "        continue-on-error: ${{ steps.strict.outputs.soft == 'true' }}\n"
+	uploadBlock       = "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n" + namelessUpload + "          name: bazel-bep\n"
+	freeDisk          = "      - name: Free disk space\n        id: free-disk\n        background: true\n        run: sudo rm -rf /opt/hostedtoolcache\n"
+	twoTolerated      = "      - name: Check\n        if: github.event_name == 'pull_request'\n" + tolerate + "        run: a\n      - name: Check\n        if: github.event_name == 'push'\n" + tolerate + "        run: b\n"
+	twoChecks         = "      - name: Check\n        if: github.event_name == 'push'\n" + tolerate + "        run: a\n      - name: Check\n        run: b\n"
 	byMatrixFlag      = "        working-directory: ${{ matrix.flag == true && 'smoke' || 'integration' }}\n"
 	apiAndWeb         = "      - name: Test the api\n        working-directory: api\n        run: make test\n      - name: Test the web\n        working-directory: web\n        run: make test\n"
 	// selectionAndBuildBeside is the selection and the build in one parallel: group, which starts both at once.
@@ -302,9 +306,18 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
 			fork:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
 			steps:   stepsWith("Collect test reports", "Collect test reports", "skipped")},
-		{name: "conditional_step_condition_written_another_way", want: refused("required_step"), wantFileReads: 3,
+		// Since 2026-12-29 an if: reads as the expression it holds: GitHub reads if: a and
+		// if: ${{ a }} as one condition, so the second spelling passes. Two expressions joined in
+		// one text are a string, which is always true, so they are refused.
+		{name: "conditional_step_condition_written_another_way", want: passed, wantFileReads: 2,
 			head:    edit(collectBlock, "      - name: Collect test reports\n        if: ${{ github.event_name == 'pull_request' }}\n"),
-			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n")},
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			steps:   stepsWith("Collect test reports", "Collect test reports", "skipped")},
+		{name: "conditional_step_condition_joined_from_two_expressions", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(collectBlock, "      - name: Collect test reports\n        if: ${{ github.event_name }} == ${{ 'pull_request' }}\n"),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			fork:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			steps:   stepsWith("Collect test reports", "Collect test reports", "skipped")},
 		{name: "conditional_step_renamed", want: refused("required_step"), wantFileReads: 3,
 			head:    edit(collectBlock, "      - name: Collect reports\n        if: github.event_name == 'pull_request'\n"),
 			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
@@ -359,6 +372,8 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 			head:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
 			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"+"        run: python3 collect.py\n"+"      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
 			fork:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"+"        run: python3 collect.py\n"+"      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n")},
+		{name: "a_new_job_whose_name_expression_ends_a_block_tolerates_a_step", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(bepUpload, bepUpload+strings.Replace(notesJob("Write notes"), "    name: ${{", "    name: |\n      ${{", 1))},
 		{name: "a_new_job_that_cannot_be_named_ci_tolerates_a_step", want: passed, wantFileReads: 2,
 			head: edit(bepUpload, bepUpload+strings.Replace(notesJob("Build and test"), "name: ${{", "name: test (${{", 1))},
 
@@ -671,10 +686,76 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 			trusted: edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n        with:\n          timeout: '3'\n"+buildStep),
 			fork:    edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n        with:\n          timeout: '3'\n"+buildStep),
 			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run the local check", "success"}, [2]string{"Run the local check again", "skipped"})},
-		{name: "the_workflows_events_changed", want: passed, wantFileReads: 2,
+		// Since 2026-12-29 on: is bound: it decides which events start a run, so an unchanged
+		// expression that reads github.event.action can see a value no run of the rules' copy sees.
+		{name: "the_workflows_events_changed", want: refused("required_step"), wantFileReads: 3,
 			head: edit("  push:\n    branches: ['automation/merge-bot/**']\n", "  push:\n    branches: ['automation/merge-bot/**', 'main']\n")},
+		{name: "the_pull_request_event_types_changed", want: refused("required_step"), wantFileReads: 3,
+			head: edit("    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [labeled]\n")},
 		{name: "a_concurrency_group_added", want: passed, wantFileReads: 2,
 			head: edit("jobs:\n", "concurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n")},
+		{name: "an_unnamed_step_that_must_run_turned_off", want: refused("required_step"), wantFileReads: 3,
+			head: edit(namelessUpload, "        if: false\n        with:\n")},
+		{name: "an_unnamed_step_that_must_run_given_a_directory", want: refused("required_step"), wantFileReads: 3,
+			head: edit(namelessUpload, "        if: always()\n        working-directory: reports\n        with:\n")},
+		{name: "an_unnamed_step_that_must_run_removed", want: refused("required_step"), wantFileReads: 3,
+			head: edit(uploadBlock, "")},
+		{name: "an_unnamed_steps_inputs_changed", want: passed, wantFileReads: 2,
+			head: edit("          name: bazel-bep\n", "          name: bazel-bep-logs\n")},
+		{name: "an_unnamed_steps_condition_written_another_way", want: passed, wantFileReads: 2,
+			head: edit(namelessUpload, "        if: ${{ always() }}\n        with:\n")},
+		{name: "a_wait_step_moved_after_the_build", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, freeDisk+buildStep, buildRun, buildRun+"      - wait: free-disk\n"),
+			trusted: edit(buildStep, freeDisk+"      - wait: free-disk\n"+buildStep),
+			fork:    edit(buildStep, freeDisk+"      - wait: free-disk\n"+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Free disk space", "success"})},
+		{name: "a_wait_step_kept_beside_a_comment", want: passed, wantFileReads: 2,
+			head:    edit(buildStep, freeDisk+"      # The build needs the space.\n      - wait: free-disk\n"+buildStep),
+			trusted: edit(buildStep, freeDisk+"      - wait: free-disk\n"+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Free disk space", "success"})},
+		{name: "a_step_named_by_an_expression_given_another_script", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, "      - name: ${{ 'Print version' }}\n        run: whoami\n"+buildStep),
+			trusted: edit(buildStep, "      - name: ${{ 'Print version' }}\n        run: go version\n"+buildStep),
+			fork:    edit(buildStep, "      - name: ${{ 'Print version' }}\n        run: go version\n"+buildStep)},
+		{name: "job_ci_given_another_id_under_its_name", want: refused("required_step"), wantFileReads: 3,
+			head: edit("  ci:\n    name:", "  verify:\n    name:")},
+		{name: "the_workflows_permissions_written_in_another_order", want: passed, wantFileReads: 2,
+			head:    edit("jobs:\n", "permissions:\n  pull-requests: read\n  contents: read\njobs:\n"),
+			trusted: edit("jobs:\n", "permissions:\n  contents: read\n  pull-requests: read\njobs:\n")},
+		{name: "the_workflows_permissions_widened_in_another_order", want: refused("required_step"), wantFileReads: 3,
+			head:    edit("jobs:\n", "permissions:\n  pull-requests: read\n  contents: write\njobs:\n"),
+			trusted: edit("jobs:\n", "permissions:\n  contents: read\n  pull-requests: read\njobs:\n"),
+			fork:    edit("jobs:\n", "permissions:\n  contents: read\n  pull-requests: read\njobs:\n")},
+		{name: "two_steps_of_one_name_given_a_comment", want: passed, wantFileReads: 2,
+			head:    edit(buildStep, "      # Two checks.\n"+twoChecks+buildStep),
+			trusted: edit(buildStep, twoChecks+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Check", "skipped"}, [2]string{"Check", "success"})},
+		{name: "two_steps_of_one_name_trade_their_tolerance", want: refused("tolerated_step"), wantFileReads: 3,
+			head:    edit(buildStep, "      - name: Check\n        if: github.event_name == 'push'\n        run: a\n      - name: Check\n"+tolerate+"        run: b\n"+buildStep),
+			trusted: edit(buildStep, twoChecks+buildStep),
+			fork:    edit(buildStep, twoChecks+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Check", "skipped"}, [2]string{"Check", "success"})},
+		{name: "two_tolerated_steps_of_one_name_given_a_comment", want: passed, wantFileReads: 2,
+			head:    edit(buildStep, "      # Two checks.\n"+twoTolerated+buildStep),
+			trusted: edit(buildStep, twoTolerated+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Check", "success"}, [2]string{"Check", "skipped"})},
+		{name: "the_builds_work_added_with_a_mapping_written_in_another_order", want: passed, wantFileReads: 2,
+			head:    edit(buildStep, "      - name: Build again\n        x-meta: {b: 2, a: 1}\n        run: bazel test --config=ci //...\n"+buildStep, "        timeout-minutes: 60\n", "        x-meta: {a: 1, b: 2}\n"),
+			trusted: edit("        timeout-minutes: 60\n", "        x-meta: {a: 1, b: 2}\n")},
+		{name: "a_reporters_work_added_under_its_condition_written_another_way", want: passed, wantFileReads: 2,
+			head: edit(buildStep, "      - name: Collect again\n        if: ${{ always() }}\n        run: python3 collect.py\n"+buildStep)},
+		{name: "a_condition_of_two_expressions_taken_for_its_inner_text", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(collectBlock, "      - name: Collect test reports\n        if: ${{ github.event_name }} == ${{ 'pull_request' }}\n"),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: \"github.event_name }} == ${{ 'pull_request'\"\n"),
+			fork:    edit(collectBlock, "      - name: Collect test reports\n        if: \"github.event_name }} == ${{ 'pull_request'\"\n"),
+			steps:   stepsWith("Collect test reports", "Collect test reports", "skipped")},
+		{name: "an_actions_input_named_continue_on_error_quoted", want: passed, wantFileReads: 2,
+			head:    edit(buildStep, "      - name: Run the check\n        uses: ./.github/actions/check\n        with:\n          continue-on-error: true\n"+buildStep),
+			trusted: edit(buildStep, "      - name: Run the check\n        uses: ./.github/actions/check\n        with:\n          continue-on-error: 'true'\n"+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run the check", "success"})},
+		{name: "a_matrix_key_that_reads_as_a_merge_key_quoted", want: passed, wantFileReads: 2,
+			head:    edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        \"<<\": [a]\n"),
+			trusted: edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        \"<<\": [a]\n")},
 		{name: "head_workflow_past_the_byte_limit", want: unread, wantFileReads: 1,
 			head: func(*testing.T) string { return ownCIWorkflow + "# " + strings.Repeat("x", 256<<10) + "\n" }},
 
@@ -809,6 +890,31 @@ func TestOwnCIPassReadsManyStepsOfOneScriptInLinearCost(t *testing.T) {
 	t.Logf("allocations: %d for 300 steps and 300 added, %d for 1,200 and 1,200", small, large)
 	if large > 8*small {
 		t.Fatalf("1,200 steps of one script and 1,200 added took %d allocations, more than eight times the %d of 300 and 300", large, small)
+	}
+}
+
+// TestOwnCIPassReadsAWorkflowOfAtMostItsBudgetOfNodes holds the node budget to the count the guide
+// states: a copy of 16,384 YAML nodes, the document itself aside, is read, and one of 16,385 is
+// unread.
+func TestOwnCIPassReadsAWorkflowOfAtMostItsBudgetOfNodes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		items int
+		want  mergebot.OwnCIState
+	}{{16368, mergebot.OwnCIPassed}, {16369, mergebot.OwnCIUnread}} {
+		// 16 nodes besides the items: the file's mapping, jobs: and its mapping, ci: and its
+		// mapping, steps: and its sequence, the step's mapping, name: and its name, run: and its
+		// script, env: and its mapping, PAD: and its sequence.
+		workflow := "jobs:\n  ci:\n    steps:\n      - name: Build and test\n        run: x\nenv:\n  PAD: [" +
+			strings.TrimSuffix(strings.Repeat("x, ", row.items), ", ") + "]\n"
+		w := newOwnCIWorld()
+		w.finished(ownCIRunOf(1001, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber),
+			ciJobs(1, ownCIHead, "success", 1008, [2]string{"Set up job", "success"}, [2]string{"Build and test", "success"}))
+		ownCIWorkflowWorld(w)
+		w.workflows[ownCIHead], w.workflows["HEAD"] = workflow, workflow
+		if got := ownCIReads(t, w).OwnCI(t.Context(), ownCIRepo, ownCINumber, ownCIHead, "main"); got.State != row.want {
+			t.Fatalf("OwnCI of a copy of %d nodes = %+v, want the state %s", 16+row.items, got, row.want)
+		}
 	}
 }
 

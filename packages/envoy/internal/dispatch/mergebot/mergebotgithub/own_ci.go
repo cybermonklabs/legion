@@ -125,11 +125,12 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //
 // The reader cannot tell whether a step's work (its run:, uses:, with: and env:, and job ci's env:)
 // does what it says, and that work is the one thing a head may change without refusal. Everything
-// else stands as in the rules copy: the workflow's keys but jobs:, env:, on: and concurrency:
-// (which decide which run starts and which GitHub cancels, and which no step reads), every other
-// key of job ci, and every other key of each of its steps, in the same order and parallel: groups,
-// also a key GitHub adds later (ownCIWorkFree, ownCIJobFree and ownCIWorkflowFree are the whole
-// list of what may differ). Values compare with their YAML tags, since an expression reads them.
+// else stands as in the rules copy: the workflow's keys but jobs:, env: and concurrency: (which
+// decides which run GitHub cancels, and which no context exposes), job ci's id and every other key
+// of it, and every other key of each of its steps, in the same order and parallel: groups, also a
+// key GitHub adds later (ownCIWorkFree, ownCIJobFree and ownCIWorkflowFree are the whole list of
+// what may differ). Values compare with their YAML tags, since an expression reads them, and a
+// mapping's keys in any order; an if: compares as the expression it holds.
 // So a pull request cannot run a step's work skipped, tolerated, under another shell, runner or
 // container, in another directory, beside another step or reading another step's outputs without
 // changing that work. What is not judged: the work itself, the files it calls, an env: that sets
@@ -140,8 +141,10 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 // In job ci of the rules copy, its parallel groups' steps included, a step that sets
 // continue-on-error may fail, and a step with a literal name and no if: other than always() must
 // run. A step's key is its literal name or, for a step with no name, its id, action or script; a
-// step named by an expression has none. The reader checks the rules in this order, and the fact
-// names the first that fails:
+// step named by an expression has none. Each step of the rules copy stands in the head's: by its
+// name or id, and a step with neither in order with the head's next step with neither
+// (ownCIKeepsSteps). The reader checks the rules in this order, and the fact names the first that
+// fails:
 //
 //   - job ci lists each name of a step that must run as often, and in the order, that the rules
 //     copy holds it, each a success, as GitHub lists a step that ran under continue-on-error
@@ -152,17 +155,17 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     ci, spaces around it aside, or a name expression whose surrounding text does not rule ci out;
 //   - no such job sets continue-on-error where the rules copy's job ci does not (tolerated_job);
 //   - each mapping under such a job's steps, at any depth, that sets continue-on-error, also by an
-//     alias, is a tolerance of the rules copy (tolerated_step): a step with the same key and every
-//     key but its work the same as one of its steps that sets it, of a key that no step there holds
-//     without it, and a step without a key, or another mapping, such as an action's input, the same
-//     YAML node as such a mapping there. Where the rules copy holds a job of the same key, other than
+//     alias, is a tolerance of the rules copy (tolerated_step): a step with the same key, at the
+//     same place among the steps of that key, and every key but its work the same as one of its
+//     steps that sets it; a step without a key the same YAML node as such a step there; and another
+//     mapping, such as an action's inputs, the same text as such a mapping there. Where the rules copy holds a job of the same key, other than
 //     job ci, with every key but steps: and env: the same, and its name reads no needs output, that
 //     job is the one compared, and its tolerances count too, except for the names of steps that
 //     must run;
-//   - the workflow's keys but jobs:, env:, on: and concurrency: are the rules copy's, and each such
-//     job holds every key but steps:
-//     and env: of the job it is compared with and that job's steps (ownCIKeepsSteps); no added step
-//     does the work of a step that must run but as one such step runs (required_step).
+//   - the workflow's keys but jobs:, env: and concurrency: are the rules copy's, and each such job
+//     has the id of the job it is compared with, holds every key of it but steps: and env:, and
+//     keeps its steps (ownCIKeepsSteps); no added step does the work of a step that must run but as
+//     one such step runs (required_step).
 //
 // A continue-on-error other than the boolean false lets a step or job fail. The reads are two
 // contents calls (GET .../contents/<path>?ref=), and a comparison and a third contents call only

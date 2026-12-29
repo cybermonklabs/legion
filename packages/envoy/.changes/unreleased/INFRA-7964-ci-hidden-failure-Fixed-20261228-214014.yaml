@@ -10,14 +10,16 @@ body: |-
   each a success. The bot cannot tell whether a step's work (its `run`, `uses`, `with` and `env`,
   and job `ci`'s `env`) does what it says, and that work is the one thing a head may change.
   Everything else in the head's copy must stand as in the default branch's: the workflow's keys
-  but `jobs`, `env`, `on` and `concurrency` (its `name`, `defaults`, `permissions` and the rest),
-  every other key of job `ci` (`runs-on`, `container`, `if`, `needs`, `strategy`,
+  but `jobs`, `env` and `concurrency` (its `name`, `on`, `defaults`, `permissions` and the rest),
+  job `ci`'s id and every other key of it (`runs-on`, `container`, `if`, `needs`, `strategy`,
   `timeout-minutes` and the rest), and every other key of each of its steps (`name`, `id`, `if`,
   `continue-on-error`, `shell`, `working-directory`, `background` and the rest), in the same order
   and parallel groups, also a key GitHub adds later. A value compares with its YAML tag, so `true`
-  and `'true'` differ, except in a step's inputs, which the runner reads as text. Steps are matched by name (a step with no name
-  by its `id`, action or script). An added step may not set `continue-on-error`, and an added step
-  that does the work of a step that must run must run as one such step runs. So moving `name:`,
+  and `'true'` differ, except in a step's inputs, which the runner reads as text; a mapping's keys
+  may stand in any order, and `if: a` and `if: ${{ a }}` are one condition. Steps are matched by
+  name, else by `id`, and a step with neither in order with the head's next such step. An added
+  step may not let a failure pass, and an added step that does the work of a step that must run
+  must run as one such step runs. So moving `name:`,
   `id:`, `if:`, `shell:`, `working-directory:` or `continue-on-error:` lines between steps, or
   adding a `container:`, cannot skip, tolerate or empty a step's work. Otherwise the fact is
   `not_passed` with the reason `required_step`, `tolerated_step`, `tolerated_job` or

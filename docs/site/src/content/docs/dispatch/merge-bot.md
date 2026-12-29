@@ -158,34 +158,43 @@ reads. An honest change of the build changes these, and an honest change and a h
 alike: a script that now ends in `|| true` is a script change like any other. Everything else in
 the head's copy stands as in the rules copy, in each job that GitHub could name `ci`:
 
-- The workflow's keys but `jobs`, `env`, `on` and `concurrency`: its `name` (which
-  `github.workflow` reads), `run-name`, `permissions`, `defaults` and any other. `on` and
-  `concurrency` decide which events start a run and which run GitHub cancels; no step reads them,
-  and the bot judges a `pull_request` run that has already run.
-- Every key of the job but `steps` and `env`: `runs-on`,
+- The workflow's keys but `jobs`, `env` and `concurrency`: its `name` (which `github.workflow`
+  reads), `on`, `run-name`, `permissions`, `defaults` and any other. `on` decides which events
+  start a run, so a step's expression that reads `github.event.action` could see a value no run of
+  the rules copy sees. `concurrency` only decides which run GitHub cancels: no context exposes it,
+  and a cancelled run does not pass.
+- The job's id, which `github.job` reads, and every key of the job but `steps` and `env`: `runs-on`,
   `container`, `services`, `defaults`, `if`, `needs`, `strategy`, `continue-on-error`,
   `timeout-minutes`, `permissions`, `name` and any other. Each decides whether the job runs, where,
   under which shell, or whether its failure counts: a `container:` alone makes `sh` the default
   shell in place of `bash`.
-- Each step of the rules copy, matched by its name (a step with no name by its `id`, the action it
-  uses or its script), with every key but its work the same: `name`, `id`, `if`,
+- Each step of the rules copy, with every key but its work the same: `name`, `id`, `if`,
   `continue-on-error`, `shell`, `working-directory`, `timeout-minutes`, `background` and any
-  other. So an expression that reads a step by its `id` reads the same step, and a step's work
-  cannot go under another condition, tolerance, shell or directory while it keeps its name. A step
-  named by an expression stands as the same YAML node. A value compares with its YAML tag, since
-  an expression reads it: `true` and `'true'` are a boolean and a string.
+  other, a `wait:` step whole. A step with a literal name is matched by its name, else by its
+  `id`; a step with neither is matched, in order, with the head's next step that has neither. So
+  an expression that reads a step by its `id` reads the same step, and a step's work cannot go
+  under another condition, tolerance, shell or directory, or be removed, while its other keys stay.
+  A step named by an expression stands as the same YAML node, its work included.
+- A value compares with its YAML tag, since an expression reads it: `true` and `'true'` are a
+  boolean and a string. A mapping's keys may stand in any order, as YAML gives them none. An `if:`
+  compares as the expression it holds, so `if: a` and `if: ${{ a }}` are one condition, but
+  `${{ a }} == ${{ b }}` is a string, which is always true.
 - The steps of the rules copy stand in the same order, and in the same `parallel:` groups, each
   group with the same keys but its steps: a step that runs beside another does not wait for it, and
   a step that reads another's outcome sees nothing before it.
-- An added step may not set `continue-on-error`, also where an alias gives it; only the same step
-  as one the rules copy tolerates may, and an action's input named `continue-on-error` counts only
-  as the same YAML node as such an input there. An added step that does the work of a step that
+- An added step may not let a failure pass (a `continue-on-error` other than `false`), also where
+  an alias gives it; only the same step, at the same place among the steps of its name, as one the
+  rules copy tolerates may, and an action's input named `continue-on-error` counts only as the same
+  inputs, read as text, as such inputs there. An added step that does the work of a step that
   must run (the same script, or the same action with the same inputs, as the runner reads them:
   input names in any case, no inputs and an empty `with:` alike) runs as one such step runs, with
   every key but its name, `id` and work the same.
 
 A key GitHub adds later is refused until the default branch's copy holds it: the list of what may
-change is the work, not a list of what may not. The rules refuse some edits GitHub would run the
+change is the work, not a list of what may not. A tolerated step whose script moves to an added
+step under `if: false` is not refused: GitHub lists a tolerated step as a success whether it fails
+or not, so the move hides nothing the run could show, and a change of the step's script is the
+work, which the bot does not judge. The rules refuse some edits GitHub would run the
 same way: a key added with the value GitHub assumes, such as `continue-on-error: false`, and a
 `defaults:` moved between the job and the workflow.
 
