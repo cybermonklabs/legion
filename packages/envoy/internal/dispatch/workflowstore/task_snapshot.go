@@ -106,7 +106,7 @@ type MergeInclusion struct {
 
 func (inclusion MergeInclusion) CanCompare() bool {
 	return inclusion.Merge != "" && inclusion.RepositoryID > 0 && inclusion.PullRequestID > 0 &&
-		commitid.Valid(inclusion.Head) && !commitid.Zero(inclusion.Head) &&
+		commitid.Valid(inclusion.Head) &&
 		commitid.Valid(inclusion.Reported) && !commitid.Zero(inclusion.Reported)
 }
 
