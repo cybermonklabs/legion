@@ -308,6 +308,29 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 }
 
+// The list of a session's presences comes empty from another store, while the record of the session stands.
+func TestAPresenceThatSeemsMissingIsLookedUpAgain(t *testing.T) {
+	r := start(t)
+	r.seen(t, "ses_1", "p1")
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+presenceStream)
+	stores := r.openWith(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)), nil, slog.New(slog.DiscardHandler))
+	runs := func(when string) {
+		t.Helper()
+		if got, err := stores.Presence.Read(testwait.Context(t), "ses_1", "p1"); err != nil || got.Seen.IsZero() {
+			t.Errorf("%s the wrong list the presence is %+v (%v)", when, got, err)
+		}
+	}
+	runs("before")
+	relay.Misdirect(0, 1, "$JS.API.STREAM.INFO."+outcomesStream)
+	if got, err := stores.Presence.Read(testwait.Context(t), "ses_1", "p1"); err == nil && got.Seen.IsZero() {
+		t.Errorf("a session at work counts as gone: %+v", got)
+	}
+	if relay.Sent() == 0 {
+		t.Fatal("nobody asked for the list")
+	}
+	runs("after")
+}
+
 type result struct {
 	what string
 	took time.Duration
