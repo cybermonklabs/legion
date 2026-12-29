@@ -25,6 +25,7 @@ func (p *PgVersioned) publishRoomRelay(room string, generation int64, first, las
 		}
 	}
 	p.roomBus.PublishRelay(relay)
+	p.roomBus.PublishSignal(headSignal(room, generation, int64(last)))
 }
 
 func (s *Service) Relayed(ctx context.Context, relay roombus.Relay) {

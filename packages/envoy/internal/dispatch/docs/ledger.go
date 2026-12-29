@@ -67,7 +67,7 @@ type Ledger struct {
 	lockedOwners map[string]lockedOwner
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	liveAhead    *[]processes.Process
+	liveAhead *[]processes.Process
 }
 
 func (l *Ledger) logger() *slog.Logger {
@@ -726,7 +726,6 @@ func (l *Ledger) noteAppended() {
 		}
 	}
 }
-
 
 func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))

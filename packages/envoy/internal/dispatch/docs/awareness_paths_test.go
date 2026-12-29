@@ -5,14 +5,25 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -135,6 +146,7 @@ func tapBusAwareness(t *testing.T, pair processPair) <-chan string {
 		t.Fatalf("tap the document's awareness subject: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = tap.Close() })
+	awaitTap(t, pair)
 	return payloads
 }
 
@@ -244,7 +256,11 @@ func TestACursorThatLeftStaysGoneUntilItsBrowserReturns(t *testing.T) {
 
 	returned := pair.openReader(t, pair.serverA, "alice")
 	setAwareness(t, returned, aliceClient, cursorOf("alice", 2))
-	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 2)), "alice's cursor reaching bob once she returned at the clock she left at")
+	for sent := false; !sent; {
+		for _, entry := range testwait.Receive(t, "alice's state reaching bob at the clock she left at", bob.Awareness) {
+			sent = sent || entry.Client == aliceClient && entry.Clock == 1 && !entry.Removed()
+		}
+	}
 	setAwareness(t, returned, aliceClient, cursorOf("alice", 3))
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 3)), "alice's next cursor, at a higher clock, reaching bob")
 }
@@ -311,6 +327,103 @@ func TestAProcessHearsABrowserThatOnlyAnotherProcessHolds(t *testing.T) {
 	})
 }
 
+func openPage(t *testing.T, server *httptest.Server, artifactID, login string, client, clock uint64, state any) *gws.Conn {
+	t.Helper()
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID + "?schema_version=" + version
+	socket, response, err := documentDialer(t).Dial(url, http.Header{"X-Dispatch-User": []string{login}})
+	if err != nil {
+		t.Fatalf("connect %s's page to document %s: response=%#v err=%v", login, artifactID, response, err)
+	}
+	testcleanup.Add(t, func() { _ = socket.Close() })
+	token := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+		encoder.WriteVarUint(0)
+		encoder.WriteVarString(version)
+	})
+	sendPageMessage(t, socket, documentMessage(artifactID, 2, token))
+	sendPageMessage(t, socket, documentMessage(artifactID, 0, ygsync.EncodeSyncStep1(crdt.New())))
+	sendPageState(t, socket, artifactID, client, clock, state)
+	return socket
+}
+
+func sendPageState(t *testing.T, socket *gws.Conn, artifactID string, client, clock uint64, state any) {
+	t.Helper()
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("encode the state of client %d: %v", client, err)
+	}
+	sendPageMessage(t, socket, awarenessMessageOf(artifactID, awarenessStates(client, 1, clock, string(encoded))))
+}
+
+func sendPageMessage(t *testing.T, socket *gws.Conn, message []byte) {
+	t.Helper()
+	if err := socket.WriteMessage(gws.BinaryMessage, message); err != nil {
+		t.Fatalf("send a page's message: %v", err)
+	}
+}
+
+func answersFor(service *Service, room string, client uint64) bool {
+	relay := service.awarenessRelay
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	_, listed := relay.local[room][client]
+	return listed
+}
+
+func TestABrowserThatReconnectsToAnotherProcessNeverLeavesTheOthersView(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	bob := pair.openReader(t, pair.serverA, "bob")
+	carol := pair.openReader(t, pair.serverB, "carol")
+	readers := map[string]*docstest.Peer{"bob on task A": bob, "carol on task B": carol}
+
+	former := openPage(t, pair.serverA, pair.artifactID, "alice", aliceClient, 1, cursorOf("alice", 1))
+	for name, reader := range readers {
+		requireAwareness(t, reader, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's cursor reaching "+name)
+	}
+	current := openPage(t, pair.serverB, pair.artifactID, "alice", aliceClient, 1, cursorOf("alice", 1))
+	testwait.Eventually(t, "task B to answer for alice's browser, and task A no more", func() bool {
+		return answersFor(pair.taskB, pair.artifactID, aliceClient) && !answersFor(pair.taskA, pair.artifactID, aliceClient)
+	})
+	if err := former.Close(); err != nil {
+		t.Fatalf("end alice's former socket: %v", err)
+	}
+	testwait.Until(t, "task A to be left with bob's socket alone", func() (int, bool) {
+		state := pair.taskA.lockExistingState(pair.artifactID)
+		if state == nil {
+			return 0, false
+		}
+		defer pair.taskA.unlockState(pair.artifactID, state)
+		return len(state.connected), len(state.connected) == 1
+	})
+	sendPageState(t, current, pair.artifactID, aliceClient, 2, cursorOf("alice", 2))
+	for name, reader := range readers {
+		requireAwareness(t, reader, holdsAwareness(aliceClient, cursorOf("alice", 2)), "alice's next cursor, from task B, reaching "+name)
+		var shown []uint64
+		for len(reader.Awareness) > 0 {
+			for _, entry := range <-reader.Awareness {
+				if entry.Client != aliceClient {
+					continue
+				}
+				if entry.Removed() {
+					t.Fatalf("%s was shown alice leaving at clock %d, though her browser is on task B", name, entry.Clock)
+				}
+				shown = append(shown, entry.Clock)
+			}
+		}
+		if want := []uint64{1, 2}; !slices.Equal(shown, want) {
+			t.Fatalf("%s was shown alice's cursor at clocks %v, want each of %v once", name, shown, want)
+		}
+	}
+
+	if err := current.Close(); err != nil {
+		t.Fatalf("end alice's socket on task B: %v", err)
+	}
+	for name, reader := range readers {
+		requireAwareness(t, reader, lacksAwareness(aliceClient), "alice's leaving reaching "+name)
+	}
+}
+
 type hearingRelayHost struct {
 	closingRelayHost
 	clock *clocktest.Fake
@@ -318,11 +431,15 @@ type hearingRelayHost struct {
 
 func (h *hearingRelayHost) relayClock() clock.Clock { return h.clock }
 
-func numberedAwareness(t *testing.T, sender, room string, order uint64, entries ...[]byte) string {
+func numberedAwareness(t *testing.T, sender, room string, order uint64, came bool, entries ...[]byte) string {
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{
+	message := map[string]any{
 		"s": sender, "r": room, "n": order, "d": base64.StdEncoding.EncodeToString(encodeAwarenessEntries(entries)),
-	})
+	}
+	if came {
+		message["c"] = true
+	}
+	payload, err := json.Marshal(message)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +453,7 @@ func TestAHeardBrowserIsForgottenAtItsRemovalOrItsExpiry(t *testing.T) {
 	relay := newAwarenessRelay(&hearingRelayHost{clock: now})
 	hear := func(room string, order uint64, entry []byte) {
 		t.Helper()
-		relay.received(context.Background(), numberedAwareness(t, "another-process", room, order, entry))
+		relay.received(context.Background(), numberedAwareness(t, "another-process", room, order, false, entry))
 	}
 	require := func(want bool, when string) {
 		t.Helper()
@@ -388,44 +505,72 @@ func (h *readingRelayHost) injectAwareness(_ context.Context, _ string, update [
 	return err
 }
 
-func TestAnAwarenessMessageHeardAgainChangesNothing(t *testing.T) {
-	t.Parallel()
-	const (
-		room = "00000000-0000-0000-0000-000000000007"
-		live = `{"user":{"name":"someone"}}`
-	)
+type awarenessStep struct {
+	what    string
+	after   time.Duration
+	sender  string
+	order   uint64
+	came    bool
+	entries [][]byte
+	want    []string
+}
+
+func requireApplied(t *testing.T, steps []awarenessStep) {
+	t.Helper()
+	const room = "00000000-0000-0000-0000-000000000007"
 	now := clocktest.New(time.Unix(1_800_000_000, 0))
 	host := &readingRelayHost{hearingRelayHost: hearingRelayHost{clock: now}}
 	relay := newAwarenessRelay(host)
-	for _, step := range []struct {
-		what    string
-		after   time.Duration
-		sender  string
-		order   uint64
-		entries [][]byte
-		want    []string
-	}{
-		{"a state", 0, "a", 1, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
-		{"its copy on the other path", 0, "a", 1, [][]byte{relayStateEntry(1001, 5, live)}, nil},
-		{"the removal", 0, "a", 2, [][]byte{awarenessRemoval(1001, 5)}, []string{"1001 at 5, removed true"}},
-		{"a late copy of the state", 0, "a", 1, [][]byte{relayStateEntry(1001, 5, live)}, nil},
-		{"a replay of the state as late as the bus opens one", 2 * time.Minute, "a", 1, [][]byte{relayStateEntry(1001, 5, live)}, nil},
-		{"a return at the clock the browser left at", 0, "a", 3, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
-		{"a move at a higher clock", 0, "a", 5, [][]byte{relayStateEntry(1001, 6, live)}, []string{"1001 at 6, removed false"}},
-		{
-			"a message sent before that move, with a browser not heard of yet", 0, "a", 4,
-			[][]byte{relayStateEntry(1001, 5, live), relayStateEntry(2002, 1, live)},
-			[]string{"2002 at 1, removed false"},
-		},
-		{"the first message of another process", 0, "b", 1, [][]byte{relayStateEntry(1001, 7, live)}, []string{"1001 at 7, removed false"}},
-		{"a message of the build before, which has no number", 0, "c", 0, [][]byte{relayStateEntry(1001, 8, live)}, []string{"1001 at 8, removed false"}},
-		{"the next message of the build before", 0, "c", 0, [][]byte{relayStateEntry(1001, 9, live)}, []string{"1001 at 9, removed false"}},
-	} {
+	for _, step := range steps {
 		now.Advance(step.after)
 		host.applied = nil
-		relay.received(context.Background(), numberedAwareness(t, step.sender, room, step.order, step.entries...))
+		relay.received(context.Background(), numberedAwareness(t, step.sender, room, step.order, step.came, step.entries...))
 		if !slices.Equal(host.applied, step.want) {
 			t.Fatalf("%s: the room was given %q, want %q", step.what, host.applied, step.want)
 		}
 	}
+}
+
+func TestAnAwarenessMessageHeardAgainChangesNothing(t *testing.T) {
+	t.Parallel()
+	const live = `{"user":{"name":"someone"}}`
+	requireApplied(t, []awarenessStep{
+		{"a state", 0, "a", 1, true, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
+		{"its copy on the other path", 0, "a", 1, true, [][]byte{relayStateEntry(1001, 5, live)}, nil},
+		{"the removal", 0, "a", 2, false, [][]byte{awarenessRemoval(1001, 5)}, []string{"1001 at 5, removed true"}},
+		{"a late copy of the state", 0, "a", 1, true, [][]byte{relayStateEntry(1001, 5, live)}, nil},
+		{"a replay of the state as late as the bus opens one", 2 * time.Minute, "a", 1, true, [][]byte{relayStateEntry(1001, 5, live)}, nil},
+		{"a return at the clock the browser left at", 0, "a", 3, true, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
+		{"a move at a higher clock", 0, "a", 5, false, [][]byte{relayStateEntry(1001, 6, live)}, []string{"1001 at 6, removed false"}},
+		{
+			"a message sent before that move, with a browser not heard of yet", 0, "a", 4, false,
+			[][]byte{relayStateEntry(1001, 5, live), relayStateEntry(2002, 1, live)},
+			[]string{"2002 at 1, removed false"},
+		},
+		{"the first message of another process", 0, "b", 1, false, [][]byte{relayStateEntry(1001, 7, live)}, []string{"1001 at 7, removed false"}},
+		{"a message of the build before, which has no number", 0, "c", 0, false, [][]byte{relayStateEntry(1001, 8, live)}, []string{"1001 at 8, removed false"}},
+		{"the next message of the build before", 0, "c", 0, false, [][]byte{relayStateEntry(1001, 9, live)}, []string{"1001 at 9, removed false"}},
+	})
+}
+
+func TestALateRemovalIsAppliedUnlessTheBrowserCameToAnotherProcess(t *testing.T) {
+	t.Parallel()
+	const live = `{"user":{"name":"someone"}}`
+	requireApplied(t, []awarenessStep{
+		{"a browser that came to the first process", 0, "a", 1, true, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
+		{"the browser coming to the second, at the same clock", 0, "b", 1, true, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
+		{"the first answering a query with what it still holds", 0, "a", 2, false, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
+		{"a third, not heard before, answering with what it still holds", 0, "c", 1, false, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
+		{"the third noticing late", 0, "c", 2, false, [][]byte{awarenessRemoval(1001, 5)}, nil},
+		{"the first noticing late", 0, "a", 3, false, [][]byte{awarenessRemoval(1001, 5)}, nil},
+		{"the browser leaving the second", 0, "b", 2, false, [][]byte{awarenessRemoval(1001, 5)}, []string{"1001 at 5, removed true"}},
+		{"the browser coming to the second again", 0, "b", 3, true, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
+		{"the browser on the first, at a higher clock", 0, "a", 4, false, [][]byte{relayStateEntry(1001, 6, live)}, []string{"1001 at 6, removed false"}},
+		{"the second noticing late", 0, "b", 4, false, [][]byte{awarenessRemoval(1001, 5)}, nil},
+		{"a removal at a clock past the one the browser stands at", 0, "b", 5, false, [][]byte{awarenessRemoval(1001, 7)}, []string{"1001 at 7, removed true"}},
+		{"the browser coming to the first once more", 0, "a", 5, true, [][]byte{relayStateEntry(1001, 8, live)}, []string{"1001 at 8, removed false"}},
+		{"the browser gone from the second before that told of its coming", 0, "b", 6, true, [][]byte{awarenessRemoval(1001, 8)}, []string{"1001 at 8, removed true"}},
+		{"the first answering with what it still holds", 0, "a", 6, false, [][]byte{relayStateEntry(1001, 8, live)}, []string{"1001 at 8, removed false"}},
+		{"a removal once the first has been silent for the expiry", awarenessExpiry, "b", 7, false, [][]byte{awarenessRemoval(1001, 8)}, []string{"1001 at 8, removed true"}},
+	})
 }

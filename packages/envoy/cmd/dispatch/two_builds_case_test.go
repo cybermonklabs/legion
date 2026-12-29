@@ -336,6 +336,16 @@ func processRoomState(t *testing.T, process *dispatchProcess, artifactID string)
 	return state
 }
 
+func processRoomCounters(t *testing.T, process *dispatchProcess, artifactID string) docs.RoomCounters {
+	t.Helper()
+	body := process.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/_test/room-counters", "", http.StatusOK)
+	var counters docs.RoomCounters
+	if err := json.Unmarshal(body, &counters); err != nil {
+		t.Fatalf("decode the room counters: %v: %s", err, body)
+	}
+	return counters
+}
+
 func decodedRoomState(t *testing.T, encoded *[]byte) *crdt.Doc {
 	t.Helper()
 	if encoded == nil {

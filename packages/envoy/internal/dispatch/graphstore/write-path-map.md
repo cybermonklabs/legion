@@ -199,9 +199,10 @@ These clauses hold wherever a row names the check, beside the rows' own **At `8a
    - `events_session_title` is also an initially deferred constraint trigger, for session actors carrying a nonempty origin session_title (`store/migrations/20261117100015_events_session_titles.up.sql:59-63`). Its current function takes the same priority-members lock before upserting `session_titles` (`store/migrations/20261206010101_priority_members_fields_trigger.up.sql:102-112`). This helper does not itself make the separate isolation refusal above.
    - Comment/ask/message triggers call `user_threads_record` (W101). During the item statement, a reply updates other participants’ user_threads rows (excluding the writer’s login), clears their dismissal and increments their version; it also upserts a human writer’s read position. These row locks last until commit (`store/migrations/20261105093501_user_threads_record_dismissed.up.sql:49-80`). They are not all locks of the acting person’s own rows. These triggers are ordinary AFTER triggers, not the initially deferred hooks just described.
 
-**Document write lock order** (`docs/livewrite.go:29-46,284-310`, `joinLiveWrite`):
+**Document write lock order** (`joinLiveWrite` in `docs/livewrite.go`):
 
-1. Flush other processes' room updates through `flushOtherRooms`, before this document's locks (`docs/livewrite.go:288-292`, `docs/stored_head.go:40-42`). A per-document admission gate, when used, precedes this flush rather than running under the owner/document lock (`docs/livewrite.go:288-289`).
+1. A conditional edit passes the document's admission gate (`AcquireConditionalEdit` in `docs/conditional_edit_queue.go`) before it takes any lock below.
+   No write waits for other processes' rooms to store their updates.
 2. Take the owner lock and read whether its issue is open; refuse a retired document (`docs/livewrite.go:293-300`, `docs/service.go:745-768`).
 3. Check room recovery with `awaitRoomRecovery`; a failed room is refused rather than waited on under a database lock (`docs/livewrite.go:301-303,49-51`).
 4. Take the in-process writer slot with `openLiveWrite` (`docs/livewrite.go:304-310,333`).

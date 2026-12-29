@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/envoybus"
@@ -72,7 +73,16 @@ func tapRelays(t *testing.T, pair processPair) <-chan envoybus.RoomMessage {
 			t.Errorf("close the relay tap: %v", err)
 		}
 	})
+	awaitTap(t, pair)
 	return heard
+}
+
+func awaitTap(t *testing.T, pair processPair) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Eventually(t, "a round trip on process B's connection, which the bus answers only after it took the tap's subscription", func() bool {
+		return pair.taskB.roomBus.Probe(ctx, pair.taskA.ProcessID()) == nil
+	})
 }
 
 func decodeRelay(t *testing.T, message envoybus.RoomMessage) roombus.Relay {
@@ -119,6 +129,42 @@ func TestARelayedBatchReachesTheOtherRoomOnce(t *testing.T) {
 	relayAlone(t, pair.taskA, roombus.FaultSettings{})
 	relayAlone(t, pair.taskB, roombus.FaultSettings{})
 	relays := tapRelays(t, pair)
+	pattern, err := envoybus.RoomPattern("*", string(roombus.KindSignal))
+	if err != nil {
+		t.Fatalf("name the room signals: %v", err)
+	}
+	signals := docstest.NewSignalRecorder()
+	signalTap, err := pair.roomsB.Subscribe(pattern, envoybus.QueueBound{Messages: 64, Bytes: 1 << 20}, func(message envoybus.RoomMessage) {
+		if err := signals.Publish(message.Subject, message.Data); err != nil {
+			t.Error(err)
+		}
+	}, nil)
+	if err != nil {
+		t.Fatalf("tap the room signals: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		if err := signalTap.Close(); err != nil {
+			t.Errorf("close the room signal tap: %v", err)
+		}
+	})
+	awaitTap(t, pair)
+	publishedSignals := func() []roombus.Signal {
+		fence := roombus.Signal{Room: uuid.NewString(), Change: roombus.ChangeHead}
+		pair.taskA.roomBus.PublishSignal(fence)
+		return slices.DeleteFunc(signals.TakeBefore(t, fence), func(signal roombus.Signal) bool {
+			return signal.Room != pair.artifactID || signal.Sender != pair.taskA.ProcessID()
+		})
+	}
+	requireHeadSignal := func(head uint64) {
+		t.Helper()
+		want := roombus.Signal{
+			Room: pair.artifactID, Sender: pair.taskA.ProcessID(), Change: roombus.ChangeHead,
+			Generation: 0, Head: head,
+		}
+		if got := publishedSignals(); !slices.Equal(got, []roombus.Signal{want}) {
+			t.Fatalf("the append published signals %+v, want its committed head once: %+v", got, want)
+		}
+	}
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	awaitRelayRoom(t, pair.taskB, pair.artifactID)
@@ -127,9 +173,12 @@ func TestARelayedBatchReachesTheOtherRoomOnce(t *testing.T) {
 	head := before[len(before)-1].version
 	read := len(pair.traceB.Statements())
 	drain(pair.catchUpsB.decided)
+	publishedSignals()
+	drain(pair.appendReleasesA)
 
 	editAsBrowser(t, pair.taskA, pair.artifactID, alice, "First.\n\nSecond.\n\nAlice's first line.\n")
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	waitNote(t, pair.appendReleasesA, pair.artifactID, "the appender to queue its relay and head signal")
 	first := testwait.Receive(t, "the relay of the committed append", relays)
 	relay := decodeRelay(t, first)
 	rows := storedRows(t, pair.database, pair.artifactID)
@@ -143,6 +192,7 @@ func TestARelayedBatchReachesTheOtherRoomOnce(t *testing.T) {
 	if len(relay.Updates) != 1 || !bytes.Equal(relay.Updates[0], rows[len(rows)-1].update) {
 		t.Fatalf("the relay carries %d updates, want the stored row's bytes alone", len(relay.Updates))
 	}
+	requireHeadSignal(relay.Head)
 	awaitStoredText(t, pair, bob, "after the relayed append")
 	waitNote(t, pair.catchUpsB.decided, pair.artifactID, "the first relay to be consumed")
 
@@ -154,8 +204,18 @@ func TestARelayedBatchReachesTheOtherRoomOnce(t *testing.T) {
 	}
 	waitNote(t, pair.catchUpsB.decided, pair.artifactID, "the replayed relay to be consumed")
 	awaitCatchUpLane(t, pair.taskB)
+	if got := publishedSignals(); len(got) != 0 {
+		t.Fatalf("replaying the relay published signals %+v, want none", got)
+	}
+	drain(pair.appendReleasesA)
 	editAsBrowser(t, pair.taskA, pair.artifactID, alice, "First.\n\nSecond.\n\nAlice's first line.\n\nAlice's second line.\n")
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	waitNote(t, pair.appendReleasesA, pair.artifactID, "the next appender to queue its relay and head signal")
+	next := decodeRelay(t, testwait.Receive(t, "the next committed append's relay", relays))
+	if next.First != relay.Head+1 || next.Head != relay.Head+1 || len(next.Updates) != 1 {
+		t.Fatalf("the next append relayed %+v, want one update directly after head %d", next, relay.Head)
+	}
+	requireHeadSignal(next.Head)
 	awaitStoredText(t, pair, bob, "after the replay and the next append")
 
 	if made := historyStatements(pair.traceB.Statements()[read:]); len(made) != 0 {
@@ -199,6 +259,7 @@ func afterRelaySends(t *testing.T, pair processPair) {
 			t.Errorf("close the sending queue's marker tap: %v", err)
 		}
 	}()
+	awaitTap(t, pair)
 	pair.taskA.roomBus.PublishSignal(roombus.Signal{
 		Room: pair.artifactID, Change: roombus.ChangeHead, Issue: "relay-send-marker",
 	})

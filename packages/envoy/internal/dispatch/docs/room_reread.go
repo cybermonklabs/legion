@@ -26,7 +26,6 @@ const (
 const currentRoomsStatement = `
 	select room.id::text,
 	       a.id is not null
-	           and not coalesce(state.removed, false)
 	           and not exists (select 1 from artifact_deletions d where d.artifact_id = room.id and d.deleted_at is not null)
 	           and not exists (select 1 from artifact_retirements r where r.artifact_id = room.id),
 	       i.closed_at is null,
@@ -162,9 +161,9 @@ func (r *roomReread) pass(ctx context.Context) {
 	r.keeper.reread(rooms)
 }
 
-func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room string, issue issueRead) issueRead {
+func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room string, issue issueRead) (issueRead, error) {
 	if !r.started.Load() {
-		return issue
+		return issue, nil
 	}
 	started := time.Now()
 	rooms, err := r.service.readCurrentRooms(ctx, q, []string{room})
@@ -172,10 +171,13 @@ func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room strin
 		if ctx.Err() == nil {
 			r.service.log().Warn("dispatch: reread a document's stored state as its room loads; the next interval tries again", "room", room, "error", err)
 		}
-		return issue
+		return issue, nil
 	}
 	for _, current := range rooms {
 		if !current.stands {
+			if socketAdmissionOf(ctx) != nil {
+				return issue, fmt.Errorf("%w: the document was removed or retired while its room loaded", ErrServiceUnavailable)
+			}
 			r.put(roomWorkKey{room: room}, roomWork{removed: true})
 			continue
 		}
@@ -186,7 +188,7 @@ func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room strin
 		}
 		r.keeper.loaded(current)
 	}
-	return issue
+	return issue, nil
 }
 
 func (r *roomReread) perform(ctx context.Context, key roomWorkKey, work roomWork) {

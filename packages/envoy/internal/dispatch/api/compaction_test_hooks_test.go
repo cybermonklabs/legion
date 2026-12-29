@@ -13,7 +13,7 @@ func TestTheCompactionHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
 			t.Parallel()
-			handler, _, _ := newTestServer(t, testServerOptions{testHooks: enabled})
+			handler, _, _ := newTestServer(t, testServerOptions{testHooks: enabled, documentTestHooks: enabled})
 			issue := createArtifactIssue(t, handler)
 			document := createIssueDocument(t, handler, issue.Key, "compaction.md", "One stored document.\n")
 			for _, version := range []string{"v1", "v2"} {

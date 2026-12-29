@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -698,6 +699,16 @@ func notifyIssueAgain(t *testing.T, service *Service, artifactID string) {
 	})
 }
 
+func signalIssueAgain(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	before := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
+	service.Signalled(testwait.Context(t), roombus.Signal{Change: roombus.ChangeIssue, Issue: "DOC-1"})
+	testwait.Until(t, "the bus issue wake to finish", func() (int64, bool) {
+		handled := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
+		return handled, handled > before
+	})
+}
+
 func requireSameIssueRoom(t *testing.T, service *Service, artifactID string, room *crdt.Doc, closes int64, peer *docstest.Peer) {
 	t.Helper()
 	if current := service.srv.GetDoc(artifactID); current != room {
@@ -718,7 +729,9 @@ func TestRepeatedIssueWakesKeepReconnectedReadOnlyAndWritableRooms(t *testing.T)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 	runRoomSync(t, newRoomSync(service))
+	closesBefore := requireRoomCounters(t, service, artifactID).RoomCloses
 	writeIssueClosed(t, database, "DOC-1", true)
 	requireEnds(t, alice, "the first close must revoke writable admission")
 	waitFor(t, roomWait(t), "the first issue wake to finish", func() bool {
@@ -727,6 +740,11 @@ func TestRepeatedIssueWakesKeepReconnectedReadOnlyAndWritableRooms(t *testing.T)
 	alice = connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 	room := service.srv.GetDoc(artifactID)
 	closes := requireRoomCounters(t, service, artifactID).RoomCloses
+	if closes != closesBefore+1 {
+		t.Fatalf("the first issue close moved RoomCloses from %d to %d, want one close", closesBefore, closes)
+	}
+	signalIssueAgain(t, service, artifactID)
+	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
 	notifyIssueAgain(t, service, artifactID)
 	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
 	requireKeystrokeDropped(t, service, alice, artifactID, storedHead(t, database, artifactID))
@@ -739,6 +757,8 @@ func TestRepeatedIssueWakesKeepReconnectedReadOnlyAndWritableRooms(t *testing.T)
 	alice = connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 	room = service.srv.GetDoc(artifactID)
 	closes = requireRoomCounters(t, service, artifactID).RoomCloses
+	signalIssueAgain(t, service, artifactID)
+	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
 	notifyIssueAgain(t, service, artifactID)
 	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
 	typeOver(t, alice, "before", "stored after the repeat")
@@ -1221,6 +1241,9 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 	setIssueClosedHere(t, service, "DOC-1", true)
 	requireEnds(t, alice, "the first wake must end the writable browser")
 	bob := connectWithScope(t, server.URL, artifactID, "bob", "readonly", "before\n")
+	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
+	stopRoomSync := runRoomSync(t, newRoomSync(service))
+	requireRoomAnswers(t, bob, "the read-only browser answers before persistence is held")
 	room := service.srv.GetDoc(artifactID)
 	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the pending update before the repeat: %v", err)
@@ -1260,28 +1283,44 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 		t.Fatal("the closed issue owes no credit before the repeat")
 	}
 	closes := requireRoomCounters(t, service, artifactID).RoomCloses
-	service.issueOpenChanged(context.Background(), "DOC-1")
-	afterRow := settlementRow(t, service, artifactID)
-	if afterRow != beforeRow {
-		t.Fatalf("the repeat changed the pending settlement row: before=%s, after=%s", beforeRow, afterRow)
+	for _, wake := range []struct {
+		name string
+		run  func()
+	}{
+		{"legacy", func() { notifyIssueAgain(t, service, artifactID) }},
+		{"bus", func() { signalIssueAgain(t, service, artifactID) }},
+	} {
+		wake.run()
+		afterRow := settlementRow(t, service, artifactID)
+		if afterRow != beforeRow {
+			t.Fatalf("the %s repeat changed the pending settlement row: before=%s, after=%s", wake.name, beforeRow, afterRow)
+		}
+		state = service.lockExistingState(artifactID)
+		sameCredit := state.creditSeq.Load() == beforeSeq
+		afterQueued, afterParked := copyQueuesLocked(state)
+		sameQueues := reflect.DeepEqual(beforeQueued, afterQueued) && reflect.DeepEqual(beforeParked, afterParked)
+		sameTimer := state.settle == beforeTimer && service.isSettleTimerArmed(beforeTimer)
+		service.unlockState(artifactID, state)
+		if !sameCredit || !sameQueues || !sameTimer || !reflect.DeepEqual(beforePending, room.PendingStats()) {
+			t.Fatalf("the %s repeat changed edit credit, pending or parked updates, or the armed settlement timer", wake.name)
+		}
+		if service.srv.GetDoc(artifactID) != room || requireRoomCounters(t, service, artifactID).RoomCloses != closes {
+			t.Fatalf("the %s repeat closed the room holding pending updates", wake.name)
+		}
+		granted, err := bob.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
+		if err != nil {
+			t.Fatalf("the %s repeat keeps the correctly admitted browser: %v", wake.name, err)
+		}
+		if granted != "readonly" {
+			t.Fatalf("the %s repeat granted the browser %q, want readonly", wake.name, granted)
+		}
+		select {
+		case <-bob.Ended:
+			t.Fatalf("the %s repeat ended the correctly admitted browser: %s", wake.name, bob.Ending())
+		default:
+		}
 	}
-	state = service.lockExistingState(artifactID)
-	sameCredit := state.creditSeq.Load() == beforeSeq
-	afterQueued, afterParked := copyQueuesLocked(state)
-	sameQueues := reflect.DeepEqual(beforeQueued, afterQueued) && reflect.DeepEqual(beforeParked, afterParked)
-	sameTimer := state.settle == beforeTimer && service.isSettleTimerArmed(beforeTimer)
-	service.unlockState(artifactID, state)
-	if !sameCredit || !sameQueues || !sameTimer || !reflect.DeepEqual(beforePending, room.PendingStats()) {
-		t.Fatal("the repeat changed the room's edit credit, the pending and parked updates, or the armed settlement timer")
-	}
-	if service.srv.GetDoc(artifactID) != room || requireRoomCounters(t, service, artifactID).RoomCloses != closes {
-		t.Fatal("the repeat closed the room holding pending updates")
-	}
-	select {
-	case <-bob.Ended:
-		t.Fatal("the repeat ended the correctly admitted browser")
-	default:
-	}
+	stopRoomSync()
 	writeIssueClosed(t, database, "DOC-1", false)
 	service.hooks.releaseFlushHold(artifactID)
 	waitForLandedAppends(t, service, artifactID)

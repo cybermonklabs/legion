@@ -14,12 +14,15 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -129,42 +132,45 @@ func passBoundUntil(t *testing.T, fake *clocktest.Fake, committed time.Time, wha
 type lostChange struct {
 	name       string
 	before     func(t *testing.T, rig *lostSignalRig)
-	commit     func(t *testing.T, rig *lostSignalRig)
+	ready      func(t *testing.T, rig *lostSignalRig)
+	commit     func(t *testing.T, rig *lostSignalRig) error
+	lands      bool
 	closesRoom bool
 	grants     string
-	unsignaled bool
 }
 
 var lostChanges = []lostChange{
-	{name: "browser append", commit: func(t *testing.T, rig *lostSignalRig) {
+	{name: "browser append", lands: true, commit: func(t *testing.T, rig *lostSignalRig) error {
 		bob := rig.openReader(t, rig.serverB, "bob")
 		editAsBrowser(t, rig.taskB, rig.artifactID, bob, "First.\n\nSecond.\n\nBob types on the other process.\n")
-		waitForLandedAppends(t, rig.taskB, rig.artifactID)
+		return nil
 	}},
-	{name: "HTTP write", commit: func(t *testing.T, rig *lostSignalRig) { agentWritesParagraph(t, rig, rig.taskB) }},
-	{name: "settlement append", commit: func(t *testing.T, rig *lostSignalRig) {
-		rig.openReader(t, rig.serverB, "bob")
-		editLiveTree(t, rig.taskB, rig.artifactID, appendUnidentifiedBlocks(t, "A paragraph with no block id."))
-		waitForLandedAppends(t, rig.taskB, rig.artifactID)
-		rig.taskA.catchUps.catchUp(context.Background(), rig.artifactID)
-		if roomBehind(t, rig.taskA, rig.artifactID) {
-			t.Fatal("task A's room is behind before the settlement, so the settlement's append is not what it misses")
-		}
-		settleCurrentGeneration(t, rig.taskB, rig.artifactID)
-	}},
+	{name: "HTTP write", commit: func(_ *testing.T, rig *lostSignalRig) error { return writeAgentParagraph(rig.taskB, rig.artifactID) }},
+	{name: "settlement append",
+		ready: func(t *testing.T, rig *lostSignalRig) {
+			rig.openReader(t, rig.serverB, "bob")
+			editLiveTree(t, rig.taskB, rig.artifactID, appendUnidentifiedBlocks(t, "A paragraph with no block id."))
+			waitForLandedAppends(t, rig.taskB, rig.artifactID)
+			rig.taskA.catchUps.catchUp(context.Background(), rig.artifactID)
+			if roomBehind(t, rig.taskA, rig.artifactID) {
+				t.Fatal("task A's room is behind before the settlement, so the settlement's append is not what it misses")
+			}
+		},
+		commit: func(t *testing.T, rig *lostSignalRig) error {
+			settleCurrentGeneration(t, rig.taskB, rig.artifactID)
+			return nil
+		}},
 	{name: "prune", closesRoom: true, grants: "read-write",
 		before: func(t *testing.T, rig *lostSignalRig) { agentWritesParagraph(t, rig, rig.taskA) },
-		commit: func(t *testing.T, rig *lostSignalRig) {
+		commit: func(t *testing.T, rig *lostSignalRig) error {
 			takeQueryOwner(t, rig.taskB, rig.artifactID)
 			target := persistence.Version(storedHead(t, rig.database, rig.artifactID) - 1)
-			if err := rig.taskB.persistence.PruneAfter(testwait.Context(t), rig.artifactID, target, nil); err != nil {
-				t.Fatalf("prune the document to version %d: %v", target, err)
-			}
+			return rig.taskB.persistence.PruneAfter(testwait.Context(t), rig.artifactID, target, nil)
 		}},
-	{name: "rebuild", closesRoom: true, grants: "read-write", commit: func(t *testing.T, rig *lostSignalRig) {
+	{name: "rebuild", closesRoom: true, grants: "read-write", commit: func(t *testing.T, rig *lostSignalRig) error {
 		takeQueryOwner(t, rig.taskB, rig.artifactID)
 		seed := rebuiltSeed(t, "Rebuilt on the other process.\n")
-		rig.commitOnTaskB(t, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.commitOnTaskB(func(ctx context.Context, tx pgx.Tx) error {
 			if err := lockDocumentRoom(ctx, tx, rig.artifactID); err != nil {
 				return err
 			}
@@ -180,55 +186,108 @@ var lostChanges = []lostChange{
 			return err
 		})
 	}},
-	{name: "removal", closesRoom: true, commit: func(t *testing.T, rig *lostSignalRig) {
-		rig.commitOnTaskB(t, func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, rig.artifactID); err != nil {
-				return err
-			}
-			_, err := AnnounceDocumentRemoved(ctx, tx, rig.artifactID)
-			return err
-		})
+	{name: "removal", closesRoom: true, commit: func(_ *testing.T, rig *lostSignalRig) error {
+		return rig.removeOnTaskB(
+			`delete from artifact_versions where artifact_id = $1`,
+			`delete from doc_updates where artifact_id = $1`,
+			`delete from doc_snapshots where artifact_id = $1`,
+			`delete from doc_checkpoints where artifact_id = $1`,
+			`delete from artifacts where id = $1`,
+		)
 	}},
-	{name: "deletion", closesRoom: true, unsignaled: true, commit: func(t *testing.T, rig *lostSignalRig) {
-		markDocumentDeleted(t, rig.database, "DOC-1", rig.artifactID)
+	{name: "deletion", closesRoom: true, commit: func(_ *testing.T, rig *lostSignalRig) error {
+		return rig.removeOnTaskB(`
+			insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+			values ($1, now(), '{"kind":"user","id":"alice"}', 1)`)
 	}},
-	{name: "retirement", closesRoom: true, commit: func(t *testing.T, rig *lostSignalRig) {
-		rig.commitOnTaskB(t, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := RetireDocument(ctx, tx, rig.artifactID, model.Actor{Kind: "user", ID: "bob"}, "The test retires it.")
-			return err
-		})
-	}},
-	{name: "close", closesRoom: true, grants: "readonly", commit: func(t *testing.T, rig *lostSignalRig) {
-		rig.setIssueClosedOnTaskB(t, true)
+	{name: "retirement", closesRoom: true, commit: func(_ *testing.T, rig *lostSignalRig) error { return rig.retireOnTaskB() }},
+	{name: "close", closesRoom: true, grants: "readonly", commit: func(_ *testing.T, rig *lostSignalRig) error {
+		return rig.setIssueClosedOnTaskB(true)
 	}},
 	{name: "reopen", closesRoom: true, grants: "read-write",
 		before: func(t *testing.T, rig *lostSignalRig) { writeIssueClosed(t, rig.database, "DOC-1", true) },
-		commit: func(t *testing.T, rig *lostSignalRig) { rig.setIssueClosedOnTaskB(t, false) }},
+		commit: func(_ *testing.T, rig *lostSignalRig) error { return rig.setIssueClosedOnTaskB(false) }},
+}
+
+func lostChangeNamed(t *testing.T, name string) lostChange {
+	t.Helper()
+	at := slices.IndexFunc(lostChanges, func(change lostChange) bool { return change.name == name })
+	if at < 0 {
+		t.Fatalf("no change of a document's stored state is named %q", name)
+	}
+	return lostChanges[at]
+}
+
+func writeAgentParagraph(service *Service, artifactID string) error {
+	_, err := joinedApplyOps(service, artifactID, []model.EditOp{
+		{Op: "insert", Markdown: "An agent's paragraph.", After: "Second."},
+	}, model.Actor{Kind: "session", ID: "agent-session"}, nil)
+	return err
 }
 
 func agentWritesParagraph(t *testing.T, rig *lostSignalRig, service *Service) {
 	t.Helper()
-	if _, err := joinedApplyOps(service, rig.artifactID, []model.EditOp{
-		{Op: "insert", Markdown: "An agent's paragraph.", After: "Second."},
-	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+	if err := writeAgentParagraph(service, rig.artifactID); err != nil {
 		t.Fatalf("an agent's write: %v", err)
 	}
 }
 
-func (rig *lostSignalRig) commitOnTaskB(t *testing.T, change func(ctx context.Context, tx pgx.Tx) error) {
-	t.Helper()
-	if err := joinedWrite(rig.taskB, func(ctx context.Context) error { return change(ctx, ledgerFrom(ctx).tx) }); err != nil {
-		t.Fatalf("commit the change on task B: %v", err)
-	}
+func (rig *lostSignalRig) commitOnTaskB(change func(ctx context.Context, tx pgx.Tx) error) error {
+	return joinedWrite(rig.taskB, func(ctx context.Context) error { return change(ctx, ledgerFrom(ctx).tx) })
 }
 
-func (rig *lostSignalRig) setIssueClosedOnTaskB(t *testing.T, closed bool) {
-	t.Helper()
-	rig.commitOnTaskB(t, func(ctx context.Context, tx pgx.Tx) error {
+func (rig *lostSignalRig) removeOnTaskB(statements ...string) error {
+	ctx := context.Background()
+	tx, err := rig.taskB.store.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
+		return err
+	}
+	if err := LockDocumentRoom(ctx, tx, rig.artifactID); err != nil {
+		return err
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement, rig.artifactID); err != nil {
+			return err
+		}
+	}
+	signals, err := AnnounceDocumentRemoved(ctx, tx, rig.artifactID)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	rig.taskB.PublishRoomSignals(signals)
+	return nil
+}
+
+func (rig *lostSignalRig) retireOnTaskB() error {
+	return rig.commitOnTaskB(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := RetireDocument(ctx, tx, rig.artifactID, model.Actor{Kind: "user", ID: "bob"}, "The test retires it.")
+		return err
+	})
+}
+
+func (rig *lostSignalRig) setIssueClosedOnTaskB(closed bool) error {
+	return rig.commitOnTaskB(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set closed_at = case when $2 then now() end where key = $1`, "DOC-1", closed)
 		ledgerFrom(ctx).IssueOpenChanged("DOC-1")
 		return err
 	})
+}
+
+func (rig *lostSignalRig) apply(t *testing.T, change lostChange) {
+	t.Helper()
+	if err := change.commit(t, rig); err != nil {
+		t.Fatalf("commit the %s on task B: %v", change.name, err)
+	}
+	if change.lands {
+		waitForLandedAppends(t, rig.taskB, rig.artifactID)
+	}
 }
 
 type watchedRoom struct {
@@ -246,6 +305,9 @@ func (rig *lostSignalRig) watchRoom(t *testing.T, change lostChange) watchedRoom
 	waitForCatchUpsIdle(t, rig.taskA, rig.artifactID)
 	awaitCatchUpLane(t, rig.taskA)
 	awaitRereadIdle(t, rig.taskA)
+	if change.ready != nil {
+		change.ready(t, rig)
+	}
 	watched.room = rig.taskA.srv.GetDoc(rig.artifactID)
 	watched.reached = func() (string, bool) {
 		if change.closesRoom {
@@ -278,7 +340,7 @@ func (rig *lostSignalRig) requireStoredState(t *testing.T, change lostChange, wa
 func (rig *lostSignalRig) lose(t *testing.T, change lostChange) (watched watchedRoom, committed time.Time) {
 	t.Helper()
 	watched, committed = rig.watchRoom(t, change), rig.clock.Now()
-	change.commit(t, rig)
+	rig.apply(t, change)
 	if err := rig.taskB.roomSyncSender.Notify(testwait.Context(t), documentAwarenessChannel, rig.fence); err != nil {
 		t.Fatalf("notify task A after the change: %v", err)
 	}
@@ -332,18 +394,157 @@ func TestALostSignalIsReread(t *testing.T) {
 			}
 			rig.requireOneDial(t)
 		})
-		if change.unsignaled {
-			continue
-		}
 		t.Run(change.name+" live", func(t *testing.T) {
 			t.Parallel()
 			rig := newLiveSignalRig(t)
 			watched := rig.watchRoom(t, change)
-			change.commit(t, rig)
+			rig.apply(t, change)
 			testwait.Until(t, "the signal alone to bring task A to the stored state", watched.reached)
 			rig.requireStoredState(t, change, watched)
 		})
 	}
+	t.Run("close with the bus cut", func(t *testing.T) {
+		t.Parallel()
+		change := lostChangeNamed(t, "close")
+		busServer, url := testnats.Start(t)
+		rooms := newBusRooms(t, url, "process-a")
+		rig := newLostSignalRig(t, func(rig *lostSignalRig) {
+			rig.taskA.roomBus = roombus.New(roombus.Over(rooms), rig.taskA.processID, roombus.Options{})
+		})
+		other := roombus.New(roombus.Over(rooms), "another process", roombus.Options{})
+		testwait.Eventually(t, "task A to receive on its room bus", func() bool {
+			return other.Probe(testwait.Context(t), rig.taskA.processID) == nil
+		})
+		busServer.Stop(t)
+		testwait.Eventually(t, "task A to lose its room bus", func() bool { return !rooms.Connected() })
+
+		watched, _ := rig.lose(t, change)
+		rig.switchRereadOn(t)
+		busServer.Start(t)
+		testwait.Until(t, "task A to reach the stored state once its bus is back, with no interval passed", watched.reached)
+		rig.requireOneDial(t)
+		rig.requireStoredState(t, change, watched)
+	})
+}
+
+func (rig *lostSignalRig) tapTaskB(t *testing.T) (published func() []roombus.Signal) {
+	t.Helper()
+	pattern, err := envoybus.RoomPattern("*", string(roombus.KindSignal))
+	if err != nil {
+		t.Fatalf("name the signals of every document: %v", err)
+	}
+	heard := docstest.NewSignalRecorder()
+	rooms := newBusRooms(t, rig.busServer.URL(), "tap")
+	if _, err := rooms.Subscribe(pattern, envoybus.QueueBound{Messages: roomWorkLimit, Bytes: 1 << 20}, func(message envoybus.RoomMessage) {
+		if err := heard.Publish(message.Subject, message.Data); err != nil {
+			t.Error(err)
+		}
+	}, nil); err != nil {
+		t.Fatalf("tap the room bus: %v", err)
+	}
+	fence := func() roombus.Signal {
+		signal := roombus.Signal{Room: uuid.NewString(), Change: roombus.ChangeHead}
+		rig.taskB.roomBus.PublishSignal(signal)
+		return signal
+	}
+	testwait.Eventually(t, "the tap to hear task B's signals", func() bool {
+		fence()
+		return len(heard.Signals()) > 0
+	})
+	return func() []roombus.Signal {
+		t.Helper()
+		return slices.DeleteFunc(heard.TakeBefore(t, fence()), func(signal roombus.Signal) bool {
+			return signal.Sender != rig.taskB.processID
+		})
+	}
+}
+
+func refuseCommits(t *testing.T, database *store.Store) (refused func() (int64, bool), allow func()) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		create sequence refused_commits;
+		create function refuse_commit() returns trigger language plpgsql as $$
+		begin
+			perform nextval('refused_commits');
+			raise exception 'the test refuses this commit';
+		end $$;
+		create constraint trigger refuse_commit after insert or update of generation, head, removed on doc_room_state
+			deferrable initially deferred for each row execute function refuse_commit();
+		create constraint trigger refuse_commit after insert on artifact_retirements
+			deferrable initially deferred for each row execute function refuse_commit();
+		create constraint trigger refuse_commit after update of closed_at on issues
+			deferrable initially deferred for each row execute function refuse_commit()
+	`); err != nil {
+		t.Fatalf("refuse every commit of a room's stored state: %v", err)
+	}
+	refused = func() (count int64, some bool) {
+		if err := database.Pool.QueryRow(testwait.Context(t),
+			`select case when is_called then last_value else 0 end from refused_commits`).Scan(&count); err != nil {
+			t.Fatalf("count the refused commits: %v", err)
+		}
+		return count, count > 0
+	}
+	return refused, func() {
+		if _, err := database.Pool.Exec(context.Background(), `drop function refuse_commit() cascade`); err != nil {
+			t.Errorf("accept commits again: %v", err)
+		}
+	}
+}
+
+func TestAChangeThatRollsBackReachesNoRoom(t *testing.T) {
+	t.Parallel()
+	for _, change := range lostChanges {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLiveSignalRig(t)
+			published := rig.tapTaskB(t)
+			watched := rig.watchRoom(t, change)
+			published()
+			head := storedHead(t, rig.database, rig.artifactID)
+			refused, allow := refuseCommits(t, rig.database)
+			defer allow()
+
+			err := change.commit(t, rig)
+			testwait.Until(t, "the database to refuse the change's commit", refused)
+			if change.lands {
+				_ = rig.taskB.waitForDurableAppends(testwait.Context(t), rig.artifactID)
+			}
+			if signals := published(); len(signals) != 0 {
+				t.Fatalf("the change that rolled back (%v) published %+v, want nothing", err, signals)
+			}
+			if after := storedHead(t, rig.database, rig.artifactID); after != head {
+				t.Fatalf("the stored head moved from %d to %d, so the change did not roll back", head, after)
+			}
+			if rig.taskA.srv.GetDoc(rig.artifactID) != watched.room {
+				t.Fatal("task A closed its room for a change that rolled back")
+			}
+			if reading, ended := socketReading(watched.alice)(); ended {
+				t.Fatalf("after a change that rolled back %s", reading)
+			}
+			if err := watched.alice.AwaitText(t, peerMarkdown, storedMarkdown(t, rig.database, rig.artifactID)); err != nil {
+				t.Fatalf("alice's browser no longer shows the stored text: %v", err)
+			}
+		})
+	}
+}
+
+func TestARestoredDocumentWhoseRowStillSaysRemovedIsReread(t *testing.T) {
+	t.Parallel()
+	rig := newLostSignalRig(t)
+	marked, err := rig.database.Pool.Exec(testwait.Context(t), `
+		update doc_room_state set removed = true, removed_at = now() where artifact_id = $1
+	`, rig.artifactID)
+	if err != nil || marked.RowsAffected() != 1 {
+		t.Fatalf("mark the standing document's row removed: %v (%d rows)", err, marked.RowsAffected())
+	}
+	if err := rig.taskA.Evict(testwait.Context(t), rig.artifactID); err != nil {
+		t.Fatalf("close task A's room: %v", err)
+	}
+	change := lostChangeNamed(t, "close")
+	watched, committed := rig.lose(t, change)
+	rig.switchRereadOn(t)
+	passBoundUntil(t, rig.clock, committed, "task A to reach the stored state of a document that stands", watched.reached)
+	rig.requireStoredState(t, change, watched)
 }
 
 func ownerReading(t *testing.T, rig *lostSignalRig, want string) func() (string, bool) {
@@ -416,18 +617,18 @@ func TestARoomsLoadTakesItsDocumentAlone(t *testing.T) {
 	}
 }
 
-func closeIssueDuringTheNextLoad(t *testing.T, service *Service, artifactID string) (closed *atomic.Bool) {
+func duringTheNextLoad(t *testing.T, service *Service, artifactID string, change func()) (changed *atomic.Bool) {
 	t.Helper()
 	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("close the room: %v", err)
 	}
-	closed = &atomic.Bool{}
+	changed = &atomic.Bool{}
 	service.afterLoadDeletesVerified = func(room string) {
-		if room == artifactID && !closed.Swap(true) {
-			writeIssueClosed(t, service.store, "DOC-1", true)
+		if room == artifactID && !changed.Swap(true) {
+			change()
 		}
 	}
-	return closed
+	return changed
 }
 
 func TestARoomsLoadRecordsAnIssueThatClosedDuringIt(t *testing.T) {
@@ -436,7 +637,7 @@ func TestARoomsLoadRecordsAnIssueThatClosedDuringIt(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstanceOnClock(t, database, nil, clocktest.New(time.Now()))
 	seedServiceText(t, service, artifactID, "before\n")
-	closed := closeIssueDuringTheNextLoad(t, service, artifactID)
+	closed := duringTheNextLoad(t, service, artifactID, func() { writeIssueClosed(t, database, "DOC-1", true) })
 	state := service.lockState(artifactID)
 	state.recordIssueLocked(issueRead{open: true, at: time.Now()})
 	service.unlockState(artifactID, state)
@@ -454,7 +655,7 @@ func TestARoomsLoadRecordsAnIssueThatClosedDuringIt(t *testing.T) {
 func TestASocketAdmittedBeforeItsRoomsLoadSawTheCloseEnds(t *testing.T) {
 	t.Parallel()
 	rig := newLostSignalRig(t)
-	closed := closeIssueDuringTheNextLoad(t, rig.taskA, rig.artifactID)
+	closed := duringTheNextLoad(t, rig.taskA, rig.artifactID, func() { writeIssueClosed(t, rig.database, "DOC-1", true) })
 	dialed := testwait.Receive(t, "alice's dial to return", connectBrowserAsync(rig.serverA.URL, rig.artifactID, "alice"))
 	if dialed.err == nil {
 		testcleanup.Add(t, dialed.peer.Close)
@@ -464,6 +665,52 @@ func TestASocketAdmittedBeforeItsRoomsLoadSawTheCloseEnds(t *testing.T) {
 		t.Fatal("the load never passed its own read of the issue, so nothing here is tested")
 	}
 	connectWithScope(t, rig.serverA.URL, rig.artifactID, "alice", "readonly", storedMarkdown(t, rig.database, rig.artifactID))
+}
+
+func TestASocketWhoseDocumentGoesDuringItsRoomsLoadIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"removal", "deletion", "retirement"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			change := lostChangeNamed(t, name)
+			rig := newLostSignalRig(t)
+			gone := duringTheNextLoad(t, rig.taskA, rig.artifactID, func() {
+				if err := change.commit(t, rig); err != nil {
+					t.Errorf("commit the %s on task B: %v", name, err)
+				}
+			})
+			dialed := testwait.Receive(t, "alice's dial to return", connectBrowserAsync(rig.serverA.URL, rig.artifactID, "alice"))
+			if !gone.Load() {
+				t.Fatal("the load never passed its own checks of the document, so nothing here is tested")
+			}
+			if dialed.err == nil {
+				testcleanup.Add(t, dialed.peer.Close)
+				t.Fatalf("task A admitted alice's browser to a document whose %s its room's load could read", name)
+			}
+			if rig.taskA.srv.GetDoc(rig.artifactID) != nil {
+				t.Fatal("task A holds a room of the document once it refused the browser")
+			}
+		})
+	}
+}
+
+func TestARoomThatNoSocketLoadsAsItsDocumentRetiresCloses(t *testing.T) {
+	t.Parallel()
+	rig := newLostSignalRig(t)
+	retired := duringTheNextLoad(t, rig.taskA, rig.artifactID, func() {
+		if err := rig.retireOnTaskB(); err != nil {
+			t.Errorf("retire the document on task B: %v", err)
+		}
+	})
+	if err := rig.taskA.warmLiveDocument(testwait.Context(t), rig.artifactID); err != nil {
+		t.Fatalf("load the room of a document that retires during it: %v", err)
+	}
+	if !retired.Load() {
+		t.Fatal("the load never passed its own checks of the document, so nothing here is tested")
+	}
+	testwait.Eventually(t, "task A to close the room it loaded, with the signal lost and the reread off", func() bool {
+		return rig.taskA.srv.GetDoc(rig.artifactID) == nil
+	})
 }
 
 func socketReading(peer *docstest.Peer) func() (string, bool) {

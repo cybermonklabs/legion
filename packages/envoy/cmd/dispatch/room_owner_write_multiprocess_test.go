@@ -66,7 +66,11 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	barrier := make(chan struct{}, 1)
-	subscription, err := rooms.Subscribe("dispatch.rooms.>", envoybus.QueueBound{Messages: 1024, Bytes: 1 << 20}, func(message envoybus.RoomMessage) {
+	pattern, err := envoybus.RoomPattern("*", "*")
+	if err != nil {
+		t.Fatalf("name every room subject: %v", err)
+	}
+	subscription, err := rooms.Subscribe(pattern, envoybus.QueueBound{Messages: 1024, Bytes: 1 << 20}, func(message envoybus.RoomMessage) {
 		if message.Subject == barrierSubject {
 			barrier <- struct{}{}
 		}

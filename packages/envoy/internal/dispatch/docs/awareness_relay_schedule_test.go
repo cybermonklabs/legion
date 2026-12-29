@@ -49,15 +49,17 @@ type relayLane struct {
 }
 
 type relayProcess struct {
-	name    string
-	aw      *awareness.Awareness
-	relay   *awarenessRelay
-	peer    *relayProcess
-	browser *awareness.Awareness
-	sched   *relaySchedule
-	windows awarenessWindows
-	flushes []func()
-	lanes   []relayLane
+	name     string
+	aw       *awareness.Awareness
+	relay    *awarenessRelay
+	peers    []*relayProcess
+	browser  *awareness.Awareness
+	sched    *relaySchedule
+	windows  awarenessWindows
+	flushes  []func()
+	lanes    []relayLane
+	noReader bool
+	gone     int
 }
 
 func (p *relayProcess) hears(payload string) {
@@ -84,7 +86,9 @@ func (p *relayProcess) injectAwareness(_ context.Context, room string, update []
 }
 
 func (p *relayProcess) notifyAwareness(_ context.Context, _, payload string) error {
-	p.peer.hears(payload)
+	for _, peer := range p.peers {
+		peer.hears(payload)
+	}
 	return nil
 }
 
@@ -98,7 +102,9 @@ func (p *relayProcess) relaySender() string { return p.name }
 
 func (p *relayProcess) hasLocalConnection(room string) bool { return room == scheduleRoom }
 
-func (p *relayProcess) holdsRoomForReaders(room string) bool { return room == scheduleRoom }
+func (p *relayProcess) holdsRoomForReaders(room string) bool {
+	return room == scheduleRoom && !p.noReader
+}
 
 func (p *relayProcess) coalesceAwareness(flush func()) { p.flushes = append(p.flushes, flush) }
 
@@ -171,7 +177,8 @@ var relayOpDraw = [...]relayOpKind{
 type relaySchedule struct {
 	seed     uint64
 	rand     *rand.Rand
-	procs    [2]*relayProcess
+	procs    []*relayProcess
+	lossless bool
 	clients  []*relayClient
 	ops      []relayOp
 	threads  []*relayThread
@@ -181,9 +188,8 @@ type relaySchedule struct {
 	failures []string
 }
 
-func newRelaySchedule(seed uint64, paths int) *relaySchedule {
-	s := &relaySchedule{seed: seed, rand: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))}
-	for i := range s.procs {
+func (s *relaySchedule) addProcesses(count, paths int) {
+	for i := range count {
 		process := &relayProcess{
 			name:    string(rune('A' + i)),
 			aw:      awareness.New(scheduleRoomClient + uint64(i)),
@@ -213,13 +219,19 @@ func newRelaySchedule(seed uint64, paths int) *relaySchedule {
 				s.park("between a flush's read of the room and the raise of the list to it")
 			},
 		}
+		process.browser.OnChange(func(event awareness.ChangeEvent) { process.gone += len(event.Removed) })
 		process.relay = newAwarenessRelay(process)
-		s.procs[i] = process
+		s.procs = append(s.procs, process)
 	}
-	s.procs[0].peer, s.procs[1].peer = s.procs[1], s.procs[0]
-	for _, process := range s.procs {
+	for i, process := range s.procs {
+		process.peers = slices.Concat(s.procs[:i], s.procs[i+1:])
 		process.relay.watchRoomAwareness(scheduleRoom, process.aw)
 	}
+}
+
+func newRelaySchedule(seed uint64, paths int) *relaySchedule {
+	s := &relaySchedule{seed: seed, rand: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))}
+	s.addProcesses(2, paths)
 	for i := range 2 + s.rand.IntN(3) {
 		home := i
 		if i > 1 {
@@ -265,7 +277,9 @@ func (s *relaySchedule) echoed(client int) int {
 	return others[s.rand.IntN(len(others))]
 }
 
-func (s *relaySchedule) loses(lane int) bool { return lane == 1 && s.rand.IntN(4) == 0 }
+func (s *relaySchedule) loses(lane int) bool {
+	return lane == 1 && !s.lossless && s.rand.IntN(4) == 0
+}
 
 func (p *relayProcess) appliesOtherPath(payload string) bool {
 	var message awarenessMessage
@@ -297,16 +311,17 @@ func (s *relaySchedule) play() {
 func (s *relaySchedule) drain() {
 	for round := 0; ; round++ {
 		proc, lane, undelivered := s.withNotification()
+		flusher, unsent := s.withFlush()
 		if round > scheduleDrainRounds {
 			s.fail(fmt.Sprintf("the schedule never came to rest: %d threads, %d flushes and %d notifications after %d rounds of draining",
-				len(s.threads), len(s.procs[0].flushes)+len(s.procs[1].flushes), undelivered, round))
+				len(s.threads), unsent, undelivered, round))
 			return
 		}
 		switch {
 		case len(s.threads) > 0:
 			s.resume(s.threads[0], "drain: ")
-		case len(s.procs[0].flushes) > 0 || len(s.procs[1].flushes) > 0:
-			s.begin(relayOp{kind: opFlush, proc: s.withFlush()})
+		case unsent > 0:
+			s.begin(relayOp{kind: opFlush, proc: flusher})
 		case undelivered > 0:
 			s.begin(relayOp{kind: opDeliver, proc: proc, lane: lane, lost: s.loses(lane)})
 		default:
@@ -315,11 +330,14 @@ func (s *relaySchedule) drain() {
 	}
 }
 
-func (s *relaySchedule) withFlush() int {
-	if len(s.procs[0].flushes) > 0 {
-		return 0
+func (s *relaySchedule) withFlush() (proc, unsent int) {
+	for i, process := range s.procs {
+		if len(process.flushes) > 0 && unsent == 0 {
+			proc = i
+		}
+		unsent += len(process.flushes)
 	}
-	return 1
+	return proc, unsent
 }
 
 func (s *relaySchedule) withNotification() (proc, lane, undelivered int) {
@@ -385,8 +403,10 @@ func (s *relaySchedule) begin(op relayOp) {
 			s.fail(fmt.Sprintf("encode %s's query: %v", process.name, err))
 			return
 		}
-		process.peer.hears(string(payload))
-		s.note(fmt.Sprintf("%s: asks %s for its local clients' states", process.name, process.peer.name))
+		for _, peer := range process.peers {
+			peer.hears(string(payload))
+		}
+		s.note(fmt.Sprintf("%s: asks the other processes for their local clients' states", process.name))
 	case opPurge:
 		s.start(fmt.Sprintf("%s: the room's tombstones are freed", process.name), nil, func() {
 			reclaimAwarenessSlots(nil, scheduleRoom, process.aw)
@@ -668,6 +688,141 @@ func TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses(t *testing.T) 
 func TestEveryInterleavingOfARoomsAwarenessOnBothPathsSettlesOnBothProcesses(t *testing.T) {
 	t.Parallel()
 	playRelaySchedules(t, relaySchedules(t, twoPathScheduleCount), 2)
+}
+
+type relaySocket struct {
+	process *relayProcess
+	page    *pageAwareness
+	brought bool
+}
+
+type relayMove struct {
+	name   string
+	to     int
+	loaded bool
+}
+
+var relayMoves = []relayMove{
+	{name: "to a process where nobody read", to: 2},
+	{name: "to a process whose readers saw it already", to: 2, loaded: true},
+	{name: "to another socket of the same process", to: 0, loaded: true},
+}
+
+func newRelayMove(move relayMove) (s *relaySchedule, former, current *relaySocket) {
+	s = &relaySchedule{lossless: true}
+	s.addProcesses(3, 2)
+	s.clients = []*relayClient{{id: scheduleFirstClient}}
+	s.procs[2].noReader = !move.loaded
+	former = s.opens(0, 1)
+	s.procs[2].noReader = false
+	return s, former, s.opens(move.to, 1)
+}
+
+func (s *relaySchedule) opens(proc int, clock uint64) *relaySocket {
+	reader, process := s.clients[0], s.procs[proc]
+	reader.home = proc
+	socket := &relaySocket{process: process, page: &pageAwareness{
+		relay: process.relay, room: scheduleRoom, shares: true, client: reader.id, known: true,
+	}}
+	s.sends(socket, clock, `{"cursor":0}`)
+	return socket
+}
+
+func (s *relaySchedule) sends(socket *relaySocket, clock uint64, state string) {
+	process, client := socket.process, s.clients[0].id
+	update := awarenessStates(client, 1, clock, state)
+	s.start(fmt.Sprintf("%s: client %d's page is %s at clock %d", process.name, client, state, clock), nil, func() {
+		entries, err := decodeAwarenessEntries(update)
+		if err != nil {
+			s.fail(fmt.Sprintf("read the state of client %d: %v", client, err))
+			return
+		}
+		socket.page.announce(entries[0])
+		_, there := process.holds(client)
+		s.applied(process, update, "a page's frame")
+		if _, holds := process.holds(client); holds && !there {
+			socket.brought = true
+		}
+	})
+	s.drain()
+}
+
+func (s *relaySchedule) ends(socket *relaySocket) {
+	process, client := socket.process, s.clients[0].id
+	s.start(fmt.Sprintf("%s: notices that a socket of client %d's page ended", process.name, client), nil, func() {
+		if held, live := process.holds(client); live && socket.brought {
+			s.applied(process, awarenessStates(client, 1, held.Clock, "null"), "ygo's end of a page's socket")
+		}
+		socket.page.leave()
+	})
+	s.drain()
+}
+
+func (s *relaySchedule) requireClient(t *testing.T, when string, live bool, clock uint64) {
+	t.Helper()
+	reader := s.clients[0]
+	for i, process := range s.procs {
+		for where, aw := range map[string]*awareness.Awareness{"room": process.aw, "browser": process.browser} {
+			state, held := aw.GetStates()[reader.id]
+			if held != live || held && state.Clock != clock {
+				s.fail(fmt.Sprintf("%s, %s's %s holds client %d: %t at clock %d, want %t at clock %d",
+					when, process.name, where, reader.id, held, state.Clock, live, clock))
+			}
+		}
+		if live && process.gone > 0 {
+			s.fail(fmt.Sprintf("%s, %s's browser has been shown client %d leaving %d times", when, process.name, reader.id, process.gone))
+		}
+		if _, listed := process.lists(reader.id); listed != (live && i == reader.home) {
+			s.fail(fmt.Sprintf("%s, %s answers for client %d: %t, though the client is on %s: %t",
+				when, process.name, reader.id, listed, s.procs[reader.home].name, live))
+		}
+	}
+	if len(s.failures) > 0 {
+		t.Fatal(s.report())
+	}
+}
+
+func TestABrowserThatMovedStaysWhenItsFormerSocketEndsLate(t *testing.T) {
+	t.Parallel()
+	for _, move := range relayMoves {
+		t.Run(move.name, func(t *testing.T) {
+			t.Parallel()
+			s, former, current := newRelayMove(move)
+			s.requireClient(t, "once the browser came back", true, 1)
+			s.ends(former)
+			s.requireClient(t, "once its former socket ended", true, 1)
+			s.sends(current, 2, `{"cursor":1}`)
+			s.requireClient(t, "once its cursor moved", true, 2)
+			s.ends(current)
+			s.requireClient(t, "once it left", false, 0)
+		})
+	}
+}
+
+func TestABrowserThatMovedAndLeftIsGoneBeforeItsFormerSocketEnds(t *testing.T) {
+	t.Parallel()
+	for _, move := range relayMoves {
+		t.Run(move.name, func(t *testing.T) {
+			t.Parallel()
+			s, former, current := newRelayMove(move)
+			s.ends(current)
+			s.requireClient(t, "once the browser left", false, 0)
+			s.ends(former)
+			s.requireClient(t, "once its former socket ended", false, 0)
+		})
+	}
+}
+
+func TestABrowserThatMovedThereAndBackStaysWhenBothFormerSocketsEndLate(t *testing.T) {
+	t.Parallel()
+	s, first, second := newRelayMove(relayMove{to: 2, loaded: true})
+	third := s.opens(0, 1)
+	s.ends(second)
+	s.requireClient(t, "once its socket on C ended", true, 1)
+	s.ends(first)
+	s.requireClient(t, "once its first socket on A ended", true, 1)
+	s.ends(third)
+	s.requireClient(t, "once it left", false, 0)
 }
 
 func playRelaySchedules(t *testing.T, count, paths int) {

@@ -14,15 +14,10 @@ import (
 
 const issueOpenNotifyChannel = "dispatch_issue_open_changed"
 
-// TestAnIssueChangeHasOneSignalAfterItsCommit: each transaction that closes or reopens an issue
-// sends one signal that names it, once that transaction has committed: a close, which writes
-// closed_at twice, a reopen, and a reopen that takes the closed issues above it along. The trigger
-// on issues.closed_at is the oracle: it names, once for each transaction, each issue whose
-// closed_at changed. A write of done to a closed issue moves its closed_at and changes no
-// admission, so the trigger names the issue again and no signal does. A close whose commit Postgres
-// refuses sends nothing. The writes run in a subtest because the end of its server flushes the room
-// bus: after it the recorder holds every signal.
-func TestAnIssueChangeHasOneSignalAfterItsCommit(t *testing.T) {
+// Postgres folds repeated notifications of one key within a transaction, even when a close writes
+// closed_at twice. The subtest's server must stop before the recorder is read because stopping it
+// flushes the bus.
+func TestEachCloseAndReopenWakesTheTriggerAndTheBus(t *testing.T) {
 	t.Parallel()
 	rooms := docstest.NewSignalRecorder()
 	names, want := map[string]string{}, map[string]int{}
@@ -47,8 +42,11 @@ func TestAnIssueChangeHasOneSignalAfterItsCommit(t *testing.T) {
 
 		file("closed", "done", "", 1)
 		setIssueStatus(t, handler, file("closed and reopened", "done", "", 2), "backlog")
-		again := file("closed twice", "done", "", 1)
-		setIssueStatus(t, handler, again, "done")
+		again := file("closed timestamp changed", "done", "", 1)
+		assertRefusedOnClosedIssue(t, "a repeated close", rig.send(t, patchOf(again, map[string]any{"status": "done"})))
+		seedExec(t, database, "a closed timestamp change without an application bus publish", `
+			update issues set closed_at = closed_at + interval '1 second' where key = $1
+		`, again)
 
 		upper := file("closed upper", "in_progress", file("open top", "in_progress", "", 0), 2)
 		lower := file("closed lower", "in_progress", upper, 2)
@@ -80,12 +78,10 @@ func TestAnIssueChangeHasOneSignalAfterItsCommit(t *testing.T) {
 				noticed[notice.payload]++
 			}
 		}
-		if noticed[again] != 2 {
-			t.Fatalf("the trigger named the issue closed twice %d times, want 2", noticed[again])
-		}
-		noticed[again] = want[again]
-		if !maps.Equal(noticed, want) {
-			t.Fatalf("the trigger named %v, want %v; the issues are %v", noticed, want, names)
+		wantNotices := maps.Clone(want)
+		wantNotices[again] = 2
+		if !maps.Equal(noticed, wantNotices) {
+			t.Fatalf("the trigger named %v, want %v; the issues are %v", noticed, wantNotices, names)
 		}
 	}) {
 		return
@@ -102,9 +98,6 @@ func TestAnIssueChangeHasOneSignalAfterItsCommit(t *testing.T) {
 	}
 }
 
-// TestACommittedRemovalOrRetirementHasOneSignal: a transaction that no document ledger knows sends
-// its signal once its route has committed it. A removal that Postgres refuses at its commit and a
-// conversion's dry run send nothing.
 func TestACommittedRemovalOrRetirementHasOneSignal(t *testing.T) {
 	t.Parallel()
 	rooms := docstest.NewSignalRecorder()

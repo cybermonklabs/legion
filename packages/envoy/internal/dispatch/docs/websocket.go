@@ -22,6 +22,7 @@ type connectionState struct {
 	issue         issueRead
 	added         bool
 	admission     *schemaAdmission
+	page          *pageAwareness
 	held          *roomState
 	previousHolds []*roomState
 	received      time.Time
@@ -482,7 +483,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if s.afterLoadDeletesVerified != nil {
 		s.afterLoadDeletesVerified(room)
 	}
-	issue = s.roomReread.readAtLoad(ctx, rooms, room, issue)
+	if issue, err = s.roomReread.readAtLoad(ctx, rooms, room, issue); err != nil {
+		return err
+	}
 	state := s.lockState(room)
 	state.recordIssueLocked(issue)
 	if isSettlementLoad(ctx) && state.liveWriter == nil {

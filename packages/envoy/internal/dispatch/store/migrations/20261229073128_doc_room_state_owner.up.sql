@@ -7,9 +7,10 @@
 --
 -- No backfill: a row with no owner is one the next process that needs it takes.
 --
--- A nullable column and one with a constant default change only the catalog. The release before
--- this one names its columns in each insert and update of the table, so it serves beside this one
--- and leaves both columns alone, and it compacts, prunes and rebuilds without reading them.
+-- ACCESS EXCLUSIVE on doc_room_state for a catalog-only change. Existing transactions can delay
+-- the lock and queue later readers and writers; the runner bounds each lock wait. The release
+-- before this one names its columns in each insert and update, so it serves beside this one,
+-- leaves both columns alone, and compacts, prunes and rebuilds without reading them.
 --
 -- dispatch_reader reads both columns, since neither holds a credential: a process id names a
 -- running server and opens nothing.

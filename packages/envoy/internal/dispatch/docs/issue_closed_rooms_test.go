@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -324,15 +325,52 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	deps := testServiceDeps(database)
+	deps.Settle, deps.TestHooks = time.Hour, true
+	service := newSeamService(t, deps)
+	server := newTestServer(t, service)
+	setRoomFaults(t, service, roombus.FaultSettings{
+		RereadOff: true,
+		DropLegacy: []string{
+			documentHeadChannel, documentChangedChannel, documentRemovedChannel,
+			issueOpenChangedChannel, documentQueryChannel, documentAnswerChannel,
+		},
+		DropReceived: []roombus.Kind{roombus.KindRelay, roombus.KindSignal, roombus.KindQuery, roombus.KindOwner},
+	})
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	var failed atomic.Bool
 	service.beforeFailedEviction = func(string) { failed.Store(true) }
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 	alicesRoom := service.srv.GetDoc(artifactID)
+	runRoomSync(t, newRoomSync(service))
+	readCounters := func() RoomCounters {
+		t.Helper()
+		counters, err := service.RoomCounters(artifactID)
+		if err != nil {
+			t.Fatalf("read the room counters: %v", err)
+		}
+		return counters
+	}
+	before := readCounters()
+	requireUnnotifiedOpen := func() {
+		t.Helper()
+		state := service.lockExistingState(artifactID)
+		if state == nil {
+			t.Fatal("the room lost the open admission before the refused append")
+		}
+		open := !state.closed
+		service.unlockState(artifactID, state)
+		if !open {
+			t.Fatal("the room learned the close before the browser's late append")
+		}
+	}
+	requireUnnotifiedOpen()
 
-	writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
+	writeIssueClosed(t, database, "DOC-1", true)
+	waitPastCloseMargin(t, database, "DOC-1")
+	requireUnnotifiedOpen()
+	requireRoomAnswers(t, alice, "with every wake and reread off the browser keeps its old admission")
 	head := storedHead(t, database, artifactID)
 	typeOver(t, alice, "before", "typed after the close")
 	requireEnds(t, alice, "the gate refused alice's keystroke on the closed issue and left her browser connected")
@@ -343,6 +381,10 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 		t.Fatal("the refusal failed the room rather than closing it for its issue")
 	}
 	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
+	after := readCounters()
+	if after.NotifiedIssueCloses != before.NotifiedIssueCloses || after.RecheckedIssueCloses != before.RecheckedIssueCloses {
+		t.Fatalf("an issue wake or reread reached the room: before=%+v after=%+v", before, after)
+	}
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 

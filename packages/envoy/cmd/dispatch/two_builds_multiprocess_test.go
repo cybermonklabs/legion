@@ -99,8 +99,27 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		requireRoomEndedBy(t, newer.ended, committed, 2*time.Second, "close by "+builds.buildName(writer))
 		older, newer = open(0, artifactID, "readonly"), open(1, artifactID, "readonly")
 		before := processRoomState(t, current, artifactID)
+		processes := []*dispatchProcess{previous, current}
+		beforeCounters := [2]int64{}
+		beforeCloses := [2]int64{}
+		for index, process := range processes {
+			counters := processRoomCounters(t, process, artifactID)
+			beforeCounters[index] = counters.NotifiedIssueCloses
+			beforeCloses[index] = counters.RoomCloses
+		}
 		if _, err := builds.database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_issue_open_changed', $1)`, issue); err != nil {
 			t.Fatalf("repeat the closed issue's wake: %v", err)
+		}
+		for index, process := range processes {
+			testwait.Until(t, "the "+builds.buildName(process)+" to apply the repeated issue-close wake", func() (string, bool) {
+				counters := processRoomCounters(t, process, artifactID)
+				if counters.RoomCloses != beforeCloses[index] {
+					t.Fatalf("the repeated issue-close wake closed the %s's correctly admitted room again: before=%d after=%d",
+						builds.buildName(process), beforeCloses[index], counters.RoomCloses)
+				}
+				return fmt.Sprintf("issue wakes=%d before=%d", counters.NotifiedIssueCloses, beforeCounters[index]),
+					counters.NotifiedIssueCloses > beforeCounters[index]
+			})
 		}
 		roomProofRequireOpen(t, older, newer)
 		if after := processRoomState(t, current, artifactID); !reflect.DeepEqual(before, after) {

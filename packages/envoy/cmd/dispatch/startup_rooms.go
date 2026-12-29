@@ -12,9 +12,6 @@ import (
 
 const roomKeysInfo = "dispatch document rooms v1"
 
-// connectRooms is this process's way to the document rooms of the others. A bus that is down says
-// nothing about whether an owner lives. Only DISPATCH_NATS_DISABLED, with which a deployment runs
-// one process, reads each owner as gone, so that a restart takes over from its own earlier run.
 func (state *startupState) connectRooms(keys auth.SigningKeys) roombus.Transport {
 	if state.boot.NATSDisabled {
 		return roombus.None()
@@ -39,8 +36,6 @@ func (state *startupState) closeRooms() {
 	})
 }
 
-// closeTogether runs the closes at once, so that they share one natsExitCloseBound:
-// shutdownExitReserve has no time for one more close in turn.
 func closeTogether(closes ...func()) {
 	var closing sync.WaitGroup
 	for _, end := range closes {
