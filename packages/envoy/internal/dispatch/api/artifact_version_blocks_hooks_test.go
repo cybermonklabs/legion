@@ -972,6 +972,103 @@ func TestCurrentBlockAndSearchPreserveANowPrivatePlanBinding(t *testing.T) {
 }
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	producer := privatePlanProducer(t, rig, "private-input")
+	public := rig.issue(t, brokerTestProject, "Visible producer for the saved plan", nil)
+	createIssueDocument(t, rig.handler, public, "plan.md",
+		":::plan_task{#public-input role=\"implementer\"}\nPrepare a public input.\n:::\n")
+	needs := "dispatch://" + producer + "/artifact/plan-md#b-private-input dispatch://" + public + "/artifact/plan-md#b-public-input"
+	const oldLine = "The delivery starts on Monday."
+	const newLine = "The delivery starts on Tuesday."
+
+	callers := []struct{ name, token, project string }{
+		{"authorized", namingToken, privateTestProject},
+		{"outsider", scopedToken, brokerTestProject},
+	}
+	consumers := make([]string, len(callers))
+	plans := make([]model.Artifact, len(callers))
+	for i := range callers {
+		consumers[i] = rig.issue(t, brokerTestProject, "Consumer whose plan is saved again", nil)
+		plans[i] = createIssueDocument(t, rig.handler, consumers[i], "plan.md",
+			oldLine+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+needs+"\" issue=\"dispatch://"+producer+"\"}\nAssemble the inputs.\n:::\n")
+	}
+	settleServed(t, rig.served)
+	rig.makePrivate(t)
+	producerPath := "/api/v1/issues/" + producer
+	requireTaken(t, "the outsider may not read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusNotFound)
+	requireTaken(t, "the authorized caller reads the producer",
+		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
+
+	answers := make([]string, len(callers))
+	for i, caller := range callers {
+		t.Run(caller.name, func(t *testing.T) {
+			read := rig.send(t, caller.token, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/text", nil)
+			requireTaken(t, "read the live plan", read, http.StatusOK)
+			live := decodeBody[artifactText](t, read)
+			if strings.Count(live.Markdown, oldLine) != 1 {
+				t.Fatalf("the live plan holds %q other than once: %s", oldLine, live.Markdown)
+			}
+			saved := rig.send(t, caller.token, http.MethodPost, "/api/v1/issues/"+consumers[i]+"/artifacts", map[string]any{
+				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, newLine, 1),
+				"precondition": map[string]any{"document": live.Token},
+			})
+			requireTaken(t, "save the whole plan", saved, http.StatusCreated)
+			answer := decodeBody[map[string]json.RawMessage](t, saved)
+			uploaded := decodeBody[artifactUploadResponse](t, saved)
+			for j, author := range uploaded.Version.Authors {
+				if author.Kind == "session" && author.ID == brokerTestSession {
+					if author.Project == nil || *author.Project != caller.project {
+						t.Errorf("the saved version's author project = %v, want %q", author.Project, caller.project)
+					}
+					uploaded.Version.Authors[j].Project = nil
+				}
+			}
+			var err error
+			if answer["version"], err = json.Marshal(uploaded.Version); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answers[i] = strings.NewReplacer(consumers[i], "<issue>", plans[i].ID, "<document>").Replace(string(body))
+			answers[i] = readerTimePattern.ReplaceAllString(answers[i], "<time>")
+			answers[i] = readerEventIDsPattern.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
+
+			stored := rig.send(t, namingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/versions/2?blocks=true", nil)
+			requireTaken(t, "read the saved version", stored, http.StatusOK)
+			version := decodeBody[versionBlocksAnswer](t, stored)
+			if !strings.Contains(version.Markdown, newLine) || strings.Contains(version.Markdown, oldLine) {
+				t.Errorf("the save did not change the line: %s", version.Markdown)
+			}
+			attributes := blockAttributes(onlyBlock(t, version, "plan_task"))
+			if attributes["needs"] != needs || attributes["issue"] != "dispatch://"+producer {
+				t.Errorf("the saved task needs %q and names issue %q, want %q and the producer %s",
+					attributes["needs"], attributes["issue"], needs, producer)
+			}
+			refused := rig.send(t, caller.token, http.MethodPost, "/api/v1/issues/"+consumers[i]+"/artifacts", map[string]any{
+				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, "A stale writer changes the date.", 1),
+				"precondition": map[string]any{"document": live.Token},
+			})
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "PRECONDITION_FAILED" {
+				t.Errorf("save with the old document token = %d %s, want 409 PRECONDITION_FAILED", refused.Code, refused.Body)
+			}
+			current := rig.send(t, namingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/text", nil)
+			requireTaken(t, "read after the refused save", current, http.StatusOK)
+			if text := decodeBody[artifactText](t, current).Markdown; text != version.Markdown {
+				t.Errorf("the refused save changed the document: %s", text)
+			}
+		})
+	}
+	if answers[0] != answers[1] {
+		t.Errorf("one save is answered in two ways:\n%s: %s\n%s: %s", callers[0].name, answers[0], callers[1].name, answers[1])
+	}
+}
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
 func TestCurrentDocumentReadsPreserveANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
@@ -1113,103 +1210,6 @@ func TestCurrentDocumentReadsPreserveANowPrivatePlanBinding(t *testing.T) {
 		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
 	t.Run("authorized-after-privacy-change", func(t *testing.T) { checkReads(t, namingToken, true) })
 	t.Run("outsider-after-privacy-change", func(t *testing.T) { checkReads(t, scopedToken, false) })
-}
-
-//nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
-	t.Cleanup(pmdoc.CreateStagedForTest())
-	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
-	producer := privatePlanProducer(t, rig, "private-input")
-	public := rig.issue(t, brokerTestProject, "Visible producer for the saved plan", nil)
-	createIssueDocument(t, rig.handler, public, "plan.md",
-		":::plan_task{#public-input role=\"implementer\"}\nPrepare a public input.\n:::\n")
-	needs := "dispatch://" + producer + "/artifact/plan-md#b-private-input dispatch://" + public + "/artifact/plan-md#b-public-input"
-	const oldLine = "The delivery starts on Monday."
-	const newLine = "The delivery starts on Tuesday."
-
-	callers := []struct{ name, token, project string }{
-		{"authorized", namingToken, privateTestProject},
-		{"outsider", scopedToken, brokerTestProject},
-	}
-	consumers := make([]string, len(callers))
-	plans := make([]model.Artifact, len(callers))
-	for i := range callers {
-		consumers[i] = rig.issue(t, brokerTestProject, "Consumer whose plan is saved again", nil)
-		plans[i] = createIssueDocument(t, rig.handler, consumers[i], "plan.md",
-			oldLine+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+needs+"\" issue=\"dispatch://"+producer+"\"}\nAssemble the inputs.\n:::\n")
-	}
-	settleServed(t, rig.served)
-	rig.makePrivate(t)
-	producerPath := "/api/v1/issues/" + producer
-	requireTaken(t, "the outsider may not read the producer",
-		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusNotFound)
-	requireTaken(t, "the authorized caller reads the producer",
-		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
-
-	answers := make([]string, len(callers))
-	for i, caller := range callers {
-		t.Run(caller.name, func(t *testing.T) {
-			read := rig.send(t, caller.token, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/text", nil)
-			requireTaken(t, "read the live plan", read, http.StatusOK)
-			live := decodeBody[artifactText](t, read)
-			if strings.Count(live.Markdown, oldLine) != 1 {
-				t.Fatalf("the live plan holds %q other than once: %s", oldLine, live.Markdown)
-			}
-			saved := rig.send(t, caller.token, http.MethodPost, "/api/v1/issues/"+consumers[i]+"/artifacts", map[string]any{
-				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, newLine, 1),
-				"precondition": map[string]any{"document": live.Token},
-			})
-			requireTaken(t, "save the whole plan", saved, http.StatusCreated)
-			answer := decodeBody[map[string]json.RawMessage](t, saved)
-			uploaded := decodeBody[artifactUploadResponse](t, saved)
-			for j, author := range uploaded.Version.Authors {
-				if author.Kind == "session" && author.ID == brokerTestSession {
-					if author.Project == nil || *author.Project != caller.project {
-						t.Errorf("the saved version's author project = %v, want %q", author.Project, caller.project)
-					}
-					uploaded.Version.Authors[j].Project = nil
-				}
-			}
-			var err error
-			if answer["version"], err = json.Marshal(uploaded.Version); err != nil {
-				t.Fatal(err)
-			}
-			body, err := json.Marshal(answer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			answers[i] = strings.NewReplacer(consumers[i], "<issue>", plans[i].ID, "<document>").Replace(string(body))
-			answers[i] = readerTimePattern.ReplaceAllString(answers[i], "<time>")
-			answers[i] = readerEventIDsPattern.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
-
-			stored := rig.send(t, namingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/versions/2?blocks=true", nil)
-			requireTaken(t, "read the saved version", stored, http.StatusOK)
-			version := decodeBody[versionBlocksAnswer](t, stored)
-			if !strings.Contains(version.Markdown, newLine) || strings.Contains(version.Markdown, oldLine) {
-				t.Errorf("the save did not change the line: %s", version.Markdown)
-			}
-			attributes := blockAttributes(onlyBlock(t, version, "plan_task"))
-			if attributes["needs"] != needs || attributes["issue"] != "dispatch://"+producer {
-				t.Errorf("the saved task needs %q and names issue %q, want %q and the producer %s",
-					attributes["needs"], attributes["issue"], needs, producer)
-			}
-			refused := rig.send(t, caller.token, http.MethodPost, "/api/v1/issues/"+consumers[i]+"/artifacts", map[string]any{
-				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, "A stale writer changes the date.", 1),
-				"precondition": map[string]any{"document": live.Token},
-			})
-			if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "PRECONDITION_FAILED" {
-				t.Errorf("save with the old document token = %d %s, want 409 PRECONDITION_FAILED", refused.Code, refused.Body)
-			}
-			current := rig.send(t, namingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/text", nil)
-			requireTaken(t, "read after the refused save", current, http.StatusOK)
-			if text := decodeBody[artifactText](t, current).Markdown; text != version.Markdown {
-				t.Errorf("the refused save changed the document: %s", text)
-			}
-		})
-	}
-	if answers[0] != answers[1] {
-		t.Errorf("one save is answered in two ways:\n%s: %s\n%s: %s", callers[0].name, answers[0], callers[1].name, answers[1])
-	}
 }
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
