@@ -273,6 +273,9 @@ func newBrokerTokenRig(t *testing.T, options ...func(*ciphertoken.Options)) *bro
 func newBrokerTokenRigOn(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *brokerTokenRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
+	options = append([]func(*ciphertoken.Options){func(opts *ciphertoken.Options) {
+		opts.Origins = slices.Concat(opts.Origins, serving.servedOrigins)
+	}}, options...)
 	serving.brokerTokens = stubBrokerTokens(t, broker, options...)
 	handler, database, deps, served := newRegisteredTestServer(t, serving)
 	return &brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker, served: served}
@@ -2079,15 +2082,7 @@ func TestABrokerTokensReadsNameTheSessionItProves(t *testing.T) {
 				t.Fatalf("two reads wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 			}
 			for _, line := range lines {
-				for _, want := range []string{
-					`caller_kind=session `,
-					`caller=` + brokerTestSession + ` `,
-					`credential=` + row.wantCredential,
-				} {
-					if !strings.Contains(line, want) {
-						t.Errorf("access-log line %q does not carry %q", line, want)
-					}
-				}
+				carries(t, line, "caller_kind=session", "caller="+brokerTestSession, "credential="+row.wantCredential)
 			}
 		})
 	}

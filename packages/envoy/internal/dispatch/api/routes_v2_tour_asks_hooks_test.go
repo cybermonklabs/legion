@@ -226,3 +226,5 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 		t.Fatalf("a source of no source kind: %d %s, want 400 INVALID_QUERY", malformed.Code, malformed.Body.String())
 	}
 }
+
+type questionRow struct{ block, ask, ref string }

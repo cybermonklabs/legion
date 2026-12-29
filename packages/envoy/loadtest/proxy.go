@@ -38,9 +38,9 @@ func runProxy(args []string) error {
 			_ = json.NewEncoder(w).Encode(counters.snapshot())
 		})
 		go func() { log.Printf("proxy stats: %v", http.Serve(statsLn, mux)) }()
-		log.Printf("proxy stats on http://%s/stats", *stats)
+		log.Printf("proxy stats on http://%s/stats", statsLn.Addr())
 	}
-	log.Printf("proxy listening %s -> %s rtt=%s", *listen, *target, *rtt)
+	log.Printf("proxy listening %s -> %s rtt=%s", ln.Addr(), *target, *rtt)
 	delay := *rtt / 2
 	for {
 		client, err := ln.Accept()

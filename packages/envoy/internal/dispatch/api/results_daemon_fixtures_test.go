@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -10,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -59,6 +60,15 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 			issue := merged(t, rig)
 			rig.record(t, issue, "k5", "tester", "pass", afterMergeC1)
 			rig.record(t, issue, "k5", "reviewer", "fail", afterMergeC1)
+			return issue
+		}},
+		{name: "code-fail-then-recovery", check: "k5", answer: "yes", build: func(t *testing.T, rig *afterMergeRig) string {
+			issue := merged(t, rig)
+			fail := recordBranchResultAsPerson(t, rig.handler, issue, "bob",
+				resultBody("k5", "fail", afterMergeC1, map[string]any{"run_branch": "main", "failed": 1}))
+			pass := recordBranchResultAsPerson(t, rig.handler, issue, "bob",
+				resultBody("k5", "pass", afterMergeC1, map[string]any{"run_branch": "main"}))
+			annotateTestResult(t, rig.handler, pass.ID, fail.ID)
 			return issue
 		}},
 		{name: "code-no-result", check: "k5", answer: "no", reason: "no_result", build: merged},
@@ -142,10 +152,10 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		if landed {
 			mergedAt := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 			rig.github.setPull(5, afterMergePull("ACME-0", 5, f5, branch, "main", m2, mergedAt.Format(time.RFC3339)), 0)
-			if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
+			if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 				Repo: "acme/widgets", Number: 5, HeadSHA: f5, HeadRef: branch, BaseRef: "main", State: "merged",
 				Title: "Land the integration branch", URL: "https://github.com/acme/widgets/pull/5", MergedAt: &mergedAt,
-			}); err != nil {
+			})); err != nil {
 				t.Fatalf("store the merge of #5: %v", err)
 			}
 		}
@@ -285,11 +295,6 @@ func wantResultsAnswer(t *testing.T, handler http.Handler, issue, query, check, 
 	return response.Body.Bytes()
 }
 
-var (
-	fixtureUUID      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	fixtureTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)
-)
-
 func holdResultsFixture(t *testing.T, name string, answer []byte) {
 	t.Helper()
 	var decoded any
@@ -324,14 +329,6 @@ func holdResultsFixture(t *testing.T, name string, answer []byte) {
 	if !bytes.Equal(held, written.Bytes()) {
 		t.Fatalf("%s is not this Dispatch's answer; run with -update-results-fixtures.\nheld:\n%s\nanswered:\n%s", path, held, written.Bytes())
 	}
-}
-
-func resultsFixtureTime(value string) (time.Time, bool) {
-	if !fixtureTimestamp.MatchString(value) {
-		return time.Time{}, false
-	}
-	at, err := time.Parse(time.RFC3339Nano, value)
-	return at, err == nil
 }
 
 func collectFixtureTimes(value any, times *[]time.Time) {
