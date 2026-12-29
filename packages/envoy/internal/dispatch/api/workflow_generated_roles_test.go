@@ -1,11 +1,13 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,9 +16,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
@@ -932,7 +936,25 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 	requireBindingRefusal("after a nonmerging producer explicitly claims the same pull")
 }
 
+func TestGeneratedMergerRejectsUnusableAcceptanceCarry(t *testing.T) {
+	t.Run("unavailable_read", func(t *testing.T) {
+		checkGeneratedMergerForwardMerge(t, func(answer *conflicts.ForwardMergeAnswer, _ string) {
+			*answer = conflicts.ForwardMergeAnswer{Pair: answer.Pair, Error: "could not read the new head"}
+		})
+	})
+	t.Run("wrong_pair", func(t *testing.T) {
+		checkGeneratedMergerForwardMerge(t, func(answer *conflicts.ForwardMergeAnswer, otherHead string) {
+			answer.Pair.To = otherHead
+		})
+	})
+}
+
 func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
+	checkGeneratedMergerForwardMerge(t, nil)
+}
+
+func checkGeneratedMergerForwardMerge(t *testing.T, changeAnswer func(*conflicts.ForwardMergeAnswer, string)) {
+	t.Helper()
 	rig := newTaskWorkflowRig(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 	h := mergewindowtest.NewHarness(t, f.database)
@@ -1010,6 +1032,66 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	readHead(forward)
 	if slots := generatedRoleSlots(f.workflow(t), "join", "review", "accept"); len(slots) != 0 {
 		t.Fatalf("the forward head was trusted before the gate verified it: %+v", slots)
+	}
+	if changeAnswer != nil {
+		pair := conflicts.ForwardMergePair{From: checked, To: forward}
+		var replies atomic.Int64
+		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			var input conflicts.ForwardMergeRequest
+			if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+				t.Errorf("decode the carry request: %v", err)
+				http.Error(w, "invalid carry request", http.StatusBadRequest)
+				return
+			}
+			if request.Method != http.MethodPost || request.URL.Path != "/v1/forward-merges" ||
+				input.Repo != repo || input.Base != base || len(input.Pairs) != 1 || input.Pairs[0] != pair {
+				t.Errorf("the worker received %s %s, %s at %s for %+v; want the carry of %+v in %s at %s",
+					request.Method, request.URL.Path, input.Repo, input.Base, input.Pairs, pair, repo, base)
+				http.Error(w, "unexpected carry request", http.StatusBadRequest)
+				return
+			}
+			proof, err := h.Evaluator.Worker.ForwardMerges(request.Context(), input)
+			if err != nil || len(proof.Answers) != 1 {
+				t.Errorf("read the fixture's actual clean merge: %+v, %v", proof, err)
+				http.Error(w, "could not read the fixture", http.StatusBadGateway)
+				return
+			}
+			answer := &proof.Answers[0]
+			if answer.Pair != pair || answer.Error != "" || answer.ConflictMerges == nil ||
+				!answer.BaseMergesOnly && !answer.ForwardMergeOnly {
+				t.Errorf("the fixture's clean merge is missing its exact proof: %+v", answer)
+				http.Error(w, "fixture did not produce the clean proof", http.StatusBadGateway)
+				return
+			}
+			changeAnswer(answer, ordinary)
+			replies.Add(1)
+			if err := json.NewEncoder(w).Encode(proof); err != nil {
+				t.Errorf("write the carry reply: %v", err)
+				return
+			}
+		}))
+		testcleanup.Add(t, worker.Close)
+		gate = NewGateReader(deps, conflicts.NewClient(worker.URL, worker.Client()))
+		result, err := gate.ResultsAt(t.Context(), f.issue.Key, forward, repo, base, settlementPull)
+		if got := replies.Load(); got != 1 {
+			t.Fatalf("the worker sent %d replies for the exact carry, want 1", got)
+		}
+		if err == nil || !strings.Contains(err.Error(), "the worker left a pair unread") || result.Read || result.AcceptancePassed {
+			t.Errorf("the gate must leave acceptance unread for an unusable worker reply: %+v, %v", result, err)
+		}
+		var carried bool
+		if err := f.database.Pool.QueryRow(t.Context(), `select exists(select 1 from workflow_task_carried_heads
+			where issue_key = $1 and repository = $2 and pull_request = $3 and base_ref = 'main'
+			  and base_sha = $4 and head_sha = $5)`, f.issue.Key, repo, settlementPull, base, forward).Scan(&carried); err != nil {
+			t.Fatalf("read the persisted carry for %s at %s: %v", f.issue.Key, forward, err)
+		}
+		if carried {
+			t.Errorf("the gate persisted evidence at %s from an unusable worker reply", forward)
+		}
+		if slots := generatedRoleSlots(f.workflow(t), "join", "review", "accept"); len(slots) != 0 {
+			t.Errorf("an unusable worker reply made generated work ready: %+v", slots)
+		}
+		return
 	}
 	if result, err := gate.ResultsAt(t.Context(), f.issue.Key, forward, repo, base, settlementPull); err != nil ||
 		!result.AcceptancePassed || len(result.Failing) != 0 {
