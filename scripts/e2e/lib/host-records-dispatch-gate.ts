@@ -15,6 +15,8 @@ import type { Placement } from "./host-records-options";
 import { command, type Json, record } from "./host-records-runtime";
 
 const ANSWER = /^\/api\/v\d+\/(?:messages|comments)\/([^/]+)\/(?:reply|direct-replies)$/;
+const ACCEPT =
+  /^\/api\/v\d+\/(?:messages|comments)\/([^/]+)\/deliveries\/\d+\/(?:accept|state)$/;
 const BEHIND_THE_PROXY = "dispatch.host-records.test";
 const PROXY_REFUSAL = { "cipher-proxy-forwarded": "false", "cipher-proxy-code": "GRANT_ENDED" };
 
@@ -33,6 +35,9 @@ export type DispatchState =
   | "may-have-stored"
   | "silent"
   | "signed-out"
+  | "unavailable"
+  | "holds-accepts"
+  | "answers-accepts-late"
   | "proxy-refuses"
   | "tunnel-refused";
 
@@ -81,6 +86,8 @@ async function listening(server: Server, port: number, host: string): Promise<nu
 /** One host's own HTTP route to the scratch Dispatch, which can refuse, lose, hold or not answer what the host sends. */
 export class DispatchGate {
   readonly tries: AnswerTry[] = [];
+  /** The messages whose turn the host asked for, in order. */
+  readonly accepts: string[] = [];
   private state: DispatchState = "open";
   private changed = Promise.withResolvers<void>();
   private readonly tunnels = new Set<Socket>();
@@ -186,6 +193,9 @@ export class DispatchGate {
     }
     const body = Buffer.concat(chunks);
     const message = request.method === "POST" ? ANSWER.exec(target.pathname)?.[1] : undefined;
+    const asked = ACCEPT.exec(target.pathname)?.[1];
+    if (asked !== undefined && request.method !== "GET") this.accepts.push(asked);
+    while (asked !== undefined && this.state === "holds-accepts") await this.changed.promise;
     const sent: AnswerTry | undefined =
       message === undefined
         ? undefined
@@ -208,6 +218,10 @@ export class DispatchGate {
     if (state === "signed-out") {
       say(answer, 401, "UNAUTHORIZED", "invalid bearer token");
       return ended("signed out");
+    }
+    if (state === "unavailable") {
+      say(answer, 503, "UNAVAILABLE", "the proof's route to Dispatch is not available");
+      return ended("not available");
     }
     if (state === "proxy-refuses") {
       say(
@@ -245,9 +259,14 @@ export class DispatchGate {
           });
           return;
         }
-        answer.writeHead(status, response.headers);
-        response.pipe(answer);
-        response.on("end", () => ended(`passed on, ${status}`));
+        const passOn = (): void => {
+          answer.writeHead(status, response.headers);
+          response.pipe(answer);
+          response.on("end", () => ended(`passed on, ${status}`));
+        };
+        if (asked !== undefined && state === "answers-accepts-late")
+          void this.changed.promise.then(passOn);
+        else passOn();
       }
     );
     onward.on("error", () => {
