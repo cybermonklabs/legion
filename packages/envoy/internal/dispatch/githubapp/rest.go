@@ -110,10 +110,12 @@ type restInstallationPermitKey struct{}
 //
 // The transport below the permit can send one attempt more than once: net/http sends an idempotent
 // request again on a new connection where a reused one closed before an answer came, and HTTP/2
-// does where the server refused the stream, and GitHub may have read each send. Once the attempt
-// returns, permit is told of each send of it beyond the first (resent true), a request on the same
-// installation that has already gone: permit records it, and its error is not the attempt's. A
-// write the transport began counts as a send, a failed one included, since GitHub may have read it.
+// does where the server refused the stream, and GitHub may have read each send. Permit is told of
+// each send of it beyond the first (resent true), a request on the same installation that has
+// already gone, from the transport's own report of that write (httptrace's WroteRequest), whenever
+// the report comes: before the attempt returns or after it, as HTTP/2 may report a write after its
+// answer. Permit records it, and its error is not the attempt's. A write the transport began counts
+// as a send, a failed one included, since GitHub may have read it.
 func WithRESTInstallationPermit(ctx context.Context, permit func(ctx context.Context, installation int64, resent bool) error) context.Context {
 	return context.WithValue(ctx, restInstallationPermitKey{}, permit)
 }
@@ -124,7 +126,8 @@ func restInstallationPermit(ctx context.Context) func(context.Context, int64, bo
 }
 
 // restSends counts the sends of one attempt the transport writes (httptrace's WroteRequest) and
-// tells the installation permit of each beyond the first (WithRESTInstallationPermit).
+// tells the installation permit of each beyond the first as the transport reports it
+// (WithRESTInstallationPermit), so a report that comes after the attempt returned is told too.
 type restSends struct {
 	writes atomic.Int32
 	resent func()
@@ -135,17 +138,12 @@ func (s *restSends) traced(ctx context.Context) context.Context {
 		return ctx
 	}
 	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		WroteRequest: func(httptrace.WroteRequestInfo) { s.writes.Add(1) },
+		WroteRequest: func(httptrace.WroteRequestInfo) {
+			if s.writes.Add(1) > 1 {
+				s.resent()
+			}
+		},
 	})
-}
-
-func (s *restSends) tellResends() {
-	if s == nil {
-		return
-	}
-	for range s.writes.Load() - 1 {
-		s.resent()
-	}
 }
 
 // requestInstallation is the installation whose token req carries, and whether req is on an
@@ -246,9 +244,7 @@ func (c *Client) buildREST() error {
 			if sends != nil {
 				req = req.WithContext(sends.traced(req.Context()))
 			}
-			response, err := counted.RoundTrip(req)
-			sends.tellResends()
-			return response, err
+			return counted.RoundTrip(req)
 		}
 		if err := githubreads.Spend(call.caller); err != nil {
 			if req.Body != nil {
@@ -266,7 +262,6 @@ func (c *Client) buildREST() error {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
 		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(sends.traced(bounded)))
-		sends.tellResends()
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
 			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)

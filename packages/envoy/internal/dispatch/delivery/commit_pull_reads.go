@@ -289,6 +289,13 @@ var CommitPullHeldForGood = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 // parent or of a parent's pull request takes one permit. With the other calls of a results sweep
 // (branch comparisons, check runs, pull request and commit reads: 572 to 980 a sweep), an hour
 // stays at or under about 3,000 of the installation's 15,000 (INFRA-3663).
+//
+// The transport can send a request again below its permit, and that send is recorded when the
+// transport reports it, whatever the budget holds (commitPullPacing), so an hour can hold a few
+// sends more than this. net/http sends an idempotent request again only after a send on a reused
+// HTTP/1 connection failed before an answer, on another connection; it keeps 2 idle connections
+// per host, and a send on a new connection is not sent again. HTTP/2 sends again only a request
+// GitHub refused unprocessed (REFUSED_STREAM, or a stream GOAWAY left out), at most 7 times.
 const CommitPullReadsPerHour = 2000
 
 // CommitPullRereadsPerHour is how many stored answers of each account the backstop reads again an

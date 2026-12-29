@@ -1673,19 +1673,29 @@ func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey 
 
 // headStoredAtQuery also counts a former head of a stored pull request at the commit: that pull
 // request held the commit as its head, which is the answer a read of GitHub would give (INFRA-3663).
-// It counts one only as the pull request's current row, open or merged, would count at the commit:
-// a row an incomplete write left, crediting another issue or none, may be issueKey's pull request,
-// so its former heads count for nothing and the results read reads the commit through, as it reads
-// past such a row at the commit itself. The current row is read with the request's answers laid on
+// The former heads answer the commit only where every pull request that held it, by its current
+// row, open or merged, could answer it: a row an incomplete write left, crediting another issue or
+// none, may be issueKey's pull request, so one such row among them leaves the former heads answering
+// nothing, whatever the others say, and the results read reads the commit through as it did with no
+// former heads stored. They add a stored answer and never take one away: a pull request at the commit
+// itself counts as before. The current rows are read with the request's answers laid on
 // (headStoredAtAnswers keeps the answers of the pull requests that held the commit).
 const headStoredAtQuery = `
-	select count(*) > 0 or exists (
-			select from public.pull_request_former_heads former
-			join pull_request_heads pull
-				on lower(pull.repo) = lower(former.repo) and pull.number = former.number
-			where lower(former.repo) = lower($1) and former.head_sha = $2
-				and pull.state in ('open', 'merged')
-				and (pull.attribution_complete or pull.issue_key is not distinct from $3::text)
+	select count(*) > 0 or (
+			exists (
+				select from public.pull_request_former_heads former
+				join pull_request_heads pull
+					on lower(pull.repo) = lower(former.repo) and pull.number = former.number
+				where lower(former.repo) = lower($1) and former.head_sha = $2
+					and pull.state in ('open', 'merged')
+			) and not exists (
+				select from public.pull_request_former_heads former
+				join pull_request_heads pull
+					on lower(pull.repo) = lower(former.repo) and pull.number = former.number
+				where lower(former.repo) = lower($1) and former.head_sha = $2
+					and pull.state in ('open', 'merged')
+					and not pull.attribution_complete and pull.issue_key is distinct from $3::text
+			)
 		),
 		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
 	from pull_request_heads
