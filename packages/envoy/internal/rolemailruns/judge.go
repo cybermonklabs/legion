@@ -1004,11 +1004,28 @@ func (w *world) mine(l string) bool {
 	return x != nil && !x.released && !x.handedBack && w.out != nil && x.session == w.out.env.Session && x.process == w.out.env.Process
 }
 
+func (w *world) judgeUnreadable(l string) {
+	r, brought := w.of[l], 0
+	for _, m := range r.mail {
+		if m.kind == "broken" && m.page != 0 {
+			brought++
+		}
+	}
+	r.toldBroken++
+	r.heardBroken++
+	if r.toldBroken > brought {
+		w.fail(whatToHear, "the host is told %d times that a message of role %s could not be read, and a page has brought %d", r.toldBroken, l, brought)
+	}
+}
+
 func (w *world) judgeTold(l string, t Told) {
 	r := w.of[l]
 	switch t {
 	case ToldNewer:
 		w.judgeNewer(l)
+		return
+	case ToldUnreadable:
+		w.judgeUnreadable(l)
 		return
 	case ToldSilent:
 		w.judgeSilent(l)
@@ -1133,7 +1150,11 @@ func (w *world) judgeQuiet() {
 		if !want {
 			continue
 		}
+		refused := 0
 		for _, m := range w.of[l].mail {
+			if m.kind == "broken" && m.ended {
+				refused++
+			}
 			switch {
 			case !w.sees(w.rights, l, m) || m.ended && m.kind != "newer":
 			case m.kind == "newer" && m.ended:
@@ -1145,6 +1166,9 @@ func (w *world) judgeQuiet() {
 			default:
 				w.fail("at the end", "%s (%s) is still in the mailbox; the host's record of it is %q", m.name, m.kind, w.record[m.name])
 			}
+		}
+		if heard := w.of[l].heardBroken; heard < refused {
+			w.fail("at the end", "the host of role %s has heard %d times that a message could not be read, and %d were refused", l, heard, refused)
 		}
 		if w.of[l].gapAt > w.of[l].saved {
 			w.fail("at the end", "the host has not saved the last gap of role %s", l)

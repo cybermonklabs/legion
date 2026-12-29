@@ -33,6 +33,7 @@ const (
 	ToldLost       Told = "lost"
 	ToldNotAllowed Told = "not allowed"
 	ToldNewer      Told = "a message waits for a newer release"
+	ToldUnreadable Told = "a message could not be read"
 	ToldSilent     Told = "no answer"
 )
 
@@ -156,10 +157,11 @@ type world struct {
 }
 
 type role struct {
-	lease   *lease
-	mail    []*stored
-	gapPage map[uint64]int
-	gapAt   uint64
+	lease       *lease
+	mail        []*stored
+	heardBroken int
+	gapPage     map[uint64]int
+	gapAt       uint64
 
 	wanted  bool
 	forced  time.Time
@@ -221,6 +223,7 @@ type present struct {
 	lostAgain     bool
 	named, lostTo string
 	toldNewer     bool
+	toldBroken    int
 	silentAt      time.Time
 	supersededOf  string
 	supersededAt  time.Time
