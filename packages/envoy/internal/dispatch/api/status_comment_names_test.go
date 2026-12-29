@@ -145,6 +145,31 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 						t.Errorf("block %s reads %q, want %q", of.ref, got, want)
 					}
 				}
+				edges, err := refs.Edges(t.Context(), rig.database.Pool, who, refs.Query{Origins: origins, Direction: "in", Kind: "issue", ID: visible})
+				if err != nil {
+					t.Fatal(err)
+				}
+				excerpts := map[string]refs.Edge{}
+				for _, edge := range edges {
+					if edge.Excerpt != nil && edge.Excerpt.BlockID != "" {
+						excerpts[edge.Node.ID] = edge
+					}
+				}
+				cut := 0
+				for i, of := range blocks {
+					shown, _ := contracts.RedactDispatchStatusComment(of.whole, sees)
+					edge, listed := excerpts[nodes[len(comments)+i].ID]
+					if !listed || shown == of.whole {
+						continue
+					}
+					cut++
+					if source := edge.Source(); source.Head != shown {
+						t.Errorf("the excerpt %q of %s names the source %+v, want the head %q", edge.Excerpt.Text, of.ref, source, shown)
+					}
+				}
+				if !reader.viewer.All && cut == 0 {
+					t.Errorf("none of the %d edges shows a block that the read cuts", len(edges))
+				}
 				for i, of := range slices.Concat(comments, blocks) {
 					if got := named[nodes[i]].Name; got != name(of) {
 						t.Errorf("node %s is named %q, want %q", of.ref, got, name(of))
