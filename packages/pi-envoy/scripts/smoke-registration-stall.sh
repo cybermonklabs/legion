@@ -312,7 +312,7 @@ start_pane() {
   fi
   [[ -z "$heartbeat_ms" ]] || pane_env+=("ENVOY_HEARTBEAT_MS=${heartbeat_ms}")
   env "${pane_unset[@]}" "${pane_env[@]}" "$omp_bin" --mode rpc --no-ui \
-    --cwd "$scratch" --session-dir "$scratch" --no-skills --no-rules --no-extensions --no-tools \
+    --cwd "$scratch" --session-dir "$scratch" --no-skills --no-rules --no-extensions --tools= \
     -e "${script_dir}/stall-fixture.ts" -e "$plugin" \
     <"$fifo" >"$pane_log" 2>&1 &
   pane_pid=$!
