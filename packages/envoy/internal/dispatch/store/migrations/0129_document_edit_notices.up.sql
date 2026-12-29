@@ -2,6 +2,15 @@
 -- replaces: 0129_document_edit_notices.up.sql sha256:6e9e522823424e212f4ceaa72ecbce78b38451778d5b1a4d3103b248709104f8
 -- replaces: 0129_document_edit_notices.up.sql sha256:8f3eb238610f8090c391cfe4745a3ddb3cd751a807aeb946e081cc997c02970a
 -- replaces: 0129_document_edit_notices.up.sql sha256:0c33289476ee90be62d53b721b105c3f625cff8809e66e71aefaf878ff974963
+-- A person's pending edit notice, one row per document. When a person's browser edit
+-- settles into a version, the settlement opens this row, or moves it on, in its own transaction
+-- (docs.recordEditNotice): from_version is the version before the first person's version of the
+-- quiet window, to_version the last one, editors every person who wrote one, last_editor the
+-- actor the notice's event carries, and due_at the end of the quiet window, which each later
+-- person's version moves. A leased sweep (docs.RunEditNotices) deletes each due row and appends
+-- one artifact.human_edited event for it in the same transaction. The window is a row, not a
+-- timer in memory, so a notice still pending when a process stops is sent by the next sweep of
+-- any process.
 create table document_edit_notices (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   from_version integer not null,

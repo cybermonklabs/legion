@@ -4,6 +4,7 @@
 -- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:0cc8796e0c012655effc2af5fdac1480ad2356172a69a541a05a82f12dbe8176
 -- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:a1e960325d727563e45f84d0c615c7ad3d499437692ef122640151b8ac8a34aa
 -- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:37daeb3b4858f8a718d4c9b47271a079a3fa311a9ec272c0e4cc22869cebf524
+-- kept for one release: store-forms-ref-repair
 create or replace function refs_store_forms_relay() returns trigger language plpgsql as $$
 begin
   insert into refs_store_forms_owed (kind, id)

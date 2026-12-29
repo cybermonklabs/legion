@@ -1,6 +1,20 @@
 -- replaces: 20261218043224_graph_edges_block_ref_probe_by_source.up.sql sha256:94cdeafb7b4c30052cb1d41c9c8e016bfed5a0fef634bb685329df17c4f1d71e
 -- replaces: 20261218043224_graph_edges_block_ref_probe_by_source.up.sql sha256:69d02abe45fd294be05456e1624f11288fdb2f2426df391f3513bb0a5a02c0c1
 -- replaces: 20261218043224_graph_edges_block_ref_probe_by_source.up.sql sha256:695fa09aed2896ed1550c840ec091e6b9f049cc49583841656efe92ae29456dc
+-- The sub-select's `offset 0` keeps the planner from moving the tests of the kind and the target
+-- into its scan of block_refs, where they would key block_refs_to_source again.
+--
+-- 20261222162113_component_depends_kind restates this definition with `dependency_kind` as an
+-- eighth column, and a database runs it after this version, so every database ends on
+-- 20261222162113's definition, the arm list a later migration re-states from. Its .down.sql, run by
+-- hand, states this definition again, and only then can this file's .down.sql run.
+--
+-- The three arms over asks and ask_followers, and the tuple arm's three joins to those rows, stay
+-- for one release, as 20261125163553 keeps them: the root's own pull request deletes them.
+-- kept for one release: asks-arms
+--
+-- Re-stating the view holds `graph_edges` ACCESS EXCLUSIVE for the migration's short transaction,
+-- so a reference read waits behind it. Nothing here reads, refuses or rewrites a row. The release
 -- before this one reads the view as this states it and gets the same rows, so a rollback is an
 -- image rollback alone; 20261218043224_graph_edges_block_ref_probe_by_source.down.sql, run by
 -- hand, states 20261126050007's definition again.

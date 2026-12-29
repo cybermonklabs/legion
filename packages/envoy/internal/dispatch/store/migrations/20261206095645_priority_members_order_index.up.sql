@@ -1,6 +1,8 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261206095645_priority_members_order_index.up.sql sha256:785d3aec9ec3ba844fb68e27329900a9a21853c0b3f22eadc1fdfbf5b59e061b
 -- replaces: 20261206095645_priority_members_order_index.up.sql sha256:c300bd4ff3e946be6ee21e75207732dbbf8b9dbc1287d7f6ebc56ec984826c20
+-- The index a page of one priority's issue list reads: `priority_members_order` on
+-- `priority_members (priority_id, <status order>, rank, created_at, issue_key) include (closed_at)`.
 create index concurrently if not exists priority_members_order on priority_members (
     priority_id,
     (case status

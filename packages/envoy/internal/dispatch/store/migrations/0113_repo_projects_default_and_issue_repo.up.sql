@@ -4,6 +4,12 @@
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:5d59d49c63bbb3e94ccd21f5dbfbd6fcdb3e8506fdcbf04e9ccc1df9f92e9739
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:352dc33bdf8f1a8f4ca320077baaf254face624e3173d811461d3e4750fe8c81
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:c9ca2bb463bf7a6073cbe3627d4e5a838312e4c4b3ef807dc6eef9d4fda9d6f6
+-- `0113` was deployed with no server of the earlier release running. Do not start a release older
+-- than `0113` over it again. This was `0113`'s own instruction, not the rule for the migrations
+-- from `0114` onward: once `0113` was applied in production, later releases whose migrations
+-- followed the rolling-release rule in `internal/dispatch/store/README.md` could roll.
+-- The `0113` deploy stopped or scaled the earlier release to zero before the new release booted
+-- and migrated, with a Kubernetes Deployment's `strategy: Recreate`.
 -- An acyclic chain can be repaired on the release still running: `PATCH /api/v1/issues/<ancestor>`
 -- with `{"parent": null}`. Pick an ancestor that still reads (its `GET` answers `200`). The patch
 -- reads the issue it changes first (`api/issue_patch.go`), so a parent loop none of whose members

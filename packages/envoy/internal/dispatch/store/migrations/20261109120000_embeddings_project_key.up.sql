@@ -2,6 +2,21 @@
 -- replaces: 20261109120000_embeddings_project_key.up.sql sha256:ab529794147bb1852571fd87e002144d4fd56baf23a747f7ee4c708aa314c320
 -- replaces: 20261109120000_embeddings_project_key.up.sql sha256:da890c4149e380ef4814456514aeb013d3ecefda66fe93e0eef336ecad5ad848
 -- replaces: 20261109120000_embeddings_project_key.up.sql sha256:3ec6a872c553d3dae69881519081c5931517b11fe142ee0d5f49653bdc7e1bae
+-- Measured on the load-test deployment's own database with this column and this index in place
+-- (1,107,674 embedded rows, 723,015 of them comment windows; LOOP 703,365 / LGA 14,850 /
+-- LGB 2,400 / LGC 1,600 / LGD 800 windows), one scoped comment arm per project:
+--
+--   LGD, 800 windows      embeddings_kind_project, exact sort   800 of 800 rows   13.7 ms
+--                         (the arm answered 2 of 800 before)                      (225 ms)
+--   LGC, 1,600 windows    embeddings_kind_project, 1,000 kept   1,000 rows        22.8 ms
+--   LGA, 14,850 windows   bitmap scan of embeddings_kind_project, 1,000 kept      195.1 ms
+--   LOOP, 120,000 rows    embeddings_cosine, the predicate inside the iterative
+--                         scan                                  1,000 rows        289.7 ms
+--
+-- So the planner holds two good plans and picks between them on its own statistics: an exact
+-- read of one small project's rows, and the HNSW iterative scan for a large one. It never
+-- chooses the HNSW index while the predicate sits above the candidate limit, which is why the
+-- predicate had to come down onto the row.
 alter table embeddings add column project_key text;
 
 -- embeddings_owner_project_key is the project of the item an embeddings row stands for, read

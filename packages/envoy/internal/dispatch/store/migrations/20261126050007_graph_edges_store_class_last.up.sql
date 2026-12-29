@@ -3,6 +3,7 @@
 -- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:f0d6e2118d438b012fa736150584dbaeda1b0467d85dd4062d3e88a01db93e71
 -- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:5062e5da80056649f770a38ee163532c200614402d1ef39ab2cfdd6d62952d84
 -- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:9b8abb73135b35443ee0c3f6a5539cb269c933f85bd5f8562b5d960892b2021d
+-- kept for one release: asks-arms
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
   union all

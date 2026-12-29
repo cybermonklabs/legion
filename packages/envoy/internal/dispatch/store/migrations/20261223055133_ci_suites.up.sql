@@ -1,4 +1,5 @@
 -- replaces: 20261223055133_ci_suites.up.sql sha256:a0e0d5c575a3de2b441b5c4d66d5385649eb804b2e66ea1b205957fecbd438d1
+-- listed_attempt holds a run attempt, which smallint holds.
 -- squawk-ignore prefer-bigint-over-smallint
 alter table ci_check_runs add column listed_attempt smallint;
 

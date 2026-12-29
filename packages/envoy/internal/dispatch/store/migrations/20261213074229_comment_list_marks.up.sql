@@ -1,6 +1,22 @@
 -- replaces: 20261213074229_comment_list_marks.up.sql sha256:fb60de8785ce74bb87c05b0b24bf54233ab143c64ac2a89b23f231b58b8114f2
 -- replaces: 20261213074229_comment_list_marks.up.sql sha256:17dec6245a16056c8707b5f221b9258e70176a7068856eb7a375e3c687bc06b1
 -- replaces: 20261213074229_comment_list_marks.up.sql sha256:6f744682940eee0d341698ab5e26c234697955a195afe981a25f05502f74c8ac
+-- The migration takes SHARE ROW EXCLUSIVE on comments, comment_mentions and comment_deliveries
+-- (ENABLE ALWAYS below) and on comment_watermarks (the guard's create trigger), each held to its
+-- commit, and a comment write holds ROW EXCLUSIVE on each table it writes. It takes the comment
+-- tables first and comment_watermarks after them, the order a write takes them in, since the
+-- deferred triggers write the watermark at the write's commit. A write that takes the comment
+-- tables in another order, such as a mention written before its comment is edited, can still
+-- close a cycle with it. Under the runner's five-second bound either side can then lose: Postgres
+-- checks a session for a deadlock once, deadlock_timeout (1 s by default) after it starts to
+-- wait. Half a second makes this migration give up first instead, with 55P03, applying nothing;
+-- the write commits, and the runner tries the migration again.
+--
+-- PostgreSQL does not disable the five marking and guard triggers (ENABLE ALWAYS below) on a
+-- logical replication subscriber: its apply worker writes under session_replication_role =
+-- replica, so they fire on the rows it applies, beside the watermarks and marks the publisher
+-- sends with them. An operator who subscribes a database to this one disables the five triggers
+-- on the subscriber before it applies changes.
 set local lock_timeout = '500ms';
 
 create table comment_list_marks (

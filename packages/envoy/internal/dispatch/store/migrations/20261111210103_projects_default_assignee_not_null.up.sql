@@ -1,7 +1,23 @@
 -- replaces: 20261111210103_projects_default_assignee_not_null.up.sql sha256:7614f35e79d0803c24e77b38436ff0b9619dcc38b7cdee87db19650ddc9df74d
 -- replaces: 20261111210103_projects_default_assignee_not_null.up.sql sha256:3b21ec34be80c7a9896da36a59682e2f075decdabc6a4ce3246ddb75979b575b
 -- replaces: 20261111210103_projects_default_assignee_not_null.up.sql sha256:feeda2de45520a2b4622f3d81a36955aa8387d1ef4ddae2e71d4161abb8e71ab
--- Before crossing this migration, run those two fill statements on the release still serving,
+-- A project neither source names stops the migration with its key in the message, because a
+-- `select` cannot raise: the test lives inside a DO block, which can. The repair the message
+-- names is one the operator can run at the moment it fires: this deploy is stop-the-world
+-- (below), so no server of either release is up and no route can be called. It is a write to the
+-- column itself, `update projects set default_assignee = '<the person''s email>' where key =
+-- '<KEY>';` on this database, and then the deploy again.
+--
+-- **Stop-the-world.** The narrowing ships with the fill in one release, which the expand-then-
+-- contract rule (`internal/dispatch/store/README.md`) otherwise splits
+-- across two. Cross this migration only with every server of the earlier release stopped.
+-- A Kubernetes Deployment's `strategy: Recreate` stops old pods before new ones start;
+-- otherwise scale to zero first (packages/envoy/infra/README.md).
+-- The release that boots over it writes a
+-- default on every project it creates. A release older than this one started over the new schema
+-- again creates projects with no default, which this column now refuses (23502), so that create
+-- answers 500: recover a failed deploy forward, as 0113 and 0117 require.
+-- Before crossing this migration, run the two UPDATE statements below on the release still serving,
 -- then run this read-only query to list projects neither source named:
 --
 --     select key from projects where default_assignee is null order by key;

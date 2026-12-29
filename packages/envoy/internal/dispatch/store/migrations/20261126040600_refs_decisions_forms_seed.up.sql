@@ -2,6 +2,7 @@
 -- replaces: 20261126040600_refs_decisions_forms_seed.up.sql sha256:1f4a0dffa933ed99e6e0aa2da745c1faa6916f0b39ecca821ee44809c02db672
 -- replaces: 20261126040600_refs_decisions_forms_seed.up.sql sha256:83ef43a487bf8b64048081dafe895040d3b4971ed6d074701effa4e4ab56f604
 -- replaces: 20261126040600_refs_decisions_forms_seed.up.sql sha256:4b610ed8a38528662c69a5d4ac925311b52f1ca4f1def60e27c224dd7d08a6e5
+-- kept for one release: decisions-ref-repair
 insert into refs_decisions_forms_seed_owed (kind, id)
 select 'comment', id from comments
 union all

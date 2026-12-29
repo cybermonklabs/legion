@@ -3,6 +3,7 @@
 -- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:5b7d16ec15cf1ff08186383e517bd0a2c2e1f3db7e0a36664ac873708a298419
 -- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:c455d64ff97de78f1017a5ce85b7b0cb8d54d6748d0039225bbf8765cb11c848
 -- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:20b8f512a161ed9f6d07999b4dc386b4c4c53487886ace9817ab7f708f9ea18e
+-- kept for one release: decisions-ref-repair
 create or replace function refs_decisions_forms_relay() returns trigger language plpgsql as $$
 begin
   insert into refs_decisions_forms_owed (kind, id)
