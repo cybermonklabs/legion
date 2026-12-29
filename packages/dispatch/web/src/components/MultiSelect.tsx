@@ -227,8 +227,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
   });
   const note =
-    loadingMessage ??
-    (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined);
+    error !== null
+      ? undefined
+      : (loadingMessage ??
+        (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined));
 
   const giveBack = () => {
     const opener = anchorRef === undefined ? triggerRef.current : openerRef.current;
