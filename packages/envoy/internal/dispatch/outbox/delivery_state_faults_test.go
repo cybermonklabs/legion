@@ -105,7 +105,7 @@ func (s *stateOnlyLane) refuseMarks(t *testing.T) func() {
 			if new.published_at is not null then raise exception 'the record fails'; end if;
 			return new;
 		end $$;
-		create trigger refuse_mark before update on event_delivery_state for each row execute function refuse_mark();
+		create trigger refuse_mark before update on events for each row execute function refuse_mark();
 	`); err != nil {
 		t.Fatalf("refuse authoritative marks: %v", err)
 	}
