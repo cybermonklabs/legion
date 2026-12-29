@@ -308,6 +308,22 @@ func TestASearchRouteReservesItsRecordBeforeItAnswers(t *testing.T) {
 	})
 }
 
+const interruptTestPath = "/agents/" + interruptTestSession + "/interrupts"
+
+func postInterrupt(t *testing.T, handler http.Handler, turnID string) *httptest.ResponseRecorder {
+	t.Helper()
+	return dispatchRequest(t, handler, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turnID}, "alice")
+}
+
+type interruptSource struct {
+	agentstream.Source
+	answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)
+}
+
+func (s interruptSource) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+	return s.answer(send, reply, session, turn)
+}
+
 type stopWindowClock struct {
 	*clocktest.Fake
 	reached, release chan struct{}

@@ -42,13 +42,6 @@ import (
 
 const otherInterruptTestSession = "d903e748-7771-45f7-a83f-ed0246c7832a"
 
-const interruptTestPath = "/agents/" + interruptTestSession + "/interrupts"
-
-func postInterrupt(t *testing.T, handler http.Handler, turnID string) *httptest.ResponseRecorder {
-	t.Helper()
-	return dispatchRequest(t, handler, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turnID}, "alice")
-}
-
 func expectInterrupt(t *testing.T, response *httptest.ResponseRecorder, turnID string, outcome agentstream.StopOutcome, withdrawn []string, reason string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -133,15 +126,6 @@ func sendWithdrawalMessage(t *testing.T, handler http.Handler, issue, session st
 		t.Fatalf("seed targeted message: want one attempt to %s, got %+v", session, message.Deliveries)
 	}
 	return message
-}
-
-type interruptSource struct {
-	agentstream.Source
-	answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)
-}
-
-func (s interruptSource) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
-	return s.answer(send, reply, session, turn)
 }
 
 type observedControlCheck struct {

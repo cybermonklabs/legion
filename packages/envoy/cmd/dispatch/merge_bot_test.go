@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,7 +270,8 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 		releaseTeller()
 		testwait.Receive(t, "shutdown to return at the test's end", done)
 	})
-	joins := fmt.Sprintf("created by main.startJoins in goroutine %d\n", testwait.Receive(t, "the shutdown to start", ids))
+	pkg := reflect.TypeFor[startupState]().PkgPath() + "."
+	joins := fmt.Sprintf("created by %sstartJoins in goroutine %d\n", pkg, testwait.Receive(t, "the shutdown to start", ids))
 	trace := testwait.UntilPolling(t, 100*time.Millisecond, "shutdown's merge_bot step to wait on the merge bot's loop", func() (string, bool) {
 		select {
 		case <-done:
@@ -277,7 +279,7 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 		default:
 		}
 		for _, stack := range goroutinetest.Traces() {
-			if strings.Contains(stack, joins) && strings.Contains(stack, "main.(*startupState).startMergeBot.func1") && strings.Contains(stack, "main.waitForJob(") {
+			if strings.Contains(stack, joins) && strings.Contains(stack, pkg+"(*startupState).startMergeBot.func1()") && strings.Contains(stack, pkg+"waitForJob(") {
 				return stack, true
 			}
 		}

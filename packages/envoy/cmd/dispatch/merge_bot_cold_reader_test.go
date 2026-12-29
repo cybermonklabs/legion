@@ -68,7 +68,7 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 		if _, found, err := records.Head(testwait.Context(t), "acme", "widgets", "7", head); err != nil || found {
 			t.Fatalf("warm the reader on the empty bucket: found %t, %v", found, err)
 		}
-		if err := listener.Record(testwait.Context(t), contracts.CIObservation{
+		if _, err := listener.Record(testwait.Context(t), contracts.CIObservation{
 			Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "go-checks", CheckRunID: 901,
 			Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339),
 		}); err != nil {
