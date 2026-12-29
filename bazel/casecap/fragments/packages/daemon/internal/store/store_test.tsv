@@ -617,6 +617,12 @@
 ["TestTheSuperviseMigrationStripsTheQuiesceKeyFromQueuedRows"]	300
 ["TestTheTakenBackMarkArrivesWith0053"]	300
 ["TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationAppliesAgain"]	300
+["TestTheTaskFenceRepairChangesNothingOnAStraightUpgradeButItsVersion"]	300
+["TestTheTaskFenceRepairFailsWhenItsLastWriterLetsGoJustAfterItsBudget"]	300
+["TestTheTaskFenceRepairGivesUpWhenItsBudgetIsSpent"]	300
+["TestTheTaskFenceRepairMakesOnlyTheMissingTriggersAndRefusesOneThatDiffers"]	300
+["TestTheTaskFenceRepairRestoresTheFenceAfterAWayBackBelowTheTreeFence"]	300
+["TestTheTaskFenceRepairWaitsOutItsWritersWithinItsBudget"]	300
 ["TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker"]	300
 ["TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue"]	300
 ["TestTheToldParentIsAddedAt20261029120900"]	300
