@@ -47,7 +47,7 @@ export const LIST_PANELS = {
 
 export const LIST_SHOW_MORE = {
   details: ":scope > div > button",
-  header: ":scope > button",
+  header: ":scope > div > button",
 } as const satisfies Record<ListSurface, string>;
 
 export function widthOf(testInfo: TestInfo): number {
