@@ -125,16 +125,58 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
+interface CountFace {
+  readonly value: number;
+  readonly atLeast?: boolean;
+  readonly marks?: Readonly<Record<`data-${string}`, string>>;
+}
+
+export type ButtonCount =
+  | (CountFace & { readonly place?: "after"; readonly unit: string })
+  | (CountFace & { readonly place: "before" });
+
+export function CountWords({
+  count,
+  label,
+}: {
+  readonly count: ButtonCount;
+  readonly label: string;
+}) {
+  const number = (
+    <span
+      {...count.marks}
+    >{`${count.value.toLocaleString()}${count.atLeast === true ? "+" : ""}`}</span>
+  );
+  if (count.place === "before") {
+    return (
+      <span>
+        {number} {label}
+      </span>
+    );
+  }
+  return (
+    <span>
+      {label}
+      {" · "}
+      {number}
+      {` ${count.unit}`}
+    </span>
+  );
+}
+
+export type ButtonProps = Omit<PressProps, "variant"> & {
+  readonly children: string;
+  readonly count?: ButtonCount;
+} & (
     | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
     | { readonly variant: OwnLookVariant; readonly icon?: never }
   );
 
-export function Button({ children, icon, ...props }: ButtonProps) {
+export function Button({ children, count, icon, ...props }: ButtonProps) {
   return (
     <PressButton {...props} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
-      {children}
+      {count === undefined ? children : <CountWords count={count} label={children} />}
     </PressButton>
   );
 }

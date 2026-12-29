@@ -110,3 +110,17 @@ test("a text button draws no tooltip where the page has none", () => {
     true
   );
 });
+
+test("a text button draws a count beside its label", () => {
+  const { rerender } = render(
+    <TextButton count={{ marks: { "data-earlier-count": "" }, unit: "left", value: 3 }}>
+      Show more
+    </TextButton>
+  );
+  expect(
+    screen.getByRole("button", { name: "Show more · 3 left" }).querySelector("[data-earlier-count]")
+      ?.textContent
+  ).toBe("3");
+  rerender(<TextButton count={{ place: "before", value: 3 }}>earlier results</TextButton>);
+  expect(screen.getByRole("button", { name: "3 earlier results" })).toBeTruthy();
+});
