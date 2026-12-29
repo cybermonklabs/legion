@@ -150,6 +150,29 @@ func ciScopedBridgeHead(check *displaymodel.CheckBlock, scope string, subject ch
 	return delivery.NewestHead{}, false
 }
 
+// ciUnscopedBridgeHead is ciScopedBridgeHead for a check with no ci_repo: at subject, a head the
+// bridge keys under its commit repository, the head of the pull request at it keyed under another
+// repository (a parent's), with subject's commit repository (a fork's) as its head's, at subject's
+// commit, where check has a CI-absent result at subject under either repository: written now under
+// the fork, or stored before the roll under the parent (preRollCIAbsenceRepo). Main named such a
+// head, a former head of the parent's pull request in its row's open lifetime (checkStateSubjects),
+// by the parent; the row's repository and number carry that pull request into the record selection
+// (ciRecordHeads.of), which reads the parent's record where it holds a fact of the commit (review of
+// 49e9b5cf, finding 2). false where scope names a repository, or no pull request at subject is keyed
+// under another repository.
+func ciUnscopedBridgeHead(check *displaymodel.CheckBlock, scope string, subject checkStateHead) (delivery.NewestHead, bool) {
+	if scope != "" {
+		return delivery.NewestHead{}, false
+	}
+	for _, pr := range subject.pullRequests {
+		if pr.rowRepo != "" && !strings.EqualFold(pr.rowRepo, subject.repo) &&
+			(hasCIAbsenceAt(check, subject.repo, subject.sha) || hasCIAbsenceAt(check, pr.rowRepo, subject.sha)) {
+			return delivery.NewestHead{Repo: pr.rowRepo, HeadRepo: subject.repo, Number: pr.number, HeadSHA: subject.sha}, true
+		}
+	}
+	return delivery.NewestHead{}, false
+}
+
 // ciRecordSubject is subject as the CI record its check reads under scope holds it (ciRecordHead,
 // whose hasFact says whether a parent's record holds a fact of the commit): subject itself, or the
 // head of the pull requests at subject keyed under a parent, in the parent's record.

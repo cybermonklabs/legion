@@ -204,7 +204,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		p := &proved[i]
 		if reader.at != noCommitNamed {
 			for key, subject := range bridgeSubjects {
-				if key.commit == reader.at && (p.scope == "" || p.scope == key.repo) &&
+				if head, found := ciUnscopedBridgeHead(p.check, p.scope, subject); key.commit == reader.at && found {
+					p.heads = withCIHead(p.heads, head)
+				} else if key.commit == reader.at && (p.scope == "" || p.scope == key.repo) &&
 					hasCIAbsenceAt(p.check, key.repo, key.commit) {
 					p.heads = withCIHead(p.heads, delivery.NewestHead{Repo: subject.repo, Number: subject.pullRequests[0].number, HeadSHA: key.commit})
 				} else if head, found := ciScopedBridgeHead(p.check, p.scope, subject); key.commit == reader.at && found {
@@ -760,7 +762,15 @@ func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope 
 		candidates = []delivery.NewestHead{row.Newest()}
 	}
 	if len(candidates) == 0 {
-		return ciRecordHead(head, scope, []delivery.NewestHead{head}, func(delivery.NewestHead) bool { return true }, nil), nil
+		if strings.EqualFold(head.CommitRepo(), head.Repo) {
+			return ciRecordHead(head, scope, []delivery.NewestHead{head}, func(delivery.NewestHead) bool { return true }, nil), nil
+		}
+		// A former head of a parent's pull request the bridge admits (ciScopedBridgeHead,
+		// ciUnscopedBridgeHead): no row holds it now, so the head itself, keyed under its row with
+		// its row's number, is the one candidate, and the parent's record is read where it holds a
+		// fact of the commit, as at a current head (review of 49e9b5cf, finding 2).
+		candidates = []delivery.NewestHead{head}
+		open[ciPullKey(head.Repo, head.Number)] = true
 	}
 	current := func(candidate delivery.NewestHead) bool { return open[ciPullKey(candidate.Repo, candidate.Number)] }
 	return ciRecordHead(head, scope, candidates, current, func(repo string) (bool, error) {
