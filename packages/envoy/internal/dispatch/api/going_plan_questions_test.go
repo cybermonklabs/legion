@@ -75,6 +75,25 @@ func (l *claimQuestionListener) watch(t *testing.T, database *store.Store, run, 
 		} else {
 			l.free.Add(1)
 		}
+		var readErr error
+		var open []string
+		testwait.Until(t, "the listener question to hold no open transaction", func() ([]string, bool) {
+			if ctx.Err() != nil {
+				return open, true
+			}
+			readErr = database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(state || ': ' || left(query, 120)), '{}')
+				from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
+					and backend_type = 'client backend' and xact_start is not null`).Scan(&open)
+			return open, readErr != nil || len(open) == 0
+		})
+		if readErr != nil {
+			t.Errorf("look for an open transaction while the listener is asked: %v", readErr)
+			return readErr
+		}
+		if len(open) != 0 {
+			t.Errorf("the listener was asked while transactions stood open: %q", open)
+			return ctx.Err()
+		}
 		if next := int(moved.Add(1)) - 1; next < len(moves) {
 			_, err := database.Pool.Exec(ctx, questionClaimSQL, issue, moves[next])
 			return err

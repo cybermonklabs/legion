@@ -6,8 +6,8 @@ body: |-
   sent, and when the build that the servers run is announced. The merge window reads no legacy CI
   record for a closed pull request, an old head or a malformed number. Signing out no longer waits
   for a push that is being sent. A push claimed before sign-out can still start up to three seconds
-  after its claim and take up to three more seconds to send, reaching the device up to six seconds
-  after sign-out; a later question does not reach the signed-out device. Dispatch makes at most two
+  after its claim and take up to three more seconds to send: it can leave Dispatch up to six seconds
+  after sign-out. A later question does not reach the signed-out device. Dispatch makes at most two
   rounds of claim-holder reads for the whole plan or approval. If it needs another round, it refuses
   the plan or approval, even when two different issues' claims changed in turn. A server
   that stops while it sends a push leaves it to be sent again after 12 seconds. A plan or an

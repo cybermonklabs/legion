@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -148,26 +150,50 @@ func TestAMalformedWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 	}
 }
 
-type noWindowPreReadQueries struct {
+type windowPreReadQueries struct {
 	store.Queryer
-	t *testing.T
+	t       *testing.T
+	serving int
 }
 
-func (q noWindowPreReadQueries) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	q.t.Error("the malformed number queried Postgres before it was refused")
+func (q *windowPreReadQueries) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if sql == "select "+cievents.ServingSelect {
+		q.serving++
+	} else {
+		q.t.Error("the malformed number queried eligibility before it was refused")
+	}
 	return q.Queryer.QueryRow(ctx, sql, args...)
 }
 
-func TestAWindowSettlementRefusesABadNumberBeforeItsQueries(t *testing.T) {
+func TestAWindowSettlementRefusesABadNumberBeforeItsEligibilityQuery(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	q := noWindowPreReadQueries{Queryer: pool, t: t}
+	q := &windowPreReadQueries{Queryer: pool, t: t}
 	fields := map[string]json.RawMessage{"check_runs": json.RawMessage(`[]`)}
 	for _, number := range []string{"", "not-a-number", "0", "-1"} {
 		p := map[string]string{"kind": "checks", "repo": "acme/widgets", "number": number, "sha": sha("e")}
 		if _, err := windowLegacyCheckRuns(ctx, q, "acme/widgets", unreadCIRecords{t}, slog.Default(), p, fields); !errors.Is(err, errWindowMalformed) {
-			t.Errorf("number %q answered %v, want malformed before either query", number, err)
+			t.Errorf("number %q answered %v, want malformed before the eligibility query", number, err)
 		}
+	}
+	if q.serving != 4 {
+		t.Errorf("serving-mode reads = %d, want 4 before the number checks", q.serving)
+	}
+}
+
+func TestAnEventModeWindowJournalIgnoresABadNumber(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	cieventstest.ServeForTest(t, pool)
+	p := map[string]string{"kind": "checks", "repo": repo, "number": "0", "sha": sha("e")}
+	fields := map[string]json.RawMessage{"check_runs": json.RawMessage(`[]`)}
+	since := journalLastID(t, ctx, pool)
+	if err := RecordWindowEvents(ctx, pool, nil, []string{repo}, p, fields, "", unreadCIRecords{t}); err != nil {
+		t.Fatalf("the event-mode journal answered %v, want the bad number ignored", err)
+	}
+	if got := journalRowsSince(t, ctx, pool, since); got != "" {
+		t.Errorf("the event-mode bad number journalled %q, want none", got)
 	}
 }
 
@@ -209,6 +235,15 @@ func TestAnIneligibleWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 			}
 			if got := journalRowsSince(t, ctx, pool, since); got != "" {
 				t.Errorf("the ineligible settlement journalled %q, want none", got)
+			}
+			if row == "a bad number" {
+				var reason string
+				if err := pool.QueryRow(ctx, `select reason from merge_window_event_gaps where repo = $1`, repo).Scan(&reason); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(reason, errWindowNotRecorded.Error()) {
+					t.Errorf("the bad number is parked for %q, want no failed write named", reason)
+				}
 			}
 		})
 	}

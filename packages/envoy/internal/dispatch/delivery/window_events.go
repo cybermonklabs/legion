@@ -133,16 +133,16 @@ func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, windowRepo stri
 	if ci == nil || p["kind"] != "checks" {
 		return legacyCheckRuns{outcome: legacyRunsNoReader}, nil
 	}
-	number, err := (windowEnvelope{p: p}).number()
-	if err != nil {
-		return legacyCheckRuns{}, err
-	}
 	event, err := cievents.Serving(ctx, q)
 	if err != nil {
 		return legacyCheckRuns{}, err
 	}
 	if event {
 		return legacyCheckRuns{outcome: legacyRunsEventServing}, nil
+	}
+	number, err := (windowEnvelope{p: p}).number()
+	if err != nil {
+		return legacyCheckRuns{}, err
 	}
 	if _, err := decodeLegacyWindowSettlement(fields); err != nil {
 		return legacyCheckRuns{outcome: legacyRunsRead}, nil
