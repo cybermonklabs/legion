@@ -204,6 +204,7 @@ func (w *world) step(s Step) {
 			w.stoppedOn = w.conn
 		}
 		for l := range w.of {
+			w.heldAtStop[l] = w.of[l].told == ToldHeld
 			w.moves(l)
 		}
 		after = func() { client.Stop(s.Within.d()) }
