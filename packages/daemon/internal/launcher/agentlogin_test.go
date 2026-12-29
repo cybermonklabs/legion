@@ -128,7 +128,11 @@ func newLoginRig(t *testing.T, env ...string) *loginRig {
 	if err := os.WriteFile(tokenFile, []byte(loginPodToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(fixed, agentSecretsBinary)
+	tools := filepath.Join(fixed, "bin")
+	if err := os.MkdirAll(tools, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(tools, agentSecretsBinary)
 	if err := execfile.Write(binary, []byte(fakeAgentSecrets), 0o700); err != nil {
 		t.Fatal(err)
 	}
