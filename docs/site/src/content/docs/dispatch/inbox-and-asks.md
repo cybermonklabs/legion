@@ -155,8 +155,8 @@ asks, and choosing either of those takes **Blocked on you** off.
 **Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
 Project and Assignee. Each opens a list you can search, and every value in it carries how many
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
-reads 3 has three rows behind it unless the search text hides them, and one that reads 0 empties the
-list.
+reads 3 has three rows behind it unless the search text hides them, and one that reads 0 has none:
+picked alone in its field, it leaves the list empty.
 
 Type offers four choices: Question, Decision, Approval and Threads. An ask's thread keeps its
 ask type after the answer. **Threads** includes comment threads, messages on issues and direct
