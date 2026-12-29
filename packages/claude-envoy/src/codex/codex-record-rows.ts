@@ -425,6 +425,17 @@ export function createCodexRecordRows(options: {
     rows: (recorded: readonly RowReference[]) => inTurn(() => rowsWith(recorded)),
     sync: (wanted: readonly RowReference[]) => inTurn(() => sync(wanted)),
     latestTurn: (thread: string) => inTurn(() => latestTurn(thread)),
+    /** Whether the last read found a rollout and could read each of its lines. */
+    isWhole: () =>
+      held.size > 0 &&
+      held
+        .values()
+        .every(
+          ({ content }) =>
+            content !== undefined &&
+            content.firstUnread === undefined &&
+            content.complete === content.stamp.size,
+        ),
     journal: async (): Promise<HostRead<JournalIdentity>> => ({
       kind: "found",
       value: { journalId: binding.journalId, incarnation: `codex-thread:${binding.sessionId}` },

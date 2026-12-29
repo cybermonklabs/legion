@@ -64,6 +64,7 @@ export type LegacyTakeoverInput = {
   readonly people: Iterable<{
     readonly identity: HandledIdentity;
     readonly evidence?: LegacyEvidence;
+    readonly takenAt?: number | undefined;
   }>;
   readonly commands: Iterable<CommandPayload>;
 };
@@ -114,7 +115,8 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     if (person.identity.person === undefined)
       return { kind: "unavailable", reason: "Legacy person evidence has no exact attribution" };
     if (person.evidence === undefined) {
-      records.push(make("acceptance-attempt", { identity: person.identity, acceptedAt: now }));
+      const { identity, takenAt } = person;
+      records.push(make("acceptance-attempt", { identity, acceptedAt: now, takenAt }));
     } else {
       addEvidence(person.identity, person.evidence);
     }

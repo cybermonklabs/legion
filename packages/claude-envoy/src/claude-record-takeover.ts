@@ -32,6 +32,7 @@ import {
   readReplayState,
   replayStateFile,
 } from "./replay-state"
+import type { TakenLines } from "./taken-lines"
 import {
   readTakenMessages,
   TAKEN_SUFFIX,
@@ -92,6 +93,7 @@ export type TakeoverRecords = Pick<
     ): Promise<
       HostRead<readonly { readonly row: RowReference; readonly identity: HandledIdentity }[]>
     >
+    takenLines(olderPosts: ReadonlyMap<string, string>): Promise<HostRead<TakenLines>>
     keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
   }
 
@@ -205,11 +207,14 @@ export async function takeOverClaudeRecords(options: {
           ? { kind: "retain" }
           : { kind: "replace", topics: rememberedTopics(topics) }
     }
-    const historical = await records.listLegacyRows(
-      new Map(turns.rows.map(({ row, message_id }) => [row, message_id])),
-    )
+    const olderPosts = new Map(turns.rows.map(({ row, message_id }) => [row, message_id]))
+    const historical = await records.listLegacyRows(olderPosts)
     if (historical.kind === "unavailable") return historical
-    const people: { identity: HandledIdentity; evidence?: LegacyEvidence }[] = []
+    const lines: HostRead<TakenLines> =
+      takenAt.size === 0 ? { kind: "absent" } : await records.takenLines(olderPosts)
+    if (lines.kind === "unavailable") return lines
+    const isNamed = (id: string): boolean => lines.kind === "found" && lines.value.named.has(id)
+    const people: { identity: HandledIdentity; evidence?: LegacyEvidence; takenAt?: number }[] = []
     const commands: CommandPayload[] = []
     const commandStates = new Map(turns.commands)
     for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
@@ -243,19 +248,18 @@ export async function takeOverClaudeRecords(options: {
               : { ...evidence, state },
           )
         }
-        people.push({
-          identity,
-          ...(taken.has(id) && !waiting.has(key)
-            ? {
-                evidence: {
-                  kind: "take",
-                  source: turnsPath,
-                  fingerprint: turnsSource?.fingerprint ?? "retained-take",
-                  ...(at === undefined ? {} : { takenAt: at }),
-                } as const,
-              }
-            : {}),
-        })
+        if (!taken.has(id) || waiting.has(key)) people.push({ identity })
+        else if (at !== undefined && state === undefined && !isNamed(id))
+          people.push({ identity, takenAt: at })
+        else {
+          const evidence: LegacyEvidence = {
+            kind: "take",
+            source: turnsPath,
+            fingerprint: turnsSource?.fingerprint ?? "retained-take",
+            ...(at === undefined ? {} : { takenAt: at }),
+          }
+          people.push({ identity, evidence })
+        }
       }
     }
     if (missing)

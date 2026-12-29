@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import { fitArgument } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
   codexInboxDirectory,
@@ -12,7 +14,15 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
-import { codexConversations, hookContextRow, inputRows, typedRows } from "./codex-record-fixture"
+import {
+  codexConversations,
+  hookContextRow,
+  inputRows,
+  type PersonOptions,
+  type RolloutRow,
+  typedRows,
+  turnInterrupted,
+} from "./codex-record-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 
 const open = codexConversations()
@@ -55,6 +65,9 @@ test("Codex takes over shown legacy cards and exact takes but not an unshown att
     ...inputRows(run.card(frames.shownCard)),
     ...inputRows(run.card(run.mail("evt-reused", "the agent's event"))),
     ...typedRows("Words the person also typed."),
+    hookContextRow(
+      inboxContext([{ content: "The words whose take survived.", dispatchMessageId: TAKEN }]),
+    ),
   )
   await writeReplayState(replayStateFile(run.state, THREAD), {
     ledger: [
@@ -93,6 +106,119 @@ test("Codex takes over shown legacy cards and exact takes but not an unshown att
     acceptedOnly: "queued",
     command: "done",
   })
+})
+
+const HOOKED = "The words that the hook got."
+const CORRECTED = "The words as Dispatch has them now."
+const LONG = "One long word after the other. ".repeat(5_000)
+const PEOPLE_WROTE = `[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\n\nmessage ${TAKEN}, alice:\n${HOOKED}`
+const hookRow = (dispatchMessageId: string) =>
+  hookContextRow(inboxContext([{ content: HOOKED, dispatchMessageId }]))
+
+function realTurn(): readonly RolloutRow[] {
+  const file = join(import.meta.dir, "fixtures", "codex", "message-during-a-tool-call.jsonl")
+  const rows = readFileSync(file, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as RolloutRow & { readonly timestamp: string })
+  const end = Date.parse(rows.at(-1)?.timestamp ?? "")
+  return rows.map(({ timestamp, type, payload }) => ({
+    at: Date.now() - (end - Date.parse(timestamp)),
+    type,
+    payload,
+  }))
+}
+
+async function startedAfterMark(rows: readonly RolloutRow[], torn = "") {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  mkdirSync(join(run.state, "turns"))
+  writeFileSync(
+    userTurnStateFile(run.state, THREAD),
+    JSON.stringify({ handled: [`${TAKEN}#1`], commands: [], rows: [] }),
+  )
+  await recordTakenMessage(run.state, { sessionId: THREAD, messageId: TAKEN })
+  journal.append(...rows, turnInterrupted)
+  if (torn !== "") appendFileSync(journal.path, torn)
+  await run.start(journal)
+  return { ...run, journal }
+}
+
+const COPIES: readonly PersonOptions[] = [{}, { attempt: 2 }, { attempt: 2, mode: "aside" }]
+const TOLD = [SHOWN_BEFORE_UPDATE_REFUSAL]
+
+test.each<readonly [string, "shows" | "is hidden", () => readonly RolloutRow[], torn: string]>([
+  ["no line came", "shows", () => [], ""],
+  ["only another message's label came", "shows", () => [hookRow(ACCEPTED)], ""],
+  ["a start listed what people wrote", "shows", () => [hookContextRow(PEOPLE_WROTE)], ""],
+  ["a prompt had begun the turn", "shows", realTurn, ""],
+  ["a prompt was typed after it", "shows", () => typedRows("Go on."), ""],
+  ["prompts stand on both sides", "shows", () => [...realTurn(), ...typedRows("Go on.")], ""],
+  ["an input holds its words", "is hidden", () => [...realTurn(), ...inputRows(HOOKED)], ""],
+  ["an input holds Dispatch's words", "is hidden", () => [...realTurn(), ...inputRows(CORRECTED)], ""],
+  ["the last line is torn", "is hidden", realTurn, '{"type":"response_item"'],
+])(
+  "where an earlier release's hook marked a message as taken and %s, a copy of it %s",
+  async (_, fate, rows, torn) => {
+    for (const copy of COPIES) {
+      const run = await startedAfterMark(rows(), torn)
+      const again = run.person(TAKEN, HOOKED, copy)
+      run.person(TAKEN, CORRECTED, copy)
+      const isShown = fate === "shows"
+      if (isShown) {
+        const { answers } = run.send(again)
+        const queued = await run.nextRun()
+        queued.end()
+        run.journal.append(...inputRows(queued.message, queued.clientId))
+        await run.until("the card's saved row to answer its frame", () => answers().includes("done"))
+      } else {
+        expect(await run.relay(again)).toBe("done")
+      }
+      expect(run.dispatch.replies.map(({ body }) => body.error)).toEqual(isShown ? [] : TOLD)
+      expect(await run.relay(again)).toBe("done")
+      expect(run.dispatch.replies).toHaveLength(isShown ? 0 : 1)
+      await run.kill()
+    }
+  },
+)
+
+test("a marked message whose label came is hidden, and the sender of its Retry is told", async () => {
+  for (const [copy, told] of [
+    [{}, []],
+    [{ attempt: 2 }, TOLD],
+  ] as const) {
+    const run = await startedAfterMark([...realTurn(), hookRow(TAKEN)])
+    expect(await run.relay(run.person(TAKEN, HOOKED, copy))).toBe("done")
+    expect(run.dispatch.replies.map(({ body }) => body.error)).toEqual([...told])
+    await run.kill()
+  }
+})
+
+test("a long input that Codex got cut is known by its beginning once its file is gone", async () => {
+  const spills = join(open(THREAD).root, "spills")
+  const cut = fitArgument(LONG, spills)
+  rmSync(spills, { recursive: true })
+  const run = await startedAfterMark([...realTurn(), ...inputRows(cut)])
+  expect(await run.relay(run.person(TAKEN, LONG))).toBe("done")
+  expect(run.dispatch.replies.map(({ body }) => body.error)).toEqual(TOLD)
+})
+
+test("a marked message waits while Dispatch does not say its present words, and shows once it does", async () => {
+  const run = await startedAfterMark(realTurn())
+  const again = run.person(TAKEN, HOOKED)
+  run.dispatch.silent = true
+  expect(await run.relayOnce(again)).toBe("nak")
+  expect(run.dispatch.replies).toEqual([])
+  run.dispatch.silent = false
+  expect(await run.relay(again)).toBe("queued")
+})
+
+test("a marked command never reaches Codex again, whatever the rollout holds", async () => {
+  for (const copy of COPIES) {
+    const run = await startedAfterMark(realTurn())
+    expect(await run.relay(run.person(TAKEN, "/model standin", copy))).toBe("done")
+    await run.kill()
+  }
 })
 
 test("Codex takes over a direct post that an earlier release queued, and one that its hook showed", async () => {

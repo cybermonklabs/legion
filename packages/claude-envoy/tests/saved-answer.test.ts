@@ -374,6 +374,35 @@ async function takenBeforeUpdate(): Promise<Fixture> {
   return f
 }
 
+test.each([1, 2])(
+  "a command that an older release marked as taken does not run again as attempt %d",
+  async (attempt) => {
+    const f = await fixture("/compact")
+    await f.runtime.append([
+      f.runtime.record("acceptance-attempt", {
+        identity: f.identity,
+        acceptedAt: 60,
+        takenAt: 50,
+      }),
+    ])
+    let ran = 0
+    const { reply } = answersAtDispatch()
+    const router = claudeRouter(f, f.runtime, reply, {
+      runCommand: async () => {
+        ran += 1
+        throw new Error("the command ran again")
+      },
+    })
+    const { body } = f
+    const eventId = `again-${attempt}`
+    const raw = personSendFrame({ session: sessionId, eventId, messageId, body, attempt })
+    expect(await deliveryOn(f.runtime, router, reply).enqueue({ subject, raw }, openDelivery)).toBe(
+      true,
+    )
+    expect(ran).toBe(0)
+  },
+)
+
 const ask = async () => "the answer"
 const TOLD = { error: SHOWN_BEFORE_UPDATE_REFUSAL }
 

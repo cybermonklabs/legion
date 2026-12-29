@@ -73,6 +73,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import {
   CLAUDE_STOP_NOT_KNOWN,
+  readAttempt,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
   StopUnreadError,
@@ -89,6 +90,7 @@ import type {
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
+import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
 import type { PreparedRecordedTurn, UserTurnRouter } from "./user-turn-router"
 import type { UserTurnState } from "./user-turn-state"
 
@@ -132,6 +134,7 @@ function owedAnswer(view: RecordView, identity: HandledIdentity): OwedAnswer | u
 
 export interface DeliveryRecords extends ConfirmedHostRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
+  takenLines?(): Promise<HostRead<TakenLines>>
   recordPersonAttempt?(identity: HandledIdentity, words: string): Promise<HostWrite>
   refusePersonAttempt?(identity: HandledIdentity): Promise<HostWrite>
   recordPersonAttribution?(
@@ -177,6 +180,8 @@ export interface ClaudeRecordRuntime {
   /** The line that makes this copy a repeat now. */
   findRepeat(identity: HandledIdentity): Promise<RowReference | undefined>
   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
+  /** What the conversation says of an earlier release's marks, or nothing where it cannot be read. */
+  takenLines(): Promise<TakenLines | undefined>
   row(identity: HandledIdentity, check: () => void, signal?: AbortSignal): Promise<DurableEffect>
   rowsChanged(): void
   /**
@@ -454,6 +459,12 @@ export function createClaudeRecordRuntime(
     append,
     record,
     findRepeat: (identity) => taggedRow(() => records.findRepeat(binding, identity, now())),
+    async takenLines() {
+      const { takenLines } = store
+      if (takenLines === undefined) return undefined
+      const lines = await ask(() => during(calls, takenLines()))
+      return lines.kind === "found" ? lines.value : undefined
+    },
     find,
     async complete(identity, outcome) {
       await tracked(
@@ -892,6 +903,24 @@ export function createClaudeRecordDelivery(
         return held.size >= WITHDRAWABLE_MESSAGE_LIMIT && !held.has(entry.id)
       }
 
+      const presentWords = async (post: DispatchDelivery): Promise<string | undefined> => {
+        try {
+          const { dispatch } = input
+          return dispatch && (await readAttempt(dispatch, recipient, post))?.body
+        } catch (error) {
+          if (error instanceof StopUnreadError && error.refused) return undefined
+          throw error
+        }
+      }
+
+      const mayHaveBeenSeen = async (view: RecordView, post: DispatchDelivery) => {
+        const take = openTake(view, identity, runtime.now())
+        if (take === undefined) return false
+        if (slashCommandFrom(post.body) !== undefined) return true
+        const lines = await runtime.takenLines()
+        return lines === undefined || mayHoldTaken(lines, take, post.body, () => presentWords(post))
+      }
+
       let isPreparing = false
       let isAtRouter = false
       const prepare = async (): Promise<Prepared> => {
@@ -913,14 +942,19 @@ export function createClaudeRecordDelivery(
         if (target.mode !== "btw" && (await runtime.findRepeat(identity)) !== undefined) {
           return { kind: "handled" }
         }
+        const refused = (reason: string): Prepared => ({
+          kind: "turn",
+          turn: { kind: "refused", work: () => settledWork(refuse(target, reason)) },
+        })
+        if (target.mode !== "btw" && (await mayHaveBeenSeen(view, target))) {
+          return refused(SHOWN_BEFORE_UPDATE_REFUSAL)
+        }
         check()
         if (withdrawn()) return { kind: "card" }
         if (await queueFull()) {
-          const reason = `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`
-          return {
-            kind: "turn",
-            turn: { kind: "refused", work: () => settledWork(refuse(target, reason)) },
-          }
+          return refused(
+            `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+          )
         }
         let turn: PreparedRecordedTurn | undefined
         isAtRouter = true
