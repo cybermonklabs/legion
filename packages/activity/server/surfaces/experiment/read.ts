@@ -1,6 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { canonicalCost, microDollars } from "../../../shared/canonical-cost";
-import { type Coverage, sessionsBeingAddedSource } from "../../../shared/contract";
+import {
+  type Coverage,
+  experimentLabelKey,
+  sessionsBeingAddedSource,
+} from "../../../shared/contract";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import { type SurfacePreparation, surfacePreparation } from "../../model";
@@ -37,7 +41,11 @@ import type { ExperimentRead } from "./window";
 
 /** The Experiment surface's settings, each from its own variable; an empty variable is unset. */
 export interface ExperimentConfiguration {
-  /** The Dispatch project key that the scoped merge facts read is asked for, `ACTIVITY_EXPERIMENT_PROJECT`. */
+  /**
+   * The Dispatch project key that the scoped merge facts and grade reads are asked for, for a
+   * selection of experiment IDs, `ACTIVITY_EXPERIMENT_PROJECT`. A project's label is read for its
+   * own project instead, whatever this holds.
+   */
   project: string | undefined;
 }
 
@@ -357,8 +365,18 @@ export function readExperimentWithCost(
   configuration: ExperimentConfiguration
 ) {
   const { scope } = read.receipt;
-  if (scope.kind !== "experiments")
-    throw new HttpError(400, "experiment_scope", "Select one or more experiments.");
+  if (scope.kind !== "experiments" && scope.kind !== "label")
+    throw new HttpError(
+      400,
+      "experiment_scope",
+      "Select one or more experiments, or one project's experiment label."
+    );
+  // A label's merges and grades are its project's facts for the label's experiment ID, which
+  // `experimentIdOf` takes from the label's key.
+  const facts =
+    scope.kind === "label"
+      ? { experiments: [experimentLabelKey(scope.project, scope.label)], project: scope.project }
+      : { experiments: scope.ids, project: configuration.project };
   const { members, bindings } = experimentScopeSql(
     db,
     read.receipt.generation,
@@ -644,11 +662,11 @@ export function readExperimentWithCost(
 
   const merges = readMerges(
     db,
-    scope.ids,
+    facts.experiments,
     read.from,
     read.to,
     read.receipt.generation,
-    configuration.project,
+    facts.project,
     read.from + Number(trims.fromTrimNs > 0)
   );
 
@@ -753,9 +771,9 @@ export function readExperimentWithCost(
 
   const { graded, source: gradeSource } = readGraded(
     db,
-    scope.ids,
+    facts.experiments,
     { from: read.from, to: read.to, firstPoint: read.from + Number(trims.fromTrimNs > 0) },
-    configuration.project
+    facts.project
   );
 
   // Sessions on the same hosts that belong to no experiment, over the same window.
@@ -939,13 +957,22 @@ export function readExperimentList(
   const adding = coverage(sessionsBeingAddedSource);
   const sessionsReason =
     adding === null ? null : (adding.detail ?? "New sessions are being added to this data set.");
+  // A project's experiments are its labels, each under the key that selects it again
+  // (`experimentScopeOf`); a launch or a trial folder belongs to no project. Any other scope lists
+  // every experiment, each under the key that selects it.
+  const { scope } = read.receipt;
+  const prefix = scope.kind === "project" ? experimentLabelKey(scope.project, "experiment:") : "";
   const counted = `WITH members AS (
-      ${windowedExperimentMembers(db, read.receipt.generation, "SELECT * FROM experiment_memberships")}
+      ${windowedExperimentMembers(
+        db,
+        read.receipt.generation,
+        "SELECT * FROM experiment_memberships WHERE substr(experiment_id, 1, length($prefix)) = $prefix"
+      )}
     ), counted AS (
       SELECT experiment_id AS id, count(DISTINCT host || char(0) || session_id) AS sessions
       FROM members GROUP BY experiment_id
     )`;
-  const window = { from: read.from, to: read.to };
+  const window = { from: read.from, to: read.to, prefix };
   const total =
     db.query<{ n: number }, Bindings>(`${counted} SELECT count(*) AS n FROM counted`).get(window)
       ?.n ?? 0;

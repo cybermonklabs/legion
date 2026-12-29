@@ -9,7 +9,7 @@ import {
   StoreUnavailableError,
 } from "../../sources/store";
 import { type GradeFailure, gradeFailureSchema } from "./contract";
-import { experimentIdOf } from "./merges";
+import { experimentIdsOf } from "./merges";
 import { scopedHourPieces } from "./scoped-hours";
 import { hourMs } from "./storage";
 
@@ -260,8 +260,9 @@ async function readPiece(store: StoreReader, project: string, piece: Piece, sign
 }
 
 /**
- * Prepare only the configured project's launcher labels. Whole-hour pieces cover the refresh
- * cut and the seven days that may supply a baseline. Any failed piece keeps the prior write.
+ * Prepare only the configured project's experiments (`experimentIdsOf`). Whole-hour pieces cover
+ * the refresh cut and the seven days that may supply a baseline. Any failed piece keeps the prior
+ * write.
  */
 export function gradesRefresh(store: StoreReader, project: string): RefreshStep {
   return {
@@ -269,12 +270,7 @@ export function gradesRefresh(store: StoreReader, project: string): RefreshStep 
     timeoutReceipt: (reason) =>
       gradeFailure(`the scoped grade refresh timed out: ${reason}`, { kind: "timeout" }),
     async prepare(cut, signal, { db }) {
-      const ids = db
-        .query<{ id: string }, []>(
-          "SELECT DISTINCT experiment_id AS id FROM experiment_memberships ORDER BY id"
-        )
-        .all()
-        .flatMap(({ id }) => experimentIdOf(db, id).experimentId ?? []);
+      const ids = experimentIdsOf(db, project);
       const startHour = Math.floor(cut.from / hourMs) * hourMs;
       const pieces = [
         ...scopedHourPieces(startHour - gradeBaselineMs, startHour),
