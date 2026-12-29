@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -92,6 +93,30 @@ func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	return &rulesServerEvent{
 		process: process, database: database, github: github, listener: listener, natsURL: natsURL,
 		publisher: publisher, leases: leases, env: env, bun: bun, cli: cli,
+	}
+}
+
+// requireJobLogResult waits for the job-log reader to finish job's row of ci_job_logs_owed with
+// result want.
+func (s *rulesServerEvent) requireJobLogResult(t *testing.T, job int64, want string) {
+	t.Helper()
+	var result *string
+	testwait.Eventually(t, fmt.Sprintf("the job-log reader to finish job %d's owed log read %s", job, want), func() bool {
+		result = nil
+		err := s.database.Pool.QueryRow(t.Context(), `select result from ci_job_logs_owed where job_id = $1`, job).Scan(&result)
+		if err != nil && err != pgx.ErrNoRows {
+			t.Fatalf("read job %d's owed log read: %v", job, err)
+		}
+		return result != nil && *result == want
+	})
+	logs := 0
+	for _, request := range s.github.served() {
+		if strings.HasSuffix(request, fmt.Sprintf("/actions/jobs/%d/logs", job)) {
+			logs++
+		}
+	}
+	if logs == 0 {
+		t.Errorf("the fake GitHub took no request for job %d's log; served %q", job, s.github.served())
 	}
 }
 
@@ -533,6 +558,10 @@ func TestResultsRulesResolveARenamedJobThroughTheMapInEventMode(t *testing.T) {
 		requireCIEvent(t, check, "fail", "failure", newHead, "ci-run:3201+3203")
 		requireDerivedEvent(t, check, "ci-run:3201+3203", "fail", rulesActionsAppSlugEvent)
 		server.requireStoredAsRead(t, key, rulesRepoEvent, newHead, "c-test")
+		// The failed job 3203 is owed a read of its log, and the fake gives it none, so GitHub's 404
+		// is what the job-log reader meets: its row is finished gone (joblogrefusals.ResultGone),
+		// never read clean, and the fake took the log's request.
+		server.requireJobLogResult(t, 3203, "gone")
 	})
 
 	t.Run("dispatch results --at a head where only go / unit has a run reads the check absent, naming go / race, as the stored state does", func(t *testing.T) {
