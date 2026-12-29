@@ -9,24 +9,28 @@ import (
 )
 
 type durableReports struct {
-	mu    sync.Mutex
-	heard []ClaimState
+	mu        sync.Mutex
+	heard     []ClaimState
+	published []*Delivery
 }
 
 func (r *durableReports) listen(h *harness) {
-	h.m.OnDurableState(func(_ Claim, state ClaimState) {
+	m := h.m
+	m.OnDurableState(func(_ Claim, state ClaimState) {
+		pending := m.View().Claim.Pending
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.heard = append(r.heard, state)
+		r.published = append(r.published, pending)
 	})
 }
 
-func (r *durableReports) take() []ClaimState {
+func (r *durableReports) take() ([]ClaimState, []*Delivery) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	heard := slices.Clone(r.heard)
-	r.heard = nil
-	return heard
+	heard, published := slices.Clone(r.heard), slices.Clone(r.published)
+	r.heard, r.published = nil, nil
+	return heard, published
 }
 
 var turnEndAndResultOrders = []struct {
@@ -79,10 +83,15 @@ func TestTheRetirementOfTheRelaunchSentenceReportsTheIdleClaim(t *testing.T) {
 			if c := h.claim(); c.State != StateIdle || c.Pending != nil {
 				t.Fatalf("after the sentence's turn and result the claim stands %s holding %+v, want it idle with the sentence retired", c.State, c.Pending)
 			}
-			if heard := reports.take(); !slices.Equal(heard, []ClaimState{StateIdle}) {
+			heard, published := reports.take()
+			if !slices.Equal(heard, []ClaimState{StateIdle}) {
 				t.Fatalf("the retirement of the sentence reported the durable states %v, want idle once: with nothing pending after the sentence, "+
 					"that report is the only thing that tells the daemon the claim stands idle, and without it a claim that holds a task launch "+
 					"is never offered its task again", heard)
+			}
+			if p := published[0]; p != nil {
+				t.Fatalf("when the idle report reached the daemon, the claim's published view still held %s pending: the wake that report starts "+
+					"reads that view, finds the sentence and offers the claim nothing", p.ID)
 			}
 		})
 	}
@@ -103,7 +112,7 @@ func TestTheRetirementOfADeliveryOfNoTaskLaunchThatIsNotTheRelaunchSentenceRepor
 				t.Fatalf("the claim holds %+v, want a delivery that is neither the relaunch's sentence nor a task launch", delivery)
 			}
 			h.must(StreamTurnStart{Claim: testToken})
-			if heard := reports.take(); !slices.Contains(heard, StateWorking) {
+			if heard, _ := reports.take(); !slices.Contains(heard, StateWorking) {
 				t.Fatalf("the delivery's turn start reported the durable states %v, want working among them: the listener hears no report", heard)
 			}
 
@@ -112,7 +121,7 @@ func TestTheRetirementOfADeliveryOfNoTaskLaunchThatIsNotTheRelaunchSentenceRepor
 			if c := h.claim(); c.State != StateIdle || c.Pending != nil {
 				t.Fatalf("after the delivery's turn and result the claim stands %s holding %+v, want it idle with the delivery retired", c.State, c.Pending)
 			}
-			if heard := reports.take(); len(heard) != 0 {
+			if heard, _ := reports.take(); len(heard) != 0 {
 				t.Fatalf("the retirement of a plain delivery reported the durable states %v, want none", heard)
 			}
 		})
