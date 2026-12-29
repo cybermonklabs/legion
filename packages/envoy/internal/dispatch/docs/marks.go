@@ -445,7 +445,7 @@ type anchorTarget struct {
 }
 
 var (
-	asksAnchorTarget     = anchorTarget{table: "asks", from: askrows.Judged(askrows.ID, askrows.Anchor, askrows.RowOpen, askrows.CreatedAt) + ` a`, artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "row_open"}
+	asksAnchorTarget     = anchorTarget{table: "asks", from: askrows.Unchecked(askrows.ID, askrows.Anchor, askrows.RowOpen, askrows.CreatedAt) + ` a`, artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "row_open"}
 	commentsAnchorTarget = anchorTarget{table: "comments", from: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
 
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}

@@ -27,7 +27,7 @@ var pushWaits = `
 	from viewers viewer
 	join lateral ` + askrows.Seen("viewer.visibility", askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.ProjectKey, askrows.Question,
 	askrows.Open, askrows.IssueOpen, askrows.Turn, askrows.Person) + ` a on a.person = viewer.login
-	left join ` + askrows.Snoozed + ` sn on sn.ask_id = a.id and sn.login = viewer.login
+	left join ` + askrows.SnoozedUnchecked + ` sn on sn.ask_id = a.id and sn.login = viewer.login
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
 	where a.open and a.issue_open and ` + access.OpenClause("viewer.visibility")

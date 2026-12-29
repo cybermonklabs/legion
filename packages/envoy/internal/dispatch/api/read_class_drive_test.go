@@ -291,7 +291,7 @@ var readRowDrives = map[string]rowDrive{
 		volatile:  []volatileMember{{"as_of", readTime}, {"asks.*.age_seconds", "each ask's age, counted to the moment of the read"}},
 	},
 	"GET /api/v1/asks/{id}":                 {target: "/api/v1/asks/$ask", statement: statementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
-	"GET /api/v1/asks/{id}/followers":       {target: "/api/v1/asks/$followedAsk/followers", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)},
+	"GET /api/v1/asks/{id}/followers":       {target: "/api/v1/asks/$followedAsk/followers", statement: statementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
 	"GET /api/v1/asks/{id}/rewrites/stream": {target: "/api/v1/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
 	"GET /api/v2/asks/{id}/rewrites/stream": {target: "/api/v2/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
 	"GET /api/v1/issues/{key}/comments":     {target: "/api/v1/issues/$issue/comments", statement: statementOf(`\bfrom\s+comment_watermarks\b`)},

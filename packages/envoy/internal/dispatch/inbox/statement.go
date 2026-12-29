@@ -231,7 +231,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join `+askrows.Snoozed+` sn on sn.ask_id = a.id and sn.login = `+login
+		left join `+askrows.SnoozedUnchecked+` sn on sn.ask_id = a.id and sn.login = `+login
 	}
 	// Read access once per statement, in the same snapshot as the rows it admits.
 	// At a cut the resolver still reads the present ACL tables, not the historical row shadows.

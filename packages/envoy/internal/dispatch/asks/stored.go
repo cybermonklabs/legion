@@ -91,7 +91,7 @@ func (r *Reads) EndedUnchecked(ctx context.Context, issueKey string, withdrawn [
 	for index := range ended {
 		pointers[index] = &ended[index]
 	}
-	return ended, r.Opened(ctx, pointers)
+	return ended, r.opened(ctx, pointers)
 }
 
 // Ended is an ask with the document that its text belongs to, as the reader sees it.

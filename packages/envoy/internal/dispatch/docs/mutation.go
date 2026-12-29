@@ -1620,7 +1620,7 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 
 var (
 	tableAskAnchorsQuery = `
-		select id::text, anchor->>'mark_id', row_state
+		select id::text, anchor->>'mark_id', row_open
 		from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 	`
@@ -1653,13 +1653,14 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 		return fmt.Errorf("read table ask anchors: %w", err)
 	}
 	for rows.Next() {
-		var id, markID, state string
-		if err := rows.Scan(&id, &markID, &state); err != nil {
+		var id, markID string
+		var open bool
+		if err := rows.Scan(&id, &markID, &open); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan table ask anchor: %w", err)
 		}
 		seen[markID] = struct{}{}
-		if state == "open" {
+		if open {
 			active = append(active, "ask "+id+" (anchor "+markID+")")
 		}
 	}

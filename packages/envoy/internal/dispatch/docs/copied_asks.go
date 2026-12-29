@@ -216,7 +216,7 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 
 func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
-	asks := askrows.Judged(append(slices.Clone(askrows.Bare), askrows.Named)...)
+	asks := askrows.Unchecked(append(slices.Clone(askrows.Bare), askrows.Named)...)
 	return `
 		select ` + askrows.BareOf("a") + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
 		       coalesce(place.kind, ''), coalesce(place.is_primary, false)

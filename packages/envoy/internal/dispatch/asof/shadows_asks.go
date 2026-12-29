@@ -58,7 +58,8 @@ func askCandidates(cut, scope string) string {
 }
 
 // AsksOfDocuments is asks, the table or a select of it, aliased a, for a read of the asks whose blocks
-// stand in the documents that documents names. A read at a past time builds blockAskCandidates alone.
+// stand in the documents that documents names, a condition on the document d. issue is the key of
+// their issue. A read at a past time builds blockAskCandidates alone.
 func AsksOfDocuments(ctx context.Context, asks, documents, issue string) string {
 	if _, atCut := CutFrom(ctx); !atCut {
 		return asks + ` a`

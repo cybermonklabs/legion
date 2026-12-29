@@ -150,7 +150,7 @@ func castOf(column Column) string {
 }
 
 // OfTable lists columns as BareOf does, but from the table of asks itself, aliased a, with the joins
-// that they need. It is for asks, which reads its table under a lock. The joins alias the documents
+// that they need. It is for asks, which reads its table for its writes. The joins alias the documents
 // that hold the ask's block, its anchor and its approval request ba, aa and pa.
 func OfTable(columns []Column) (list, joins string) {
 	listed := make([]string, len(columns))
@@ -261,10 +261,10 @@ var definitions = map[Column]definition{
 	FoundText:       {sql: foundText},
 	FoundPieces:     {sql: foundPieces},
 	Restorable:      {sql: RestorableOf(`a`)},
-	RowOpen:         {sql: rowOpenOf(`a`)},
+	RowOpen:         {sql: RowOpenOf(`a`)},
 	NodeOpen:        {sql: nodeOpenOf(`a`)},
 	Open:            {sql: OpenOf(`a`)},
-	IssueOpen:       {sql: `i.key is null or i.closed_at is null`, reads: []lookup{issue}},
+	IssueOpen:       {sql: IssueIsOpen, reads: []lookup{issue}},
 	ProjectKey:      {sql: ownerProject, reads: owner},
 	Person:          {sql: askedOfPerson(`(select p.default_assignee from projects p where p.key = ` + ownerProject + `)`), reads: owner},
 	Turn:            {sql: WhoseTurn, reads: []lookup{reply}},
@@ -368,7 +368,7 @@ func Sight(viewer string) string {
 
 const (
 	FollowersUnchecked = `(select ask_id, session_id, since from ask_followers)`
-	Snoozed            = `(select login, ask_id, snoozed_until from user_ask_snooze)`
+	SnoozedUnchecked   = `(select login, ask_id, snoozed_until from user_ask_snooze)`
 )
 
 // FollowersOfUnchecked selects the sessions that follow each of the asks whose ids are in the array ids, for
@@ -395,7 +395,7 @@ func AnswerEvents(columns, from, filter string) string {
 
 // RowOpenAsksUnchecked is a select, to stand in a FROM, of the asks that are open by their row, for the
 // people in the threads of an issue's open asks (events.IssueLoginsOf).
-var RowOpenAsksUnchecked = `(select a.id, a.issue_key from asks a where ` + rowOpenOf(`a`) + `)`
+var RowOpenAsksUnchecked = `(select a.id, a.issue_key from asks a where ` + RowOpenOf(`a`) + `)`
 
 // ReachesUnchecked selects, for each ask whose id $1 holds (text[]), the session that claimed its issue and the
 // role that the issue is routed to, for asks.ScanReach.

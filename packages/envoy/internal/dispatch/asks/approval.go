@@ -139,7 +139,7 @@ func HandBack(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, w
 	if err := u.queueOpen(ctx, "hand back", id, `
 		update asks a
 		set approval = $2, handed_back_reply_id = (select lr.id from (`+rows.NewestReply+`) lr)
-		where a.id = $1 and a.state = 'open'
+		where a.id = $1 and `+rows.RowOpenOf(`a`)+`
 	`, approval); err != nil {
 		return Ask{}, nil, err
 	}

@@ -59,6 +59,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph's census and references, the store and the reads at a past time, which copy none of its rules, and the decisions step of `docs`, until that step goes.
   A read takes its reader and leaves out what that reader may not see, by one rule (`access.OwnedRowClause`).
   A read that judges nobody says so in its name: it ends in `Unchecked`, or it is `Judged` where its caller has judged the ask.
+  `Locked`, `OfBlocks` and `OpenRequest` read for a write: they take the lock of the ask's owner, judge nobody, and need no such name.
   A list that joins several subjects puts a finished select of `asks/rows` in its statement, by the names of the columns that it needs, and pays for no lookup that it does not name.
   Two places keep a rule of their own.
   The answers of a session (`internal/dispatch/sessionanswers`) show an ask on a file of an agent's conversation to everyone, as the text of their route says.

@@ -292,9 +292,9 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 				"issue", key, "kind", entry.Node.Kind, "node", entry.Node.ID, "err", err)
 			continue
 		}
-		if entry.Node.Kind == graphstore.KindAsk && entry.AnswerState == nil {
-			open := "open"
-			entry.AnswerState = &open
+		if entry.Node.Kind == graphstore.KindAsk {
+			state := asks.StatedState(entry.AnswerState)
+			entry.AnswerState = &state
 		}
 		if err := entry.readReadings(readings); err != nil {
 			rows.Close()
@@ -351,7 +351,7 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	compatNodes := []decisionEntryNode{}
 	// kept for one release: compat-objects
 	for _, entry := range entries {
-		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == "answered") {
+		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == asks.StateAnswered) {
 			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
 			compatNodes = append(compatNodes, entry.Node)
 		}
@@ -425,7 +425,7 @@ func (entry decisionEntry) before(other decisionEntry) bool {
 }
 
 func (entry decisionEntry) isOpen() bool {
-	return entry.AnswerState != nil && *entry.AnswerState == "open"
+	return entry.AnswerState != nil && *entry.AnswerState == asks.StateOpen
 }
 
 func (entry decisionEntry) at() time.Time {

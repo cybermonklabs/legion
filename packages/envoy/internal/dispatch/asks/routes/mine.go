@@ -142,12 +142,12 @@ func (h *Routes) ListMyAgreements(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	agreements, err := h.Asks.Reads.Agreements(r.Context(), model.CanonicalLogin(person.ID), ids, asks.Page{Limit: limit, Offset: offset})
+	marks, total, err := h.Asks.Reads.Agreements(r.Context(), model.CanonicalLogin(person.ID), ids, asks.Page{Limit: limit, Offset: offset})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusOK, agreements)
+	h.Kit.Answer(w, http.StatusOK, model.MyAgreementsResponse{Rows: marks, Total: total, Limit: limit, Offset: offset})
 }
 
 func namedAsks(r *http.Request) ([]string, error) {

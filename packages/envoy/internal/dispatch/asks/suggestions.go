@@ -324,9 +324,9 @@ select count(distinct ws.source_ask_id)
    and ($3::timestamptz is null or ws.created_at < $3)
    and ($4::text is null or ws.source_kind = $4)`
 
-// ReportRelatedChecks counts the searches for related items that report names, by its window and
+// ReportRelatedChecksUnchecked counts the searches for related items that report names, by its window and
 // its kind of source, in the projects named, or in all where projects is nil.
-func ReportRelatedChecks(ctx context.Context, q store.Queryer, report *model.RelatedChecksReport, projects []string) error {
+func ReportRelatedChecksUnchecked(ctx context.Context, q store.Queryer, report *model.RelatedChecksReport, projects []string) error {
 	keyword, total := &report.KeywordMS, &report.TotalMS
 	if err := q.QueryRow(ctx, relatedChecksReportQuery,
 		projects, report.From, report.To, report.SourceKind,

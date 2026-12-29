@@ -394,7 +394,7 @@ const (
 		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
 )
 
-var askMarksQuery = `select s.ask_id::text, s.snoozed_until from ` + askrows.Snoozed + ` s
+var askMarksQuery = `select s.ask_id::text, s.snoozed_until from ` + askrows.SnoozedUnchecked + ` s
 	where s.login = $1 and ($2::text is null or s.ask_id::text = $2) order by s.ask_id`
 
 func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]markV2, error) {
@@ -828,7 +828,7 @@ var markProjects = `
 	select project_key from (
 		select project_key from issues where key = any($1::text[])
 		union
-		select a.project_key from ` + askrows.Judged(askrows.ID, askrows.ProjectKey) + ` a
+		select a.project_key from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey) + ` a
 		where a.id = any($2::uuid[])
 		union
 		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[])

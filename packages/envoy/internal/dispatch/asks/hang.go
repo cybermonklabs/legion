@@ -55,8 +55,8 @@ func (r *Reads) Describe(ctx context.Context, who model.Actor, asks []*Ask) erro
 	return r.beside(ctx, who, asks, parted)
 }
 
-// Opened gives each ask the event that opened it.
-func (r *Reads) Opened(ctx context.Context, asks []*Ask) error {
+// opened gives each ask the event that opened it.
+func (r *Reads) opened(ctx context.Context, asks []*Ask) error {
 	return r.beside(ctx, model.Actor{}, asks, opening)
 }
 

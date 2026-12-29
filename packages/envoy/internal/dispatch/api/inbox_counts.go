@@ -84,7 +84,7 @@ var inboxCountRowsStatement = `
 		       a.turn, a.person, sn.snoozed_until
 		from ` + askrows.Seen(inboxViewer, askrows.ID, askrows.AskedOf, askrows.Author, askrows.IssueKey, askrows.ProjectKey, askrows.Open, askrows.IssueOpen,
 	askrows.Turn, askrows.Person) + ` a
-		left join ` + askrows.Snoozed + ` sn on sn.ask_id = a.id and sn.login = $2
+		left join ` + askrows.SnoozedUnchecked + ` sn on sn.ask_id = a.id and sn.login = $2
 		where a.open and a.issue_open and ($1 = '' or a.project_key = $1)`
 
 var (

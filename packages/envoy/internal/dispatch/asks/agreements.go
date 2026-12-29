@@ -136,12 +136,12 @@ func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string,
 }
 
 // Agreements are the marks that a person put on answers, the newest first, on the asks with the ids
-// or, where ids is nil, on any.
-func (r *Reads) Agreements(ctx context.Context, login string, ids []string, page Page) (model.MyAgreementsResponse, error) {
-	response := model.MyAgreementsResponse{Rows: []model.MyAgreementRow{}, Limit: page.Limit, Offset: page.Offset}
+// or, where ids is nil, on any, with how many there are beside the page.
+func (r *Reads) Agreements(ctx context.Context, login string, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
+	marks = []model.MyAgreementRow{}
 	found, err := r.db.Query(ctx, agreementsStatement, login, ids, page.Limit, page.Offset)
 	if err != nil {
-		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
+		return nil, 0, fmt.Errorf("list my agreements: %w", err)
 	}
 	defer found.Close()
 	for found.Next() {
@@ -151,39 +151,37 @@ func (r *Reads) Agreements(ctx context.Context, login string, ids []string, page
 		var changeID *int64
 		var changeAt *time.Time
 		var agreed Agreed
-		var total int64
 		if err := found.Scan(&row.AskID, &row.AnswerEventID, &row.AnswerAt, &row.AgreedAt, &markedAnswer,
 			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &agreed.TokenID, &agreed.Session, &agreed.TokenName, &total); err != nil {
-			return model.MyAgreementsResponse{}, fmt.Errorf("scan my agreement: %w", err)
+			return nil, 0, fmt.Errorf("scan my agreement: %w", err)
 		}
 		row.ThroughToken = agreed.Token()
 		markedAt := row.AnswerAt
 		if markedAnswer != nil {
 			var marked model.AskAnswer
 			if err := json.Unmarshal(markedAnswer, &marked); err != nil {
-				return model.MyAgreementsResponse{}, fmt.Errorf("decode the answer event %d records: %w", row.AnswerEventID, err)
+				return nil, 0, fmt.Errorf("decode the answer event %d records: %w", row.AnswerEventID, err)
 			}
 			markedAt = marked.At
 		}
 		ask, err := ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
 		if err != nil {
-			return model.MyAgreementsResponse{}, err
+			return nil, 0, err
 		}
 		row.Current = AnswerStands(ask, markedAt)
 		if changeID != nil {
 			change := &model.MyAgreementChange{AnswerEventID: *changeID, At: *changeAt}
 			if err := json.Unmarshal(changedBy, &change.By); err != nil {
-				return model.MyAgreementsResponse{}, fmt.Errorf("decode the actor of answer event %d: %w", *changeID, err)
+				return nil, 0, fmt.Errorf("decode the actor of answer event %d: %w", *changeID, err)
 			}
 			row.Change = change
 		}
-		response.Total = int(total)
-		response.Rows = append(response.Rows, row)
+		marks = append(marks, row)
 	}
 	if err := found.Err(); err != nil {
-		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
+		return nil, 0, fmt.Errorf("list my agreements: %w", err)
 	}
-	return response, nil
+	return marks, total, nil
 }
 
 var agreementsStatement = `

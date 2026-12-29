@@ -34,8 +34,11 @@ func AnswerKinds() []string {
 	return kinds
 }
 
-// rowOpenOf and RowAnsweredOf are the tests of an ask's state by its row alone.
-func rowOpenOf(ask string) string { return ask + `.state = '` + StateOpen + `'` }
+// IssueIsOpen is the test that the issue of an ask, joined as i, is open, or that the ask has none.
+const IssueIsOpen = `i.key is null or i.closed_at is null`
+
+// RowOpenOf and RowAnsweredOf are the tests of an ask's state by its row alone.
+func RowOpenOf(ask string) string { return ask + `.state = '` + StateOpen + `'` }
 
 func RowAnsweredOf(ask string) string { return ask + `.state = '` + StateAnswered + `'` }
 
@@ -43,7 +46,7 @@ func nodeOpenOf(ask string) string { return NodeStateOf(ask) + ` = '` + StateOpe
 
 // OpenOf is the test of an open ask by its row and its node. The row comes first, since an index
 // holds it and the node costs a read of the graph for each ask.
-func OpenOf(ask string) string { return rowOpenOf(ask) + ` and ` + nodeOpenOf(ask) }
+func OpenOf(ask string) string { return RowOpenOf(ask) + ` and ` + nodeOpenOf(ask) }
 
 // RowAnswererOf is the person whom the answer in an ask's row names, or an empty text.
 func RowAnswererOf(ask string) string {

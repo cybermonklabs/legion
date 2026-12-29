@@ -52,7 +52,7 @@ select c.search from comments c
   left join artifacts a on a.id = c.artifact_id
  where coalesce(i.project_key, a.project_key) = {project}
 union all
-select k.search from ` + askrows.Judged(askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
+select k.search from ` + askrows.Unchecked(askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
   left join issues i on i.key = k.issue_key
   left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
  where coalesce(i.project_key, a.project_key) = {project}
@@ -88,7 +88,7 @@ var searchTermQueuedItemSQL = `
       left join artifacts a on a.id = c.artifact_id
      where it.kind = 'comment' and c.id = it.item_id and coalesce(i.project_key, a.project_key) = $1
     union all
-    select k.search, true from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
+    select k.search, true from ` + askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
       left join issues i on i.key = k.issue_key
       left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
      where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1

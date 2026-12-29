@@ -651,11 +651,8 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.
 	approval.RequestedBy = &requester
 	approval.AskID = &id
 	approval.WaitingOn = "human"
-	for _, document := range ask.Approval.Documents {
-		if document.RequestedVersion < document.Version {
-			approval.WaitingOn = "agent"
-			break
-		}
+	if asks.AwaitsHandBack(ask.Approval.Documents) {
+		approval.WaitingOn = "agent"
 	}
 	return approval
 }

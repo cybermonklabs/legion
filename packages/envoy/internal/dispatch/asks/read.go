@@ -39,10 +39,10 @@ func (d *Document) targets() []any {
 	return []any{&d.Found, &d.IssueKey, &d.Project, &d.Slug, &d.Name, &d.DeletedAt, &d.DeletedBy}
 }
 
-const (
-	// openRequestOf is the test of an open approval request that names one of the documents of $1.
-	openRequestOf = `a.kind = 'approval' and a.state = 'open' and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ?| $1::text[]`
+// openRequestOf is the test of an open approval request that names one of the documents of $1.
+var openRequestOf = `a.kind = 'approval' and ` + rows.RowOpenOf(`a`) + ` and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ?| $1::text[]`
 
+const (
 	documentColumns = `, ba.id is not null, ba.issue_key, coalesce(ba.project_key, ''), ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
 		pa.id is not null, pa.issue_key, coalesce(pa.project_key, ''), pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by, now()`
 	documentJoins = `
@@ -118,7 +118,7 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 
 // OpenOfIssue reads the open asks of an issue in the order of their ids, for a close.
 func OpenOfIssue(ctx context.Context, u *Unsent, lock store.OwnerLock, issue string) ([]Stored, error) {
-	return u.readOfIssue(ctx, lock, `a.issue_key = $1 and a.state = 'open' order by a.id`, issue)
+	return u.readOfIssue(ctx, lock, `a.issue_key = $1 and `+rows.RowOpenOf(`a`)+` order by a.id`, issue)
 }
 
 // WithdrawnOfIssue reads the asks that a reopen of the issue opens again, in the order of their

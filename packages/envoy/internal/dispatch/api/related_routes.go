@@ -201,7 +201,7 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report.From, report.To = from, to
-	if err := asks.ReportRelatedChecks(r.Context(), s.deps.Store.Pool, &report, projects); err != nil {
+	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.deps.Store.Pool, &report, projects); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

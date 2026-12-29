@@ -86,7 +86,7 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 			from mine a`+rows.AskedOfPersonJoins+`
 			`+refs.IssuePriorityJoin+`
 			left join lateral (`+rows.NewestReply+`) lr on true
-			where `+rows.OpenOf(`a`)+` and (i.key is null or i.closed_at is null)
+			where `+rows.OpenOf(`a`)+` and (`+rows.IssueIsOpen+`)
 		)
 		select
 			`+clock+`,

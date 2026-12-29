@@ -98,7 +98,7 @@ func readingAnswers(ctx context.Context, tx pgx.Tx, blockIDs []string, rows map[
 func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAnswer, error) {
 	rows, err := tx.Query(ctx, `
 		select k.id::text, k.state, k.issue_key, a.project_key, coalesce(a.slug, ''), k.named
-		from `+askrows.Judged(askrows.ID, askrows.State, askrows.IssueKey, askrows.BlockArtifactID, askrows.Named)+` k join artifacts a on a.id = k.block_artifact_id
+		from `+askrows.Unchecked(askrows.ID, askrows.State, askrows.IssueKey, askrows.BlockArtifactID, askrows.Named)+` k join artifacts a on a.id = k.block_artifact_id
 		where k.id = any($1::uuid[])
 	`, ids)
 	if err != nil {

@@ -433,7 +433,7 @@ func (s *statement) list(reader Reader, c Case, atCut bool) string {
 	}
 	if reader.Snoozes != "" && !atCut {
 		snoozed = `sn.snoozed_until`
-		s.join(`left join ` + rows.Snoozed + ` sn on sn.ask_id = a.id and sn.login = ` + s.arg(reader.Snoozes))
+		s.join(`left join ` + rows.SnoozedUnchecked + ` sn on sn.ask_id = a.id and sn.login = ` + s.arg(reader.Snoozes))
 	}
 	if !c.unscoped {
 		scope = readerScope(s.arg(refs.VisibilityArg(reader.Who)))

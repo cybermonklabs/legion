@@ -416,6 +416,15 @@ type NodeAnswer struct {
 	Resolution *model.AskResolution
 }
 
+// StatedState is the state that an ask's node holds, and open where it holds none, as
+// rows.NodeStateOf reads it.
+func StatedState(held *string) string {
+	if held == nil {
+		return StateOpen
+	}
+	return *held
+}
+
 func (n *NodeAnswer) Read(kind, value string) error {
 	switch kind {
 	case graphstore.TupleAnswerState:
