@@ -11,7 +11,7 @@ def sql(*texts):
 newest, oldest = sql("select extract(epoch from max(created_at)), extract(epoch from min(created_at)) from public.events")[0]
 cut = float(newest) - (float(newest) - float(oldest)) * OLDEST / SPAN; stamp = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 old = f'to_timestamp({cut})'; sql("create table if not exists corpus.thread_was (id uuid primary key, issue_key text)", "create table if not exists corpus.fixture (name text primary key, made timestamptz not null default now())")
-have = {n[0] for n in sql("select name from corpus.fixture")}; done = lambda name: sql(f"insert into corpus.fixture (name) values ('{name}')")
+have = {n[0] for n in sql("select name from corpus.fixture")}; done = lambda name: sql(f"insert into corpus.fixture (name) values ('{name}') on conflict do nothing")
 quote = lambda s: "'" + s.replace("'", "''") + "'"
 many, others, issues = (300, 600, 10) if small else (3_000, 20_000, 60)
 if 'agents' not in have:
@@ -81,9 +81,11 @@ if 'inbox' not in have:
     print(f'FIXTURE inbox of {who}: bytes, asks, replies {seen}')
     if any(v[1:] != (21, 21) for v in seen.values()): sys.exit('PROVES NOTHING: the Inbox is not whole')
     done('inbox')
-if 'slow ask' in have or int(sql('select count(*) from corpus.thread_was')[0][0]) > 100: print('FIXTURE the slow ask stands already'); sys.exit(0)
+held = [int(n) for n in sql('select count(*), count(*) filter (where exists (select from public.comment_deliveries d where d.comment_id = w.id)) from corpus.thread_was w')[0]]
+if held[0] > 100 and held[1] >= 28: print(f'FIXTURE the slow ask stands already, with {held[0]} replies, {held[1]} of them with an attempt'); sys.exit(0)
 asks = sql(f"""select a.issue_key, a.id::text, a.created_at::text from public.asks a where a.issue_key is not null and a.created_at < to_timestamp({cut})
     order by exists (select from public.comments c where c.ask_id = a.id), a.created_at limit 1""")
+if held[0]: asks = sql("select distinct a.issue_key, a.id::text, a.created_at::text from corpus.thread_was w join public.comments c on c.id = w.id join public.asks a on a.id = c.ask_id")  # an ask made before is made anew, not a second one
 if not asks: sys.exit('PROVES NOTHING: no ask before the oldest past time')
 key, ask, opened = asks[0]
 print(f'ASK {ask} of {key}, asked {opened}; asks before the oldest past time and all', *sql(f"select count(*) filter (where created_at < to_timestamp({cut})), count(*), min(created_at) from public.asks")[0])
