@@ -110,6 +110,66 @@ func TestAPollTheFactsAnswerMakesNoGitHubCall(t *testing.T) {
 	}
 }
 
+func TestARevalidatingPullReadUsesGitHubWhileTheCloseWebhookIsPending(t *testing.T) {
+	client, fake := newProxyRig(t)
+	now := time.Now()
+	cache := clockedCache(&now)
+	const path = "repos/acme/web/pulls/701"
+	const validator = `"before-close"`
+	var mu sync.Mutex
+	var validators []string
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		etag := r.Header.Get("If-None-Match")
+		mu.Lock()
+		validators = append(validators, etag)
+		mu.Unlock()
+		if etag == validator {
+			w.Header().Set("ETag", `"after-close"`)
+			fmt.Fprint(w, `{"state":"closed"}`)
+			return
+		}
+		w.Header().Set("ETag", validator)
+		fmt.Fprint(w, `{"state":"open"}`)
+	}
+	if got := cacheRequest(client, cache, path); got.Code != http.StatusOK || got.Body.String() != `{"state":"open"}` {
+		t.Fatalf("warming the proxy: status %d body %q", got.Code, got.Body.String())
+	}
+	facts := &fakeFacts{
+		pulls: map[int]PullRequest{701: {Head: PullRequestHead{SHA: headSHA}, State: "open", Title: "Before the webhook"}},
+		heads: map[string]Head{headSHA: {}},
+	}
+	wantStored(t, "the plain pull request read", factsRequest(client, facts, cache, path),
+		`{"head":{"sha":"`+headSHA+`"},"merged":false,"state":"open","title":"Before the webhook"}`)
+	if got := len(fake.seen()); got != 1 {
+		t.Fatalf("the plain read made another upstream request: %d calls, want 1", got)
+	}
+
+	revalidate := func(path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
+		request.Header.Set("Cache-Control", "no-cache")
+		response := httptest.NewRecorder()
+		proxyREST(response, request, client, facts, cache)
+		return response
+	}
+	if got := revalidate(path); got.Code != http.StatusOK || got.Body.String() != `{"state":"closed"}` ||
+		got.Header().Get(SourceHeader) != SourceGitHub {
+		t.Fatalf("the revalidating pull request read served status %d source %q body %q, want GitHub's closed answer",
+			got.Code, got.Header().Get(SourceHeader), got.Body.String())
+	}
+	wantStored(t, "the revalidating check runs read",
+		revalidate("repos/acme/web/commits/"+headSHA+"/check-runs?per_page=100&page=1"), `{"check_runs":[]}`)
+	wantStored(t, "the revalidating workflow runs read",
+		revalidate("repos/acme/web/actions/runs?head_sha="+headSHA+"&per_page=100&page=1"), `{"total_count":0,"workflow_runs":[]}`)
+	if got := len(fake.seen()); got != 2 {
+		t.Fatalf("the check list reads made extra upstream requests: %d calls, want 2", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"", validator}; !slices.Equal(validators, want) {
+		t.Fatalf("the two upstream reads used ETags %q, want %q", validators, want)
+	}
+}
+
 // The proxy keeps no stored answer: each poll asks the facts again, so the poll after an event's
 // write answers what the event wrote.
 func TestEachPollAsksTheFactsAgain(t *testing.T) {
