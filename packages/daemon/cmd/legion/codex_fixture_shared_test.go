@@ -107,6 +107,7 @@ func stopCodexFixtureWorker(t *testing.T, rig *nativeBridgeRig) {
 	t.Helper()
 	rig.send(map[string]string{"type": "shutdown"})
 	_ = rig.conn.Close()
+	// The worker's context bounds this wait: it kills a worker that does not stop.
 	if err := <-rig.done; err != nil {
 		t.Fatalf("shut down native worker: %v", err)
 	}
@@ -121,6 +122,7 @@ func codexFixtureCall(body fixtureModelRequest, id, toolName, symbol string, arg
 		}
 		return item
 	}
+	// Code Mode can invoke deferred MCP tools absent from the exec description.
 	if tool, namespace, ok := body.tool("exec"); ok && tool.Type == "custom" {
 		item := map[string]any{"type": "custom_tool_call", "id": "ctc_" + id, "call_id": id, "name": "exec", "input": "text(await tools." + symbol + "(" + string(encoded) + "));"}
 		if namespace != "" {

@@ -218,7 +218,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	workspace := filepath.Join(root, "repo")
 	write("repo/README.md", "fixture\n", 0o600)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 
 	if gitOut, err := exec.CommandContext(ctx, "git", "init", "-q", workspace).CombinedOutput(); err != nil {
