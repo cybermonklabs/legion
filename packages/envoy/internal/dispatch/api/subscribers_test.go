@@ -1664,7 +1664,7 @@ func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 					answered <- response
 				}()
 			}
-			storetest.WaitForLockWaiters(t, holder, 2)
+			awaitMarkTurnPlaces(t, rig.database, holder, 1, 1, answered)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("release the owner's lock: %v", err)
 			}
