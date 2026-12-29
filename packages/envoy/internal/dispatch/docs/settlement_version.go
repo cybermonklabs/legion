@@ -30,9 +30,9 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	var staged stagedVersion
 	if err == nil {
 		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
-		staged, err = s.stageVersion(ctx, room, rendered)
+		staged, err = s.stageVersion(ctx, room, rendered, nil)
 		if errors.Is(err, ErrSchemaChangedDuringWrite) && st.repaired {
-			staged, err = s.stageVersion(ctx, room, rendered)
+			staged, err = s.stageVersion(ctx, room, rendered, nil)
 		}
 	}
 	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
