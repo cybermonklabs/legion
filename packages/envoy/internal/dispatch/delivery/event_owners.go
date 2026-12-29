@@ -109,18 +109,7 @@ func (owners issueEventOwners) addFinalized(ctx context.Context, tx pgx.Tx, plan
 		return err
 	}
 	owners.add(finalized)
-	rows, err := tx.Query(ctx, `
-		with recursive planned as (`+planned+`), joined as (
-			select 0 as depth, repo, number, head_sha, base_ref, null::text as issue_key
-			from planned where state = 'merged' and merge_commit_sha <> ''
-			union all
-			select landed.depth + 1, h.repo, h.number, h.head_sha, h.base_ref, h.issue_key
-			from joined landed
-			join pull_request_heads h on lower(h.repo) = lower(landed.repo) and h.number <> landed.number
-				and h.base_ref = landed.base_ref and h.merge_commit_sha = landed.head_sha and h.state = 'merged'
-			where landed.depth < 8
-		)
-		select distinct issue_key from joined where issue_key is not null`, args...)
+	rows, err := tx.Query(ctx, store.PullRequestMergeSourceIssues(planned), args...)
 	if err != nil {
 		return err
 	}
@@ -128,16 +117,7 @@ func (owners issueEventOwners) addFinalized(ctx context.Context, tx pgx.Tx, plan
 	if err != nil {
 		return err
 	}
-	return owners.addFreed(ctx, tx, finalized, blockers)
-}
-
-func (owners issueEventOwners) addFreed(ctx context.Context, tx pgx.Tx, finalized []model.Event, blockers []string) error {
-	for _, event := range finalized {
-		if event.Payload.(PullRequestFinalizedEventPayload).Protected {
-			blockers = append(blockers, *event.IssueKey)
-		}
-	}
-	freed, err := events.IssueEligibilityNotices(ctx, tx, blockers, FinalizedEventActor)
+	freed, err := finalizationEligibilityNotices(ctx, tx, finalized, blockers)
 	if err != nil {
 		return err
 	}
@@ -275,14 +255,11 @@ func repositoryBranchOwners(ctx context.Context, tx pgx.Tx, broker *events.Broke
 		if err != nil {
 			return nil, err
 		}
-		joined, err := joinedFinalizationBlockers(ctx, tx, finalized)
+		changes, _, err := finalizedWithEligibilityNotices(ctx, tx, finalized)
 		if err != nil {
 			return nil, err
 		}
-		owners.add(finalized)
-		if err := owners.addFreed(ctx, tx, finalized, joined); err != nil {
-			return nil, err
-		}
+		owners.add(changes)
 	}
 	return owners, nil
 }

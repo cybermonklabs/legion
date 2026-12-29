@@ -91,7 +91,8 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	if err != nil {
 		return 0, false, err
 	}
-	if !sameText(cursor, currentCursor) || current.Repo != deploy.Repo || current.Program != deploy.Program {
+	if !sameText(cursor, currentCursor) || current.Repo != deploy.Repo || current.Program != deploy.Program ||
+		current.Commit != deploy.Commit || !current.DeployedAt.Equal(deploy.DeployedAt) {
 		return 0, true, nil
 	}
 	deploy = current

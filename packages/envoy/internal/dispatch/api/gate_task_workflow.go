@@ -132,9 +132,8 @@ func hasJoinedMerge(w *workflowstore.TaskWorkflow) bool {
 	})
 }
 
-// errEvidenceOwnersChanged reports that the issues whose owners a write that depends on a merge
-// evidence decision locks changed between the decision and the locks. The write took no row, and
-// the caller decides again (restartOnNewOwners).
+// errEvidenceOwnersChanged reports that a write needs owners outside its locked set.
+// The round rolls back its rows and the caller discovers the owners again (restartOnNewOwners).
 var errEvidenceOwnersChanged = errors.New("the owners of the merge evidence changed after the decision")
 
 // maxEvidenceLockRounds bounds the rounds of restartOnNewOwners.

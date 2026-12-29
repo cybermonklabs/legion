@@ -86,6 +86,51 @@ func (p *issueCapturePause) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pg
 
 func TestConcurrentDeployFanOutRevalidatesItsCursor(t *testing.T) {
 	t.Parallel()
+	t.Run("the deployment changed", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		settings := seedDeliverySettings(t, ctx, pool)
+		issues := []string{seedLiveCheck(t, ctx, pool, 2950, ""), seedLiveCheck(t, ctx, pool, 2951, "")}
+		base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+		seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
+		if n, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || n != 1 {
+			t.Fatalf("bootstrap deploys = %d, %v; want one", n, err)
+		}
+		seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
+		if n, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || n != 1 {
+			t.Fatalf("record deploy to announce = %d, %v; want one", n, err)
+		}
+		pause := &issueCapturePause{fragment: "where i.key in (select key from subjects)", paused: make(chan struct{}), release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(pause.release) })
+		t.Cleanup(release)
+		writer := storetest.Traced(t, pool, pause, nil)
+		done := make(chan error, 1)
+		go func() { _, err := FanOutDeploys(ctx, writer, events.NewBroker()); done <- err }()
+		defer release()
+		testwait.Receive(t, "the fanout's original recipients", pause.paused)
+		issues = append(issues, seedLiveCheck(t, ctx, pool, 2952, ""))
+		seedDeployRunAttempt(t, ctx, pool, 200, new(2), base, base.Add(3*time.Hour), DeliveryJobConclusionSuccess)
+		if _, err := pool.Exec(ctx, `update delivery_runs set head_sha = $1 where repo = $2 and run_id = 200`, fmt.Sprintf("%040d", 300), deliveryRepo); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || n != 1 {
+			t.Fatalf("record changed deployment = %d, %v; want one", n, err)
+		}
+		deploy, err := currentDeploy(ctx, pool, deliveryRepo, "delivery")
+		if err != nil || deploy.Commit != fmt.Sprintf("%040d", 300) || !deploy.DeployedAt.Equal(base.Add(3*time.Hour)) {
+			t.Fatalf("changed deployment = %+v, %v", deploy, err)
+		}
+		before := issueWindowEvents(t, pool)
+		release()
+		if err := testwait.Receive(t, "fanout after the deployment changed", done); err != nil {
+			t.Fatal(err)
+		}
+		var added []model.Event
+		for _, issue := range issues {
+			added = append(added, deployIssueWindowEvent(issue, deploy))
+		}
+		requireIssueWindowEvents(t, pool, before, added...)
+	})
 	for name, count := range map[string]int{"the cursor moved": DeployFanOutBatch + 10, "the deploy was finished": 2} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

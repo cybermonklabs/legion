@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -156,6 +157,54 @@ func TestRecordProductionDeploysWaitsForProjectOwnersWithoutXID(t *testing.T) {
 				t.Fatalf("repeat production pass = %d, %v; want 0", count, err)
 			}
 			requireDeployProjectEvents(t, pool, after, recorded...)
+		})
+	}
+}
+
+func TestAProductionPassWithNoCandidatesWaitsForNoProjectOwner(t *testing.T) {
+	t.Parallel()
+	for _, recorded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("previously-recorded=%t", recorded), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			seedDeployProjectOwners(t, pool)
+			if recorded {
+				base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+				seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
+				if n, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || n != 1 {
+					t.Fatalf("record the initial deploy = %d, %v; want one", n, err)
+				}
+			}
+			before := issueWindowEvents(t, pool)
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if err := store.LockOwners(ctx, holder, store.ProjectOwner(deliveryProject), store.ProjectOwner("ELSE")); err != nil {
+				t.Fatal(err)
+			}
+			writer, pid := oneConnectionPool(t, pool)
+			done, finished := make(chan error, 1), make(chan struct{})
+			go func() {
+				defer close(finished)
+				n, err := RecordProductionDeploys(ctx, writer, events.NewBroker(), settings)
+				if err == nil && n != 0 {
+					err = fmt.Errorf("recorded %d deploys, want none", n)
+				}
+				done <- err
+			}()
+			defer func() {
+				_ = holder.Rollback(ctx)
+				testwait.Receive(t, "the idle production writer to stop", finished)
+			}()
+			if answer, returned := storetest.WaitForQueuedBehind(t, holder, pid, done); !returned {
+				t.Fatal("the production pass waits for a project owner although it has no candidate")
+			} else if answer != nil {
+				t.Fatal(answer)
+			}
+			requireIssueWindowEvents(t, pool, before)
 		})
 	}
 }

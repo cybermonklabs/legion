@@ -327,8 +327,12 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	if !firstSortsFirst {
 		low, high = second, first
 	}
-	head := PullRequestHead{Repo: "acme/widgets", Number: 7300, URL: "https://github.com/acme/widgets/pull/7300",
-		IssueKey: &low, AttributionSource: "branch"}
+	head := attributedHeadRow(7300, &high, sourceBranch)
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	head.IssueKey, head.HeadRef = &low, "legion/"+low
+	head.AttributionReason = "the head branch " + head.HeadRef
 
 	holder, err := pool.Begin(ctx)
 	if err != nil {
@@ -340,23 +344,7 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	}
 	movePool, movePID := oneConnectionPool(t, pool)
 	moved := make(chan error, 1)
-	go func() {
-		moved <- func() error {
-			tx, err := movePool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback(ctx)
-			owners := issueEventOwners{low: {}, high: {}}
-			if err := owners.lock(ctx, tx); err != nil {
-				return err
-			}
-			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true, owners); err != nil {
-				return err
-			}
-			return tx.Commit(ctx)
-		}()
-	}()
+	go func() { moved <- UpsertPullRequestHead(ctx, movePool, events.NewBroker(), head) }()
 	if early, answered := storetest.WaitForQueuedBehind(t, holder, movePID, moved); answered {
 		t.Fatalf("the move answered (%v) while this test held %s's owner lock", early, low)
 	}

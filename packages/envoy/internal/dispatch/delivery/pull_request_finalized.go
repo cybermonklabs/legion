@@ -117,17 +117,21 @@ func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized [
 	if err != nil {
 		return nil, nil, fmt.Errorf("read blockers delivered by the finalized pull requests: %w", err)
 	}
+	notices, err := finalizationEligibilityNotices(ctx, tx, finalized, joined)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(finalized, notices...), joined, nil
+}
+
+func finalizationEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event, joined []string) ([]model.Event, error) {
 	blockers := append([]string(nil), joined...)
 	for _, event := range finalized {
 		if event.Payload.(PullRequestFinalizedEventPayload).Protected {
 			blockers = append(blockers, *event.IssueKey)
 		}
 	}
-	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, FinalizedEventActor)
-	if err != nil {
-		return nil, nil, err
-	}
-	return append(finalized, notices...), joined, nil
+	return events.IssueEligibilityNotices(ctx, tx, blockers, FinalizedEventActor)
 }
 
 func queueJoinedDeliveryRankWakes(batch *store.WriteBatch, joined []string) {

@@ -4,6 +4,8 @@ body: |-
   longer make each other fail. Delivery writes take the locks of every issue or project whose
   timeline they update before they write their rows. This also covers the issues that a merge
   frees, including a merge bound by a saved plan and corrections to a repository's default branch.
+  A batch can move pull requests that merged through one another without getting stuck. A
+  deployment updated while its announcements wait now reaches every current recipient.
 time: 2026-12-29T08:10:00Z
 custom:
     Issue: INFRA-7304

@@ -288,6 +288,35 @@ func TestStoredFinalizationWaitsForTheIssueItsNewOwnerBlocksWithoutXID(t *testin
 		model.Event{IssueKey: &m.issues.other, Type: model.IssueEligibilityChangedEventType, Actor: FinalizedEventActor, Payload: model.IssueEligibilityChangedEventPayload{Key: m.issues.other, IssueEligibility: model.NewIssueEligibility([]string{m.issues.own})}})
 	requireIssueWindowEvents(t, m.pool, before, want...)
 }
+func TestAStoredAttributionBatchFreesTheNewIssueOfAJoinedMerge(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const source, target = 2740, 2741
+	newTarget := seedGadgetsIssue(t, m.ctx, m.pool, 49)
+	if _, err := m.pool.Exec(m.ctx, `insert into repository_default_branches (repo, default_branch, read_at) values ($1, 'main', now())`, gadgetsRepo); err != nil {
+		t.Fatal(err)
+	}
+	for _, number := range []int{source, target} {
+		m.merge(number, &firstSourcePull{title: "the work", body: "Dispatch: " + m.issues.bystander, branch: "topic", commits: []string{"the work"}})
+	}
+	if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set merge_commit_sha = $3 where repo = $1 and number = $2`, gadgetsRepo, source, firstSourceHead(target)); err != nil {
+		t.Fatal(err)
+	}
+	m.link(m.issues.own, firstSourceURL(source))
+	m.link(newTarget, firstSourceURL(target))
+	if _, err := m.pool.Exec(m.ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, m.issues.other, m.issues.own); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAttributor().AttributePullRequests(m.ctx, m.pool, m.broker, AttributionResolveBatch); err != nil {
+		t.Fatalf("attribute both joined merges in one batch: %v", err)
+	}
+	m.credited(source, "the joined batch", m.issues.own)
+	m.credited(target, "the joined batch", newTarget)
+	var notices int
+	if err := m.pool.QueryRow(m.ctx, `select count(*) from events where issue_key = $1 and type = $2`, m.issues.other, model.IssueEligibilityChangedEventType).Scan(&notices); err != nil || notices != 1 {
+		t.Fatalf("the issue freed by the moved source has %d eligibility events, %v; want one", notices, err)
+	}
+}
 
 func TestHeadFinalizationWaitsForEveryIssueOwnerWithoutXID(t *testing.T) {
 	t.Parallel()
