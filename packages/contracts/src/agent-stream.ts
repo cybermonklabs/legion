@@ -295,6 +295,7 @@ export interface AgentStreamPlanFrame {
   readonly seq: number;
   readonly entries: readonly AgentStreamPlanEntry[];
   readonly omitted?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export const AGENT_STREAM_SUBAGENT_STATES = [
@@ -323,6 +324,7 @@ export interface AgentStreamSubagentsFrame {
   readonly seq: number;
   readonly subagents: readonly AgentStreamSubagent[];
   readonly omitted?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamFrame =

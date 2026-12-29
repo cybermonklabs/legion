@@ -111,6 +111,7 @@ export interface SessionSwitchEvent {
 }
 
 export interface BeforeAgentStartEvent {
+  readonly reason: "prompt" | "revive" | "wake";
   readonly prompt: string;
   readonly systemPrompt?: readonly string[];
 }
@@ -444,6 +445,9 @@ export interface PiApi {
   readonly zod: PiZod;
   readonly pi?: Partial<HostSessionFiles>;
   readonly agents?: ExtensionAgentsApi;
+  readonly events?: {
+    readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
+  };
   readonly sendMessage: (
     message:
       | {

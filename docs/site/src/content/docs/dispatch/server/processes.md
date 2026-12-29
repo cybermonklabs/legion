@@ -15,7 +15,8 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor, except to finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)); fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor: an earlier release reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
+Fix forward instead.
 It is the first release that runs none of the ten one-time fills.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
@@ -54,6 +55,12 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   Treat a repository's installation as a refreshable cache entry, because moving the App to another installation must not leave a process using the old installation indefinitely.
   Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
   Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized.
+
+- A send that failed says when Dispatch first tried it and when it stopped.
+  The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
+  A try includes looking up the session, so an intent that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
+  On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/delivery_attempt_times.go`); no stored event carries either.
+  The API leaves `first_tried_at` out where the reason starts with `not sent:` and no failed try was counted, whatever the row holds.
 
 - Times that one process writes and another compares come from the database's clock, never a host's:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
@@ -180,7 +187,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   This build writes none, but a later build writes a post to one session as such a comment, and copies each message into a comment under the message's id, one with no issue where the message has none, so this build can meet them beside that build or after a rollback from it.
   This build holds no rule of who may read one, so a route whose id names one answers `403 THREAD_FORBIDDEN`, and the reference reads and a short id find nothing of it.
   The event log and the live socket still carry up to its first 32,000 characters, as they do for a direct message.
-  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE`: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
+  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE` and closes its connection, so that the next try can reach another process: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
+  A session that takes or answers a direct post of that build at a message route gets the same answer, kept under no key, so that its next try can reach that build; with no process of that build left, the session's tries end without it.
+  Once a project is private, a session that only the shared token names gets `404 MESSAGE_NOT_FOUND` there instead, as it does for a direct message that this build holds.
 
 - **Stored documents.**
 

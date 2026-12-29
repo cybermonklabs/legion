@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -62,39 +61,19 @@ func namedCheckRun(name string, id int64, conclusion string) map[string]any {
 		"completedAt": windowTestApprovalCompleted.Format(time.RFC3339)}
 }
 
-func windowApprovalCheckAnswered(query string, check map[string]any) map[string]any {
-	suiteFilter, runFilter := windowTestQueryFilter(query, "checkSuites("), windowTestQueryFilter(query, "checkRuns(")
-	nodes := []any{}
-	for _, node := range check["nodes"].([]any) {
-		commit := node.(map[string]any)["commit"].(map[string]any)
-		suites := commit["checkSuites"].(map[string]any)
-		kept := []any{}
-		for _, s := range suites["nodes"].([]any) {
-			suite := s.(map[string]any)
-			app := suite["app"].(map[string]any)["databaseId"]
-			if suite["filterIgnored"] != true && (suiteFilter.app && app != suiteFilter.appID || suiteFilter.named && suite["suiteName"] != suiteFilter.name) {
-				continue
-			}
-			runs := suite["checkRuns"].(map[string]any)
-			answeredRuns := []any{}
-			for _, r := range runs["nodes"].([]any) {
-				run := maps.Clone(r.(map[string]any))
-				if run["filterIgnored"] != true && runFilter.named && run["name"] != runFilter.name {
-					continue
-				}
-				delete(run, "filterIgnored")
-				answeredRuns = append(answeredRuns, run)
-			}
-			answered := maps.Clone(suite)
-			delete(answered, "suiteName")
-			delete(answered, "filterIgnored")
-			answered["checkRuns"] = map[string]any{"pageInfo": runs["pageInfo"], "nodes": answeredRuns}
-			kept = append(kept, answered)
+func windowApprovalCheckNodes(query, field string, nodes []any) []any {
+	filter := windowTestQueryFilter(query, field+"(")
+	return slices.DeleteFunc(slices.Clone(nodes), func(node any) bool {
+		record, _ := node.(map[string]any)
+		if record == nil || record["filterIgnored"] == true {
+			return false
 		}
-		nodes = append(nodes, map[string]any{"commit": map[string]any{"oid": commit["oid"],
-			"checkSuites": map[string]any{"pageInfo": suites["pageInfo"], "nodes": kept}}})
-	}
-	return map[string]any{"nodes": nodes}
+		if field == "checkSuites" {
+			app, _ := record["app"].(map[string]any)
+			return filter.app && app["databaseId"] != filter.appID || filter.named && record["suiteName"] != filter.name
+		}
+		return filter.named && record["name"] != filter.name
+	})
 }
 
 type windowTestFilter struct {
@@ -321,7 +300,7 @@ func settleApprovalRun(t *testing.T, r *WindowReconcile, head string, run, app i
 // check run of the configured App at the pull request's head, which the reconcile reads in the
 // fields of the pull request's reviews, stores with its other facts, and the evaluator's snapshot
 // loads. #7 carries alice's approving review in every row, which in check mode is no approval.
-// The fake GitHub answers each read's filters as GitHub does (windowApprovalCheckAnswered): it
+// The fake GitHub answers each read's filters as GitHub does (windowApprovalCheckNodes): it
 // selects suites by their App and by GitHub's own name of the suite, which is not the check's, and
 // runs by their name. The runs of the check's name reach the head's checks as the CI intake writes
 // them: a check_run delivery on the CI lane applied to Dispatch's CI record, and the window's view
@@ -444,7 +423,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 			t.Parallel()
 			r, fake := newApprovalCheckReconcile(t)
 			pull := windowTestPull(7, "main")
-			pull["approvalCheck"] = approvalCheckAnswer("head-7", row.suite)
+			pull["commits"] = approvalCheckAnswer("head-7", row.suite)
 			fake.mu.Lock()
 			fake.pulls = []map[string]any{pull}
 			fake.mu.Unlock()
@@ -464,7 +443,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		deliverApprovalRun(t, r, 8, "head-8", 801, check.AppID, "success")
 		pull := windowTestPull(8, "main")
 		pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
-		pull["approvalCheck"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, "success")))
+		pull["commits"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, "success")))
 		fake.mu.Lock()
 		fake.pulls, fake.direct[8] = nil, pull
 		fake.mu.Unlock()
@@ -478,7 +457,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 
 	answer := func(run map[string]any) map[string]any {
 		pull := windowTestPull(7, "main")
-		pull["approvalCheck"] = approvalCheckAnswer("head-7", approvalCheckSuite(check.AppID, "head-7", run))
+		pull["commits"] = approvalCheckAnswer("head-7", approvalCheckSuite(check.AppID, "head-7", run))
 		return pull
 	}
 	passed := &mergewindow.ApprovalCheckRun{Head: "head-7", AppID: check.AppID, ID: 701, Conclusion: "success", CompletedAt: windowTestApprovalCompleted}
@@ -634,7 +613,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		only := func(conclusion string) map[string]any {
 			pull := windowTestPull(8, "main")
 			pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
-			pull["approvalCheck"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, conclusion)))
+			pull["commits"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, conclusion)))
 			return pull
 		}
 		passed8 := &mergewindow.ApprovalCheckRun{Head: "head-8", AppID: check.AppID, ID: 801, Conclusion: "success", CompletedAt: windowTestApprovalCompleted}
@@ -746,7 +725,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		answer := func(conclusion string) map[string]any {
 			pull := windowTestPull(8, "main")
 			pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
-			pull["approvalCheck"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, conclusion)))
+			pull["commits"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, conclusion)))
 			return pull
 		}
 		fake.mu.Lock()
@@ -784,7 +763,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		r, fake := newApprovalCheckReconcile(t)
 		ctx := t.Context()
 		pull := windowTestPull(7, "main")
-		pull["approvalCheck"] = approvalCheckAnswer("head-7", approvalCheckSuite(check.AppID, "head-7", approvalCheckRun(701, "success")))
+		pull["commits"] = approvalCheckAnswer("head-7", approvalCheckSuite(check.AppID, "head-7", approvalCheckRun(701, "success")))
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{pull}
 		fake.mu.Unlock()
@@ -831,7 +810,7 @@ func TestAnUnresolvedApprovalCheckRunReadsUnread(t *testing.T) {
 	deliverApprovalRun(t, r, 8, "head-8", 801, check.AppID, "success")
 	pull := windowTestPull(8, "main")
 	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
-	pull["approvalCheck"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, "success")))
+	pull["commits"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, "success")))
 	fake.mu.Lock()
 	fake.pulls, fake.direct[8] = nil, pull
 	fake.mu.Unlock()

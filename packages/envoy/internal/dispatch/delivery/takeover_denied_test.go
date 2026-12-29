@@ -5,39 +5,39 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *bus.Client, seed string) {
+func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *envoybustest.Client, seed string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri = testnats.StartNkeyDenied(t, public, deny...)
 	urls := []string{uri}
 	adminEnv := testnats.SeedOnly("")
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: adminEnv})
-	admin, err := bus.Connect(urls, bus.WithEnvironment(adminEnv))
+	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: adminEnv})
+	admin, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(adminEnv))
 	if err != nil {
 		t.Fatalf("connect as the admin: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, admin) })
+	t.Cleanup(func() { envoybustest.Close(t, admin) })
 	return uri, admin, seed
 }
 
 // If this test fails because it is brittle, delete it.
 func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 	t.Parallel()
-	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + bus.DispatchDeliveryDurable
+	create := "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable
 	for _, row := range []struct {
 		name, step string
 		deny       []string
 		unbound    bool
 	}{
-		{"the create", "create NATS consumer", []string{create, create + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + bus.Stream + "." + bus.DispatchDeliveryDurable}, false},
-		{"the delete", "delete NATS consumer to take it over", []string{"$JS.API.CONSUMER.DELETE." + bus.Stream + "." + bus.DispatchDeliveryDurable}, true},
+		{"the create", "create NATS consumer", []string{create, create + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable}, false},
+		{"the delete", "delete NATS consumer to take it over", []string{"$JS.API.CONSUMER.DELETE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -47,18 +47,18 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 			uri, admin, seed := deniedIntakeServer(t, row.deny...)
 			if row.unbound {
 				unbound := deliveryConsumerConfig(tuningFor(t))
-				if _, err := admin.JS().AddConsumer(bus.Stream, &unbound); err != nil {
+				if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &unbound); err != nil {
 					t.Fatalf("the admin creates the unbound durable: %v", err)
 				}
 			}
 			takeOverClock := fakeIntakeClock()
 			startIntakeProcessWith(t, pool, uri, nil, func(intake *Intake) { intake.holdClock = takeOverClock },
-				bus.WithEnvironment(testnats.SeedOnly(seed)))
+				envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
 
 			given := testwait.Until(t, fmt.Sprintf("the refused step %q to be given up at ERROR or tried again", row.step), func() (loggedStep, bool) {
 				records := logs()
 				for index, record := range records {
-					if record["name"] != bus.DispatchDeliveryDurable {
+					if record["name"] != consumernames.DispatchDeliveryDurable {
 						continue
 					}
 					gaveUp := record["level"] == "ERROR" && record["msg"] == "dispatch delivery: "+row.step
