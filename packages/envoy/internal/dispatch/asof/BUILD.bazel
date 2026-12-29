@@ -10,6 +10,7 @@ go_library(
         "decorator.go",
         "event_log.go",
         "one_trip.go",
+        "pool_reads.go",
         "shadows.go",
         "shadows_asks.go",
         "shadows_documents.go",
@@ -25,6 +26,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
@@ -35,6 +37,7 @@ go_test(
     srcs = [
         "bind_bench_test.go",
         "bind_test.go",
+        "bounded_read_test.go",
         "cut_test.go",
         "decorator_test.go",
         "events_shadow_test.go",

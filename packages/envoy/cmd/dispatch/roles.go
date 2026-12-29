@@ -39,7 +39,11 @@ const (
 	jobBM25CountsFill
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
+<<<<<<< 1178a97aea92a081ef3c8194a99fd940dd1dddfb
+	jobEmbedderKeepWarm
+=======
 	jobRecipientsCatchUp
+>>>>>>> 5e6b4a2492782bef67bf8bd6976e927d5b91793e
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobHorizonObserver
@@ -127,7 +131,11 @@ var jobs = [...]struct {
 	jobBM25CountsFill:                 {"BM25 counts fill", apiRole, []string{"BM25 counts fill"}, []string{"search-items-fill"}},
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
+<<<<<<< 1178a97aea92a081ef3c8194a99fd940dd1dddfb
+	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
+=======
 	jobRecipientsCatchUp:              {"recipients' catch-up", apiRole, nil, nil},
+>>>>>>> 5e6b4a2492782bef67bf8bd6976e927d5b91793e
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
