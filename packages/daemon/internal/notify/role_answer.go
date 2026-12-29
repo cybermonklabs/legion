@@ -20,7 +20,7 @@ func sendOutcome(topic string, a native.RoleSendAnswer) (Published, error) {
 	}
 	var published Published
 	if a.Holder != nil {
-		published.Epoch = a.Holder.HolderEpoch
+		published.Epoch = 0
 	}
 	switch a.Outcome {
 	case native.RoleSendOutcomeDelivered:
