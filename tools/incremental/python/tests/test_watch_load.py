@@ -454,6 +454,7 @@ def calls(what):
         ("", "import keeper"),
         ("site-packages/", "import keeper"),
         ("", "import keeps, loads; loads.calls(lambda: keeps.now('kept.txt'))"),
+        ("site-packages/", "import keeps, loads; loads.calls(lambda: keeps.now('kept.txt'))"),
     ],
 )
 def test_what_a_library_keeps_is_the_library_s_however_the_host_runs_the_project(
