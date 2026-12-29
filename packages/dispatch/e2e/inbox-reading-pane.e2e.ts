@@ -822,6 +822,23 @@ test("Open page opens the document of the question, at its section, for each kin
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item.row);
     }
 
+    for (const ask of [
+      { lands: askPage(seed.plain), row: seed.plain },
+      {
+        lands: `/projects/${OPEN_PROJECT}/documents/${seed.runbookSlug}?ask=${seed.runbookDecision}`,
+        row: seed.runbookDecision,
+      },
+    ]) {
+      await navigateInApp(page, inboxAt(ask.row));
+      await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.row);
+      await expect(openPage).toHaveAttribute("href", ask.lands);
+      await page.locator("body").focus();
+      await page.keyboard.press("o");
+      await expect(page, `o on the question ${ask.row}`).toHaveURL(ask.lands);
+      await page.goBack();
+      await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.row);
+    }
+
     await selectRow(page, thread.row);
     await page.mouse.move(0, 0);
     await expect(openPage).toHaveAttribute("href", thread.href);
