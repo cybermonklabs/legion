@@ -383,6 +383,7 @@ func TestAHistoryCutBesideAnotherFailureKeepsOnlyRelevantFailureSuppression(t *t
 		name         string
 		failingFirst string
 		cutSecond    string
+		failingRepo  string
 		failing      int
 		cutting      int
 		hold         delivery.CommitPullHold
@@ -392,13 +393,29 @@ func TestAHistoryCutBesideAnotherFailureKeepsOnlyRelevantFailureSuppression(t *t
 			name:         "a closed history failure does not suppress retry of an open history cut",
 			failingFirst: strings.Replace(parityOpenPullTitled(63, unheadedCommit, "Tidy the build"), `"state":"open"`, `"state":"closed"`, 1),
 			cutSecond:    parityOpenPullTitled(62, pastHeadCommit, "Tidy the build"),
+			failingRepo:  parityRepo,
 			failing:      63, cutting: 62, hold: delivery.CommitPullUnheld, asks: 1,
 		},
 		{
 			name:         "an open history failure suppresses retry beside a closed history cut",
 			failingFirst: parityOpenPullTitled(62, pastHeadCommit, "Tidy the build"),
 			cutSecond:    strings.Replace(parityOpenPullTitled(63, unheadedCommit, "Tidy the build"), `"state":"open"`, `"state":"closed"`, 1),
+			failingRepo:  parityRepo,
 			failing:      62, cutting: 63, hold: delivery.CommitPullFailed, asks: 0,
+		},
+		{
+			name:         "an installed parent's same-number failure at the result commit does not suppress retry",
+			failingFirst: strings.TrimSuffix(strings.TrimPrefix(parityParentPull(62, unheadedCommit, "work"), "["), "]"),
+			cutSecond:    parityOpenPullTitled(62, pastHeadCommit, "Tidy the build"),
+			failingRepo:  parityParentRepo,
+			failing:      62, cutting: 62, hold: delivery.CommitPullUnheld, asks: 1,
+		},
+		{
+			name:         "an installed parent's same-number past-head failure suppresses retry",
+			failingFirst: strings.TrimSuffix(strings.TrimPrefix(parityParentPull(62, pastHeadCommit, "work"), "["), "]"),
+			cutSecond:    parityOpenPullTitled(62, unheadedCommit, "Tidy the build"),
+			failingRepo:  parityParentRepo,
+			failing:      62, cutting: 62, hold: delivery.CommitPullFailed, asks: 0,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -406,27 +423,47 @@ func TestAHistoryCutBesideAnotherFailureKeepsOnlyRelevantFailureSuppression(t *t
 			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 			pulls := pullsKey(parityRepo, unheadedCommit)
 			rig.github.answer(pulls, discoveryAnswered("["+row.failingFirst+","+row.cutSecond+"]"))
-			rig.github.answer(messagesKey(parityRepo, row.failing), discoveryBadGateway)
+			rig.github.answer(messagesKey(row.failingRepo, row.failing), discoveryBadGateway)
+			if row.failingRepo == parityParentRepo {
+				rig.github.answer(parityInstallation+" of "+parityParentRepo,
+					discoveryAnswered(`{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`))
+			}
 			arrived, release := holdHistory(t, rig, row.cutting)
+			before := rig.github.snapshot()
 			response := endHistoryAtFortySeconds(t, fake, arrived, rig.start(t, t.Context(), discoveryWriter), release)
 			cut := rig.finish(t, response, discoveryWriter, "the history cut beside an earlier 502")
+			made := rig.github.since(before)
+			wantAsked(t, made, pulls, 1)
+			wantAsked(t, made, messagesKey(row.failingRepo, row.failing), pageAttempts)
+			wantAsked(t, made, messagesKey(parityRepo, row.cutting), 1)
+			if row.failingRepo == parityParentRepo {
+				wantPass(t, cut, "k1", notKnownPass)
+				wantComparedWith(t, cut, "k1")
+			}
 			rig.wantStands(t, cut, "k1", passAtUnheaded, notKnownResult)
 			if held := rig.served.commitPulls.Held(parityRepo, unheadedCommit, rig.clock.now()); held != row.hold {
 				t.Errorf("the mixed history read left its claim %s, want %s", held, row.hold)
 			}
 			var heads, answered int
 			if err := rig.stack.rig.database.Pool.QueryRow(t.Context(), `
-				select (select count(*) from pull_request_heads where repo = $1 and number in (62, 63)),
-					(select count(*) from commit_pull_reads where repo = $1 and sha = $2)
-			`, parityRepo, unheadedCommit).Scan(&heads, &answered); err != nil {
+				select (select count(*) from pull_request_heads where repo in ($1, $3) and number in (62, 63)),
+					(select count(*) from commit_pull_reads where repo in ($1, $3) and sha = $2)
+			`, parityRepo, unheadedCommit, row.failingRepo).Scan(&heads, &answered); err != nil {
 				t.Fatal(err)
 			}
 			if heads != 0 || answered != 0 {
 				t.Errorf("the mixed history cut stored %d heads and %d answered records, want none", heads, answered)
 			}
 			release()
-			_, asked := rig.read(t, discoveryWriter, "the read immediately after the mixed history failure")
+			if row.failingRepo == parityParentRepo {
+				rig.github.answer(pulls, discoveryAnswered(parityOpenPull(62, unheadedCommit, rig.issue)))
+			}
+			healthy, asked := rig.read(t, discoveryWriter, "the read immediately after the mixed history failure")
 			wantAsked(t, asked, pulls, row.asks)
+			if row.failingRepo == parityParentRepo && row.asks == 1 {
+				wantPass(t, healthy, "k1", model.PassStandsYes, fmt.Sprintf("pull request 62 at %.7s: yes", unheadedCommit))
+				rig.wantStands(t, healthy, "k1", passAtUnheaded, fmt.Sprintf("%s pull request 62 at %.7s", model.CommitAtBasis, unheadedCommit))
+			}
 		})
 	}
 }

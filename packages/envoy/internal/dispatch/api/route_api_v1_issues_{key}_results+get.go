@@ -360,7 +360,7 @@ var _ = declareRoute(routeDecl{
 		"conclusion GitHub documents for a check run, a check suite, a job and a workflow run one class: pass, fail, " +
 		"no result, cancelled or not completed. In legacy mode github_unreadable gives unread for " +
 		"a missing App key, token mint failure, HTTP error, rate limit or deadline.\n\n" +
-		routeDescriptionNumbers.Sprintf("detail names the case in at most %d runes. For an HTTP refusal, it gives GitHub's status and any ",
+		routeDescriptionNumbers.Sprintf("detail names the case. An unread check-run listing, a failed read of the CI checks maps or a CI record, and a read_failed selection are clipped to %d runes. The fallback selection of a recorded absence and other explanatory details are not clipped to that bound. For an HTTP refusal, it gives GitHub's status and any ",
 			ciUnreadDetailRunes) +
 		"JSON message, not the response body or token.\n\n" +
 		"For pass or fail, line is - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. " +
