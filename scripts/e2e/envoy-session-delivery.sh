@@ -1428,7 +1428,7 @@ start_pi() {
     args+=(--skills=conversation-test-fixture --tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
       --config "${home[pi]}/config/settings.yaml")
   else
-    args+=(--no-skills --no-tools)
+    args+=(--no-skills --tools=)
   fi
   [[ -z "$resume" ]] || args+=(--resume "$resume")
   (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
