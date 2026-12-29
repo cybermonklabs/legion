@@ -1,0 +1,14 @@
+# nats-callout-reads-an-unread-claim-of-another-readers-token-as-ok: a stored token of another reader counts as one that reads, though a claim of it does not.
+# package: ./internal/cipher/oauth/
+# must fail: TestARecordThatDoesNotReadIsNoAnswerThatIsMissing/bound-to-another-reader-with-a-claim-of-another-type
+--- a/packages/envoy/internal/cipher/oauth/introspect.go
++++ b/packages/envoy/internal/cipher/oauth/introspect.go
+@@ -179,7 +179,7 @@
+ 	var malformed *oauthwire.ClaimsError
+ 	unreadBinding := errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimIntrospectors)
+ 	if unreadBinding || claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(reader)) {
+-		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session, unread: err != nil}
++		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session, unread: unreadBinding}
+ 		if unreadBinding {
+ 			refused.malformed = unreadBindingCause(malformed)
+ 		}
