@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `envoy-broker approvals count --from <day> --to <day> <file>` counts a period's person decisions,
+  and the requests that waited for them, from the broker's `broker: grant log` lines as `gcloud
+  logging read --format=json` writes them. It prints them in total, by secret name and by repeat
+  class: a first ask, after an expiry, after the session's own revoke, after another end, after a
+  cancel, after a denial, and beside a live grant that does or does not cover the ask. A decision
+  counts as a person's only when its decider is a person's login, never the judge's, the broker's
+  own (`broker:policy`, `broker:signin-off`) or a session's. It reads the file alone, with no
+  configuration, database or listener. Every `request.created` audit row and grant-log line now
+  names the request's `target` (`""` for none) and `github_narrowing` (`null` for none), and a
+  pending request's `pending_expires_at`, so the count keys a request by its scope and tells when
+  an undecided request expired; it counts a line written before them by enrollment and names
+  alone, labels its class scope-unverified, and says how many waits had no recorded scope.
+time: 2026-12-06T18:49:50Z
+custom:
+    Issue: INFRA-6454

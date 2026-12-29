@@ -1,0 +1,52 @@
+{
+  "properties": {
+    "check": {
+      "type": "string"
+    },
+    "job": {
+      "type": "string"
+    },
+    "leg": {
+      "type": "string"
+    },
+    "observed": {
+      "type": "string"
+    },
+    "procedure_digest": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "recorder": {
+      "$ref": "#/components/schemas/SpecCheckRecorder"
+    },
+    "run": {
+      "$ref": "#/components/schemas/SpecCheckRun"
+    },
+    "test": {
+      "$ref": "#/components/schemas/SpecCheckTest"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "check",
+    "procedure_digest",
+    "test",
+    "verdict",
+    "observed",
+    "job",
+    "leg",
+    "run",
+    "recorder",
+    "recorded_at"
+  ],
+  "type": "object"
+}
