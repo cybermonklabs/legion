@@ -1,10 +1,10 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startHostAbiServer } from "@legion/host-abi";
+import { hostAbiPointerFilename, startHostAbiServer } from "@legion/host-abi";
 
 const socketDir = await mkdtemp(join(tmpdir(), "dispatch-recovery-"));
-const pointerFile = join(socketDir, "host-abi.pointer");
+const pointerFile = join(socketDir, hostAbiPointerFilename(process.pid));
 const threadId = "recovery-thread-1";
 
 const abiServer = await startHostAbiServer({

@@ -18,7 +18,7 @@ import {
   sessionDispatchSettings,
   sessionDispatchUrl,
 } from "@legion/envoy-client/session-settings";
-import { HOST_ABI_POINTER_FILENAME, HostAbiClient, HostAbiError } from "@legion/host-abi";
+import { HOST_ABI_POINTER_PREFIX, HOST_ABI_POINTER_SUFFIX, HostAbiClient, HostAbiError, isDescendantOf } from "@legion/host-abi";
 import { acceptUserTurn, type UserTurnRefusal } from "@legion/pi-shared/accept-user-turn";
 import {
   type PersonTurnAccepted,
@@ -59,6 +59,34 @@ function hostAbiClient(): HostAbiClient {
   });
 }
 
+function parsePointerPid(filename: string): number | undefined {
+  if (!filename.startsWith(HOST_ABI_POINTER_PREFIX)) return undefined;
+  if (!filename.endsWith(HOST_ABI_POINTER_SUFFIX)) return undefined;
+  const pidStr = filename.slice(
+    HOST_ABI_POINTER_PREFIX.length,
+    filename.length - HOST_ABI_POINTER_SUFFIX.length,
+  );
+  const pid = Number(pidStr);
+  return Number.isFinite(pid) && pid > 0 ? pid : undefined;
+}
+
+function findAncestorPointerSync(dir: string): string | undefined {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return undefined;
+  }
+  for (const entry of entries) {
+    const pid = parsePointerPid(entry);
+    if (pid === undefined) continue;
+    if (!isDescendantOf(process.pid, pid)) continue;
+    const candidate = join(dir, entry);
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 function discoverPointerFile(): string | undefined {
   // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
   const pluginData = process.env["PLUGIN_DATA"]?.trim();
@@ -67,8 +95,8 @@ function discoverPointerFile(): string | undefined {
   try {
     for (const entry of readdirSync(dataRoot)) {
       if (!entry.startsWith("codex-envoy")) continue;
-      const candidate = join(dataRoot, entry, HOST_ABI_POINTER_FILENAME);
-      if (existsSync(candidate)) return candidate;
+      const result = findAncestorPointerSync(join(dataRoot, entry));
+      if (result !== undefined) return result;
     }
   } catch {}
   return undefined;

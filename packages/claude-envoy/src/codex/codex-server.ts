@@ -35,7 +35,7 @@ import {
   newClientInstanceID,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
-import { HostAbiDeliveryError, type HostAbiServer, startHostAbiServer } from "@legion/host-abi"
+import { HostAbiDeliveryError, type HostAbiServer, hostAbiPointerFilename, startHostAbiServer } from "@legion/host-abi"
 import type { UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
 import type { PersonTurnDisposition, PersonTurnEvent } from "@legion/pi-shared/person-turn-event"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -900,7 +900,7 @@ async function serveCodex(): Promise<void> {
       abiServer = await startHostAbiServer({
         hostPid: codexPid,
         socketDir,
-        pointerFile: join(envoyDataDir, "host-abi.pointer"),
+        pointerFile: join(envoyDataDir, hostAbiPointerFilename(codexPid)),
       })
     }
     const optionsWithAbi =
