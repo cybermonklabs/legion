@@ -542,7 +542,7 @@ func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLa
 			and l.process_generation in (0, $8) and l.session = '' and l.process_locator is null and l.ended_at is null`,
 			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, generation,
 			claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
-		if err == nil && tag.RowsAffected() != 1 {
+		if err == nil && tag.RowsAffected() > 1 {
 			return ErrTaskCustodyChanged
 		}
 		return err
