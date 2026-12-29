@@ -436,7 +436,10 @@ A pod of a role namespace that the broker's `BROKER_PERSON_ROSTER_GROUPS` names,
 account no setting names, is a person's pod: it runs `enroll --pod` with no `--service`, logs in as
 `person`, and acts as above for the person its `agent-session/owner` label names, while the
 namespace's roster group lists them, under a session the broker names for the pod's UID
-(`pod/<UID>`). The broker asks the pod's cluster about the pod at its login, its enrolment and each
+(`pod/<UID>`). Where the pod's cluster proves the session it runs
+(`BROKER_PERSON_POD_ATTESTED_AFTER`), the broker names it for that session's own id instead, and the
+pod takes the session's live grants from the person's dev box or from the session's earlier pod.
+The broker asks the pod's cluster about the pod at its login, its enrolment and each
 renewal, so `renew` must name the pod's token file. A refusal names its cause: `POD_UNOWNED`,
 `PERSON_NOT_ENTITLED`, `POD_GONE` (`TOKEN_INVALID` at the login), or `503 CLUSTER_UNAVAILABLE`,
 which `enroll --pod` waits out as above. Without `--service`, a pod of any other account is refused
@@ -471,7 +474,8 @@ the job the same way, with `dispatch result --issue KEY --check c1 --verdict pas
 
 `result-grant` trades the job's GitHub identity at the broker's token endpoint for the proxy
 placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`),
-proving the trade with a key it makes in memory and never writes. It needs
+proving the trade with a key it makes in memory and never writes. It refuses an `AGENT_SECRETS_URL`
+over plain `http` to a host that is not loopback, with exit 2, before it reads that identity. It needs
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` (or a run's token in
 `AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, nothing
 when the placeholder it answers is not of the form the broker mints a result grant's in
@@ -896,7 +900,7 @@ It does not change profiles, try a direct GitHub connection, or swap tokens for 
 
 ```sh
 cd packages/envoy
-go test ./cmd/cipher/... ./cmd/cipher-helper/...
+go test -tags testhooks ./cmd/cipher/... ./cmd/cipher-helper/...
 ```
 
 On Linux, Bazel starts PostgreSQL and runs both pinned GitHub CLI releases:
@@ -910,5 +914,5 @@ clients (`/path/to/gh-2.98.0:/path/to/gh-2.106.0`) and `BROKER_TEST_DATABASE_URL
 PostgreSQL server, then run from `packages/envoy`:
 
 ```sh
-go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
+go test -tags testhooks ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
 ```

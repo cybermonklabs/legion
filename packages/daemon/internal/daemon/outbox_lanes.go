@@ -179,6 +179,7 @@ func (r *outbox) sweep(ctx context.Context) {
 			r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", err)
 		}
 	}
+	r.watchSendFaults(ctx)
 	r.wakeUnfinished(ctx)
 }
 
@@ -430,6 +431,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		return nil
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
+	r.beginNoticeAttempt(row)
 	err := r.execute(ctx, row)
 	ended := r.nowFor(row.Kind)
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
@@ -439,6 +441,11 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	settleCtx, cancel := settleContext(ctx)
 	defer cancel()
 	r.settle(settleCtx, row, err)
+	if architects := r.endNoticeAttempt(row.ID); err != nil && len(architects) > 0 {
+		if err := r.releaseNotices(settleCtx, row.ID, architects); err != nil {
+			r.log.Error("release the notice whose architect became ready during its attempt", "row", row.ID, "architects", architects, "error", err)
+		}
+	}
 	return nil
 }
 
@@ -462,6 +469,9 @@ func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
 	r.logWait(ctx, level, row, held)
 	nextAt := r.now().UTC().Add(releaseHoldSpacing)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.settleSendFault(ctx, tx, row, nil); err != nil {
+			return err
+		}
 		return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, held)
 	}); err != nil {
 		r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)

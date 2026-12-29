@@ -46,18 +46,18 @@ What the daemon's own messages do:
   A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release ends at its first attempt after the boot.
   Each attempt that finds no holder costs a `404` from Envoy and a WARN request line naming the outcome `role_no_source_session`;
 
-- a hook prompt that ends undelivered is named in a message on the issue that says, for each prompt, the hook, the move back the prompt was for, why it was not delivered and its words, and that no session received them.
-  That message is held for one hour from the first such end, and every prompt to the same role on the same issue that ends in that hour is added to it; the held message is the outbox row itself, so a restart of the daemon inside the hour adds to the same message.
-  The prompt that opens such a message also sends the issue's architect a `hook-prompt-undelivered` notice, which names the hook, the role, why, and when the message posts.
+- a hook prompt that ends undelivered is named in a comment on the issue that says, for each prompt, the hook, the move back the prompt was for, why it was not delivered and its words, and that no session received them.
+  That comment is held for one hour from the first such end, and every prompt to the same role on the same issue that ends in that hour is added to it; the held comment is the outbox row itself, so a restart of the daemon inside the hour adds to the same comment.
+  The prompt that opens such a comment also sends the issue's architect a `hook-prompt-undelivered` notice, which names the hook, the role, why, and when the comment posts.
   A daemon of an earlier release ends the row at the `404` of a listener that refuses the keep, so the prompt is lost (`scripts/e2e/hook-prompt-two-builds.sh` proves both outcomes).
   Before a listener pin moves to such a listener, use the [daemon release gate instructions](../../packages/envoy/scripts/README.md#daemon-release-gatesh) to check the deployment with the commit that carries the waiting daemon.
   Move the pin only when the gate prints `GATE OPEN`.
 
-- a phase-ended message, which tells a parent's worker that the admission pass ended its phase, ends with the log line `outbox phase-ended message finished undelivered: no live session holds the role` and a reason, and with no message on the issue, since the role's next task from the daemon names its phase anyway;
+- a phase-ended message, which tells a parent's worker that the admission pass ended its phase, ends with the log line `outbox phase-ended message finished undelivered: no live session holds the role` and a reason, and with no comment on the issue, since the role's next task from the daemon names its phase anyway;
 
 - a kept prompt to an agent of a task goes to the claim of the worker on that agent's step, which can be another role's, as the planner's can work the implementer's step.
-  The workflow writes one for the review round cap, which asks an agent of a task's planning, implementation, testing or review step to stop the rounds, agree one new plan at the root cause and work through it with the task's other agents in one pass on Envoy, and one for an attestation: the attested head of an input task to the implementation task that reads it, and a rejected review to its reviewer or to the implementation tasks it failed.
-  It ends with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no message on the issue; for the review round cap, the cap's message there names each agent the prompt was for;
+  The workflow writes one for an attestation: the attested head of an input task to the implementation task that reads it, and a rejected review to its reviewer or to the implementation tasks it failed.
+  It ends with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no comment on the issue;
 
 - a merge-queue removal message, which tells a merger that GitHub took its pull request out of the merge queue at the head the record holds and that the daemon's read found no merge or could not be made, and a merge forward's message wait in their rows until the session of the role's current launch holds the role (`deliverHeld`, `internal/daemon/merge_queue_removal.go`), and end undelivered once the role's claim has failed to start.
   The merge-queue removal message also ends once the issue has left `merging` at that head, and a merge forward's message once the merge forward no longer stands at the row's head;

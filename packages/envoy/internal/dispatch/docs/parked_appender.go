@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -90,6 +91,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	err := s.failNextAppend(room)
 	var version persistence.Version
 	var cut [][2]uint64
+	started := time.Now()
 	if err == nil {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
 		ctx = context.WithValue(ctx, parkedWriteAdmissionKey{}, entry.admission)
@@ -100,8 +102,11 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		}
 	}
 	if err != nil {
-		s.appendFailed(room, entry.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
+		s.appendFailed(room, entry.instance, started, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		return
+	}
+	if entry.instance.cursor.takeReplaced() {
+		s.closeRoomOnReplacedHistory(room, entry.instance)
 	}
 	if len(cut) > 0 {
 		s.refuseCutSender(entry, cut)

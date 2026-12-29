@@ -403,7 +403,9 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
-        within(corner).getByText(`Not saved: Ask handed to bob — ${words}`)
+        within(corner).getByText(
+          `Not confirmed: Ask handed to bob — it may have been made. Dispatch's last answer: "${words}". A Retry sends the same change again, which is the same however often it is made.`
+        )
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
     } finally {

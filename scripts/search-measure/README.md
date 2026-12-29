@@ -6,6 +6,11 @@ By default, `run_search.py` sends `keywords_only=true`, as the command bar does 
 This measures the keyword path without an embedding call, even if the server has an embedder.
 With `--mode full`, the runner omits `keywords_only` so the server can search by keyword and meaning.
 A server without an embedder runs the same keyword search in both modes and marks the results `degraded`.
+Both runners also record an answer's `rerank_fallback` (`timed_out` or `failed`), which a server build that reranks search answers adds when reranking did not finish and the answer keeps the fused order.
+The scorer counts each full-mode answer that carries it, printed as `rerank_fallback N` beside the `degraded` count.
+The runners record an answer without the field as `null`, not as reranked: a reranked answer, a keyword-only search, an answer from a server with no reranker set and an answer from a build before the field all leave it out, so a count of 0 does not show that the answers were reranked.
+Copy runs keep the field's value, and the version 3 answers that `score`, `gate` and `production` upload keep only whether the answer fell back.
+From set version 3, both leave the field out where it was not recorded; a copy run of an older set keeps the saved answer as it is.
 
 The measurement scripts harvest and measure the server through its read API, with `GET` and no other method.
 
@@ -14,6 +19,9 @@ The measurement scripts harvest and measure the server through its read API, wit
 `dispatch_read.py` is the read-only client the others share: `DISPATCH_URL`, read through the `dispatch proxy` socket `DISPATCH_PROXY_SOCKET` names or with the token in the file `DISPATCH_TOKEN_FILE` names, a retry for a transport error or a 5xx, and a pool that runs several reads at once.
 
 `pg.py` is the psql the others read the fixture with: a statement's rows as JSON, one object per line.
+It removes a URL password from the client's arguments and supplies it through the child's `PGPASSWORD`.
+It refuses an authority-changing removal, malformed password syntax, an unsupported TLS password, or a supplied URL password beside a decoded `service` query parameter or any child `PGSERVICE`, even an empty one.
+A service-file path alone selects no profile; without a URL password, the caller's credential and service environment remain unchanged.
 
 `corpus.py` is the corpus files the others write and read back — `projects.json`, `issues.jsonl` and the rest — and the progress line they say on stderr.
 
@@ -126,6 +134,7 @@ The error gives the query ID and failure class and, when available, the HTTP sta
 An HTTP 200 response with invalid JSON or no JSON object also stops the run and identifies the query.
 `--limit N` collects from 1 to 50 results per query; the default is 50.
 `--set-issue KEY` identifies a canonical set's owning issue for validation; the default is the reference set's issue.
+From set version 3, local captures keep positional build labels and otherwise use `run-<mode>`, omit `--settings`, and save an unknown degradation reason or rerank fallback as a boolean and a nonnumeric server time as `null`.
 
 - `score` grades saved answers and reports metrics and paired differences for the selected runs.
 
@@ -177,11 +186,13 @@ If the stored second judge shares the run judge's family, the command names both
 Use `--second-judge` to name a judge from another family in that case.
 
 Every scoring run reports linear weighted kappa and the number of pairs compared.
-The command reuses the stored sample's pairs and grades when the run uses the set's judge and the second judge matches the sample model.
-Otherwise, it draws up to 200 pool pairs with a fixed seed.
+When the run uses the set's judge and the second judge matches the sample model, the command reuses only the selected pairs and grades from the stored sample.
+If exclusions remove them all, it reports zero pairs without drawing replacements or reading the second judge's judgments.
+Without a matching sample it draws up to 200 pool pairs with a fixed seed.
 If the second judge matches the set's model and prompt hash, the command uses pool grades for that judge without a gateway call.
 For other judges it uses their judgments document for the run's prompt.
 Under `--no-judge`, kappa covers only pairs both judges graded, even if the second judge's document is missing or incomplete.
+From version 3, offline failure reports cover both ranking candidates and the agreement sample.
 
 All four scoring commands validate their set, judge selection, and scoring inputs before reading result items, writing artifacts, or searching.
 They load the prompt for a Dispatch-backed set even with `--no-judge`.
@@ -225,9 +236,9 @@ Every write to Dispatch uses the `dispatch` CLI, or the executable named by `DIS
 `run` saves answers only to the local path given by `--out`.
 `score` uploads each `--run LABEL=PATH` as `answers-<label>.jsonl.gz` to the set's issue unless you pass `--no-save`.
 In tuning mode it uploads only selected answer lines and marks the saved-run header `half: "tuning"`, without rewriting the input answer file.
-In all-half mode it uploads the original file.
+In all-half mode it uploads all answer lines, with the protected fields described below from set version 3.
 It does not upload the baseline.
-Judgment uploads retain the complete authoritative history, including judgments outside the selection; only working grades are scoped.
+Judgment uploads retain the complete authoritative history and original item keys, including judgments outside the selection. Reports use canonical keys, such as `issue:ACME-3` for `issue:acme-3`.
 With `--no-save` it uploads nothing at all: the grades it pays the judge for are kept in `<cache>/judgments/<set issue>/` under the judgments file's own name instead of a new version of that file on the set's issue.
 The next `--no-save` run with the same `--cache` reads them with the grades on the set's issue, so it asks the judge only for what is still ungraded; where both hold a grade for a pair, the issue's grade wins.
 A run that saves, `gate`, `production` and `outcome` never read the kept grades.
@@ -240,7 +251,7 @@ Answers uploads create new versions without a precondition token.
 
 `gate` and its dry run validate the runs and check that the change issue exists before uploading any answers.
 A dry run also checks that its record issue exists before uploading any answers.
-Both commands grade and score the whole change and all steps before uploading the original run files.
+Both commands grade and score the whole change and all steps before uploading the runs.
 They upload the runs before saving the record.
 They use `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`, not the label in the saved run header.
 The change key is the lowercase `--issue` key, or the lowercase `--record-issue` key in a dry run.
@@ -260,31 +271,55 @@ Tuning scoring requires exact coverage after known held-out lines are removed; i
 They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
 A saved run's last request for each query must be HTTP 200 or 5xx.
 Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.
+Version 3 comparison reports and public records accept checked values through one writer.
+It refuses arbitrary descriptions, raw record keys and values, nonfinite numbers, malformed commits and prompt hashes, and unknown judge models.
+Builds use their positions in the original spec, and comparison steps and custom cases files use their input positions.
+The writer names valid tuning query IDs and uses markers for held-out, unknown, and invalid IDs.
+Refused and unjudged tuning pairs retain their attribution, and reports omit the stored free-form reasons.
+`read-set --show-prompt` reports only the prompt hash for an allowed v3 tuning query and refuses a held-out query.
+The worker emits checked status and coordinate fields for search failures. Protected bootstrap failures report the phase and exit status.
+Ranking files retain the data needed to reproduce a score, including the selected query IDs and ranked items. They have checked headers, omit raw labels, and are distinct from public summary records.
+The scorer validates protected headers and ranked references before judging, including the answers excluded from a gate's scores.
 A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
 `score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
-`production` and `outcome` list all failed queries and the error or HTTP status of each attempt.
+For version 3 or later, `production` and `outcome` report held-out failures and retries by count. Older reports include individual failures.
 If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the total number of missing pairs.
 `score` and `gate`, including a dry run, list only tuning pairs and give a count for any held-out pairs.
+Version 3 and later name the judge on each tuning pair it refused or left unjudged.
 `production` and `outcome` list all ungraded pairs.
 
 For each compared mode, the gate reads the verdict once with failed queries scored as misses.
 It reads the verdict again without any query that failed on either side.
 The record keeps both readings, and the gate passes only if both pass in every compared mode.
+From version 3, each reading fails if neither people's part has a paired held-out nDCG@10 score.
 The class minimum is 20 scored held-out agent queries (the held-out queries of the class that no leave-out list removes), even if fewer have a paired nDCG@10.
 The report and record show both the class size and the number of scored pairs.
-With `--leave-out-set-version N` (repeatable) and `--leave-out-cases ISSUE/FILE@VERSION` (repeatable), the gate leaves out of its scoring each query whose id, or whose folded text, matches a query of that set version or a scored wording of that ruling-search cases file (every case that is not a control, its queries numbered `<case id>.1`, `.2`, ...).
+The gate leaves out a query whose id or folded text matches a query in a source set or a scored wording in a source cases file.
+From set version 3, the required sources are `INFRA-4896`'s frozen set version 2 and `INFRA-8556/ruling-search-cases.json@1`.
+The copy runner checks both sources and the surviving held-out queries before starting the comparison Job.
+The scorer checks the sources again before preparing candidates and refuses a missing source or a pinned cases file with invalid rows or a count other than 104 scored wordings.
+The repeatable options `--leave-out-set-version N` and `--leave-out-cases ISSUE/FILE@VERSION` add exclusion sources.
+Versions 1 and 2 use an empty list unless the caller names a source.
+The cases reader skips controls and numbers each scored case's wordings `<case id>.1`, `.2`, and so on.
 Folding is Unicode NFKC, then case folding, then removing every character of the Unicode categories P (punctuation) and S (symbols, such as a backtick, `$`, `+` or `|`), then making each run of white space one space, with none at either end.
 It computes the list when it runs; the set's rows carry no mark.
 A left-out query counts in no paired difference, class size, failed-query count or lost first hit.
+From set version 3, excluded queries also contribute no candidate pairs, judge calls, `degraded` or `rerank_fallback` counts or agreement totals.
+The ranked answer artifacts retain the full saved runs.
 Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
+From set version 3, at least one held-out query from part (b) or (c) must remain after exclusions.
+For those sets, the gate and dry run require every whole-change run header to carry the same commit SHA as `--commit`.
+Set the header when capturing change answers with `score_set.py run --commit`.
 The gate prints, and the record keeps under `numbers.leave_out`, the sources, the number of queries left out, and the scored held-out queries: their number in each part and a sha256, both read before any nDCG or failed-query filter.
+Reports and saved gate records label custom cases files and comparison steps by their position in the input.
 The sha256 is of the scored held-out ids sorted by code point and joined by a line feed, with no line feed after the last, encoded as UTF-8.
-The held-out ids themselves are not printed.
+From set version 3, the gate prints the left-out and scored tuning ids before metric and failed-query filters.
+For held-out queries, it prints only the counts and checksum.
 
 From set version 3, each row carries `asked_at` (a real UTC time such as `2026-12-01T10:00:00Z`) and `source` (where the query was read from, not blank), and the header carries `judge_prompt_hash`, the 12 lowercase hex digits of `quality_judge.JudgePrompt.hash` that the judgments of its pool carry.
 
-`gate` and `outcome` print the fallback count and judge agreement for each side in each mode.
+`gate` and `outcome` print the `degraded` and `rerank_fallback` counts and judge agreement for each side in each mode.
 Agreement gives the number of opened or named items graded 2 or 3, out of the number graded.
 The gate stores these counts with the whole-change and step comparisons.
 
@@ -407,7 +442,7 @@ python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026
 
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
 Run the command on the worker that holds the evaluation account.
-The export path (a copy of the nightly evaluation export) is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then a seeded source and a local dump are what run.
+
 A session whose Dispatch token comes from the credential broker runs the command under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, which `copy_run.py run --help` names.
 Use `--estimate` to print the same admission calculation without contacting Kubernetes.
 
@@ -428,10 +463,10 @@ Before reading pods or logs, it checks that the manager's assigned worker matche
 It refuses the run if the names differ or the metadata read fails.
 Pod and live log reads use this pod's in-cluster `kubectl`.
 If the pod is gone, the command reads only that worker's logs from Cloud Logging.
-It prints the Job name and the path of the raw log under `TMPDIR`.
+It prints the Job name and the path of the raw log under `TMPDIR` for ordinary runs. Protected comparisons display a Job fingerprint and the generated log basename.
 It deletes the Job after following the log, including on failure or interrupt.
 `check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
-It prints the count of each record kind, then the step and message of each error record.
+It prints record counts and checked failure coordinates when available.
 For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
 The Job logs each build's `/healthz` status, commits, and schema version in a `healthz` frame and requires HTTP 200 and matching commits.
 
@@ -479,22 +514,24 @@ The command leaves these placeholders for the Job:
 
 | Field | Value |
 | --- | --- |
-| `source` | `{"kind":"export","night":null}` for the newest whole night, or use a `YYYY-MM-DD` night. Use `{"kind":"seeded","scale":0.01}` for a seeded database or `{"kind":"probe"}` for a probe without builds. |
+| `source` | `{"kind":"export","night":null}` for the newest whole night, or use a `YYYY-MM-DD` night; its restore leaves `search_items` empty, so do not measure keyword search on it. Use `{"kind":"seeded","scale":0.01}` for a seeded database or `{"kind":"probe"}` for a probe without builds. |
 | `record_issue` | Issue key for the run record. |
 | `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
-| `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
+| `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit this field or use `null` for a run without a set. Set `"half":"tuning"` for candidate measurement. |
 | `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
+| `judge_model`, `second_judge` | Required for tuning-only candidate measurement and for a gate or dry run on set version 3 or later. Use `openai/gpt-6.2-sol` when `models_under_test` includes Claude and `claude-opus-5-5` otherwise. Use `kimi-k3.1-pro` as the second judge for both. |
 | `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
 | `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
 | `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
 | `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
 | `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
 | `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
-| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
+| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. Use `baseline_commit` to pin the comparison's baseline to a full commit SHA. The named `main` build's resolved commit must match that pin, or the current main tip when the pin is omitted. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
 
 For runs with a set, the command runs the scorer's judge check before it contacts Kubernetes.
-It uses the sample's second judge if present, or the scorer's default second judge otherwise.
+When a comparison specifies its judges, the same model names go to preflight and the scorer.
+For runs that use the defaults, the second judge comes from the sample or the scorer's default when there is no sample.
 The two judges must be from different model families, and neither family may match a model under test.
 The set's issue must contain the judge prompt document.
 Set `ANTHROPIC_BASE_URL` in the environment where you run the command.
@@ -519,7 +556,8 @@ A marked build embeds the whole database again.
 Before reading coverage for a build that has the counts loop (migration `20261124011834`), the Job waits for that server's log to report `coverage counts recounted`, or `coverage counts filled` for an older build with that loop.
 A build from before the counts loop answers coverage from live rows and is read at once.
 Restores and vector rewrites disable triggers and empty the counts, so a report read before that first count ends can look complete while holding too few items.
-A copy holds most of Dispatch's ten retired one-time fills as unfinished, so a build that still runs them (`git merge-base --is-ancestor fd07553d <commit>` exits 1) runs them again while it answers, and a comparison with it can be wrong.
+A build that still runs Dispatch's ten retired one-time fills (`git merge-base --is-ancestor fd07553d <commit>` exits 1) does not start or become ready on a copy whose schema holds migration `20261228100954_drop_finished_fill_tables`.
+A copy from before that migration holds most of the fills as unfinished, so such a build runs them again while it answers, and a comparison with it can be wrong.
 On a copy that you serve yourself, measure such a build only once the query under Migrations in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers `0`; the Job does not wait for it.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
@@ -560,6 +598,7 @@ Omit it to seed with the tool commit.
 Before serving any build on a seeded database (including `round_trip.prepare_vectors`), the Job refuses a seed whose `schema_migrations` lacks a retired-fill creating migration that a build under test holds; omit `seed_commit` or use `head`, `main`, or a commit that holds those migrations.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
+The tool commit's migrations run first and drop the tables of the retired fills, so a `seed_commit` there must be `legion-envoy-v54.0.0` or later: the seed of `legion-envoy-v51.8.5` still writes to one of them.
 Add `"round_trip": {}` to dump the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, an optional one only where the seed's schema has it, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:
@@ -600,6 +639,7 @@ There are three exceptions for files the Job provides:
 - `DISPATCH_CHAT_TOKEN_FILE` and `DISPATCH_RERANK_CHAT_TOKEN_FILE` accept only `{gateway_token_file}`.
 
 Other rows pass through unchanged after substitution, including `DISPATCH_TEST_HOOKS=1` and `DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE`.
+The Job builds the server of a commit with `-tags testhooks` when a build of that commit has a `DISPATCH_TEST_*` row.
 The estimate refuses next-embedder rows, missing or invalid tokens-per-minute settings, and a whole embedding without a matching rate.
 It also refuses a sum above 39,600 seconds.
 A whole embedding with nonzero estimated time selects the on-demand class.
@@ -614,17 +654,25 @@ A gate uses the reference set issue's newest frozen set.
 A dry run also accepts the newest frozen set on a scratch issue.
 Its `issue` defaults to `record_issue` if it runs alone, or the change's issue if it shares a gate run's Job.
 When both comparisons share a Job, the gate records its verdict before the dry run starts scoring.
+A scorer that exits successfully without the matching terminal verdict fails the comparison.
 
 After the Job, the command rebuilds both saved runs for each build under `TMPDIR`.
 It refuses a run that is missing a query or a mode.
 On a seeded run it passes the framed item text to `score_set.py` in a temporary file.
+For candidate measurement, `set.half: tuning` selects queries before the Job receives them and gives the scorer `--half tuning` with both judges and every model under test. Gate and dry-run specs use `set.half: all` or omit the half.
 Without either comparison, it prints the scores, including nDCG@10, for both modes of each build.
-Saved answers go to the set's issue. They carry identifiers and ranks, not item or query text.
+A gate or dry run on set version 3 or later prints a `Tuning judgment: ` JSON line for each refused or unjudged tuning pair with valid identifiers.
+Each line carries `result`, `judge`, `query_id`, and `item_key`.
+Saved answers go to the set's issue and carry checked item identifiers and ranks.
+In protected comparisons, `block_sha256` preserves block identity for matching without retaining the user-supplied block ID.
+The judge matches that digest against the document's blocks or, if Dispatch cannot supply the document, the seeded excerpts for that document.
+The worker saves each distinct matched passage under its block digest, separately from the document opening. A missing match stays unjudged.
+Protected comparison uploads keep supported query IDs verbatim. A malformed ID from an existing saved answer becomes a `query-sha256:` reference. The scorer resolves it against the selected set when reading the upload.
 
 The command prints the name of the JSON run record on `record_issue`.
 The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
-The record's `placement` gives the Workload name and the worker's cluster.
-The manifest in the record replaces each encoded set or file part with its SHA-256.
+For a protected comparison the `placement` record fingerprints the Workload and cluster. The pod template records only the worker fingerprint as `metadata.annotations.requested_worker`, not the deployment's annotation key or value.
+Other runs retain the Workload and cluster names and replace each encoded set or file part in the manifest with its SHA-256.
 For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.
 The bucket report lists new object generations other than scheduled export files.
 Without both inventories, the list of unexpected objects is `null`, not empty.
@@ -644,6 +692,10 @@ The command compares the two top-10 item sets for each query, without regard to 
 It excludes hits for rows the restore deleted or items Dispatch says were created or changed after the cutoff.
 The cutoff is the earlier of the export night at 02:00 UTC and the production run's start.
 It reports removed hits, queries without two successful answers, and items for which it could not read a time.
+For a projected v3 comparison receipt, keep the worker log under `TMPDIR` until this check runs.
+Pass `--copy-log "$TMPDIR/<raw-log-name>"` using the filename printed by that copy run.
+The command reads the complete, owner-only log locally and verifies that its run ID, baseline, export night, rankings and restore deletions match the receipt.
+The command prints aggregate results. With `--copy-log`, it exits 1 if fewer than 90% of the queries agree.
 
 ## A run, end to end
 

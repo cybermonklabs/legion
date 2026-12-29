@@ -10,11 +10,11 @@ import {
   createConsumerDelivery,
   DELIVER_SUBJECT_PREFIX,
   deliverSubject,
-  FOLLOW_CLOCK_ALLOWANCE_MS,
   RELAY_PROGRESS_INTERVAL_MS,
 } from "../consumer-delivery";
 import { INBOUND_CARD_MAX_BYTES, renderInbound } from "../delivery";
 import { createDeliveryLedger, type DeliveryLedger, type LedgerSnapshot } from "../delivery-ledger";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../host/follows";
 import { decodeRelayFrame, RelayHeader, type RelayMessage } from "../relay-frame";
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
@@ -376,6 +376,46 @@ describe("relay frames", () => {
         reply: "_INBOX.x",
       },
     });
+  });
+
+  test("a damaged identity of a loss leaves the message and a loss without a key", () => {
+    const decode = (extra: Record<string, string>) => {
+      const headers: Record<string, string> = {
+        "Envoy-Subject": ISSUE,
+        "Envoy-Stream-Seq": "42",
+        "Envoy-Stream-Id": STREAM,
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-10-27T05:00:01Z",
+        ...extra,
+      };
+      return decodeRelayFrame({
+        data: "{}",
+        headers: { get: (name) => headers[name] ?? "" },
+        reply: "_INBOX.gap-key",
+      });
+    };
+    const keyed = {
+      "Envoy-Gap": "true",
+      "Envoy-Gap-Stream-Id": "lost-stream",
+      "Envoy-Gap-Stream-Seq": "12",
+    };
+    expect(decode(keyed)).toMatchObject({
+      frame: { gap: true, gapKey: { stream_id: "lost-stream", sequence: 12 } },
+    });
+    for (const damaged of [
+      { ...keyed, "Envoy-Gap-Stream-Id": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "0" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "-1" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "1.5" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "9007199254740992" },
+      { ...keyed, "Envoy-Gap": "false" },
+    ]) {
+      const decoded = decode(damaged);
+      expect(decoded).toMatchObject({ frame: { gap: true, data: "{}" } });
+      expect(decoded).not.toHaveProperty("frame.gapKey");
+    }
+    expect(decode({ "Envoy-Gap": "true" })).toMatchObject({ frame: { gap: true } });
   });
 
   test("a frame that cannot decode is answered done and never handed over", () => {
