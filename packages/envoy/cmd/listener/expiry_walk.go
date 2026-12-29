@@ -242,7 +242,7 @@ func (m *sessionRelays) moveExpiryPlace(ctx context.Context, now time.Time) (pla
 	if c.stream.StreamID != "" {
 		m.noteExpiryDeletions(c.stream)
 		m.noteExpiryLast(c.stream, m.clk().Now())
-		m.noteExpiryFront(c.stream, c.now)
+		m.noteExpiryFront(c.stream)
 	}
 	return c.walk, err
 }
@@ -408,11 +408,11 @@ func (m *sessionRelays) reportUnloadableExpiry(message session.ExpiryKey) {
 		slog.String("stream_id", message.StreamID), slog.Uint64("stream_seq", message.Sequence))
 }
 
-func (m *sessionRelays) noteExpiryFront(stream bus.ExpiryStreamState, now time.Time) {
+func (m *sessionRelays) noteExpiryFront(stream bus.ExpiryStreamState) {
 	m.expiry.unloadable = slices.DeleteFunc(m.expiry.unloadable, func(message session.ExpiryKey) bool {
 		return message.StreamID != stream.StreamID || message.Sequence < stream.First
 	})
-	if stream.Messages == 0 || stream.MaxAge <= 0 || now.Sub(stream.FirstTime) <= stream.MaxAge {
+	if stream.Messages == 0 || stream.MaxAge <= 0 || stream.At.Sub(stream.FirstTime) <= stream.MaxAge {
 		m.expiry.front = session.ExpiryKey{}
 		m.expiry.overdue.Store(0)
 		return

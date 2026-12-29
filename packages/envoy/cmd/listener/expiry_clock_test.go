@@ -49,6 +49,27 @@ func TestAListenerWhoseClockRunsAheadPassesNoYoungMailAndTakesNoWalk(t *testing.
 	}
 }
 
+func TestAListenerWhoseClockRunsAheadCallsNoFrontOverdueThatStillLives(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	ahead := unwalkedExpiryRigOn(t, expiryRelay(t))
+	front := rig.storedAt(t, rig.storeBeside(t))
+	for _, age := range []time.Duration{71 * time.Hour, 71*time.Hour + expiryFrontPatience + time.Minute} {
+		rig.setClock(front.Add(age))
+		now := rig.now().Add(2 * time.Hour)
+		ahead.ahead.set(now)
+		if _, err := ahead.relays.moveExpiryPlace(testwait.Context(t), now); err != nil {
+			t.Fatalf("the walk with a first message %s old: %v", age, err)
+		}
+	}
+	if overdue := ahead.relays.expiryFrontOverdueSeconds(); overdue != 0 {
+		t.Errorf("a first message that lives for 72 hours and is 71 hours old counts as overdue for %.0f s", overdue)
+	}
+	if lines := linesIn(ahead.harness.logs.String(), expiryUnloadableLine, nil); len(lines) != 0 {
+		t.Errorf("the listener logs that the server cannot load a message that it holds: %v", lines[0])
+	}
+}
+
 func TestAMessageIsDueOnceItIsOldByTheListenersClockAndTheServers(t *testing.T) {
 	t.Parallel()
 	const maxAge = 72 * time.Hour
