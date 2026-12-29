@@ -74,7 +74,7 @@ mkdir -p "$out"
 
 corpus=$out/corpus.jsonl
 : > "$corpus"
-for directory in corpus corpus-display; do
+for directory in corpus corpus-display diffcorpus; do
   for file in "$pmdoc/testdata/$directory"/*.md; do
     jq -Rsc --arg id "$directory:$(basename "$file" .md)" '{id: $id, md: .}' "$file" >> "$corpus"
   done
