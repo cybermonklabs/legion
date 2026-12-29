@@ -6,6 +6,7 @@ import {
   AgentStreamPublisher,
 } from "./agent-stream";
 import { historyCursor } from "./agent-stream-history";
+import type { AgentStreamToolDescriber } from "./agent-stream-tools";
 
 const CHILD_PREFIX = "child.";
 const TOKEN_BYTES = 16;
@@ -26,10 +27,19 @@ interface Child {
   idle: Timer | undefined;
 }
 
+export interface AgentStreamChildrenOptions {
+  readonly describeTools?: AgentStreamToolDescriber;
+}
+
 export class AgentStreamChildren {
   readonly #byRecord = new Map<string, Child>();
   readonly #byToken = new Map<string, Child>();
   readonly #paged = new Set<Child>();
+  readonly #describeTools: AgentStreamToolDescriber | undefined;
+
+  constructor(options: AgentStreamChildrenOptions = {}) {
+    this.#describeTools = options.describeTools;
+  }
 
   cursor(record: string, source: AgentStreamHistorySource<unknown>): string {
     let child = this.#byRecord.get(record);
@@ -94,6 +104,7 @@ export class AgentStreamChildren {
         now: Date.now,
         publish: () => undefined,
         transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+        ...(this.#describeTools !== undefined && { describeTools: this.#describeTools }),
       });
       const { source } = child;
       publisher.attachHistory(
