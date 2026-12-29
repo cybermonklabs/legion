@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "lag",
+    srcs = ["lag.go"],
+    importpath = "github.com/sjawhar/envoy/internal/codegraphbases/lag",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/commitid",
+        "@com_github_google_go_github_v93//github",
+    ],
+)
+
+go_test(
+    name = "lag_test",
+    srcs = ["lag_test.go"],
+    embed = [":lag"],
+)

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The codegraph-bases command installs verified CodeGraph bases for checkouts to
+  share and checks that an image's engine has current bases in both regions.
+time: 2026-12-29T03:17:07Z
+custom:
+  Issue: INFRA-6812

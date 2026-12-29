@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testguard",
+    srcs = ["guard.go"],
+    importpath = "github.com/sjawhar/envoy/internal/codegraphbases/testguard",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@com_google_cloud_go_storage//:storage"],
+)

@@ -1,0 +1,16 @@
+{
+  "job": "cgb-update-example",
+  "attempt": 1,
+  "cluster": "example-worker",
+  "kubernetesServiceAccount": "builds/example-builder",
+  "googleAccount": "example-builder@example-project.iam.gserviceaccount.com",
+  "pods": ["00000000-0000-4000-8000-000000000002"],
+  "parent": {"generation": "00000000-0000-4000-8000-000000000001", "bucket": "region-west"},
+  "buckets": {
+    "region-central": {"result": "ok", "entry": "00000000-0000-4000-8000-000000000002"},
+    "region-west": {"result": "ok", "entry": "00000000-0000-4000-8000-000000000002"}
+  },
+  "phases": [{"step": "fetch", "start": "2027-01-05T10:00:03Z", "end": "2027-01-05T10:00:41Z"}],
+  "bytes": 1048576000,
+  "reason": ""
+}

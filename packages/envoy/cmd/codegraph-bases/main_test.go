@@ -1,0 +1,82 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestTestCommandsRefuseProductionBeforeOperating(t *testing.T) {
+	const testPair = "west=example-bases-test,central=example-bases-test-central"
+	const prodPair = "west=example-bases-prod,central=example-bases-prod-central"
+	const generation = "00000000-0000-4000-8000-000000000001"
+	commands := [][]string{
+		{"publish", "--test", "--list", "source-list.json"},
+		{"publish", "--test", "--engine-store", "/example", "--generation", generation},
+		{"publish", "--test", "--withdraw", generation},
+		{"fetch", "--test", "--repo", "github.com/example/widget", "--engine", strings.Repeat("a", 64), "--generation", generation, "--store", t.TempDir()},
+	}
+	for _, tc := range []struct {
+		name, target, test, prod string
+		marker                   string
+		readCount                int32
+		want                     string
+	}{
+		{"production not configured as test", prodPair, testPair, prodPair, "test", 0, "outside the configured test pair"},
+		{"overlapping pairs", testPair, testPair, testPair, "test", 0, "overlap"},
+		{"misconfigured production target", prodPair, prodPair, testPair, "production", 1, `has role "production"`},
+		{"missing role marker", testPair, testPair, prodPair, "", 1, "test role"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads, operations atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/v1/bucket-role.json") {
+					operations.Add(1)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				reads.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if tc.marker == "" {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"error":{"message":"not found","code":404}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"role":"`+tc.marker+`"}`)
+			}))
+			defer server.Close()
+			t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+			for _, command := range commands {
+				args := append(command[:len(command):len(command)], "--buckets", tc.target, "--test-buckets", tc.test, "--production-buckets", tc.prod)
+				if err := run(t.Context(), args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("%v returned %v, expected %q", command, err, tc.want)
+				}
+			}
+			if got, expected := reads.Load(), tc.readCount*int32(len(commands)); got != expected || operations.Load() != 0 {
+				t.Fatalf("got %d marker reads and %d other calls, wanted %d marker reads only", got, operations.Load(), expected)
+			}
+		})
+	}
+}
+
+func TestGuardChecksBothTestMarkers(t *testing.T) {
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/v1/bucket-role.json") {
+			t.Errorf("unexpected method/path %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reads.Add(1)
+		_, _ = io.WriteString(w, `{"role":"test"}`)
+	}))
+	defer server.Close()
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	err := run(t.Context(), []string{"guard", "--buckets", "w=example-bases-test,c=example-bases-test-central", "--test-buckets", "w=example-bases-test,c=example-bases-test-central", "--production-buckets", "w=example-bases-prod,c=example-bases-prod-central"}, io.Discard, io.Discard)
+	if err != nil || reads.Load() != 2 {
+		t.Fatalf("test pair guard: %v (%d marker reads)", err, reads.Load())
+	}
+}

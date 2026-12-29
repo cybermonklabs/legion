@@ -1,0 +1,198 @@
+package codegraphbases
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+func retireFixture(t *testing.T) (Consumer, string, string, string) {
+	t.Helper()
+	checkout, err := os.MkdirTemp("", "retire-checkout-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(checkout) })
+	if err := os.Chmod(checkout, 0755); err != nil {
+		t.Fatal(err)
+	}
+	checkout, err = filepath.EvalSymlinks(checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("git", "init", "-q", checkout).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, output)
+	}
+	index := filepath.Join(checkout, ".fixture-index")
+	for _, suffix := range []string{"", "-wal", "-shm", ".flock"} {
+		lifecycleWrite(t, filepath.Join(index, "codegraph.db"+suffix), "legacy")
+	}
+	indexed := filepath.Join(checkout, "indexed.go")
+	if err := os.WriteFile(indexed, []byte("original\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LIFECYCLE_CHECKOUT", checkout)
+	t.Setenv("LIFECYCLE_INDEX_PATH", index)
+	store := t.TempDir()
+	t.Setenv("LIFECYCLE_GC_LOCK", filepath.Join(store, "gc.lock"))
+	c := Consumer{Root: store, CodeGraph: lifecycleCLI(t, `
+[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ "$1" = status ] && [ "$2" = --json ] || exit 11
+if [ "$#" -eq 2 ]; then
+  printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+  exit 0
+fi
+[ "$#" -eq 3 ] && [ "$3" = --verify-content ] || exit 12
+result=0
+flock -s -n -E 77 "$LIFECYCLE_INDEX_PATH/codegraph.db.flock" true || result=$?
+[ "$result" -eq 77 ] || exit 13
+if [ -f "$LIFECYCLE_GC_LOCK" ]; then
+  flock -n "$LIFECYCLE_GC_LOCK" true || exit 14
+fi
+if [ "$(id -u)" -eq 0 ]; then
+  result=0
+  contents=$(setpriv --reuid=65534 --regid=65534 --clear-groups sh -c '[ "$(id -u)" -ne 0 ] && exec cat indexed.go') || result=$?
+else
+  result=0
+  contents=$(cat indexed.go) || result=$?
+fi
+if [ "$result" -ne 0 ]; then
+  printf 'unreadable indexed.go\n' >&2
+  printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"mismatch","unreadable":["indexed.go"]}\n' "$LIFECYCLE_INDEX_PATH"
+elif [ "$contents" != original ]; then
+  printf 'changed indexed.go\n' >&2
+  printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"mismatch","mismatched":["indexed.go"]}\n' "$LIFECYCLE_INDEX_PATH"
+else
+  printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+fi
+`)}
+	return c, checkout, index, indexed
+}
+
+func retirePendingFile(c Consumer, checkout string) string {
+	return filepath.Join(c.Root, "pending-index-deletions", fmt.Sprintf("%x.json", sha256.Sum256([]byte(checkout))))
+}
+
+func assertLegacyIndex(t *testing.T, index string, exists bool) {
+	t.Helper()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		lifecycleExists(t, filepath.Join(index, "codegraph.db"+suffix), exists)
+	}
+	lifecycleExists(t, filepath.Join(index, "codegraph.db.flock"), true)
+}
+
+func TestRetireIndexWaitsForLegacyReaderAndReleasesBytes(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	var log bytes.Buffer
+	c.Log = &log
+	lock := lifecycleFlock(t, filepath.Join(index, "codegraph.db.flock"), unix.LOCK_SH)
+	if err := c.RetireIndex(context.Background(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, retirePendingFile(c, checkout), true)
+	lifecycleRelease(t, lock)
+	if err := c.GC(context.Background(), strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, retirePendingFile(c, checkout), false)
+	if !strings.Contains(log.String(), "18 bytes") {
+		t.Fatalf("missing freed bytes in %s", log.String())
+	}
+}
+
+func TestRetireIndexFindsTheLegacyWorktreeDirectoryBesideTheOverlay(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(checkout)))
+	legacy := filepath.Join(checkout, ".codegraph-worktree-"+sum[:24])
+	for _, suffix := range []string{"", "-wal", "-shm", ".flock"} {
+		lifecycleWrite(t, filepath.Join(legacy, "codegraph.db"+suffix), "legacy")
+	}
+	c.CodeGraph = lifecycleCLI(t, `
+[ "$1" = status ] && [ "$2" = --json ] || exit 11
+printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+	busy := lifecycleFlock(t, filepath.Join(legacy, "codegraph.db.flock"), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	assertLegacyIndex(t, legacy, true)
+	lifecycleExists(t, retirePendingFile(c, checkout), true)
+	lifecycleRelease(t, busy)
+	if err := c.GC(t.Context(), strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, legacy, false)
+	lifecycleExists(t, retirePendingFile(c, checkout), false)
+}
+
+func TestRetireIndexKeepsUnreadableChangedFileOnDirectAndPendingChecks(t *testing.T) {
+	c, checkout, index, indexed := retireFixture(t)
+	var log bytes.Buffer
+	c.Log = &log
+	lock := lifecycleFlock(t, filepath.Join(index, "codegraph.db.flock"), unix.LOCK_SH)
+	if err := c.RetireIndex(context.Background(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, retirePendingFile(c, checkout), true)
+	lifecycleRelease(t, lock)
+	if err := os.WriteFile(indexed, []byte("changed\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(indexed, 0000); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.GC(context.Background(), strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, retirePendingFile(c, checkout), false)
+	if err := c.RetireIndex(context.Background(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	if strings.Count(log.String(), "unreadable indexed.go") != 2 {
+		t.Fatalf("both locked content checks must report unreadable indexed.go, got %s", log.String())
+	}
+}
+
+func TestRetireIndexRequiresExactReadySharedContentMatch(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	for _, status := range []string{
+		`"mode":"local","state":"ready","contentCheck":"match"`,
+		`"mode":"shared","state":"base-withdrawn","contentCheck":"match"`,
+		`"mode":"shared","state":"ready","contentCheck":"mismatch"`,
+		`"mode":"shared","state":"ready"`,
+	} {
+		t.Run(status, func(t *testing.T) {
+			c.CodeGraph = lifecycleCLI(t, fmt.Sprintf("printf '{\"indexPath\":\"%%s\",%s}\\n' \"$LIFECYCLE_INDEX_PATH\"\n", status))
+			if err := c.RetireIndex(context.Background(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			assertLegacyIndex(t, index, true)
+		})
+	}
+}
+
+func TestRetireIndexPreservesDatabaseWhenStatusPathIsOutsideCheckout(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	outside := filepath.Join(t.TempDir(), ".fixture-index")
+	for _, suffix := range []string{"", "-wal", "-shm", ".flock"} {
+		lifecycleWrite(t, filepath.Join(outside, "codegraph.db"+suffix), "other index")
+	}
+	t.Setenv("LIFECYCLE_INDEX_PATH", outside)
+	if err := c.RetireIndex(context.Background(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, outside, true)
+	assertLegacyIndex(t, index, true)
+}

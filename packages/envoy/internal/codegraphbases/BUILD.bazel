@@ -1,0 +1,68 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# keep
+filegroup(
+    name = "run_result_schema",
+    testonly = True,
+    srcs = ["testdata/run-result.schema.json"],
+    visibility = ["//packages/envoy/internal/codegraphbases/builder:__pkg__"],
+)
+
+go_library(
+    name = "codegraphbases",
+    srcs = [
+        "client.go",
+        "consumer.go",
+        "download.go",
+        "fixture.go",
+        "gate.go",
+        "lifecycle.go",
+        "marks.go",
+        "model.go",
+        "objects.go",
+        "prepare.go",
+        "publish.go",
+        "reservation.go",
+        "retire.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/codegraphbases",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/codegraphbases/lag",
+        "@com_github_klauspost_compress//zstd",
+        "@com_google_cloud_go_compute_metadata//:metadata",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//iterator",
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//transport/http",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "codegraphbases_test",
+    srcs = [
+        "download_test.go",
+        "gate_test.go",
+        "lifecycle_test.go",
+        "marks_test.go",
+        "model_test.go",
+        "objects_test.go",
+        "prepare_integration_test.go",
+        "prepare_test.go",
+        "publish_test.go",
+        "retire_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":codegraphbases"],
+    deps = [
+        "//packages/envoy/internal/codegraphbases/lag",
+        "@com_github_google_go_github_v93//github",
+        "@com_github_klauspost_compress//zstd",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//option",
+        "@org_golang_x_sys//unix",
+    ],
+)

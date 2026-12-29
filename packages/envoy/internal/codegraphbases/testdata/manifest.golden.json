@@ -1,0 +1,11 @@
+{
+  "repo": "github.com/example/widget",
+  "generation": "00000000-0000-4000-8000-000000000001",
+  "parent": null,
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "engine": {"cli": "1.0.0", "extraction": 9, "schema": 8, "search": 1, "resolutionInputs": 3, "overlay": 2, "ambiguousNameCeiling": 64, "parseTimeoutMs": 1000, "valueReferences": true},
+  "extractionInputs": [["src/main.go", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"]],
+  "resolutionInputs": [],
+  "files": [{"path": "src/main.go", "size": 30, "contentHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "blob": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "language": "go"}]
+}

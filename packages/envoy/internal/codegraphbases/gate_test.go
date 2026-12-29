@@ -1,0 +1,388 @@
+package codegraphbases
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/storage"
+	"github.com/google/go-github/v93/github"
+	"github.com/sjawhar/envoy/internal/codegraphbases/lag"
+	"google.golang.org/api/option"
+)
+
+const (
+	gateRepo       = "github.com/example/widgets"
+	gateNewRepo    = "github.com/example/gadgets"
+	gateHash       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	gateOtherHash  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	gateHead       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	gateOld        = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	gateGeneration = "d2084eda-0f41-4e56-8a59-4f929336ff49"
+	gateNewer      = "94cdec18-faca-40eb-93d7-62db9a23f52e"
+	gateBranch     = "release/main"
+)
+
+var gateBuckets = BucketPair{"central": "example-bases-central", "west": "example-bases-west"}
+
+type gateObjectKey struct {
+	bucket     string
+	object     string
+	generation string
+}
+
+type gateStorageFixture struct {
+	objects map[gateObjectKey][]byte
+	denied  map[gateObjectKey]bool
+}
+
+func gateIndexName(repo string) string {
+	return "v1/" + repo + "/engines/" + gateHash + "/index.json"
+}
+
+func gateObjectName(repo, generation, file string) string {
+	return "v1/" + repo + "/engines/" + gateHash + "/generations/" + generation + "/" + file
+}
+
+func (f gateStorageFixture) setObject(t *testing.T, key gateObjectKey, value any) {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.objects[key] = encoded
+}
+
+func (f gateStorageFixture) sources(t *testing.T, bucket string, revision int64, repos ...string) {
+	t.Helper()
+	sources := make([]Source, 0, len(repos))
+	for _, repo := range repos {
+		sources = append(sources, Source{Repo: repo, DefaultBranch: gateBranch})
+	}
+	f.setObject(t, gateObjectKey{bucket, "v1/sources.json", ""}, Sources{Revision: revision, Sources: sources})
+}
+
+func (f gateStorageFixture) index(t *testing.T, bucket, repo string, index Index) {
+	t.Helper()
+	f.setObject(t, gateObjectKey{bucket, gateIndexName(repo), ""}, index)
+}
+
+func (f gateStorageFixture) entry(t *testing.T, bucket, repo, generation, commit string, runSequence int64) Entry {
+	t.Helper()
+	manifest := ObjectRef{Object: gateObjectName(repo, generation, "manifest.json"), ObjectGeneration: 20, Size: 101, SHA256: gateHash}
+	database := ObjectRef{Object: gateObjectName(repo, generation, "codegraph.db.zst"), ObjectGeneration: 21, Size: 102, SHA256: gateOtherHash}
+	for _, ref := range []ObjectRef{manifest, database} {
+		gen := strconv.FormatInt(ref.ObjectGeneration, 10)
+		f.setObject(t, gateObjectKey{bucket, ref.Object, gen}, map[string]string{
+			"bucket": bucket, "name": ref.Object, "generation": gen, "size": strconv.FormatInt(ref.Size, 10),
+		})
+	}
+	return Entry{
+		Generation: generation, Commit: commit, Tree: gateOld, Created: time.Now().Add(-time.Minute),
+		Run: "example-run", RunSequence: runSequence, Kind: "full", Manifest: manifest, Database: database,
+		Raw: Digest{Size: 105, SHA256: gateHash},
+	}
+}
+
+func gateTestIndex(entries ...Entry) Index {
+	return Index{Engine: Engine{Hash: gateHash, Release: "v1.0.0", Settings: map[string]string{}},
+		Entries: entries, Withdrawn: []string{}, Retired: []RetiredEntry{}}
+}
+
+func (f gateStorageFixture) serve(w http.ResponseWriter, r *http.Request) {
+	p, ok := strings.CutPrefix(r.URL.Path, "/storage/v1/b/")
+	bucket, object, split := strings.Cut(p, "/o/")
+	if r.Method != http.MethodGet || !ok || !split {
+		http.Error(w, `{"error":{"code":400,"message":"unexpected storage route"}}`, http.StatusBadRequest)
+		return
+	}
+	generation := r.URL.Query().Get("generation")
+	key := gateObjectKey{bucket, object, generation}
+	data, found := f.objects[key]
+	media := r.URL.Query().Get("alt") == "media"
+	isJSON := object == "v1/sources.json" || strings.HasSuffix(object, "/index.json")
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case f.denied[key]:
+		http.Error(w, `{"error":{"code":403,"message":"storage permission denied"}}`, http.StatusForbidden)
+	case !found:
+		http.Error(w, `{"error":{"code":404,"message":"storage object not found"}}`, http.StatusNotFound)
+	case isJSON && !media:
+		fmt.Fprintf(w, `{"bucket":%q,"name":%q,"generation":"1","size":"%d"}`, bucket, object, len(data))
+	case !isJSON && media:
+		http.Error(w, `{"error":{"code":400,"message":"gate must read metadata"}}`, http.StatusBadRequest)
+	default:
+		w.Header().Set("X-Goog-Generation", "1")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Write(data)
+	}
+}
+
+func gateTestClients(t *testing.T, fixture gateStorageFixture, githubAvailable bool, pushedAt time.Time) (Store, *lag.Client) {
+	t.Helper()
+	objects := httptest.NewServer(http.HandlerFunc(fixture.serve))
+	t.Cleanup(objects.Close)
+	storageClient, err := storage.NewClient(t.Context(), option.WithEndpoint(objects.URL+"/storage/v1/"), option.WithoutAuthentication(), storage.WithJSONReads())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storageClient.Close() })
+	githubServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !githubAvailable {
+			http.Error(w, `{"message":"permission denied"}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		tail := strings.TrimPrefix(r.URL.Path, "/repos/example/")
+		repo, operation, ok := strings.Cut(tail, "/")
+		if r.Method != http.MethodGet || !ok || (repo != "widgets" && repo != "gadgets") {
+			t.Errorf("unexpected GitHub request %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		switch operation {
+		case "activity":
+			if r.URL.Query().Get("ref") != "refs/heads/"+gateBranch {
+				t.Errorf("unexpected GitHub ref %q", r.URL.Query().Get("ref"))
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprintf(w, `[{"ref":"refs/heads/release/main","activity_type":"pr_merge","before":%q,"after":%q,"timestamp":%q}]`,
+				gateOld, gateHead, pushedAt.UTC().Format(time.RFC3339))
+		case "compare/" + gateHead + "..." + gateOld:
+			fmt.Fprint(w, `{"status":"behind"}`)
+		default:
+			t.Errorf("unexpected GitHub request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(githubServer.Close)
+	baseURL := githubServer.URL + "/"
+	githubClient, err := github.NewClient(github.WithHTTPClient(githubServer.Client()), github.WithURLs(&baseURL, nil), github.WithDisableRateLimitCheck())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Store{Client: storageClient}, &lag.Client{GitHub: githubClient}
+}
+
+func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
+	for _, region := range []string{"central", "west"} {
+		for _, test := range []struct {
+			name     string
+			failure  string
+			bothFail bool
+		}{
+			{name: "usable"},
+			{name: "index missing", failure: "index"},
+			{name: "base missing", failure: "usable"},
+			{name: "stale commit", failure: "lag"},
+			{name: "entry withdrawn", failure: "withdrawn"},
+			{name: "withdrawal list", failure: "withdrawn"},
+			{name: "wrong index hash", failure: "engine"},
+			{name: "manifest generation missing", failure: "manifest"},
+			{name: "database generation missing", failure: "codegraph.db.zst"},
+			{name: "metadata unavailable", failure: "permission denied"},
+			{name: "source unavailable", failure: "source"},
+			{name: "incomplete source list", failure: "source"},
+			{name: "newly listed repo", failure: "index"},
+			{name: "repo missing from newer list", failure: "index"},
+			{name: "GitHub unavailable", failure: "permission denied", bothFail: true},
+		} {
+			t.Run(region+"/"+test.name, func(t *testing.T) {
+				fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte), denied: make(map[gateObjectKey]bool)}
+				badBucket := gateBuckets[region]
+				for _, bucket := range gateBuckets {
+					fixture.sources(t, bucket, 1, gateRepo)
+					entry := fixture.entry(t, bucket, gateRepo, gateGeneration, gateHead, 1)
+					fixture.index(t, bucket, gateRepo, gateTestIndex(entry))
+				}
+				entry := fixture.entry(t, badBucket, gateRepo, gateGeneration, gateHead, 1)
+				failedRepo := gateRepo
+				wantLines := 2
+				switch test.name {
+				case "index missing":
+					delete(fixture.objects, gateObjectKey{badBucket, gateIndexName(gateRepo), ""})
+				case "base missing":
+					index := gateTestIndex()
+					index.Entries = []Entry{}
+					fixture.index(t, badBucket, gateRepo, index)
+				case "stale commit":
+					older := fixture.entry(t, badBucket, gateRepo, gateNewer, gateHead, 1)
+					entry.Commit, entry.RunSequence = gateOld, 2
+					entry.Created = older.Created.Add(time.Second)
+					fixture.index(t, badBucket, gateRepo, gateTestIndex(older, entry))
+				case "entry withdrawn":
+					entry.Withdrawn = true
+					fixture.index(t, badBucket, gateRepo, gateTestIndex(entry))
+				case "withdrawal list":
+					index := gateTestIndex(entry)
+					index.Withdrawn = []string{entry.Generation}
+					fixture.index(t, badBucket, gateRepo, index)
+				case "wrong index hash":
+					index := gateTestIndex(entry)
+					index.Engine.Hash = gateOtherHash
+					fixture.index(t, badBucket, gateRepo, index)
+				case "manifest generation missing", "database generation missing":
+					ref := entry.Manifest
+					if test.name == "database generation missing" {
+						ref = entry.Database
+					}
+					key := gateObjectKey{badBucket, ref.Object, strconv.FormatInt(ref.ObjectGeneration, 10)}
+					delete(fixture.objects, key)
+					fixture.setObject(t, gateObjectKey{badBucket, ref.Object, ""}, map[string]string{
+						"bucket": badBucket, "name": ref.Object, "generation": "99", "size": strconv.FormatInt(ref.Size, 10),
+					})
+				case "metadata unavailable":
+					older := fixture.entry(t, badBucket, gateRepo, gateNewer, gateHead, 1)
+					entry.RunSequence = 2
+					entry.Created = older.Created.Add(time.Second)
+					fixture.index(t, badBucket, gateRepo, gateTestIndex(older, entry))
+					fixture.denied[gateObjectKey{badBucket, entry.Manifest.Object, "20"}] = true
+				case "source unavailable":
+					fixture.denied[gateObjectKey{badBucket, "v1/sources.json", ""}] = true
+				case "incomplete source list":
+					fixture.setObject(t, gateObjectKey{badBucket, "v1/sources.json", ""}, map[string]int{"revision": 2})
+				case "newly listed repo", "repo missing from newer list":
+					oldRevision, newRevision := int64(1), int64(2)
+					if test.name == "repo missing from newer list" {
+						oldRevision, newRevision = newRevision, oldRevision
+					}
+					fixture.sources(t, badBucket, oldRevision, gateRepo)
+					for _, bucket := range gateBuckets {
+						if bucket != badBucket {
+							fixture.sources(t, bucket, newRevision, gateRepo, gateNewRepo)
+							newEntry := fixture.entry(t, bucket, gateNewRepo, gateGeneration, gateHead, 1)
+							fixture.index(t, bucket, gateNewRepo, gateTestIndex(newEntry))
+						}
+					}
+					failedRepo, wantLines = gateNewRepo, 4
+				}
+				store, lagClient := gateTestClients(t, fixture, !test.bothFail, time.Now().Add(-2*time.Hour))
+				var out bytes.Buffer
+				err := Ready(t.Context(), store, gateBuckets, gateHash, lagClient, &out)
+				if (err != nil) != (test.failure != "") {
+					t.Fatalf("Ready error = %v, want failure %q\n%s", err, test.failure, &out)
+				}
+				lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+				if len(lines) != wantLines {
+					t.Fatalf("ready output = %q, want %d lines", &out, wantLines)
+				}
+				repos := []string{gateRepo}
+				if wantLines == 4 {
+					repos = append(repos, gateNewRepo)
+				}
+				for _, repo := range repos {
+					for _, bucket := range gateBuckets {
+						prefix := "repo=" + repo + " bucket=" + bucket + " status="
+						if test.failure != "" && (test.bothFail || (repo == failedRepo && bucket == badBucket)) {
+							checkGateLine(t, lines, prefix+"not-ready", test.failure)
+						} else {
+							checkGateLine(t, lines, prefix+"ready", "generation="+gateGeneration)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func checkGateLine(t *testing.T, lines []string, prefix, detail string) {
+	t.Helper()
+	for _, line := range lines {
+		if strings.HasPrefix(line, prefix+" ") && strings.Contains(line, detail) {
+			return
+		}
+	}
+	t.Errorf("no line starting with %q and containing %q in %v", prefix, detail, lines)
+}
+
+func TestReadyFallsBackWithinOneIndex(t *testing.T) {
+	for _, failure := range []string{"withdrawn", "missing manifest", "missing database"} {
+		t.Run(failure, func(t *testing.T) {
+			fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
+			for _, bucket := range gateBuckets {
+				fixture.sources(t, bucket, 1, gateRepo)
+				older := fixture.entry(t, bucket, gateRepo, gateGeneration, gateHead, 1)
+				newer := fixture.entry(t, bucket, gateRepo, gateNewer, gateHead, 2)
+				newer.Created = older.Created.Add(time.Second)
+				index := gateTestIndex(older, newer)
+				if bucket == gateBuckets["west"] {
+					switch failure {
+					case "withdrawn":
+						index.Withdrawn = []string{newer.Generation}
+					case "missing manifest":
+						delete(fixture.objects, gateObjectKey{bucket, newer.Manifest.Object, "20"})
+					case "missing database":
+						delete(fixture.objects, gateObjectKey{bucket, newer.Database.Object, "21"})
+					}
+				}
+				fixture.index(t, bucket, gateRepo, index)
+			}
+			store, lagClient := gateTestClients(t, fixture, true, time.Now().Add(-2*time.Hour))
+			var out bytes.Buffer
+			if err := Ready(t.Context(), store, gateBuckets, gateHash, lagClient, &out); err != nil {
+				t.Fatalf("Ready: %v\n%s", err, &out)
+			}
+			lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+			checkGateLine(t, lines, "repo="+gateRepo+" bucket="+gateBuckets["west"]+" status=ready", "generation="+gateGeneration)
+			checkGateLine(t, lines, "repo="+gateRepo+" bucket="+gateBuckets["central"]+" status=ready", "generation="+gateNewer)
+		})
+	}
+}
+
+func TestReadyFailsAtExactCutoff(t *testing.T) {
+	fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
+	bucket := gateBuckets["west"]
+	entry := fixture.entry(t, bucket, gateRepo, gateGeneration, gateOld, 1)
+	fixture.index(t, bucket, gateRepo, gateTestIndex(entry))
+	pushedAt := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	store, lagClient := gateTestClients(t, fixture, true, pushedAt)
+	for _, age := range []time.Duration{time.Hour - time.Nanosecond, time.Hour} {
+		_, _, err := readyBase(t.Context(), store, bucket, gateRepo, gateBranch, gateHash, lagClient, pushedAt.Add(age))
+		if (err != nil) != (age == time.Hour) {
+			t.Errorf("readiness at lag %s returned %v", age, err)
+		}
+	}
+}
+
+func TestImageEngineUsesConsumerEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	argv := filepath.Join(dir, "received")
+	t.Setenv("DOCKER_TEST_ARGS", argv)
+	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DOCKER_TEST_ARGS\"\nprintf '%s\\n' \"$DOCKER_TEST_STDOUT\"\nexit \"$DOCKER_TEST_STATUS\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	image := "example/image@sha256:" + gateHash
+	envFile := filepath.Join(dir, "consumer env")
+	t.Setenv("DOCKER_TEST_STATUS", "0")
+	t.Setenv("DOCKER_TEST_STDOUT", `{"engine":{"version":"1.0.0"},"hash":"`+gateHash+`"}`)
+	if got, err := ImageEngine(t.Context(), image, envFile); got != gateHash || err != nil {
+		t.Fatalf("ImageEngine = %q, %v", got, err)
+	}
+	bytes, err := os.ReadFile(argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "run\n--rm\n--env-file\n" + envFile + "\n--entrypoint\ncodegraph\n" + image + "\nbase\nengine-id\n"; string(bytes) != want {
+		t.Fatalf("Docker arguments = %q, want %q", bytes, want)
+	}
+	t.Setenv("DOCKER_TEST_STDOUT", `{"engine":{},"hash":"wrong-hash"}`)
+	if got, err := ImageEngine(t.Context(), image, envFile); got != "" || err == nil {
+		t.Fatalf("invalid engine identity = %q, %v", got, err)
+	}
+	t.Setenv("DOCKER_TEST_STDOUT", `{"engine":{},"hash":"`+gateHash+`"}`)
+	t.Setenv("DOCKER_TEST_STATUS", "1")
+	if got, err := ImageEngine(t.Context(), image, envFile); got != "" || err == nil {
+		t.Fatalf("failed Docker process = %q, %v", got, err)
+	}
+}

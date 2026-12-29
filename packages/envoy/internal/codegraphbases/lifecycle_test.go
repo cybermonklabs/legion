@@ -1,0 +1,198 @@
+package codegraphbases
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const lifecycleRepo = "forge.example/team/project"
+const lifecycleGeneration = "00000000-0000-4000-8000-000000000001"
+const lifecycleOtherGeneration = "00000000-0000-4000-8000-000000000002"
+
+func lifecycleWrite(t *testing.T, path, contents string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func lifecycleExists(t *testing.T, path string, want bool) {
+	t.Helper()
+	_, err := os.Lstat(path)
+	if (want && err != nil) || (!want && !errors.Is(err, os.ErrNotExist)) {
+		t.Fatalf("%s exists = %t, want %t (stat: %v)", path, err == nil, want, err)
+	}
+}
+
+func lifecycleFlock(t *testing.T, path string, operation int) *os.File {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { file.Close() })
+	if err := unix.Flock(int(file.Fd()), operation|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func lifecycleRelease(t *testing.T, file *os.File) {
+	t.Helper()
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func lifecycleCLI(t *testing.T, script string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "codegraph")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestStoreGCUsesEngineCommandAndRespectsLeases(t *testing.T) {
+	root := t.TempDir()
+	engine, old := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	active := filepath.Join(root, engine, lifecycleRepo)
+	older := filepath.Join(root, old, lifecycleRepo)
+	untouched := filepath.Join(root, strings.Repeat("x", 64), lifecycleRepo, "staging", lifecycleGeneration, "staging.lock")
+	activeStage := filepath.Join(active, "staging", lifecycleGeneration)
+	oldStage := filepath.Join(older, "staging", lifecycleGeneration)
+	oldAbandoned := filepath.Join(older, "staging", lifecycleOtherGeneration)
+	oldBase := filepath.Join(older, "bases", lifecycleGeneration)
+	oldFree := filepath.Join(older, "bases", lifecycleOtherGeneration)
+	installed := filepath.Join(older, "bases", "00000000-0000-4000-8000-000000000003")
+	lifecycleWrite(t, filepath.Join(installed, "lease"), "")
+	lifecycleWrite(t, filepath.Join(installed, "staging.lock"), "")
+	for _, file := range []string{untouched, filepath.Join(activeStage, "staging.lock"), filepath.Join(oldStage, "staging.lock"), filepath.Join(oldAbandoned, "staging.lock"), filepath.Join(oldBase, "lease"), filepath.Join(oldFree, "lease")} {
+		lifecycleWrite(t, file, "")
+	}
+	linkedEngine := filepath.Join(root, strings.Repeat("c", 64))
+	if err := os.Mkdir(linkedEngine, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, strings.Repeat("x", 64), "forge.example"), filepath.Join(linkedEngine, "forge.example")); err != nil {
+		t.Fatal(err)
+	}
+	stageLock := lifecycleFlock(t, filepath.Join(oldStage, "staging.lock"), unix.LOCK_EX)
+	baseLease := lifecycleFlock(t, filepath.Join(oldBase, "lease"), unix.LOCK_SH)
+	installLock := lifecycleFlock(t, filepath.Join(installed, "staging.lock"), unix.LOCK_EX)
+	reservation := filepath.Join(root, lifecycleRepo, "fetch.lock")
+	invocation := filepath.Join(root, "invocation")
+	t.Setenv("CODEGRAPH_SHARED_DIR", "/wrong-engine")
+	t.Setenv("CODEGRAPH_SHARED_CONFIG", "/wrong-config")
+	t.Setenv("LIFECYCLE_EXPECT_ENGINE", filepath.Join(root, engine))
+	t.Setenv("LIFECYCLE_EXPECT_CONFIG", filepath.Join(root, "shared.json"))
+	t.Setenv("LIFECYCLE_REPO_LOCK", reservation)
+	t.Setenv("LIFECYCLE_GC_CALLED", invocation)
+	c := Consumer{Root: root, CodeGraph: lifecycleCLI(t, `
+[ "$#" -eq 4 ] && [ "$1" = base ] && [ "$2" = gc ] && [ "$3" = --repo ] && [ "$4" = forge.example/team/project ] || exit 10
+[ "$CODEGRAPH_SHARED_DIR" = "$LIFECYCLE_EXPECT_ENGINE" ] || exit 11
+[ "$CODEGRAPH_SHARED_CONFIG" = "$LIFECYCLE_EXPECT_CONFIG" ] || exit 12
+result=0
+flock -n -E 77 "$LIFECYCLE_REPO_LOCK" true || result=$?
+[ "$result" -eq 77 ] || exit 13
+printf 'gc\n' >> "$LIFECYCLE_GC_CALLED"
+`)}
+	if err := c.GC(context.Background(), engine); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(invocation); err != nil || string(data) != "gc\n" {
+		t.Fatalf("active engine command record = %q, %v", data, err)
+	}
+	lifecycleExists(t, untouched, true)
+	lifecycleExists(t, activeStage, false)
+	lifecycleExists(t, oldAbandoned, false)
+	lifecycleExists(t, oldFree, false)
+	lifecycleExists(t, oldStage, true)
+	lifecycleExists(t, oldBase, true)
+	lifecycleExists(t, installed, true)
+
+	lifecycleRelease(t, stageLock)
+	lifecycleRelease(t, baseLease)
+	lifecycleRelease(t, installLock)
+	if err := c.GC(context.Background(), engine); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, oldStage, false)
+	lifecycleExists(t, oldBase, false)
+	lifecycleExists(t, installed, false)
+}
+
+func TestStoreGCSerializesPasses(t *testing.T) {
+	root := t.TempDir()
+	engine := strings.Repeat("a", 64)
+	passLock := filepath.Join(root, "gc.lock")
+	lifecycleWrite(t, passLock, "")
+	lifecycleFlock(t, passLock, unix.LOCK_EX)
+	stage := filepath.Join(root, engine, lifecycleRepo, "staging", lifecycleGeneration)
+	lifecycleWrite(t, filepath.Join(stage, "staging.lock"), "")
+	c := Consumer{Root: root, CodeGraph: lifecycleCLI(t, "exit 0\n")}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if err := c.GC(ctx, engine); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("GC while another pass is locked = %v", err)
+	}
+	lifecycleExists(t, stage, true)
+}
+
+func TestPrepareRegistrationSurvivesAnOrdinaryCheckoutRefresh(t *testing.T) {
+	root := t.TempDir()
+	c := Consumer{Root: root}
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := strings.Repeat("a", 64)
+	before := time.Now().UnixMilli()
+	if err := c.register(checkout, lifecycleRepo, engine, lifecycleGeneration); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, engine, lifecycleRepo, "overlays")
+	ordinary := filepath.Join(dir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(checkout))))
+	lifecycleWrite(t, ordinary, fmt.Sprintf(`{"checkout":%q,"generation":%q,"engine":%q,"lastCommand":%d}`, checkout, lifecycleOtherGeneration, engine, time.Now().UnixMilli()))
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("preparing one generation and refreshing the previous overlay should leave two registrations, got %v: %v", entries, err)
+	}
+	filename := filepath.Join(dir, fmt.Sprintf("%x.json", sha256.Sum256([]byte("prepare\x00"+checkout+"\x00"+lifecycleGeneration))))
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"checkout": checkout, "engine": engine, "generation": lifecycleGeneration} {
+		var got string
+		if err := json.Unmarshal(fields[key], &got); err != nil || got != want {
+			t.Errorf("%s = %q, %v; want %q", key, got, err, want)
+		}
+	}
+	var lastCommand int64
+	if err := json.Unmarshal(fields["lastCommand"], &lastCommand); err != nil || lastCommand < before || lastCommand > time.Now().UnixMilli() || len(fields) != 4 {
+		t.Fatalf("invalid registration %s", data)
+	}
+	if err := c.register(checkout, lifecycleRepo, engine, lifecycleOtherGeneration); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, ordinary, true)
+	lifecycleExists(t, filename, false)
+}

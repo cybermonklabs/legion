@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeGraph base manifest v1",
+  "type": "object",
+  "required": ["repo", "generation", "parent", "commit", "tree", "engine", "extractionInputs", "resolutionInputs", "files"],
+  "properties": {
+    "repo": {"type": "string"},
+    "generation": {"$ref": "#/$defs/generation"},
+    "parent": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/generation"}]},
+    "commit": {"type": "string"},
+    "tree": {"type": "string"},
+    "engine": {"type": "object"},
+    "extractionContextDigest": {"$ref": "#/$defs/sha256"},
+    "extractionInputs": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "prefixItems": [{"type": "string"}, {"$ref": "#/$defs/sha256"}],
+        "items": false
+      }
+    },
+    "resolutionInputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "input", "detail", "answer"],
+        "properties": {
+          "kind": {"type": "string"},
+          "input": {"type": "string"},
+          "detail": {},
+          "answer": {"type": "string"}
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "size", "contentHash", "blob", "language"],
+        "properties": {
+          "path": {"type": "string"},
+          "size": {"type": "integer", "minimum": 0},
+          "contentHash": {"type": "string"},
+          "blob": {"type": ["string", "null"]},
+          "language": {"type": "string"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "generation": {"type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

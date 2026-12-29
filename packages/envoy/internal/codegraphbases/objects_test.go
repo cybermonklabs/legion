@@ -1,0 +1,327 @@
+package codegraphbases
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"cloud.google.com/go/storage"
+	"google.golang.org/api/option"
+)
+
+const (
+	objectTestBucket          = "example-bases"
+	objectTestRepo            = "github.com/example/widget"
+	objectTestGeneration      = "00000000-0000-4000-8000-000000000001"
+	objectTestOtherGeneration = "00000000-0000-4000-8000-000000000002"
+	objectTestCommit          = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	objectTestTree            = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+type storageTestRequest struct{ kind, name, generation string }
+
+type objectTestServer struct {
+	t               *testing.T
+	mu              sync.Mutex
+	live            map[string]int64
+	objects         map[string]map[int64][]byte
+	next            int64
+	requests        []storageTestRequest
+	beforeUpload    func(string)
+	badCRC          string
+	failUpload      string
+	mediaGeneration map[string]int64
+}
+
+func newObjectTestStore(t *testing.T) (*objectTestServer, Store) {
+	t.Helper()
+	fake := &objectTestServer{t: t, live: make(map[string]int64), objects: make(map[string]map[int64][]byte), mediaGeneration: make(map[string]int64)}
+	server := httptest.NewServer(http.HandlerFunc(fake.serve))
+	t.Cleanup(server.Close)
+	client, err := NewClient(t.Context(), option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return fake, Store{Client: client}
+}
+
+func (f *objectTestServer) put(name string, raw []byte) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.putLocked(name, raw)
+}
+
+func (f *objectTestServer) putLocked(name string, raw []byte) int64 {
+	f.next++
+	if f.objects[name] == nil {
+		f.objects[name] = make(map[int64][]byte)
+	}
+	f.objects[name][f.next] = raw
+	f.live[name] = f.next
+	return f.next
+}
+
+func (f *objectTestServer) putJSON(name string, value any) int64 {
+	f.t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return f.put(name, raw)
+}
+
+func (f *objectTestServer) history() []storageTestRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]storageTestRequest(nil), f.requests...)
+}
+
+func (f *objectTestServer) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.serveLocked(w, r)
+}
+
+func (f *objectTestServer) serveLocked(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	path := r.URL.EscapedPath()
+	if r.Method == http.MethodGet {
+		prefix := "/storage/v1/b/" + objectTestBucket + "/o/"
+		encodedName, ok := strings.CutPrefix(path, prefix)
+		if !ok {
+			f.t.Errorf("unexpected storage GET %s", path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		name, err := url.PathUnescape(encodedName)
+		if err != nil {
+			f.t.Errorf("object name %s: %v", encodedName, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		kind := "attrs"
+		if query.Get("alt") == "media" {
+			kind = "media"
+		}
+		version := query.Get("generation")
+		f.requests = append(f.requests, storageTestRequest{kind, name, version})
+		generation := f.live[name]
+		if version != "" {
+			generation, err = strconv.ParseInt(version, 10, 64)
+			if err != nil || generation <= 0 {
+				f.t.Errorf("invalid requested object generation %q", version)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		raw, exists := f.objects[name][generation]
+		if !exists {
+			storageTestHTTPError(w, http.StatusNotFound, "No such object")
+			return
+		}
+		if kind == "media" {
+			if override := f.mediaGeneration[name]; override > 0 {
+				generation = override
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+			w.Header().Set("X-Goog-Generation", strconv.FormatInt(generation, 10))
+			_, _ = w.Write(raw)
+			return
+		}
+		f.writeAttrs(w, name, generation, raw, false)
+		return
+	}
+	if r.Method != http.MethodPost || path != "/upload/storage/v1/b/"+objectTestBucket+"/o" || query.Get("uploadType") != "multipart" {
+		f.t.Errorf("unexpected storage request %s %s", r.Method, r.URL.RequestURI())
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	name, raw, err := storageTestUpload(r)
+	if err != nil {
+		f.t.Errorf("invalid multipart upload: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if queryName := query.Get("name"); queryName != "" {
+		if name != "" && name != queryName {
+			f.t.Errorf("conflicting object names %q and %q", name, queryName)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		name = queryName
+	}
+	match := query.Get("ifGenerationMatch")
+	f.requests = append(f.requests, storageTestRequest{"upload", name, match})
+	if f.beforeUpload != nil {
+		f.beforeUpload(name)
+	}
+	if name == f.failUpload {
+		storageTestHTTPError(w, http.StatusForbidden, "write refused")
+		return
+	}
+	if (match == "" && !strings.HasPrefix(name, "runs/")) || (match != "" && match != strconv.FormatInt(f.live[name], 10)) {
+		storageTestHTTPError(w, http.StatusPreconditionFailed, "generation changed")
+		return
+	}
+	generation := f.putLocked(name, raw)
+	f.writeAttrs(w, name, generation, raw, name == f.badCRC)
+}
+
+func storageTestCRC(raw []byte) string {
+	var check [4]byte
+	binary.BigEndian.PutUint32(check[:], crc32.Checksum(raw, crc32.MakeTable(crc32.Castagnoli)))
+	return base64.StdEncoding.EncodeToString(check[:])
+}
+
+func storageTestUpload(r *http.Request) (string, []byte, error) {
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return "", nil, err
+	}
+	parts := multipart.NewReader(r.Body, params["boundary"])
+	attrs, err := parts.NextPart()
+	if err != nil {
+		return "", nil, err
+	}
+	var metadata struct {
+		Name   string `json:"name"`
+		CRC32C string `json:"crc32c"`
+	}
+	if err := json.NewDecoder(attrs).Decode(&metadata); err != nil {
+		return "", nil, err
+	}
+	media, err := parts.NextPart()
+	if err != nil {
+		return "", nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(media, 1<<20))
+	if err != nil {
+		return "", nil, err
+	}
+	if metadata.CRC32C != storageTestCRC(raw) {
+		return "", nil, errors.New("CRC32C mismatch")
+	}
+	return metadata.Name, raw, nil
+}
+
+func storageTestHTTPError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":%q}}`, status, message)
+}
+
+func (f *objectTestServer) writeAttrs(w http.ResponseWriter, name string, generation int64, raw []byte, wrongCRC bool) {
+	crc := storageTestCRC(raw)
+	if wrongCRC {
+		crc = storageTestCRC(append([]byte("bad"), raw...))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"bucket": objectTestBucket, "name": name, "generation": strconv.FormatInt(generation, 10),
+		"size": strconv.Itoa(len(raw)), "crc32c": crc, "contentType": "application/octet-stream",
+	})
+}
+
+func readObjectGolden(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name+".golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestCheckEntryReadsOnlyNamedObjectMetadata(t *testing.T) {
+	for _, scenario := range []string{"older version", "missing version", "wrong length"} {
+		t.Run(scenario, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			fixture := seedObjectTestGeneration(t, fake)
+			fake.put(fixture.entry.Manifest.Object, []byte("newer manifest"))
+			fake.put(fixture.entry.Database.Object, []byte("newer database"))
+			if scenario == "missing version" {
+				fixture.entry.Database.ObjectGeneration = 999
+			}
+			if scenario == "wrong length" {
+				fixture.entry.Database.Size++
+			}
+			err := store.CheckEntry(t.Context(), objectTestBucket, objectTestRepo, fixture.engine.Hash, fixture.entry)
+			if (err == nil) != (scenario == "older version") || (scenario == "missing version" && !errors.Is(err, storage.ErrObjectNotExist)) {
+				t.Fatalf("CheckEntry: %v", err)
+			}
+			want := []storageTestRequest{
+				{"attrs", fixture.entry.Manifest.Object, strconv.FormatInt(fixture.entry.Manifest.ObjectGeneration, 10)},
+				{"attrs", fixture.entry.Database.Object, strconv.FormatInt(fixture.entry.Database.ObjectGeneration, 10)},
+			}
+			if got := fake.history(); fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("Cloud Storage requests = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestReadIndexAndRunResultUseV1Names(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	var wantIndex Index
+	if err := json.Unmarshal(readObjectGolden(t, "index"), &wantIndex); err != nil {
+		t.Fatal(err)
+	}
+	indexName := "v1/" + objectTestRepo + "/engines/" + wantIndex.Engine.Hash + "/index.json"
+	wantGeneration := fake.put(indexName, readObjectGolden(t, "index"))
+	index, generation, err := store.ReadIndex(context.Background(), objectTestBucket, objectTestRepo, wantIndex.Engine.Hash)
+	if err != nil || generation != wantGeneration || len(index.Entries) != 2 || len(index.Retired) != 1 {
+		t.Fatalf("ReadIndex: index=%+v generation=%d err=%v", index, generation, err)
+	}
+	const job = "cgb-update-example"
+	readName := "runs/v1/" + objectTestRepo + "/" + wantIndex.Engine.Hash + "/" + job + ".json"
+	_, err = store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, wantIndex.Engine.Hash, job)
+	if !errors.Is(err, storage.ErrObjectNotExist) {
+		t.Fatalf("missing run result: %v", err)
+	}
+	fake.put(readName, readObjectGolden(t, "run-result"))
+	result, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, wantIndex.Engine.Hash, job)
+	if err != nil || result.Job != job || result.Outcome != "" || result.Buckets["region-west"].Result != "ok" || result.Parent == nil || len(result.Phases) != 1 {
+		t.Fatalf("ReadRunResult: %+v, %v", result, err)
+	}
+}
+
+func TestRunResultFetchProbeRecordsWholeJobFailure(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	const job = "cgb-probe-example"
+	if err := store.WriteRunResult(t.Context(), objectTestBucket, objectTestRepo, "fetch-probe", RunResult{
+		Job: job, Attempt: 1, Outcome: "source", Reason: "checkout failed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, "fetch-probe", job)
+	if err != nil || got.Outcome != "source" || got.Reason != "checkout failed" || got.Parent != nil || got.Buckets == nil {
+		t.Fatalf("ReadRunResult = %+v, %v", got, err)
+	}
+	name := "runs/v1/" + objectTestRepo + "/fetch-probe/" + job + ".json"
+	want := []storageTestRequest{{"upload", name, ""}, {"media", name, ""}}
+	if got := fake.history(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("Cloud Storage requests = %v, want %v", got, want)
+	}
+	if _, err := IndexObjectName(objectTestRepo, "fetch-probe"); err == nil {
+		t.Fatal("fetch-probe was accepted as an index engine hash")
+	}
+	if _, err := ParseTraceObjectName(objectTestRepo, "fetch-probe", job); err == nil {
+		t.Fatal("fetch-probe was accepted as a parse-trace engine hash")
+	}
+}

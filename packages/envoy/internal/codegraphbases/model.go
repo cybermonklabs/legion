@@ -1,0 +1,256 @@
+// Package codegraphbases reads and publishes the versioned CodeGraph base store.
+package codegraphbases
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Engine identifies the release and settings for a chain of bases.
+type Engine struct {
+	Hash     string            `json:"hash"`
+	Release  string            `json:"release"`
+	Settings map[string]string `json:"settings"`
+}
+
+// Sources is the published repository list at a given revision.
+type Sources struct {
+	Revision int64    `json:"revision"`
+	Sources  []Source `json:"sources"`
+}
+
+// Source identifies a repository and its default branch.
+type Source struct {
+	Repo          string `json:"repo"`
+	DefaultBranch string `json:"defaultBranch"`
+}
+
+// Index lists generations in publication order and records withdrawals and retirements.
+type Index struct {
+	Engine    Engine         `json:"engine"`
+	Entries   []Entry        `json:"entries"`
+	Withdrawn []string       `json:"withdrawn"`
+	Retired   []RetiredEntry `json:"retired"`
+}
+
+// RetiredEntry records when a generation left a bucket's index.
+type RetiredEntry struct {
+	Generation string    `json:"generation"`
+	LeftAt     time.Time `json:"leftAt"`
+}
+
+// Entry locates one sealed base and the object versions that contain it.
+type Entry struct {
+	Generation  string    `json:"generation"`
+	Parent      *string   `json:"parent"`
+	Commit      string    `json:"commit"`
+	Tree        string    `json:"tree"`
+	Created     time.Time `json:"created"`
+	Run         string    `json:"run"`
+	RunSequence int64     `json:"runSequence"`
+	Kind        string    `json:"kind"`
+	Manifest    ObjectRef `json:"manifest"`
+	Database    ObjectRef `json:"database"`
+	Raw         Digest    `json:"raw"`
+	Withdrawn   bool      `json:"withdrawn"`
+}
+
+// ObjectRef identifies and describes a particular version of a bucket object.
+type ObjectRef struct {
+	Object           string `json:"object"`
+	ObjectGeneration int64  `json:"objectGeneration"`
+	Size             int64  `json:"size"`
+	SHA256           string `json:"sha256"`
+}
+
+// Digest describes both the length and SHA-256 of a byte stream.
+type Digest struct {
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+// Manifest reads the identity and tracked file data from an engine-owned manifest.
+type Manifest struct {
+	Repo       string          `json:"repo"`
+	Generation string          `json:"generation"`
+	Parent     *string         `json:"parent"`
+	Commit     string          `json:"commit"`
+	Tree       string          `json:"tree"`
+	Engine     json.RawMessage `json:"engine"`
+	Files      []ManifestFile  `json:"files"`
+}
+
+// ManifestFile provides a path and optional Git blob ID for base selection.
+type ManifestFile struct {
+	Path string  `json:"path"`
+	Blob *string `json:"blob"`
+}
+
+// RunResult records a single builder Job's results, including whole-Job failures.
+type RunResult struct {
+	Job                      string                  `json:"job"`
+	Attempt                  int                     `json:"attempt"`
+	Cluster                  string                  `json:"cluster"`
+	KubernetesServiceAccount string                  `json:"kubernetesServiceAccount"`
+	GoogleAccount            string                  `json:"googleAccount"`
+	Pods                     []string                `json:"pods"`
+	Parent                   *RunParent              `json:"parent"`
+	Buckets                  map[string]BucketResult `json:"buckets"`
+	Outcome                  string                  `json:"outcome,omitempty"`
+	Phases                   []RunPhase              `json:"phases"`
+	Bytes                    int64                   `json:"bytes"`
+	Reason                   string                  `json:"reason"`
+}
+
+// RunParent identifies the generation and bucket used to update a base.
+type RunParent struct {
+	Generation string `json:"generation"`
+	Bucket     string `json:"bucket"`
+}
+
+// BucketResult records the publication result and any generation written in a bucket.
+type BucketResult struct {
+	Result string `json:"result"`
+	Entry  string `json:"entry,omitempty"`
+}
+
+// RunPhase records when a builder step started and ended.
+type RunPhase struct {
+	Step  string    `json:"step"`
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+}
+
+// SourcesObjectName is the bucket object for the repository list.
+const SourcesObjectName = "v1/sources.json"
+
+var (
+	hashPattern       = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	generationPattern = regexp.MustCompile(`^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$`)
+	repoPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
+	jobPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
+	bucketPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+)
+
+// ValidEngineHash reports whether s is a lowercase SHA-256 digest.
+func ValidEngineHash(s string) bool { return hashPattern.MatchString(s) }
+
+// ValidGeneration reports whether s is a lowercase UUID in the engine's store format.
+func ValidGeneration(s string) bool { return generationPattern.MatchString(s) }
+
+// ValidRepo reports whether s is a normalized origin and safe as three path components.
+func ValidRepo(s string) bool {
+	return repoPattern.MatchString(s) && !strings.Contains(s+"/", "/./") && !strings.Contains(s+"/", "/../")
+}
+
+// EntryWithdrawn reports withdrawal by either mark because buckets can list different entries.
+func EntryWithdrawn(index Index, entry Entry) bool {
+	return entry.Withdrawn || slices.Contains(index.Withdrawn, entry.Generation)
+}
+
+// IndexObjectName returns the v1 index name for a validated repository and engine.
+func IndexObjectName(repo, engineHash string) (string, error) {
+	prefix, err := engineObjectPrefix(repo, engineHash)
+	if err != nil {
+		return "", err
+	}
+	return prefix + "index.json", nil
+}
+
+// GenerationsPrefix returns the v1 object prefix for all generations of a chain.
+func GenerationsPrefix(repo, engineHash string) (string, error) {
+	prefix, err := engineObjectPrefix(repo, engineHash)
+	if err != nil {
+		return "", err
+	}
+	return prefix + "generations/", nil
+}
+
+// GenerationPrefix returns the v1 object prefix for a generation, including the final slash.
+func GenerationPrefix(repo, engineHash, generation string) (string, error) {
+	prefix, err := GenerationsPrefix(repo, engineHash)
+	if err != nil {
+		return "", err
+	}
+	if !ValidGeneration(generation) {
+		return "", fmt.Errorf("invalid base generation %q", generation)
+	}
+	return prefix + generation + "/", nil
+}
+
+func engineObjectPrefix(repo, engineHash string) (string, error) {
+	if err := validateObjectChain(repo, engineHash); err != nil {
+		return "", err
+	}
+	return "v1/" + repo + "/engines/" + engineHash + "/", nil
+}
+
+func validateObjectChain(repo, engineHash string) error {
+	if !ValidRepo(repo) {
+		return fmt.Errorf("invalid repository %q", repo)
+	}
+	if !ValidEngineHash(engineHash) {
+		return fmt.Errorf("invalid engine hash %q", engineHash)
+	}
+	return nil
+}
+
+// RunResultObjectName returns the v1 result object name for a builder Job.
+func RunResultObjectName(repo, engineHash, job string) (string, error) {
+	return runObjectName(repo, engineHash, job, ".json")
+}
+
+// ParseTraceObjectName returns the v1 compressed parse trace object name for a builder Job.
+func ParseTraceObjectName(repo, engineHash, job string) (string, error) {
+	return runObjectName(repo, engineHash, job, ".parse-trace.zst")
+}
+
+func runObjectName(repo, engineHash, job, suffix string) (string, error) {
+	if !ValidRepo(repo) {
+		return "", fmt.Errorf("invalid repository %q", repo)
+	}
+	if !ValidEngineHash(engineHash) && (engineHash != "fetch-probe" || suffix != ".json") {
+		return "", fmt.Errorf("invalid run engine hash %q", engineHash)
+	}
+	if !jobPattern.MatchString(job) {
+		return "", fmt.Errorf("invalid Job name %q", job)
+	}
+	return "runs/v1/" + repo + "/" + engineHash + "/" + job + suffix, nil
+}
+
+// ManifestEngineHash hashes compact engine JSON while preserving the engine's property order.
+func ManifestEngineHash(engine json.RawMessage) (string, error) {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, engine); err != nil {
+		return "", fmt.Errorf("compact manifest engine: %w", err)
+	}
+	if compact.Bytes()[0] != '{' {
+		return "", fmt.Errorf("manifest engine must be a JSON object")
+	}
+	sum := sha256.Sum256(compact.Bytes())
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func matchManifest(manifest Manifest, repo, engineHash string, entry Entry) error {
+	if manifest.Repo != repo || manifest.Generation != entry.Generation || manifest.Commit != entry.Commit || manifest.Tree != entry.Tree {
+		return fmt.Errorf("manifest identity does not match index entry for %s/%s", repo, entry.Generation)
+	}
+	if (manifest.Parent == nil) != (entry.Parent == nil) || (manifest.Parent != nil && *manifest.Parent != *entry.Parent) {
+		return fmt.Errorf("manifest parent does not match index entry for %s/%s", repo, entry.Generation)
+	}
+	hash, err := ManifestEngineHash(manifest.Engine)
+	if err != nil {
+		return err
+	}
+	if hash != engineHash {
+		return fmt.Errorf("manifest engine hash is %s, expected %s", hash, engineHash)
+	}
+	return nil
+}

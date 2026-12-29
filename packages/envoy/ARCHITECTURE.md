@@ -31,6 +31,11 @@ The three share one module, which pins their dependency versions, and one image;
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict, review-fix and approval facts that only git answers.
   After a repository's first run, it reads pull request facts from the event store alone.
 
+- `codegraph-bases` installs read-only CodeGraph bases from regional Cloud Storage buckets.
+  It checks a generation's object versions and bytes before exposing it to the engine.
+  A repository lock covers disk reservations across engines so concurrent checkouts share the same disk budget.
+  The CodeGraph engine owns each checkout's overlay and the leases that keep its base readable during collection.
+
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
   The hub keeps no audit event, so an event published while the reader is away is lost.
   From its first whole minute of reading on, a span in which a running reader did not read shows in a gap line, a heartbeat that counts nothing, or an omitted coverage heartbeat whose failed connection fence is logged, within the two limits its README names:
