@@ -532,6 +532,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const shownFailure =
     startFailed !== undefined
       ? {
+          own: false,
           action: {
             label: ACTION_LABELS.retry,
             run: () =>
@@ -548,7 +549,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           text: startFailed,
         }
       : gone
-        ? { action: undefined, text: "Dispatch no longer has this change." }
+        ? { action: undefined, own: false, text: "Dispatch no longer has this change." }
         : failure === undefined
           ? undefined
           : {
@@ -566,6 +567,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                           words: run?.words ?? ticket.words,
                         }),
                     },
+              own: live.own,
               text: failure.text,
             };
   const shownPhase: RunPhase = startFailed !== undefined || gone ? "failure" : phase;

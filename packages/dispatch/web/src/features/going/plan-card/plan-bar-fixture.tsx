@@ -128,7 +128,11 @@ export function openBar({
     const stopped = /^\/api\/v2\/going-runs\/([^/]+)\/state$/u.exec(path)?.[1];
     const run = stopped === undefined ? undefined : runs.get(stopped);
     if (method === "PUT" && run !== undefined) {
-      const ended = { ...run, state: "stopped" as const };
+      const ended = {
+        ...run,
+        state: "stopped" as const,
+        stop_reason: "STOPPED: its person stopped it",
+      };
       runs.set(run.id, ended);
       return ended;
     }

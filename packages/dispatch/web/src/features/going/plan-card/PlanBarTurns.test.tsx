@@ -338,6 +338,42 @@ test("Undo on an earlier result keeps the focus there and starts the new plan's 
   }
 });
 
+test("a person's own Stop before any change is drawn as a stop, not a failure, and offers Continue", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped run says nothing");
+    expect(end.getAttribute("data-plan-end")).toBe("stopped");
+    expect(end.className).not.toContain("bg-callout-danger");
+    expect(end.textContent).toContain("Stopped · nothing was changed");
+    expect(within(end).getByRole("button", { name: "Continue" })).toBeDefined();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run that failed is drawn as a failure", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      state: "failed",
+      stop_reason: "MODEL_UNAVAILABLE: the model did not answer",
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "failed" });
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the failed run says nothing");
+    expect(end.getAttribute("data-plan-end")).toBe("failed");
+    expect(end.className).toContain("bg-callout-danger");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a correction carries unticked rows and an edited title to the same rows of the new plan", async () => {
   const bar = openBar();
   try {

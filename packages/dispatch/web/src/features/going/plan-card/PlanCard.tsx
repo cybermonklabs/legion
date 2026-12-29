@@ -74,7 +74,9 @@ export interface RunModel {
   readonly changed: ReadonlySet<number>;
   readonly edits: RowEdits;
   readonly ended: boolean;
-  readonly failure: { readonly action: RunAction | undefined; readonly text: string } | undefined;
+  readonly failure:
+    | { readonly action: RunAction | undefined; readonly own: boolean; readonly text: string }
+    | undefined;
   readonly hint: string | undefined;
   readonly noteAction: RunAction | undefined;
   readonly lost: boolean;
@@ -1064,7 +1066,10 @@ export function RunView({
       ) : null}
       {(phase === "failure" || phase === "result") && model.failure !== undefined ? (
         <div
-          className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${calloutDangerBg}`}
+          className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${
+            model.failure.own ? `border ${borderDefault} ${surfaceMutedBg}` : calloutDangerBg
+          }`}
+          data-plan-end={model.failure.own ? "stopped" : "failed"}
         >
           <p className={`min-w-0 flex-1 text-sm ${textPrimaryOnSurface}`}>{model.failure.text}</p>
           {model.failure.action === undefined ? null : (

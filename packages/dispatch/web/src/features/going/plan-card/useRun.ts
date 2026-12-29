@@ -131,8 +131,13 @@ function refusalWords(error: unknown, refusal: Refusal): string {
 export interface Phase {
   readonly ended: boolean;
   readonly failure: EndWords | undefined;
+  readonly own: boolean;
   readonly phase: RunPhase;
 }
+
+const PERSON_STOP = "STOPPED";
+
+const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
 
 const HIDDEN_PLAN: EndWords = {
   action: "new",
@@ -142,25 +147,26 @@ const HIDDEN_PLAN: EndWords = {
 };
 
 export function phaseOf(run: ChangeRun | undefined): Phase {
-  if (run === undefined) return { ended: false, failure: undefined, phase: "working" };
+  if (run === undefined) return { ended: false, failure: undefined, own: false, phase: "working" };
   const ended = runEnded(run.state);
   const plan = run.plan;
   if (!ended) {
     if (run.state === "waiting" && plan === undefined) {
-      return { ended, failure: HIDDEN_PLAN, phase: "failure" };
+      return { ended, failure: HIDDEN_PLAN, own: false, phase: "failure" };
     }
     const phase =
       plan?.state === "waiting" ? "review" : plan?.state === "approved" ? "landing" : "working";
-    return { ended, failure: undefined, phase };
+    return { ended, failure: undefined, own: false, phase };
   }
   const state = run.state;
   const reason = run.stop_reason ?? "";
   const code = reasonCode(reason);
   const made = (plan?.rows ?? []).some((row) => row.state === "done");
   if (plan?.state === "rejected" || (state === "stopped" && code === "PLAN_REJECTED")) {
-    return { ended, failure: undefined, phase: made ? "result" : "rejected" };
+    return { ended, failure: undefined, own: false, phase: made ? "result" : "rejected" };
   }
-  const failure =
+  const own = state === "stopped" && code === PERSON_STOP;
+  const ending =
     state === "done"
       ? undefined
       : state === "failed"
@@ -171,11 +177,13 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
             run.level,
             ""
           );
+  const failure =
+    own && !made && ending !== undefined ? { ...ending, text: STOPPED_BEFORE_CHANGES } : ending;
   if (plan !== undefined && (plan.state === "done" || plan.state === "approved" || made)) {
-    return { ended, failure, phase: "result" };
+    return { ended, failure, own, phase: "result" };
   }
-  if (state === "done") return { ended, failure: undefined, phase: "question" };
-  return { ended, failure, phase: "failure" };
+  if (state === "done") return { ended, failure: undefined, own: false, phase: "question" };
+  return { ended, failure, own, phase: "failure" };
 }
 
 function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefined) {
