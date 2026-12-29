@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -535,7 +535,7 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 		},
 		{
 			name:       "an unavailable connection releases the event",
-			failTopics: map[string]error{authorTopic: fmt.Errorf("bus: %w", bus.ErrUnavailable)},
+			failTopics: map[string]error{authorTopic: fmt.Errorf("bus: %w", envoybustest.ErrUnavailable)},
 			state:      released,
 			reached:    []string{issueTopic, projectTopic, roleTopic},
 		},

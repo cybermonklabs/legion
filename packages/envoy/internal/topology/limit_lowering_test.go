@@ -156,7 +156,7 @@ func TestLoweringALimitOfAStoreThatRefusesWhenFullDeletesNothing(t *testing.T) {
 						limitTo(lowered)
 						for member := range copies {
 							if copies > 1 {
-								h.cluster.MoveAgreedStreamLeader(t, stream, member)
+								h.cluster.MoveStreamLeader(t, stream, member)
 							}
 							s.holdsAll(t)
 							s.refuses(t, subject(full), limit.refusal)

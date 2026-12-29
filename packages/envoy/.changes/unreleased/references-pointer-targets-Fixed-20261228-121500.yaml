@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  An issue's references read (`GET /api/v1/issues/{key}/references` and its `/api/v2` form) takes a
+  third to a half less time to find the links into the issue, where many typed blocks point into its
+  documents or where it has thousands of documents of its own. For each such pointer the inbound
+  statement read the whole list of attributes that the block schema declares, to learn which block
+  types the pointer may reach. It now reads that list once. It also sorted the list of the issue's
+  own nodes again for each of the five tables that it searches by it, and now sorts it once. The
+  answer is unchanged.
+time: 2026-12-28T12:15:00Z
+custom:
+    Issue: INFRA-4847

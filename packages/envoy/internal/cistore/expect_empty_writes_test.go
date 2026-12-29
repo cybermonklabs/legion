@@ -140,7 +140,7 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		key := Key(head.Owner, head.Repo, head.Number, head.SHA)
 		s, registry := guardedStore(t, unreadableOn(t, ciStream, "$KV."+bus.CIStateBucket+"."+key))
 
-		err := s.Record(testwait.Context(t), contracts.CIObservation{Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
+		_, err := s.Record(testwait.Context(t), contracts.CIObservation{Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
 			CheckName: "build", CheckRunID: 73, URL: "https://github.com/example-org/example-repo/runs/73", Status: "in_progress", ObservedAt: "2026-12-24T00:00:00Z"})
 		if !errors.Is(err, bus.ErrUnreadableSubject) || bus.IsCASConflict(err) {
 			t.Fatalf("a head's first record over a subject the leader lists and cannot read answered %v, want bus.ErrUnreadableSubject and no conflict", err)
@@ -173,7 +173,7 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		key := pendingJobsKey(job.Owner, job.Repo, job.SHA)
 		s, registry := guardedStore(t, unreadableOn(t, ciStream, "$KV."+bus.CIStateBucket+"."+key))
 
-		err := s.NoteJobAttempt(testwait.Context(t), job)
+		_, err := s.NoteJobAttempt(testwait.Context(t), job)
 		if !errors.Is(err, bus.ErrUnreadableSubject) || bus.IsCASConflict(err) {
 			t.Fatalf("a commit's first pending-jobs entry over a subject the leader lists and cannot read answered %v, want bus.ErrUnreadableSubject and no conflict", err)
 		}

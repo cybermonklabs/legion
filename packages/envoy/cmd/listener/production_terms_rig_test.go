@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -5,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,39 +69,6 @@ func termWriteDifference(after, before [3]int64) [3]int64 {
 }
 
 func termWriteTotal(writes [3]int64) int64 { return writes[0] + writes[1] + writes[2] }
-
-func termCounter(t *testing.T, met *metrics.Registry, name, labels string) int64 {
-	t.Helper()
-	value, err := readTermCounter(metricsScrape(t, met.Handler()), name, labels)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return value
-}
-
-func readTermCounter(text, name, labels string) (int64, error) {
-	if !strings.Contains(text, "# TYPE "+name+" counter\n") {
-		return 0, fmt.Errorf("/metrics has no counter %s", name)
-	}
-	prefix := name + labels + " "
-	var value int64
-	found := false
-	for line := range strings.Lines(text) {
-		if !strings.HasPrefix(line, prefix) {
-			continue
-		}
-		if found {
-			return 0, fmt.Errorf("/metrics has two samples of %s%s", name, labels)
-		}
-		found = true
-		var err error
-		value, err = strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, prefix)), 10, 64)
-		if err != nil {
-			return 0, fmt.Errorf("read %s%s: %w", name, labels, err)
-		}
-	}
-	return value, nil
-}
 
 type termWeightRig struct {
 	*productionCounterRig

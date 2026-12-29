@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefObject,
@@ -8,14 +9,13 @@ import {
   useRef,
 } from "react";
 
-import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   borderDefault,
   calloutWarningBorder,
   dangerText,
-  secondaryButtonCompact,
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -26,16 +26,23 @@ import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
+  endedWithoutVerdict,
   notConfirmedRowNote,
   notSentRowNote,
-  type RowWrite,
   SendInterruptedError,
-  SendStoppedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
-import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import {
+  ofKind,
+  refusalNote,
+  retryWords,
+  useWriteSelection,
+  useWrites,
+  type Write,
+  writeDraft,
+} from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
 
 function checkingEdit(row: Write): ComposerSend | undefined {
@@ -48,10 +55,16 @@ function checkFailure(refusal: Error): string {
     ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
     : KEPT_EDIT_WORDS.stopped;
 }
-function refusedLine(write: RowWrite, refusal: Error): string {
-  if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
-  if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
-  return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
+
+function refusedLine(row: Write, refusal: Error): string {
+  if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
+  const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  if (endedWithoutVerdict(refusal)) {
+    const words = retryWords(row);
+    const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
+    return notConfirmedRowNote({ ...row, lastAnswer, words }, refusal);
+  }
+  return `Not saved: ${row.label} — ${why}`;
 }
 
 function DraftToCopy({ text }: { text: string }): ReactNode {
@@ -69,13 +82,13 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
       >
         {text}
       </span>
-      <button className={secondaryButtonCompact} onClick={() => copy(text)} type="button">
+      <Button onClick={() => copy(text)} variant="secondary-compact">
         {status === "copied"
           ? "Copied"
           : status === "idle"
             ? "Copy your text"
             : "Copy failed - select the text"}
-      </button>
+      </Button>
     </span>
   );
 }
@@ -268,21 +281,13 @@ export function PendingWritesIndicator(): ReactNode {
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
                       {conflict === undefined && !notHeld ? (
-                        <button
-                          className={secondaryButtonCompact}
-                          onClick={() => writes.retry(row.id)}
-                          type="button"
-                        >
+                        <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
-                        </button>
+                        </Button>
                       ) : null}
-                      <button
-                        className={secondaryButtonCompact}
-                        onClick={() => discardWrite(writes, row)}
-                        type="button"
-                      >
+                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
                         {DISCARD_LABEL}
-                      </button>
+                      </Button>
                     </>
                   ) : checking !== undefined ? (
                     <OutLine
@@ -300,13 +305,12 @@ export function PendingWritesIndicator(): ReactNode {
                         {row.label} — Waiting for a sign-out in another tab
                       </span>
                       {waitingToSend(row) ? (
-                        <button
-                          className={secondaryButtonCompact}
+                        <Button
                           onClick={() => discardWrite(writes, row)}
-                          type="button"
+                          variant="secondary-compact"
                         >
                           {DISCARD_LABEL}
-                        </button>
+                        </Button>
                       ) : null}
                     </>
                   ) : waitingToSend(row) ? (
@@ -314,13 +318,9 @@ export function PendingWritesIndicator(): ReactNode {
                       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
                         {row.label} — Waiting to send
                       </span>
-                      <button
-                        className={secondaryButtonCompact}
-                        onClick={() => discardWrite(writes, row)}
-                        type="button"
-                      >
+                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
                         {DISCARD_LABEL}
-                      </button>
+                      </Button>
                     </>
                   ) : (
                     <OutLine
