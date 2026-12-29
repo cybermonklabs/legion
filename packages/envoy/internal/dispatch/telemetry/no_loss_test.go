@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,12 +67,39 @@ func newPhase(t *testing.T, name string, budget time.Duration) phase {
 	return p
 }
 
-func twoReplicaStore(t *testing.T) *telemetrytest.Store {
+type storeFixture int
+
+const (
+	liveMigration storeFixture = iota
+	restoredPair
+)
+
+const storeStateVariable = "TELEMETRY_CLICKHOUSE_STATE"
+
+func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	t.Helper()
+	switch fixture {
+	case restoredPair:
+		if state := os.Getenv(storeStateVariable); state != "migrated" {
+			t.Fatalf("this case starts from the replicas restored from the migrated state, but %s is %q: its target must use the clickhouse_replicas_migrated service", storeStateVariable, state)
+		}
+	case liveMigration:
+		t.Setenv(storeStateVariable, "")
+	}
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
 	store := telemetrytest.Start(t, options)
-	store.Migrate(t)
+	applied := store.Migrate(t)
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatalf("load the schema's migrations: %v", err)
+	}
+	switch {
+	case fixture == restoredPair && len(applied) != 0:
+		t.Fatalf("this case starts from the replicas restored from the migrated state, but the store applied %d of the %d migrations to them, so it got a reset store: another case in this process took the restore", len(applied), len(migrations))
+	case fixture == liveMigration && len(applied) != len(migrations):
+		t.Fatalf("this case applies every migration to the two live replicas, but the store applied %d of the %d: %v", len(applied), len(migrations), applied)
+	}
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
 		t.Fatalf("the listener's stream does not capture %s, so no message of the run reaches events.legion_state_events", noLossSubject)
 	}
@@ -405,7 +433,7 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 }
 
 func TestNoLoss(t *testing.T) {
-	store := twoReplicaStore(t)
+	store := twoReplicaStore(t, liveMigration)
 	servers := store.Servers()
 	killed := newBatch("k-no-loss kills", killedBatch)
 	kills := newPhase(t, "k-no-loss kills", killsBudget)
@@ -502,7 +530,7 @@ func TestNoLoss(t *testing.T) {
 }
 
 func TestNoLossControls(t *testing.T) {
-	store := twoReplicaStore(t)
+	store := twoReplicaStore(t, liveMigration)
 	servers := store.Servers()
 	down, up := servers[1], servers[0]
 	store.StopReader(t)
@@ -674,7 +702,7 @@ func marshalReaderConfig(t *testing.T, config map[string]any) []byte {
 }
 
 func TestTwoReplicaRig(t *testing.T) {
-	store := twoReplicaStore(t)
+	store := twoReplicaStore(t, restoredPair)
 	servers := store.Servers()
 	first := newPhase(t, "rig: one message on two replicas", rigBudget)
 	message := newBatch("rig one message", 1)
@@ -778,7 +806,7 @@ func (m ciMessage) row() string {
 }
 
 func TestNoLossCICases(t *testing.T) {
-	store := twoReplicaStore(t)
+	store := twoReplicaStore(t, liveMigration)
 	servers := store.Servers()
 	p := newPhase(t, "k-no-loss CI cases", ciBudget)
 	stream, err := store.JS.StreamInfo(testnatsstream.CIStream)
