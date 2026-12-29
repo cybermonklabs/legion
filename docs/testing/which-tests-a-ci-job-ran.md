@@ -8,16 +8,13 @@ The required check fails if a required test from the comparison base still exist
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
 The check reports removed or renamed tests without blocking the change.
 The package checks fail if Bazel reports success without a passing or flaky result for each selected label.
-The separate `Full CI` workflow has two jobs, neither required for merging.
+The separate `Full CI` workflow has one job, not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
-`Full selection` keeps the affected small tests, including those omitted from the required check, and checks the test inventory.
-It builds what the affected small tests need, runs those tests and then builds the other affected targets.
-Each build stops at its first error, but the job keeps that failure and uses the remaining time for the later steps.
+After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-In `Full CI`, download `bazel-bep` for `Full selection` and `bazel-bep-larger` for `Larger package tests`.
-If a pull request's first build did not pass, `test-build.json` holds its records.
-On any other run, after a build that let no test start, `bep.json` holds the build's records.
+On a pull request, download `bazel-bep` from `CI` and `bazel-bep-larger` from `Full CI`.
+On a staging push or a push to `main`, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
@@ -38,9 +35,7 @@ This step fails the job on its own, and does not change the result of `Build and
 ## Failed targets and interruptions
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
-If a pull request's first build did not pass, `ci-failed-targets-test-build.json` describes it, and `ci-failed-targets.json` also names its failures.
-`bazel test` takes the same selection, retries failed prerequisites and builds any that the first build did not finish.
-If that second attempt succeeds, the job still fails, and the target's row has the phase `test-build`.
+In older `Full selection` jobs, `ci-failed-targets-test-build.json` describes a failed prerequisite build and `ci-failed-targets.json` also names its failures.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
@@ -67,9 +62,9 @@ If the job did not save the file's size at that moment, no event counts.
 `events_read` is false if no event of the file counts: then an empty list does not say that nothing failed.
 
 `failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
-The `phase` of a row is `test-build` for a pull request's first build, `test` or `build`.
+The `phase` of a row is `test`, `build` or, for an older prerequisite build, `test-build`.
 A build failure that `bazel test` repeats has one row, with the phase `test`.
-A pull request's job writes its records after the tests and again at its end.
+The older `Full selection` job wrote its records after the tests and again at its end.
 If the second write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that the first write named for that command.
 `first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
 It is null if there is none: Bazel prints no such text for a failed test.
@@ -79,7 +74,7 @@ A text over 4,000 characters loses its middle.
 `unjudged_targets` lists explicit aborts and test summaries that did not give a test verdict.
 `tests_judged` counts observed target and configuration pairs with a judged test summary; it is a lower bound when the event file is incomplete, or null when an incomplete test invocation yielded no trusted summary.
 The record of a build reports `tests_judged: 0`.
-On a pull request it lists each target that the build did not finish after its first failure as `ABORTED:INCOMPLETE`.
+In older `Full selection` jobs it lists each target that the build did not finish after its first failure as `ABORTED:INCOMPLETE`.
 
 `test_attempts` identifies each observed attempt by label, configuration, run, shard and attempt, with its Bazel status, cache provenance and the report URIs Bazel emitted.
 Where available, `xml_path` points to the collected XML, and `case_signals` preserves the XML's retry and failure markers and any case file or line it names.
