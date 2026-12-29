@@ -266,7 +266,14 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		{"kept, and forwarded without an answer", keptUntilItsEnd(true),
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
-		{"never tried", pastTheLimit(0, ""),
+		{"never tried routine delivery", func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+			if post.Kind == listenerwire.DispatchPostMessage {
+				rig.exec(t, `update message_deliveries set requested_by = '{"kind":"system","id":"dispatch"}' where message_id = $1`, post.ID)
+			} else {
+				rig.exec(t, `update comment_deliveries set requested_by = '{"kind":"system","id":"dispatch"}' where comment_id = $1`, post.ID)
+			}
+			pastTheLimit(0, "")(t, rig, post)
+		},
 			"Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
 				"it could not be sent within 24 hours of its write. " + sendAgain},
 		{"tried by a build that did not record when", pastTheLimit(3, "envoy listener: no answer"),

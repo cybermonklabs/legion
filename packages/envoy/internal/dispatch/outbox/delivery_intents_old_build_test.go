@@ -425,6 +425,31 @@ func TestLegacyMessageAdoptionKeepsTheOriginalDeliveryWindow(t *testing.T) {
 			`, message, model.IntentMaxRetryAge, contracts.DeliveryDuplicateWindow).Scan(&bounded); err != nil || !bounded {
 				t.Fatalf("adopted intent's deadline still within original window = %t, %v; want true", bounded, err)
 			}
+			load := func() model.DeliveryIntent {
+				t.Helper()
+				selected, err := outbox.loadDuePassIntents(ctx, false)
+				if err != nil || len(selected) != 1 || selected[0].PostID != message {
+					t.Fatalf("the pass selected %+v, %v; want the adopted message %s", selected, err, message)
+				}
+				return selected[0]
+			}
+			if got := load(); got.GivesUp() || got.FirstTriedAt != nil ||
+				got.ControllerDelivery != contracts.ControllerDeliveryDeliberate {
+				t.Fatalf("within the old sender's window, the pass selected %+v; want a deliberate intent still eligible to send", got)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `
+				with age_intent as (
+					update delivery_intents set created_at = created_at - interval '2 minutes'
+					where post_id = $1 returning post_id
+				)
+				update message_deliveries set created_at = created_at - interval '2 minutes'
+				where message_id = (select post_id from age_intent)
+			`, message); err != nil {
+				t.Fatalf("age the adopted attempt past its original dedupe window: %v", err)
+			}
+			if got := load(); !got.GivesUp() || got.FirstTriedAt != nil {
+				t.Fatalf("after the old sender's dedupe window, the pass selected %+v; want expiry despite no first try on the adopted intent", got)
+			}
 		})
 	}
 }

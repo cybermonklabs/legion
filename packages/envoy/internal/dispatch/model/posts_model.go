@@ -324,51 +324,20 @@ func OwedDestinationParts(key string) (string, string) {
 
 const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.payload ->> 'pending') is distinct from 'true'`
 
-// MentionCopyHolderSQL reads the earlier event a copy of a mention waits behind before it reaches
-// the session it is bound for - its id and its publish_error, the reason its last publish attempt
-// failed - and no row while the copy waits for nothing. The copy is of the comment whose
-// comment.created event's id is $1, and $2 is that session's key (the subject OwedTopicFamily's
-// doc names). It waits while an earlier event of the same owner - an issue, a document or a
-// project, spelled as the outbox orders an owner's events - is unpublished, is no pending
-// subscription command, and still owes a send that session may take before the copy: one to the
-// owner's topic family, which any session may follow and the outbox cannot know which do, one to
-// that very key, or one to a session its failed recipient read did not name (OwedAnySession). The
-// earliest such event is the one read. A role route an earlier event still owes holds the copy
-// only when the role's holder is that session, which this statement cannot read:
-// MentionCopyRuleSQL reads MentionCopyRolesSQL's rows for those routes beside it, in the same
-// statement, when this one answers no row.
+// MentionCopyHolderSQL reads the earlier unpublished event that holds the delivery for event $1
+// and destination $2, if any. A published event or pending subscription command never holds it.
+// Owner-topic and unnamed-recipient debt apply only to ordinary traffic. This also applies
+// when a stored record contains the original unqualified topic-family or any-session key.
 //
-// What an earlier event owes is what the outbox's last record of it says (events.owed_keys), as
-// its destinations stood when the batch that wrote it read them, and that record is trusted only
-// while no event of the owner has been written since that read: events.owed_seq is the owner's
-// last_seq the batch read beside them, and an owner whose last_seq is past it has had a write the
-// record did not see. Every write that makes a session a destination of an owner's events - the
-// issue's route, its claim, an ask's follower - appends an event of that owner in the same
-// transaction, and an event write takes the owner's row before it draws its seq, so the owner's
-// events commit in seq order and such a write always moves last_seq past every record made
-// before it. A record older than the owner's newest event therefore holds the copy until a batch
-// that read that event writes it again, whatever that write was and whether its own event is
-// published yet: the comment's own event moves last_seq too, so a copy waits for a record made
-// after its comment of each earlier event still unpublished. The newest event is read as the
-// owner's newest that a batch has read or will read. Two kinds of event are neither: a pending
-// subscription command (a subscription.remove_requested with `pending: true`, which only an
-// earlier build writes), and an event stored as already published - a program's report of an
-// unsubscribe, a message's withdrawal (events.Broker.QueueAppendWithLogins) - whose published_at
-// is its created_at, both the now() of the transaction that appended it, where the outbox
-// publishes an event in a later one. Such an event moves last_seq too, but makes no session a
-// destination and no batch reads it, so counting it would hold a copy until the earlier event's
-// own back-off ended (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The
-// record that writes owed_keys writes owed_seq beside it, under the same hold; a record that
-// writes neither - one made after its process lost the publisher hold, or one of the release
-// before this one - leaves both as they were, and the copy waits on them.
+// Writes changing an ordinary audience advance the owner's event sequence in the same transaction.
+// An ordinary delivery waits for earlier records to reflect that sequence (events.owed_seq).
+// The newest sequence excludes pending subscription commands and events written as already
+// published, since no batch reads either. Deliberate addressing uses the matching destination
+// key even when later events advanced the owner's sequence. Before the first destination
+// record exists, the relay waits for a batch to discover those destinations.
 //
-// An event the outbox has not recorded yet (owed_keys and owed_seq null) owes its topic family at
-// least, the first destination of every event, so it holds every copy. It must: a new event has
-// no record until the outbox's first batch of it, and a comment written directly after it would
-// otherwise pass it, which is the case the order exists for. Null is also every event no record
-// of this release has written, the release before it among them: such an event holds the copies
-// of its owner's later comments until it is published or recorded again, as one that owes its
-// topic family would.
+// A role debt also holds a delivery if the role now routes to the same session. The role lookup
+// reads candidate topics in the same snapshot (MentionCopyRuleSQL).
 //
 // It is the order the outbox keeps for its own sends (planChains), asked by the road a mention
 // takes outside the outbox's chains, the relay's lane of delivery intents (relayIntentLane),
@@ -401,9 +370,11 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 		  and (k.payload ->> 'pending') is distinct from 'true'
 		  and k.owed_keys is distinct from array['` + OwedIssueArchitect + `']
 		  and (k.owed_keys is null
-		       or k.owed_seq is null
-		       or k.owed_seq < o.last_seq
-		       or k.owed_keys && array['` + OwedTopicFamily + `', '` + OwedAnySession + `', $2::text]::text[])
+		       or k.owed_keys && array[$2::text]
+		       or (not $4::boolean and (
+		           k.owed_seq is null
+		           or k.owed_seq < o.last_seq
+		           or k.owed_keys && array['` + OwedTopicFamily + `', '` + OwedAnySession + `']::text[])))
 		order by k.id
 		limit 1`
 
@@ -428,8 +399,8 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 
 // MentionCopyRuleSQL is the copy rule as one statement, so in one snapshot: MentionCopyHolderSQL's
 // row, with an empty role topic, and, only when that answers none, MentionCopyRolesSQL's rows, in
-// role topic order. $1 and $2 are MentionCopyHolderSQL's. $3 selects the role debts in the same
-// delivery class as $2. Read as two statements, a write between
+// role topic order. $1 selects the event, $2 its destination key, $3 its delivery-class prefix,
+// and $4 selects the ordering rule for deliberate traffic. Read as two statements, a write between
 // them could move what an earlier event owes from a role route the copy's session holds to that
 // session's own key - a route moved to the session, which a batch then records - and the second
 // statement would find no role owed while the first found no key: the copy would pass an event

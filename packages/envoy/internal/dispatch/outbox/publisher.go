@@ -795,27 +795,11 @@ type outcome struct {
 	owedSeq   int
 }
 
-// owedKeys is what event still owes once its batch has settled it, as events.owed_keys records it
-// for the road a mention takes outside the chains, the intent pass (model.MentionCopyHolderSQL): the
-// key of every destination of its list that neither an earlier batch (batchEvent.delivered) nor
-// this one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily and a session's copy on Dispatch's form spelled as the session's agent
-// subject, the key that road asks by. A destination NATS refused for good is not owed either: one
-// an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
-// refused. The outbox never sends it again, and planChains lets the owner's later events go past
-// it. A role route is the exception: it is recorded as its role topic, not as
-// the key of the holder it resolved to, because the holder can change before the event's next
-// record - a claim taken over, or one that could not be read becoming readable - and planChains
-// keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
-// (model.MentionCopyRolesSQL). A copy that waits on a mention is owed, and holds its key as
-// planChains holds it. A role route reached with nothing to send (roleForward.skip) and a copy the
-// batch made no send to at all (sendState skipped, batchEvent.skippedSubject) are not: nothing of
-// the event is left for that destination, so neither holds anything back. An event whose list ends
-// at a recipient read that failed owes model.OwedAnySession beside its list, the sessions that read
-// would name, as planChains holds the owner's later events from every session key it does not name.
-// An event the outbox cannot read or publish - its row did not scan, its list holds a null, or its
-// actor or payload does not decode (pendingEvent.failure) - owes nothing, as it holds nothing back.
-// Whether the record writes the answer is the outcome's owedKnown, never whether the answer is nil.
+// owedKeys records the destinations still owed after this batch. Topic-family and incomplete
+// recipient debt use the unqualified storage keys that ordinary delivery and older workers read.
+// Known recipients keep their exact delivery class even when an unrelated lookup failed.
+// A role's stored key names the role, since its holder can change before the next batch.
+// Reached, permanently refused and skipped destinations owe nothing.
 func owedKeys(event *batchEvent, reached []string, refused []refusedDestination) []string {
 	owed := []string{}
 	if event.failure != nil {

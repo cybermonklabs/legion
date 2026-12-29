@@ -151,9 +151,8 @@ var newerPendingIntentSQL = model.NewerPendingIntentSQL("d")
 // The earlier intent shares d's event owner, target and delivery class. It precedes d in the
 // pass's order (event_seq, event_id, created_at, id). One this same pass reads holds nothing back:
 // the lane relays the two in its order, side by side (chainRelayWindow). That is also every earlier
-// intent past its bound (intentPastBoundOf), which the pass reads whatever its back-off or its
-// event and settles failed without a send, so an earlier intent that can never be sent holds its
-// lane back for model.IntentMaxRetryAge from its commit and no longer. An intent held behind a
+// intent past its bound (model.IntentPastBoundSQL), which the pass reads whatever its back-off
+// or its event and settles failed without a send. An intent held behind a
 // newer pending attempt of its own delivery (newerPendingIntentOf) holds back nothing either: it
 // waits for that attempt, not for its back-off or its event, and a person's Retry, which comes
 // after it in that order, is sent at once beside it.
@@ -247,8 +246,7 @@ type intentLane struct {
 //     intent when relayOnly (Deps.Publisher == nil) - read in (event_owner, event_seq, event_id)
 //     order, under D2's newest rule, behind every earlier pending intent of its owner and target
 //     that the pass cannot read (earlierUnreadIntentSQL) and, where an outbox publishes events,
-//     under the copy rule (copyrule.Holder); and every pending intent past its bound
-//     (model.IntentMaxRetryAge from its commit), which settles failed without a send.
+//     under the copy rule, and every pending intent past its bound, which settles failed without a send.
 //
 // The intents it read are split into their lanes, one per (event_owner, destination key), and
 // the lanes are relayed side by side, intentPassWorkers at a time, each lane's sends one after
@@ -409,7 +407,11 @@ func (o *Outbox) relayIntentLane(
 			// which orders sends, does not hold it.
 			if !relayOnly && intent.EventID != nil && !intent.GivesUp() {
 				holdsRole := sessionHoldsRole(o.deps, outboxSubjectKey(lane.key))
-				by, err := copyrule.Holder(ctx, o.deps.intentStore().Pool, *intent.EventID, lane.key, holdsRole)
+				readHolder := copyrule.Holder
+				if intent.ControllerDelivery == contracts.ControllerDeliveryDeliberate {
+					readHolder = copyrule.DeliberateHolder
+				}
+				by, err := readHolder(ctx, o.deps.intentStore().Pool, *intent.EventID, lane.key, holdsRole)
 				if err != nil {
 					if ctx.Err() == nil {
 						slog.Error("dispatch outbox: read copy rule for delivery intent",
@@ -505,10 +507,9 @@ var intentPassEligibleSQL = intentPassEligibleOf("d")
 // loadDuePassIntents reads up to batchSize pending delivery_intents for the intent pass, in
 // (event_owner, event_seq, event_id) order: every intent past its bound, and the due intents
 // eligible for the pass.
-//   - the bound (intentPastBoundOf): an intent whose commit lies model.IntentMaxRetryAge or more
-//     behind the database's clock is read whatever its back-off, its event's state, D2's newest
-//     rule or the intents ahead of it in its lane, and carries PastBound: the relay settles it
-//     failed with no send, and the lane's later intents go on behind it;
+//   - an intent past its retry bound (model.IntentPastBoundSQL) is read whatever its back-off,
+//     its event's state, D2's newest rule or the intents ahead of it in its lane. It carries
+//     PastBound so the relay settles it without a send, and the lane's later intents go on;
 //   - D2's newest rule: skips any other intent while a newer pending intent of the same
 //     (post_kind, post_id, target, dedupe_id) exists;
 //   - the owner's order across passes and across events recorded published out of their order:

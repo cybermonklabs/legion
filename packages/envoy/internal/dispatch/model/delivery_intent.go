@@ -89,13 +89,37 @@ func (intent DeliveryIntent) GivesUp() bool {
 	return intent.PastBound
 }
 
-// IntentMaxRetryAge is the bound from an intent's commit. An intent still pending at the bound
-// settles failed without another send, whether or not it was tried before.
+// IntentMaxRetryAge bounds retries from the intent's commit. Deliberate work gets its first try
+// even when it waited past this bound, except where an older sender may already have tried it.
 const IntentMaxRetryAge = 24 * time.Hour
+
+// PastRetryBound applies the same expiration rule as IntentPastBoundSQL at send time.
+func (intent DeliveryIntent) PastRetryBound(now time.Time, class string, attemptCreatedAt time.Time) bool {
+	return !now.Before(intent.CreatedAt.Add(IntentMaxRetryAge)) && intent.RetryAgeApplies(class, attemptCreatedAt)
+}
+
+// RetryAgeApplies reports whether commit age may end this delivery. A prior attempt may be
+// recorded by its timestamp, by a retry count from an older writer, or by adoption of an older attempt.
+func (intent DeliveryIntent) RetryAgeApplies(class string, attemptCreatedAt time.Time) bool {
+	return intent.FirstTriedAt != nil || intent.AttemptCount > 0 || class != contracts.ControllerDeliveryDeliberate ||
+		(!attemptCreatedAt.IsZero() && attemptCreatedAt.Before(intent.CreatedAt))
+}
 
 // IntentPastBoundSQL tests whether a delivery_intents row has reached the relay's retry bound.
 func IntentPastBoundSQL(row string) string {
-	return fmt.Sprintf("(%s.created_at <= now() - interval '%d seconds')", row, IntentMaxRetryAge/time.Second)
+	return fmt.Sprintf(`(%[1]s.created_at <= now() - interval '%[2]d seconds'
+		and (%[1]s.first_tried_at is not null
+		     or %[1]s.attempt_count > 0
+		     or %[3]s <> '%[4]s'
+		     or (case when %[1]s.post_kind = 'comment' then exists (
+		         select 1 from comment_deliveries original
+		         where original.comment_id = %[1]s.post_id and original.attempt = %[1]s.attempt
+		           and original.target = %[1]s.target and original.created_at < %[1]s.created_at
+		     ) else exists (
+		         select 1 from message_deliveries original
+		         where original.message_id = %[1]s.post_id and original.attempt = %[1]s.attempt
+		           and original.created_at < %[1]s.created_at
+		     ) end)))`, row, IntentMaxRetryAge/time.Second, IntentDeliveryClassSQL(row), contracts.ControllerDeliveryDeliberate)
 }
 
 // NewerPendingIntentSQL tests whether a newer pending attempt holds this exact delivery's key.

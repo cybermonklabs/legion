@@ -708,11 +708,37 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 const KeptRoleClaimWindow = 60 * time.Second
 
 type KeptRoleCursor struct {
-	Kept               uint64 `json:"kept"`
-	Claiming           uint64 `json:"claiming"`
-	DeadLetter         string `json:"dead_letter,omitempty"`
-	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
-	EndID              string `json:"end_id,omitempty"`
+	Kept               uint64            `json:"kept"`
+	Claiming           uint64            `json:"claiming"`
+	DeadLetter         string            `json:"dead_letter,omitempty"`
+	ForwardUnconfirmed uint64            `json:"forward_unconfirmed,omitempty"`
+	EndID              string            `json:"end_id,omitempty"`
+	ClaimedAt          int64             `json:"claimed_at,omitempty"`
+	ClaimedWithHolder  bool              `json:"claimed_with_holder,omitempty"`
+	Progress           *KeptRoleProgress `json:"progress,omitempty"`
+}
+
+// KeptRoleProgress records the source prefix examined past Kept while earlier copies are owed.
+type KeptRoleProgress struct {
+	Through uint64             `json:"through"`
+	Owed    []KeptRoleOwedCopy `json:"owed"`
+}
+
+// KeptRoleOwedCopy names a source copy that still needs parking or its original expiry notice.
+type KeptRoleOwedCopy struct {
+	Sequence           uint64 `json:"sequence"`
+	ExpiryClaim        string `json:"expiry_claim,omitempty"`
+	DroppedAt          int64  `json:"dropped_at,omitempty"`
+	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
+}
+
+// Finished reports whether a cursor ended a copy, including one it ended while earlier work waited.
+func (c KeptRoleCursor) Finished(sequence uint64) bool {
+	if sequence <= c.Kept {
+		return true
+	}
+	return c.Progress != nil && sequence <= c.Progress.Through &&
+		!slices.ContainsFunc(c.Progress.Owed, func(copy KeptRoleOwedCopy) bool { return copy.Sequence == sequence })
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {
@@ -740,6 +766,18 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 	read := StoredKeptRoleCursor{Sequence: stored.Sequence, Written: stored.Time}
 	if err := json.Unmarshal(stored.Data, &read.Cursor); err != nil {
 		return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor stored at %d: %w", role, stored.Sequence, err)
+	}
+	if progress := read.Cursor.Progress; progress != nil {
+		previous := read.Cursor.Kept
+		if len(progress.Owed) == 0 {
+			return StoredKeptRoleCursor{}, fmt.Errorf("role %s's kept-lane cursor at %d records progress without any owed copies", role, stored.Sequence)
+		}
+		for _, copy := range progress.Owed {
+			if copy.Sequence <= previous || copy.Sequence > progress.Through {
+				return StoredKeptRoleCursor{}, fmt.Errorf("role %s's kept-lane cursor at %d records an out-of-order owed copy at %d", role, stored.Sequence, copy.Sequence)
+			}
+			previous = copy.Sequence
+		}
 	}
 	return read, nil
 }

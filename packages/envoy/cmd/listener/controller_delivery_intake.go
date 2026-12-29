@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -155,6 +156,9 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 		}
 		return frameDrops("origin_size_notice_refused")
 	}
+	if isKeptRoleDeadLetter(sessionID, msg, item) {
+		return m.keptRoleDeadLetterFrame(ctx, sessionID, item.DispatchDeliveryClass(), epoch)
+	}
 	switch item.DispatchDeliveryClass() {
 	case "":
 		if epoch == "" && !bus.RequiresControllerDeliveryClass(msg.Subject, item) {
@@ -191,6 +195,49 @@ func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts
 	lines := strings.SplitN(item.Payload, "\n", 4)
 	return len(lines) == 4 && lines[1] == "The event ID of the message is "+item.SourceEventID+"." &&
 		lines[2] == originSizeNoticeExplanation && strings.HasSuffix(item.PayloadSummary, ": it is too large for the message bus.")
+}
+
+func isKeptRoleDeadLetter(sessionID string, msg bus.SessionMessage, item contracts.Envelope) bool {
+	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
+		msg.Subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != msg.Subject ||
+		!strings.HasPrefix(item.PayloadSummary, "Envoy dropped your message to role ") {
+		return false
+	}
+	messageID := msg.Header.Get("Nats-Msg-Id")
+	if strings.HasPrefix(messageID, deadLetterKeyPrefix) && item.EventID == id.Keyed(messageID) {
+		return strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
+	}
+	digest, handed := strings.CutPrefix(item.DedupeKey, takenFrameKeyPrefix)
+	return handed && isOriginSizeDigest(digest) && isOriginSizeDigest(item.EventID) &&
+		messageID == handedOverMsgID(sessionID, item.EventID) &&
+		strings.HasPrefix(item.Payload, "Envoy dropped a message that you published to role ")
+}
+
+func (m *sessionRelays) keptRoleDeadLetterFrame(ctx context.Context, sessionID, class, epoch string) frameVerdict {
+	const refused = "kept_role_dead_letter_refused"
+	if epoch == "" && class != "" || epoch != "" && class != contracts.ControllerDeliveryRoutine {
+		return frameDrops(refused)
+	}
+	ctx, cancel := context.WithTimeout(ctx, bus.PublishBound)
+	defer cancel()
+	if epoch == "" && !m.cfg.controllerDeliveryGate {
+		controllers, err := roles.NewBuckets(m.cfg.client, roles.Windows{}).ReadControllerHolders(ctx)
+		if err != nil {
+			return frameGivesBack()
+		}
+		if _, controller := controllers[sessionID]; controller {
+			return frameDrops(refused)
+		}
+		return framePasses()
+	}
+	state, err := readControllerDeliveryForSession(ctx, m.cfg.client, sessionID, m.machineID, m.cfg.edge != nil)
+	if err != nil || state.Epoch == 0 || state.Pending {
+		return frameGivesBack()
+	}
+	if state.Controller || epoch != "" && strconv.FormatUint(state.Epoch, 10) != epoch {
+		return frameDrops(refused)
+	}
+	return framePasses()
 }
 
 func isOriginSizeDigest(digest string) bool {

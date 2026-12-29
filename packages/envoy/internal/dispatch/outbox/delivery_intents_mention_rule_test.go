@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -466,6 +468,232 @@ func TestFailedExplicitMentionFallbackKeepsItsDeliberateOrder(t *testing.T) {
 		t.Fatalf("stored fallback source = %+v, want the original comment %s and its body", source, comment)
 	}
 	t.Logf("JetStream sequence %d holds one deliberate copy of event %s on %s under %s", raw.Sequence, recovered.EventID, raw.Subject, recovered.DedupeKey)
+}
+
+func TestRoutineEventDebtDoesNotHoldDeliberateDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		debt      string
+		persisted bool
+	}{
+		{name: "readable control"},
+		{name: "recipient lookup in a batch", debt: "any-session"},
+		{name: "owner topic in a batch", debt: "topic-family"},
+		{name: "legacy recipient debt on reload", debt: "any-session", persisted: true},
+		{name: "legacy topic debt on reload", debt: "topic-family", persisted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream, rig, box, scan := newDeliberateDebtRig(t)
+			const session = "S"
+			const target = "session:" + session
+			author := model.Actor{Kind: "session", ID: session}
+			spec := seedSpec(t, rig.database, relayIssue, author, []model.Actor{author})
+			earlier := rig.mention(t, "An ordinary issue comment reaching the document author.", nil)
+			earlierEvent := eventOfPost(t, rig.database, "comment.created", earlier)
+			later := writeDebtTestMessage(t, rig, target, "Later deliberate mail.")
+			if later.EventOwner != "issue:"+relayIssue || later.Target != target ||
+				later.EventID == nil || earlierEvent >= *later.EventID {
+				t.Fatalf("earlier event %d and later intent %+v must be ordered on the same issue", earlierEvent, later)
+			}
+			switch tc.debt {
+			case "any-session":
+				breakDocumentCredits(t, rig.database, spec)
+			case "topic-family":
+				setDeliberateDebtSubjects(t, stream, dispatchTopicPrefix)
+			}
+			if tc.persisted {
+				execDebtTest(t, rig, `update events set published_at = now() where id = $1`, *later.EventID)
+			}
+			scan()
+			failed := readEventRow(t, rig.database, earlierEvent)
+			if tc.debt != "" {
+				owed, _, _, _ := eventRecord(t, rig.database, earlierEvent)
+				if failed.publishedAt != nil || failed.nextAttempt == nil || failed.attempts != 1 ||
+					(!slices.Contains(owed, tc.debt) && !slices.Contains(owed, "routine-target:"+tc.debt)) {
+					t.Fatalf("earlier event %d = %+v, owes %q; want real pending %s debt", earlierEvent, failed, owed, tc.debt)
+				}
+				t.Logf("earlier event %d remains unpublished with persisted debt %q", earlierEvent, owed)
+			}
+			if tc.persisted {
+				execDebtTest(t, rig, `
+					update events
+					set owed_keys = array[$2::text],
+					    owed_seq = (select last_seq from issues where key = $3)
+					where id = $1`, earlierEvent, tc.debt, relayIssue)
+				runDebtIntentPass(t, box)
+			}
+			requireDebtTestSend(t, rig, later)
+			if tc.debt != "" {
+				if publishedAt(t, rig.database, earlierEvent) != nil {
+					t.Fatal("the deliberate message went only after the ordinary event published")
+				}
+				if tc.debt == "any-session" {
+					execDebtTest(t, rig, `update artifact_versions
+						set authors = '[{"kind":"session","id":"S"}]'::jsonb where artifact_id = $1`, spec)
+				} else {
+					setDeliberateDebtSubjects(t, stream, "")
+				}
+				dueNow(t, rig.database, earlierEvent)
+				scan()
+			}
+			if row := readEventRow(t, rig.database, earlierEvent); row.publishedAt == nil {
+				t.Fatalf("ordinary event %d did not finish after recovery: %+v", earlierEvent, row)
+			}
+			subject := contracts.LegacyAgentSubject(session)
+			var keys []string
+			for _, raw := range streamMessages(t, stream.reader) {
+				if raw.Subject == subject {
+					var item contracts.Envelope
+					if err := json.Unmarshal(raw.Data, &item); err != nil {
+						t.Fatal(err)
+					}
+					keys = append(keys, item.DedupeKey)
+				}
+			}
+			routineKey, deliberateKey := envelopeKey(earlierEvent), contracts.AgentSendDedupeKey(session, later.DedupeID)
+			if len(keys) != 2 || !slices.Contains(keys, routineKey) || !slices.Contains(keys, deliberateKey) {
+				t.Fatalf("JetStream holds %v for %s; want one ordinary copy under %q and one deliberate send under %q",
+					keys, subject, routineKey, deliberateKey)
+			}
+		})
+	}
+}
+
+func TestIncompleteRoutineLookupKeepsExactDeliberateDebt(t *testing.T) {
+	t.Parallel()
+	stream, rig, box, scan := newDeliberateDebtRig(t)
+	const session, other = "S", "other-s"
+	const target = "session:" + session
+	author := model.Actor{Kind: "session", ID: session}
+	spec := seedSpec(t, rig.database, relayIssue, author, []model.Actor{author})
+	comment := rig.mention(t, "An explicit mention beside a broken routine lookup.", nil, target)
+	earlier := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	breakDocumentCredits(t, rig.database, spec)
+	setDeliberateDebtSubjects(t, stream, "notifications.agent.")
+	scan()
+	attempted := intentByID(t, rig.database, earlier.ID)
+	if attempted.State != model.IntentPending || attempted.FirstTriedAt == nil || attempted.LastError == nil {
+		t.Fatalf("earlier mention = %+v; want its real JetStream send to have failed and left a retry", attempted)
+	}
+	setDeliberateDebtSubjects(t, stream, "")
+	execDebtTest(t, rig, `update events set next_attempt_at = now() + interval '1 hour' where id = $1`, *earlier.EventID)
+	execDebtTest(t, rig, `update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID)
+	later := writeDebtTestMessage(t, rig, target, "Later mail to the same recipient.")
+	unrelated := writeDebtTestMessage(t, rig, "session:"+other, "Mail to a different recipient.")
+	execDebtTest(t, rig, `update events set published_at = now() where id = any($1::bigint[])`, []int64{*later.EventID, *unrelated.EventID})
+	scan()
+
+	owed, _, _, _ := eventRecord(t, rig.database, *earlier.EventID)
+	if !slices.Contains(owed, contracts.LegacyAgentSubject(session)) ||
+		(!slices.Contains(owed, "any-session") && !slices.Contains(owed, "routine-target:any-session")) {
+		t.Fatalf("mixed event owes %q; want exact deliberate recipient and incomplete routine debt", owed)
+	}
+	runDebtIntentPass(t, box)
+	if got, sends := intentByID(t, rig.database, later.ID), rig.listener.sendsUnder(later.DedupeID); got.State != model.IntentPending ||
+		got.FirstTriedAt != nil || len(sends) != 0 {
+		t.Fatalf("the later intent crossed exact deliberate debt: intent=%+v sends=%v", got, sends)
+	}
+	requireDebtTestSend(t, rig, unrelated)
+	dueIntent(t, rig.database, earlier.ID)
+	dueNow(t, rig.database, *earlier.EventID)
+	scan()
+	runDebtIntentPass(t, box)
+	requireDebtTestSend(t, rig, earlier)
+	requireDebtTestSend(t, rig, later)
+	if count := storedCopies(t, stream.client, contracts.LegacyAgentSubject(session)); count != 2 ||
+		publishedAt(t, rig.database, *earlier.EventID) != nil {
+		t.Fatalf("JetStream holds %d copies on the session subject; want both explicit sends while the routine lookup still fails", count)
+	}
+}
+
+func setDeliberateDebtSubjects(t *testing.T, stream sessionOrderRig, faultPrefix string) {
+	t.Helper()
+	ctx := t.Context()
+	js, err := jetstream.New(stream.reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifications, err := js.Stream(ctx, testnatsstream.NotificationsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := notifications.CachedInfo().Config
+	if !config.AllowAtomicPublish {
+		t.Fatal("UNKNOWN: the stream lost atomic publishing before the subject update")
+	}
+	config.Subjects = slices.Clone(stream.capturing)
+	if faultPrefix != "" {
+		config.Subjects = slices.DeleteFunc(config.Subjects, func(subject string) bool {
+			return strings.HasPrefix(subject, faultPrefix)
+		})
+		if len(config.Subjects) == len(stream.capturing) {
+			t.Fatalf("UNKNOWN: the stream had no subjects under %q", faultPrefix)
+		}
+	}
+	updated, err := js.UpdateStream(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updated.CachedInfo().Config.AllowAtomicPublish {
+		t.Fatal("UNKNOWN: the stream lost atomic publishing during the subject update")
+	}
+}
+
+func newDeliberateDebtRig(t *testing.T) (sessionOrderRig, *relayRig, *Outbox, func()) {
+	t.Helper()
+	stream := newSessionOrderRig(t)
+	listener := newStandInListener(t, map[string]string{"S": answersStored, "other-s": answersStored}, nil)
+	endpoint := oldHoldListener(t, listener, stream.js)
+	handler, background := relayAPI(t, stream.database, stream.broker, endpoint)
+	rig := &relayRig{
+		database: stream.database, broker: stream.broker, handler: handler,
+		relay: background.RelayIntent, listener: listener,
+	}
+	execDebtTest(t, rig, `update issues set route = null where key = $1`, relayIssue)
+	authority := roleRig{client: stream.client, conn: stream.client.Connection(), database: stream.database}
+	authority.serveDeliveryAuthority(t, nil)
+	deps := rig.deps(t)
+	deps.Publisher, deps.ControllerDeliveryGate = stream.client, true
+	box := holding(t, deps)
+	return stream, rig, box, func() {
+		t.Helper()
+		end, err := scanBatch(t.Context(), box.deps, unfenced{}, box.instance)
+		if err != nil || end.fenced || end.natsLost {
+			t.Fatalf("scan event batch = %+v, %v", end, err)
+		}
+	}
+}
+
+func execDebtTest(t *testing.T, rig *relayRig, sql string, args ...any) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeDebtTestMessage(t *testing.T, rig *relayRig, target, body string) model.DeliveryIntent {
+	t.Helper()
+	post := createdID(t, body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
+		map[string]any{"target": target, "delivery": "steer", "body": body}))
+	return requireCommittedIntents(t, rig.database, post, 1)[0]
+}
+
+func runDebtIntentPass(t *testing.T, box *Outbox) {
+	t.Helper()
+	if _, failed, fenced, _ := box.relayDueIntents(t.Context(), unfenced{}, false); failed || fenced {
+		t.Fatalf("intent pass failed=%v fenced=%v", failed, fenced)
+	}
+}
+
+func requireDebtTestSend(t *testing.T, rig *relayRig, intent model.DeliveryIntent) {
+	t.Helper()
+	got := intentByID(t, rig.database, intent.ID)
+	sends := rig.listener.sendsUnder(intent.DedupeID)
+	if got.State != model.IntentSent || len(sends) != 1 || sends[0].answered != sendStored || sends[0].session != intent.Addressee {
+		t.Fatalf("deliberate intent %s = %+v, sends = %v; want exactly one JetStream-acknowledged send to %s",
+			intent.ID, got, sends, intent.Addressee)
+	}
 }
 
 func startMentionCopyBroker(t *testing.T) *envoybustest.Client {

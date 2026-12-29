@@ -424,6 +424,71 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 		}
 	})
 
+	t.Run("a definite no-send preserves the first try past the commit-age bound", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleSendRig(t)
+		rig.reads.set(held)
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(kind, func(t *testing.T) {
+				post := rig.seed(t, kind)
+				rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent},
+					rolesend.Answer{Outcome: rolesend.Delivered, Holder: holder})
+				intent := intentOfPost(t, rig.database, post.ID)
+				if _, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{}); !errors.Is(err, model.ErrFencePassed) {
+					t.Fatalf("UNKNOWN: the definite no-send answered %v, want %v", err, model.ErrFencePassed)
+				}
+				untried := intentOfPost(t, rig.database, post.ID)
+				if untried.State != model.IntentPending || untried.AttemptCount != 0 || len(rig.sender.requests()) != 1 {
+					t.Fatalf("UNKNOWN: after the definite no-send, the intent is %+v and the sender got %+v",
+						untried, rig.sender.requests())
+				}
+				if untried.FirstTriedAt != nil {
+					t.Errorf("the definite no-send left a first try at %v", untried.FirstTriedAt)
+				}
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					update delivery_intents set created_at = now() - interval '25 hours' where id = $1
+				`, intent.ID); err != nil {
+					t.Fatal(err)
+				}
+				requireRelayed(t, rig.server, post.ID)
+				got := intentOfPost(t, rig.database, post.ID)
+				if requests := rig.sender.requests(); got.State != model.IntentSent || got.FirstTriedAt == nil || len(requests) != 2 {
+					t.Fatalf("past the old bound, the intent is %+v and the sender got %d requests, want the first acknowledged send", got, len(requests))
+				}
+				requireOneKey(t, rig.sender.requests(), post, "publish."+intent.DedupeID)
+			})
+		}
+	})
+
+	t.Run("an unrecognized outcome preserves its first try", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleSendRig(t)
+		rig.reads.set(held)
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(kind, func(t *testing.T) {
+				post := rig.seed(t, kind)
+				rig.sender.tell(rolesend.Answer{Outcome: "future_outcome"}, rolesend.Answer{Outcome: rolesend.NotSent})
+				intent := intentOfPost(t, rig.database, post.ID)
+				if outcome, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || !outcome.Retry {
+					t.Fatalf("UNKNOWN: the unrecognized outcome answered %+v, %v; want a retry", outcome, err)
+				}
+				first := intentOfPost(t, rig.database, post.ID)
+				if first.FirstTriedAt == nil || first.AttemptCount != 1 || len(rig.sender.requests()) != 1 {
+					t.Fatalf("the unrecognized outcome left %+v and %d requests, want a recorded first try", first, len(rig.sender.requests()))
+				}
+				if _, err := rig.server.relayIntent(t.Context(), first, nil, model.Fence{}); !errors.Is(err, model.ErrFencePassed) {
+					t.Fatalf("UNKNOWN: the later definite no-send answered %v, want %v", err, model.ErrFencePassed)
+				}
+				got := intentOfPost(t, rig.database, post.ID)
+				if got.FirstTriedAt == nil || !got.FirstTriedAt.Equal(*first.FirstTriedAt) ||
+					got.State != model.IntentPending || got.AttemptCount != 1 {
+					t.Fatalf("after the later no-send, the intent is %+v, want the original first try at %v", got, *first.FirstTriedAt)
+				}
+				requireOneKey(t, rig.sender.requests(), post, "publish."+intent.DedupeID)
+			})
+		}
+	})
+
 	t.Run("a message for a running session alone", func(t *testing.T) {
 		t.Parallel()
 		rig := newRoleSendRig(t)

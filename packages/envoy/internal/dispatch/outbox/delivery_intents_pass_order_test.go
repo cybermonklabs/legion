@@ -98,6 +98,51 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	rig.requireSentInOrder(t, session, intents)
 }
 
+func TestUntriedDeliberateIntentDoesNotExpireWhileEarlierDeliveryRetries(t *testing.T) {
+	t.Parallel()
+	stream, rig, box, _ := newDeliberateDebtRig(t)
+	const target = "session:S"
+	earlier := writeDebtTestMessage(t, rig, target, "Earlier deliberate mail to S.")
+	execDebtTest(t, rig, `update events set published_at = now() where id = $1`, *earlier.EventID)
+	stream.refuse(t, "notifications.agent.")
+	runDebtIntentPass(t, box)
+	tried := intentByID(t, rig.database, earlier.ID)
+	if tried.State != model.IntentPending || tried.FirstTriedAt == nil ||
+		tried.AttemptCount != 1 || tried.NextAttemptAt == nil || tried.LastError == nil {
+		t.Fatalf("the earlier delivery = %+v; want one real send failure and a pending retry", tried)
+	}
+	stream.captureAgain(t)
+	execDebtTest(t, rig, `update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID)
+
+	later := writeDebtTestMessage(t, rig, target, "Later deliberate mail to S.")
+	if earlier.EventOwner != "issue:"+relayIssue || later.EventOwner != earlier.EventOwner ||
+		earlier.Target != later.Target || earlier.EventSeq >= later.EventSeq {
+		t.Fatalf("earlier = %+v, later = %+v; want ordered intents of the same issue and recipient", earlier, later)
+	}
+	execDebtTest(t, rig, `update events set published_at = now() where id = $1`, *later.EventID)
+	runDebtIntentPass(t, box)
+	if held := intentByID(t, rig.database, later.ID); held.State != model.IntentPending || held.FirstTriedAt != nil ||
+		len(rig.listener.sendsUnder(later.DedupeID)) != 0 {
+		t.Fatalf("the fresh later intent = %+v; want it still held without a first try", held)
+	}
+	execDebtTest(t, rig, `update delivery_intents set created_at = now() - interval '25 hours' where id = $1`, later.ID)
+	runDebtIntentPass(t, box)
+	held := intentByID(t, rig.database, later.ID)
+	if sends := rig.listener.sendsUnder(later.DedupeID); held.State != model.IntentPending ||
+		held.FirstTriedAt != nil || held.SettledAt != nil || len(sends) != 0 {
+		t.Fatalf("the aged later intent %s settled as %s with error %v and sends %v; want it still pending before its first send",
+			held.ID, held.State, held.LastError, sends)
+	}
+	dueIntent(t, rig.database, earlier.ID)
+	runDebtIntentPass(t, box)
+	requireDebtTestSend(t, rig, earlier)
+	requireDebtTestSend(t, rig, later)
+	sends := rig.listener.allSends()
+	if len(sends) != 2 || sends[0].key != earlier.DedupeID || sends[1].key != later.DedupeID {
+		t.Fatalf("JetStream acknowledged %v; want earlier then later, once each", sends)
+	}
+}
+
 func TestRoutineIntentBackoffDoesNotBlockDeliberateMail(t *testing.T) {
 	t.Parallel()
 	const session = "s-intent-delivery-class"
@@ -278,10 +323,12 @@ func TestMentionRetryReplansAnIntentSelectedUnderItsOldClass(t *testing.T) {
 		name      string
 		batch     bool
 		sameClass bool
+		pastBound bool
 	}{
 		{name: "intent_pass"},
 		{name: "event_batch", batch: true},
 		{name: "same_class", sameClass: true},
+		{name: "routine_past_bound_retried_as_deliberate", pastBound: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -313,6 +360,9 @@ func TestMentionRetryReplansAnIntentSelectedUnderItsOldClass(t *testing.T) {
 			exec(`update delivery_intents set claimed_at = now() - $2::interval where id = $1`, first.ID, 2*model.DeliveryClaimLapse)
 			exec(`update comment_deliveries set claimed_at = (select claimed_at from delivery_intents where id = $2)
 			      where comment_id = $1 and target = $3 and attempt = 1`, first.PostID, first.ID, target)
+			if tc.pastBound {
+				ageIntent(t, rig.database, first.ID)
+			}
 
 			selected, resume := make(chan model.DeliveryIntent, 1), make(chan struct{})
 			var paused atomic.Bool
@@ -350,8 +400,10 @@ func TestMentionRetryReplansAnIntentSelectedUnderItsOldClass(t *testing.T) {
 			if tc.sameClass {
 				wantBefore = contracts.ControllerDeliveryDeliberate
 			}
-			if stale.ControllerDelivery != wantBefore || stale.ClaimedAt == nil {
-				t.Fatalf("selected mention = %+v; want class %q and a lapsed claim", stale, wantBefore)
+			if stale.ControllerDelivery != wantBefore || stale.ClaimedAt == nil || stale.GivesUp() != tc.pastBound ||
+				stale.FirstTriedAt != nil || stale.AttemptCount != 0 {
+				t.Fatalf("UNKNOWN: selected mention = %+v; want class %q, a lapsed claim, and past bound = %t",
+					stale, wantBefore, tc.pastBound)
 			}
 			response := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+first.PostID+"/deliveries",
 				map[string]any{"target": target, "delivery": first.Delivery})

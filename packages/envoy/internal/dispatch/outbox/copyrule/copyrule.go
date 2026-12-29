@@ -17,8 +17,21 @@ type Querier interface {
 func Holder(
 	ctx context.Context, db Querier, eventID int64, key string, holds func(ctx context.Context, role string) bool,
 ) (*model.MentionCopyHolder, error) {
+	return holder(ctx, db, eventID, key, holds, false)
+}
+
+// DeliberateHolder finds the debt that holds a delivery with confirmed deliberate addressing.
+func DeliberateHolder(
+	ctx context.Context, db Querier, eventID int64, key string, holds func(ctx context.Context, role string) bool,
+) (*model.MentionCopyHolder, error) {
+	return holder(ctx, db, eventID, key, holds, true)
+}
+
+func holder(
+	ctx context.Context, db Querier, eventID int64, key string, holds func(ctx context.Context, role string) bool, deliberate bool,
+) (*model.MentionCopyHolder, error) {
 	prefix, _ := model.OwedDestinationParts(key)
-	rows, err := db.Query(ctx, model.MentionCopyRuleSQL, eventID, key, prefix)
+	rows, err := db.Query(ctx, model.MentionCopyRuleSQL, eventID, key, prefix, deliberate)
 	if err != nil {
 		return nil, fmt.Errorf("read the earlier event that holds event %d's copy for %s: %w", eventID, key, err)
 	}

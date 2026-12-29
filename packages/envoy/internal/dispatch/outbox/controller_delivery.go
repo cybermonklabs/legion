@@ -41,6 +41,19 @@ func guardedDestination(event *batchEvent, dest destination) bool {
 	return class != contracts.ControllerDeliveryDeliberate
 }
 
+func deliberateDestination(event *batchEvent, dest destination) bool {
+	switch {
+	case dest.intent != nil:
+		return dest.intent.ControllerDelivery == contracts.ControllerDeliveryDeliberate
+	case dest.mentionCopyDeliberate != nil && *dest.mentionCopyDeliberate:
+		return true
+	case dest.role != "":
+		return classifyOutboxRoleCopy(event.item, event.event, dest.role).DispatchDeliveryClass() == contracts.ControllerDeliveryDeliberate
+	default:
+		return !event.asksUnfollow && dest.controllerDelivery == contracts.ControllerDeliveryDeliberate
+	}
+}
+
 func deliberateMentionCopy(event model.Event, key string) bool {
 	return key != "" && (event.Actor.Kind == "user" || event.Actor.Kind == "session")
 }

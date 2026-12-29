@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,22 +24,14 @@ const mentionSupersededText = "not sent: a later attempt of this mention superse
 // TestARelayGivesUpAnIntentAfterADay: a mention whose sends fail in the transport is tried again on
 // the outbox's back-off for a day, holding its key meanwhile, and is then given up
 // (dispatch://INFRA-7343, R2's Design, "the relay tries one intent at most 24 h"; plan v9, W1 and the
-// outcome table's transport row). The stand-in answers every send to s-day 503, as a listener that
-// is not up does. s-day holds issue T-1, so a person's later message on it goes to s-day's subject
-// as the claimant's copy, on the mention's key. The outbox runs resting on a timer clock nothing
-// moves but the test. The mention's first try fails and is backed off with its error recorded; the
-// later message reaches the issue's topic family and not s-day, behind the mention; the mention's
-// next try, once its back-off runs out, fails and is backed off again. Then the clock moves: the
-// intent's creation is put a day back, which is how the database's clock moved a day ahead reads
-// it. The expiry pass records the intent and its attempt failed with the last error, without
-// another send, and the key is released: the later message reaches s-day.
+// outcome table's transport row). The stand-in answers its sends to s-day with a real HTTP 503.
+// A later direct message to that same session on the issue waits for the mention's retry.
+// Once the retry budget ends, the relay records the mention's failure and the later message sends.
 func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	const session = "s-day"
 	listener := newStandInListener(t, map[string]string{session: answersOutage}, nil)
 	rig := newRelayRig(t, listener)
-	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: session})
 	timers := clocktest.New(time.Time{})
 	_, atRest := rig.runRelay(t, timers)
 
@@ -49,16 +39,13 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	awaitFailedTry(t, rig.database, intent.ID, 1)
 
-	later := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(relayIssue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "A later word for s-day."},
-	})
+	later := writeDebtTestMessage(t, rig, "session:"+session, "A later word for s-day.")
 	waitFor(t, "the later message on the issue's topic family", func() bool {
-		return rig.published.tookOn(contracts.LegacyDispatchIssueSubject(relayIssue, "message.created"), later.ID)
+		return rig.published.tookOn(contracts.LegacyDispatchIssueSubject(relayIssue, "message.created"), *later.EventID)
 	})
 	atRest("the holder resting after reading the later message behind the mention")
-	if lane := listener.lanes.of(session); indexOf(lane, envelopeKey(later.ID)) >= 0 {
-		t.Fatalf("%s's subject holds %+v, want no copy of the later message %d while the mention ahead of it is retried", session, lane, later.ID)
+	if sends := listener.sendsUnder(later.DedupeID); len(sends) != 0 {
+		t.Fatalf("the listener took %v for the later message while the mention ahead of it waits", sends)
 	}
 
 	dueIntent(t, rig.database, intent.ID)
@@ -69,8 +56,8 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	if retried := intentByID(t, rig.database, intent.ID); retried.State != model.IntentPending || retried.NextAttemptAt == nil {
 		t.Fatalf("after a second transport failure inside the day the intent reads %+v, want it pending and backed off", retried)
 	}
-	if lane := listener.lanes.of(session); indexOf(lane, envelopeKey(later.ID)) >= 0 {
-		t.Fatalf("%s's subject holds %+v, want no copy of the later message %d while the mention ahead of it is retried", session, lane, later.ID)
+	if sends := listener.sendsUnder(later.DedupeID); len(sends) != 0 {
+		t.Fatalf("the listener took %v for the later message after the earlier mention's retry", sends)
 	}
 
 	ageIntent(t, rig.database, intent.ID)
@@ -87,12 +74,14 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 		t.Fatalf("the mention's attempt reads %s with error %v, want failed with the listener's words", attempt.state, attempt.failure)
 	}
 
-	if _, err := rig.database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1 and published_at is null`, later.ID); err != nil {
-		t.Fatalf("make the later message due: %v", err)
-	}
-	awaitFiring(t, timers, "the later message on "+session+"'s subject once the mention gave its key up", func() bool {
-		return indexOf(listener.lanes.of(session), envelopeKey(later.ID)) >= 0
+	listener.answer(session, answersStored)
+	dueIntent(t, rig.database, later.ID)
+	awaitFiring(t, timers, "the later direct message to "+session+" after the mention's expiry", func() bool {
+		return intentByID(t, rig.database, later.ID).State == model.IntentSent
 	})
+	if sends := listener.sendsUnder(later.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
+		t.Fatalf("the released direct message took sends %v, want one stored send", sends)
+	}
 }
 
 // TestARetryIsSentAtOnceBesideAPendingAttempt: a person's Retry is sent at once, beside an earlier

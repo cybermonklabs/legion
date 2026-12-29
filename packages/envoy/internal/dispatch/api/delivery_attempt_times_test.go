@@ -71,35 +71,42 @@ func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
 	}
 
 	for _, kind := range []struct {
-		name, table string
-		write       func(t *testing.T, body, session string) string
+		name, table, attempts, postColumn string
+		write                             func(t *testing.T, body, session string) string
 	}{
-		{"a comment", "comments", func(t *testing.T, body, session string) string {
+		{"a comment", "comments", "comment_deliveries", "comment_id", func(t *testing.T, body, session string) string {
 			id, _ := rig.mention(t, body, "session:"+session)
 			return id
 		}},
-		{"a message", "messages", func(t *testing.T, body, session string) string {
+		{"a message", "messages", "message_deliveries", "message_id", func(t *testing.T, body, session string) string {
 			return rig.issueMessage(t, body, "session:"+session)
 		}},
 	} {
-		t.Run(kind.name+" whose limit is over at the relay's first look", func(t *testing.T) {
+		t.Run(kind.name+" from a routine requester whose limit is over at the relay's first look", func(t *testing.T) {
 			post := kind.write(t, t.Name(), "s-takes")
+			exec(t, `update `+kind.attempts+` set requested_by = '{"kind":"system","id":"dispatch"}' where `+kind.postColumn+` = $1`, post)
 			passTheLimit(t, post)
 			intent := intentOf(t, post)
 			intent.PastBound = true
 			requireNeverTried(t, settle(t, intent, model.IntentFailed), t.Name())
 		})
-		t.Run(kind.name+" whose limit passes after the relay's first look", func(t *testing.T) {
+		t.Run(kind.name+" whose first deliberate send comes after its commit-age bound", func(t *testing.T) {
 			post := kind.write(t, t.Name(), "s-takes")
 			passTheLimit(t, post)
-			requireNeverTried(t, settle(t, intentOf(t, post), model.IntentFailed), t.Name())
+			intent := intentOf(t, post)
+			requireNeverTried(t, intent, t.Name())
+			settled := settle(t, intent, model.IntentSent)
+			if sends := rig.listened.sendsOf(t.Name()); len(sends) != 1 || settled.FirstTriedAt == nil {
+				t.Fatalf("the aged deliberate first send has sends %v and first try %v, want one send and its stamp",
+					sends, settled.FirstTriedAt)
+			}
 		})
 		t.Run(kind.name+" whose post is deleted before its send", func(t *testing.T) {
 			post := kind.write(t, t.Name(), "s-takes")
 			exec(t, `update `+kind.table+` set deleted_at = now(), deleted_by = author where id = $1`, post)
 			requireNeverTried(t, settle(t, intentOf(t, post), model.IntentRefused), t.Name())
 		})
-		t.Run(kind.name+" that waits behind a retried one until its limit", func(t *testing.T) {
+		t.Run(kind.name+" that waits behind a retried one past its limit", func(t *testing.T) {
 			first, second := t.Name()+", first", t.Name()+", second"
 			retried, waiting := kind.write(t, first, "s-outage"), kind.write(t, second, "s-outage")
 			turn := model.NewSendTurn(nil)
@@ -116,15 +123,16 @@ func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
 				t.Fatal("the first post's intent has no first try, and the listener took its send")
 			}
 			passTheLimit(t, retried, waiting)
-			for post, body := range map[string]string{retried: first, waiting: second} {
-				intent := intentOf(t, post)
-				intent.PastBound = true
-				settled := settle(t, intent, model.IntentFailed)
-				if body == second {
-					requireNeverTried(t, settled, body)
-				} else if settled.FirstTriedAt == nil || !settled.FirstTriedAt.Equal(*tried) {
-					t.Errorf("the first post's intent stopped with the first try %v, want %v", settled.FirstTriedAt, tried)
-				}
+			prior := intentOf(t, retried)
+			prior.PastBound = true
+			if settled := settle(t, prior, model.IntentFailed); settled.FirstTriedAt == nil || !settled.FirstTriedAt.Equal(*tried) {
+				t.Errorf("the first post's intent stopped with the first try %v, want %v", settled.FirstTriedAt, tried)
+			}
+			untried := intentOf(t, waiting)
+			requireNeverTried(t, untried, second)
+			settled := settle(t, untried, model.IntentFailed)
+			if sends := rig.listened.sendsOf(second); len(sends) != 1 || settled.FirstTriedAt == nil {
+				t.Fatalf("the second post failed with sends %v and first try %v, want its actual attempted send", sends, settled.FirstTriedAt)
 			}
 		})
 		t.Run(kind.name+" that is sent", func(t *testing.T) {

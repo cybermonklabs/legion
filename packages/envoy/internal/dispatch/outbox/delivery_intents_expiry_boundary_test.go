@@ -15,21 +15,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each path must settle an expired intent without sending, including one a previous relay tried
-// before losing its outcome. A fresh intent in the same scan or pass is the control that proves
-// this listener and that path can actually send. The batch and the pass run separately so neither
-// can conceal the other's result.
+// Each path settles an expired routine intent or a previously tried deliberate intent without
+// sending. A fresh deliberate intent in the same scan or pass proves that the listener can
+// actually send.
 func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"event batch", "intent pass"} {
 		for _, prior := range []struct {
 			name      string
 			tried     bool
+			count     int
 			lastError any
 		}{
-			{name: "never tried"},
+			{name: "routine never tried"},
 			{name: "tried without a recorded answer", tried: true},
 			{name: "tried with a recorded failure", tried: true, lastError: "service starting"},
+			{name: "older writer counted a retry", count: 3, lastError: "service starting"},
 		} {
 			t.Run(path+"/"+prior.name, func(t *testing.T) {
 				t.Parallel()
@@ -39,14 +40,22 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 				expiredPost := rig.mention(t, "The expired mention.", nil, "session:"+expiredSession)
 				freshPost := rig.mention(t, "The fresh mention.", nil, "session:"+freshSession)
 				expired := requireCommittedIntents(t, rig.database, expiredPost, 1)[0]
+				if !prior.tried && prior.count == 0 {
+					if _, err := rig.database.Pool.Exec(t.Context(), `
+						update comment_deliveries set requested_by = '{"kind":"system","id":"dispatch"}'
+						where comment_id = $1 and attempt = 1
+					`, expiredPost); err != nil {
+						t.Fatalf("record the routine requester on the untried attempt: %v", err)
+					}
+				}
 				fresh := requireCommittedIntents(t, rig.database, freshPost, 1)[0]
 				if _, err := rig.database.Pool.Exec(t.Context(), `
 					update delivery_intents
 					set created_at = now() - interval '73 hours',
 					    first_tried_at = case when $2 then now() - interval '73 hours' else null end,
-					    last_error = $3
+					    last_error = $3, attempt_count = $4
 					where id = $1
-				`, expired.ID, prior.tried, prior.lastError); err != nil {
+				`, expired.ID, prior.tried, prior.lastError, prior.count); err != nil {
 					t.Fatalf("age the expired intent: %v", err)
 				}
 				if path == "intent pass" {
@@ -90,7 +99,7 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 				if prior.tried && prior.lastError == nil && !strings.Contains(*got.LastError, "may already have been delivered") {
 					t.Fatalf("the prior send's outcome is unknown, but the failure says %q", *got.LastError)
 				}
-				if !prior.tried && !strings.Contains(*got.LastError, "not sent") {
+				if !prior.tried && prior.count == 0 && !strings.Contains(*got.LastError, "not sent") {
 					t.Fatalf("the untried intent's failure = %q, want it to say not sent", *got.LastError)
 				}
 				if prior.lastError != nil && *got.LastError != prior.lastError.(string) {
@@ -104,9 +113,9 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 	}
 }
 
-// A relay that prepared an intent inside its window must check the clock again after its turn
-// opens. The second row leaves the same turn inside the window and must send, as a live control.
-func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
+// A deliberate attempt whose send turn was held past its commit-age bound can still make its
+// first send. The companion arm releases the same turn inside the bound.
+func TestUntriedDeliberateIntentCanSendAfterWaitingForItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, crosses := range []bool{false, true} {
 		t.Run(fmt.Sprintf("crosses boundary: %v", crosses), func(t *testing.T) {
@@ -147,12 +156,8 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 			}
 			sends := listener.sendsUnder(intent.DedupeID)
 			got := intentByID(t, rig.database, intent.ID)
-			if crosses {
-				if len(sends) != 0 || got.State != model.IntentFailed {
-					t.Fatalf("past the boundary sends = %v, intent = %+v; want no send and failed", sends, got)
-				}
-			} else if len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
-				t.Fatalf("inside the boundary sends = %v, intent = %+v; want one stored send", sends, got)
+			if len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
+				t.Fatalf("after releasing the turn, sends = %v, intent = %+v; want one stored first send", sends, got)
 			}
 			if receipts := commentReceipts(t, rig.database, post, "session:"+session, 1); receipts != 1 {
 				t.Fatalf("the attempt has %d receipts, want one", receipts)

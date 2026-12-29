@@ -112,8 +112,10 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		state.refuseReason = mentionSupersededError
 		c.superseded = true
 	default:
-		if intent.ControllerDeliveryRead && !intent.GivesUp() {
-			if class := model.ClassifyIntentDelivery(intent, c.actor); class != intent.ControllerDelivery {
+		if intent.ControllerDeliveryRead {
+			class := model.ClassifyIntentDelivery(intent, c.actor)
+			expires := intent.GivesUp() && intent.RetryAgeApplies(class, attempt.CreatedAt)
+			if !expires && class != intent.ControllerDelivery {
 				return relayAttemptState{}, &model.IntentOrderChanged{Class: class}
 			}
 		}
@@ -186,6 +188,8 @@ func (c *commentRelay) undoStopped(ctx context.Context) error {
 }
 
 func (c *commentRelay) createdAt() time.Time { return c.recorded.CreatedAt }
+
+func (c *commentRelay) preparedClaimAt() time.Time { return c.renewed.claimedAt }
 
 func (c *commentRelay) answer(_ context.Context, outcome sendOutcome) (relayAnswer, error) {
 	answered := listenerAnswered{sessionID: c.recorded.SessionID, resolveError: c.recorded.ResolveError}

@@ -238,6 +238,8 @@ func (m *messageRelay) undoStopped(ctx context.Context) error {
 	return m.s.unpinStoppedMessageIntent(ctx, m.intent, m.read.SessionID, m.pending)
 }
 
+func (m *messageRelay) preparedClaimAt() time.Time { return m.pending.claimedAt }
+
 func (m *messageRelay) createdAt() time.Time { return m.read.CreatedAt }
 
 func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error) {

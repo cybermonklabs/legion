@@ -404,9 +404,10 @@ An intermediate reader that interprets every present `controller_delivery` value
 Resolve those exact retained copies before that reader takes custody.
 New architect custody needs one compatible Dispatch service and listener set.
 An older Dispatch replica on the request queue can answer a custody operation as unknown, and an older listener can acknowledge an architect copy without its acceptance record.
-Replace all listeners that write the same role takeover and session handover records before relying on routine-copy recovery.
-An older listener omits the routine retry position and the earliest refused direct copy when it rewrites a record.
-Before rolling back those listeners, drain deferred takeover and handover copies and ordinary kept-role copies with compatible listeners.
+Replace all listeners that share role takeover records, session handover records, or kept-role cursors before relying on routine-copy recovery.
+An older listener can omit retry positions, refused copies, or kept-role progress when it rewrites those records.
+On a kept-role cursor the earlier copy remains owed, but an older writer that drops the progress can send an already delivered deliberate copy to a new holder.
+Before rolling back those listeners, use compatible listeners to drain deferred takeover and handover copies, ordinary kept-role copies, and the owed copies in kept-role cursor `progress` records.
 
 Before applying the new writer, take a read-only backlog sample from the Dispatch database:
 
