@@ -322,6 +322,12 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
   Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.
+  With `"start": true`, a part goes out only as far as the program used it to start, such as its own file: `[{"files": ["build/unit-test"], "asked": [0], "start": true}]`.
+  For that, the program looks at `$INCREMENTAL_MARK/ready/<unit>` right before the unit's own code begins.
+  A file that is used after that look or open at it, and each file where the look never comes, counts as if you had not named it.
+  If a process does several units one after another, only the first has a start.
+  If it does several at once, it looks for each, and the start is over at the first look.
+  What lies at the path of such a file goes out too.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.

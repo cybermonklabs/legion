@@ -20,7 +20,7 @@ use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, SHARED, Spans};
 use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -1639,6 +1639,32 @@ impl World {
     /// Whether some process marked the begin of this unit.
     pub fn is_marked(&self, unit: &str) -> bool {
         self.state().spans.is_marked(unit)
+    }
+
+    /// See [`crate::Watched::at_start`].
+    pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+        let state = self.state();
+        let Some((uses, open)) = state.spans.of_start(unit) else { return Vec::new() };
+        let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let (mut early, mut late) = (BTreeSet::new(), BTreeSet::new());
+        for (place, is_early) in uses {
+            let had = &state.answers[place];
+            if !files.iter().any(|at| below(&had.path, at)) {
+                continue;
+            }
+            let now = || answer::stat(&had.path, true).ok().map(|there| (there.st_dev, there.st_ino));
+            let file = had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)).or_else(now);
+            // What can not be asked any more can be one of those that were open.
+            let is_open = file.map_or(!open.is_empty(), |file| open.contains(&file));
+            if is_early && !is_open {
+                early.insert(&had.path)
+            } else {
+                late.insert(&had.path)
+            };
+        }
+        // Whoever names a path means all below it too.
+        let is_whole = |path: &&&Vec<u8>| !late.iter().any(|at| below(at, path));
+        early.iter().filter(is_whole).map(|path| self.named(path)).collect()
     }
 
     /// What families of processes used outside the units.
