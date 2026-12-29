@@ -5,7 +5,15 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { colorRoles, rolesReadIn } from "../../checks";
 import {
+  AlertDialog,
+  AlertDialogTrigger,
   Button,
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogPopup,
+  DialogTitle,
+  DialogTrigger,
   Field,
   IconButton,
   Input,
@@ -83,6 +91,23 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       </PopoverPopup>
     </Popover>,
   ],
+  [
+    "Dialog",
+    <Dialog defaultOpen key="dialog">
+      <DialogTrigger>Rename</DialogTrigger>
+      <DialogPopup aria-label="Rename">
+        <DialogTitle>Rename</DialogTitle>
+        <DialogDescription>One line</DialogDescription>
+        <DialogClose>Close</DialogClose>
+      </DialogPopup>
+    </Dialog>,
+  ],
+  [
+    "AlertDialog",
+    <AlertDialog key="alert">
+      <AlertDialogTrigger>Remove</AlertDialogTrigger>
+    </AlertDialog>,
+  ],
 ];
 
 test.each(CONTROLS)(
@@ -92,7 +117,11 @@ test.each(CONTROLS)(
     await act(async () => {});
     const painted = [...document.body.querySelectorAll("*")].filter(takesRole);
     expect(painted).not.toEqual([]);
-    expect(painted.filter((part) => part.getAttribute("data-palette") !== "page")).toEqual([]);
+    expect(
+      painted
+        .filter((part) => part.getAttribute("data-palette") !== "page")
+        .map((part) => part.outerHTML.slice(0, part.outerHTML.indexOf(">") + 1))
+    ).toEqual([]);
     inside.unmount();
     render(controls);
     await act(async () => {});
@@ -130,10 +159,23 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Popover>
         <PopoverTrigger render={<button type="button">Edit</button>} />
       </Popover>
+      <Dialog>
+        <DialogTrigger render={<button type="button">Rename</button>} />
+      </Dialog>
+      <AlertDialog>
+        <AlertDialogTrigger render={<button type="button">Remove</button>} />
+      </AlertDialog>
+      <Dialog defaultOpen>
+        <DialogPopup aria-label="Rename">
+          <DialogClose render={<button type="button">Close</button>} />
+        </DialogPopup>
+      </Dialog>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit"]) {
-    expect(screen.getByRole("button", { name }).hasAttribute("data-palette")).toBe(false);
+  for (const name of ["Actions", "Edit", "Rename", "Remove", "Close"]) {
+    expect(screen.getByRole("button", { hidden: true, name }).hasAttribute("data-palette")).toBe(
+      false
+    );
   }
 });
 

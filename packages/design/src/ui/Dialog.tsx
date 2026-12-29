@@ -12,6 +12,7 @@ import {
   stopPopupKey,
   usePopupFinalFocus,
 } from "./layers";
+import { usePaletteMark } from "./PaletteScope";
 
 const DialogContext = createContext<{
   modal: boolean;
@@ -96,9 +97,11 @@ export function DialogTrigger<Payload = unknown>({
   render,
   ...props
 }: DialogTriggerProps<Payload>) {
+  const palette = usePaletteMark();
   return (
     <BaseDialog.Trigger
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
@@ -116,9 +119,11 @@ export function AlertDialogTrigger<Payload = unknown>({
   render,
   ...props
 }: AlertDialogTriggerProps<Payload>) {
+  const palette = usePaletteMark();
   return (
     <BaseAlertDialog.Trigger
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
@@ -197,15 +202,18 @@ export function DialogPopup({
   ...props
 }: DialogPopupProps) {
   const { modal, finalFocus } = useContext(DialogContext);
+  const palette = usePaletteMark();
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
       {modal && backdrop !== "none" && (
         <BaseDialog.Backdrop
+          {...palette}
           className={`fixed inset-0 ${MODAL_LAYER} ${BACKDROPS[backdrop ?? "default"]}`}
         />
       )}
       <BaseDialog.Popup
         {...props}
+        {...palette}
         {...(pageKeymap ? { "data-design-focus": "" } : PANEL_MARKER)}
         aria-modal={modal || undefined}
         finalFocus={finalFocus}
@@ -239,15 +247,21 @@ export type DialogDescriptionProps = Omit<BaseDialog.Description.Props, "classNa
 };
 export function DialogDescription({ className, ...props }: DialogDescriptionProps) {
   return (
-    <BaseDialog.Description {...props} className={`text-sm text-text-muted ${className ?? ""}`} />
+    <BaseDialog.Description
+      {...props}
+      {...usePaletteMark()}
+      className={`text-sm text-text-muted ${className ?? ""}`}
+    />
   );
 }
 
 export type DialogCloseProps = Omit<BaseDialog.Close.Props, "className"> & { className?: string };
 export function DialogClose({ className, render, ...props }: DialogCloseProps) {
+  const palette = usePaletteMark();
   return (
     <BaseDialog.Close
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
