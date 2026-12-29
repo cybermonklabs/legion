@@ -50,6 +50,7 @@ type turnRequest struct {
 	name, method, target string
 	body                 any
 	login, key           string
+	request              *http.Request
 }
 
 type commitHold struct {
@@ -201,7 +202,7 @@ func newTurnProcess(t *testing.T, database *store.Store, application string, con
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	handler, _, deps := newTestServer(t, testServerOptions{store: pooled, settle: time.Hour, documentTestHooks: true})
+	handler, _, deps := newTestServer(t, testServerOptions{store: pooled, settle: time.Hour, testHooks: true, documentTestHooks: true})
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's documents are a %T, want a *docs.Service", deps.Docs)
@@ -247,7 +248,10 @@ func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	t.Helper()
 	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
 	call.conns = map[uint32]*turnTransaction{}
-	request := newDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	request := call.request
+	if request == nil {
+		request = newDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	}
 	if call.key != "" {
 		request.Header.Set("Idempotency-Key", call.key)
 	}
