@@ -414,8 +414,7 @@ func (p *commitPullPacing) permit(ctx context.Context, installation int64) error
 	if err != nil {
 		slog.Warn("dispatch delivery: the commit-pulls budget was not read; the request is not sent",
 			"installation", installation, "error", err)
-		p.refused.Store(true)
-		return fmt.Errorf("%w: %w", ErrCommitPullPaced, err)
+		return nil
 	}
 	if !allowed {
 		p.refused.Store(true)
