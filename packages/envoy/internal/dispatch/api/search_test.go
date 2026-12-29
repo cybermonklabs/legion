@@ -467,7 +467,14 @@ func TestSearchKeyWithoutHyphen(t *testing.T) {
 
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	withMeaningVectorArms(t, searchPagesTheFusedOrderAndCountsEveryMatch)
+}
+
+func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testServerOptions) {
+	if options.meaningVectorArms {
+		options.embedder = &fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}}
+	}
+	handler, database, _ := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "")
 	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
 	var noded int
