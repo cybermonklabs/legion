@@ -77,6 +77,9 @@
     "plan": {
       "$ref": "#/components/schemas/GoingPlan"
     },
+    "reply": {
+      "type": "string"
+    },
     "state": {
       "enum": [
         "queued",

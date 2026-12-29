@@ -176,7 +176,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		return nil, err
 	}
 	login := model.CanonicalLogin(person.ID)
-	state, until, err := goingrun.LockOwned(ctx, tx, id, login)
+	state, _, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
 		return nil, err
 	}
@@ -190,13 +190,15 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
-	caller, err := s.goingGrantCallerOn(ctx, tx, id, until, true)
-	if err != nil && !goingSignInOver(err) {
+	if input.Decision != "reject" && !s.worksRuns() {
+		return nil, errorf(apicode.GoingChangesOff, "this deployment carries out no command-bar changes now: it sets no decision "+
+			"model (DISPATCH_DECISION_MODEL) or no command-bar model, so the plan still waits for you; reject it, or approve it "+
+			"once both are set")
+	}
+	if _, err := readGoingGrant(ctx, tx, id, true); err != nil {
 		return nil, err
 	}
-	if err != nil || !caller.actor.SameAs(person) {
-		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
-	}
+	caller := goingBarCaller(model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, id)
 	reader, err := s.goingPlanBackend(ctx, tx, caller.actor)
 	if err != nil {
 		return nil, err
@@ -222,10 +224,15 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err := goingplan.UpdateReview(ctx, tx, next); err != nil {
 		return nil, err
 	}
-	if next.State == "approved" {
+	moved := next.State == "approved"
+	if moved {
 		if _, err := tx.Exec(ctx, `update going_plans set approver_kind = $3,
 			approver_generation = $4, approver_expires_at = $5
 			where run_id = $1::uuid and plan = $2`, id, next.Number, signIn.kind, signIn.generation, signIn.expires); err != nil {
+			return nil, err
+		}
+		if err := goingrun.MoveGrant(ctx, tx, id, goingrun.Grant{Kind: signIn.kind, Login: signIn.login,
+			Generation: signIn.generation, Expires: signIn.expires, Token: signIn.token}); err != nil {
 			return nil, err
 		}
 	}
@@ -250,11 +257,10 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
-		if !goingSignInOver(err) {
+	if moved {
+		if _, err := readGoingGrant(ctx, tx, id, true); err != nil {
 			return nil, err
 		}
-		return nil, errorf(apicode.GoingPlanChanged, "the run's original sign-in ended during review")
 	}
 	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return nil, err
@@ -277,17 +283,21 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership)
-		if goingSignInOver(err) {
-			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
+		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
+			return endedSignInRefusal(err, "your sign-in ended")
 		}
-		return err
 	}
 	return nil
 }
 
-func goingSignInOver(err error) bool {
-	return goingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable)
+// endedSignInRefusal refuses the plan with message where err, from a check of a credential, says that the
+// credential no longer stands or that its sign-in has to be confirmed first. Any other err is a check that
+// failed, which says nothing about the credential, so a retry has to run it again.
+func endedSignInRefusal(err error, message string) error {
+	if goingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable) {
+		return errorf(apicode.GoingPlanChanged, "%s", message)
+	}
+	return err
 }
 
 func goingRowRefusal(code, message string) json.RawMessage {

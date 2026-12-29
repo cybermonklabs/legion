@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -342,6 +344,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			return nil
 		}
 		var refused error
+		lasting := ""
 		if call.Method == "" {
 			err := s.keepUnchangedGoingUndo(ctx, mutation)
 			if err == nil {
@@ -353,8 +356,19 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			}
 		} else {
 			answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
-			if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
+			code := goingAnswerCode(answer)
+			switch {
+			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
+				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
+			case code == apicode.KeyInFlight.Name():
+				refused = errRequestKeyTakenOver
+			case code == apicode.IssueChanged.Name():
+			case goingPassingCodes[code]:
+				refused = fmt.Errorf("the write route refused reversal of row %d for now (HTTP %d %s)", l.Row, answer.Status, code)
+			case goingUndoRefusalPasses(answer.Status, code):
 				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
+			default:
+				lasting = goingKeptUndoWords(code, goingAnswerMessage(answer))
 			}
 		}
 		l.Reversal, err = receipt(ctx, pool)
@@ -364,7 +378,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		if l.Reversal != nil {
 			return *l.Reversal, true, nil
 		}
-		if refused != nil {
+		if refused != nil || lasting != "" {
 			current, err := s.goingPlanReader(ctx, pool, person)
 			if err != nil {
 				return line, false, err
@@ -374,6 +388,13 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 					return line, false, nil
 				}
 				return line, false, err
+			}
+			if lasting != "" {
+				kept := keptGoingLine(line, lasting)
+				if err := s.keepRefusedGoingUndo(ctx, id, l, kept); err != nil {
+					return line, false, err
+				}
+				return kept, true, nil
 			}
 			return line, false, refused
 		}
@@ -401,6 +422,39 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 		return err
 	}
 	if err := mutation.keep(ctx, tx, nil, 0); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func goingUndoRefusalPasses(status int, code string) bool {
+	return status == http.StatusUnauthorized || code == apicode.GoingPlanChanged.Name() || code == apicode.GoingRunNotEnded.Name()
+}
+
+func goingKeptUndoWords(code, told string) string {
+	if code == apicode.DependencyCycle.Name() {
+		return "kept; putting the blocker back would make issues wait on each other in a loop"
+	}
+	return "kept; Dispatch refused to reverse it: " + told
+}
+
+func keptGoingLine(line goingplan.UndoLine, reason string) goingplan.UndoLine {
+	kept := goingplan.UndoLine{Plan: line.Plan, Row: line.Row, Fields: slices.Clone(line.Fields)}
+	for i := range kept.Fields {
+		if kept.Fields[i].OK {
+			kept.Fields[i] = goingplan.UndoField{Field: kept.Fields[i].Field, Message: reason}
+		}
+	}
+	return kept
+}
+
+func (s *server) keepRefusedGoingUndo(ctx context.Context, id string, l goingplan.Landing, kept goingplan.UndoLine) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := goingplan.KeepReversal(ctx, tx, id, l, kept); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The Legion board (its two routes and its live view), `GET /api/v2/legion/admission-blocks` and the Legion observations of
+  a project name and count no issue, ask or project that the reader may not see. A card that only a hidden issue blocks still
+  says that it is blocked, and a card keeps a priority that it takes from a hidden issue, with `priority_from` null.
+  A reader who does not see every project gets none of the settings that a project's daemon reports: `settings` is empty on the
+  board, and the observations leave their changes out.
+time: 2026-12-28T21:50:00Z
