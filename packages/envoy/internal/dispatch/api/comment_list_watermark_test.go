@@ -11,12 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -266,51 +264,6 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 			requireReplyBlockText(t, listRead(t, handler, target, listReadOptions{trees: true}), reply.ID, post.text, "after the block index")
 		})
 	}
-}
-
-// The boot's restoration of a decided ask's wording writes the ask's parts again with no event and
-// no row of comments, comment_mentions or comment_deliveries, and it indexes the asks of many
-// owners in one batch with no owner lock over them all, so the batch raises the comment lists
-// replying to those parts once, after every other statement it sends
-// (docs.Service.RestoreDecidedWordings, store.WriteBatch.QueueLast).
-// The ask is reworded after its answer, and the reconciled question part shows that rewording
-// before restoration.
-func TestARestoredDecidedWordingMovesTheCommentListsValidator(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: time.Hour})
-		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
-		return documentService
-	})
-	ctx := context.Background()
-	issue := createInteractionIssue(t, handler, "RESTOREW", "A restored wording", "A spec")
-	ask := createPartAsk(t, handler, issue.Key, "Ship on Monday?",
-		map[string]string{"label": "Yes", "description": "Monday."},
-		map[string]string{"label": "No", "description": "Later."})
-	reply := createThreadComment(t, handler, issue.Key, map[string]any{
-		"body": "On the question.", "ask_id": ask.ID, "reply_to_block": "b1",
-	}, "alice")
-	answerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
-	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
-		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
-		t.Fatalf("the reconciliation indexed the reworded ask = %v (%v), want it indexed", indexed, err)
-	}
-	target := commentListOf(issue.Key)
-	first := listRead(t, handler, target, listReadOptions{trees: true})
-	before := listETagOf(t, first, "GET "+target+" before the restoration")
-	requireReplyBlockText(t, first, reply.ID, "Ship on Tuesday?", "before the restoration")
-	lastSeq := issueLastSeq(t, database, issue.Key)
-
-	if restored, _, err := documentService.RestoreDecidedWordings(ctx); err != nil || restored != 1 {
-		t.Fatalf("the boot's restoration restored %d asks (%v), want the one ask", restored, err)
-	}
-	if moved := issueLastSeq(t, database, issue.Key); moved != lastSeq {
-		t.Fatalf("the issue's last_seq moved from %d to %d; the restoration appends no event", lastSeq, moved)
-	}
-	requireMovedValidator(t, handler, target, before, "the restoration wrote the question part the reply names")
-	requireReplyBlockText(t, listRead(t, handler, target, listReadOptions{trees: true}), reply.ID, "Ship on Monday?", "after the restoration")
 }
 
 // A batch that indexes two items raises the comment lists replying to their blocks after every

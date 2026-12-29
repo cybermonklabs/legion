@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,12 +50,12 @@ type scopedReadCount struct {
 
 var scopedReadCostsGoldenMu sync.Mutex
 
-// TestScopedReadInventoryAndCostBudgetMatchParts checks without a database that the text-read
-// inventory covers every mounted text-bearing GET route, that each display tree in the committed
-// OpenAPI GET answers of the inventory's routes maps to an inventory case, holder or exclusion,
-// that the route-group parts partition scopedReadInventory() + scopedCostOnlyReads() exhaustively
-// and disjointly, that, unless -update-text-read-costs is set, scopedReadCostsGolden holds the
-// exact variant key set of their union, that each part of each route group selects reads, and that
+// TestScopedReadInventoryAndCostBudgetMatchParts checks without a database that each read of the
+// text-read inventory names a mounted GET route, that each display tree in the committed OpenAPI GET
+// answers of the inventory's routes maps to an inventory case, holder or exclusion, that the
+// route-group parts partition scopedReadInventory() + scopedCostOnlyReads() exhaustively and
+// disjointly, that, unless -update-text-read-costs is set, scopedReadCostsGolden holds the exact
+// variant key set of their union, that each part of each route group selects reads, and that
 // scopedCostPartTests lists a function under the name scopedCostPartTestName gives each part, and
 // no function of another name. Of the listed functions it checks only the names, not the bodies: a
 // listed function that does not call runScopedReadCostsPart does not by itself make it fail, so it
@@ -522,7 +523,7 @@ func (r *scopedCostRig) serve(t *testing.T, target string, trees bool, etag stri
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.AddCookie(r.cookie)
 	if trees {
-		request.Header.Set(displayTreesHeader, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	if etag != "" {
 		request.Header.Set("If-None-Match", etag)

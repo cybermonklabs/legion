@@ -135,7 +135,7 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !viewerReads(population.reader, project) {
+	if !population.reader.Reads(project) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}

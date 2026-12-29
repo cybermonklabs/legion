@@ -29,9 +29,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -267,7 +269,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 	input.RunBranch = branch
-	warnOfALoneCR(r, "screenshots", input.Screenshots...)
+	apiform.WarnLoneCR(r.Context(), "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
@@ -391,7 +393,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 		message = "the index or saved document version of check %s changed at each of %d attempts, so nothing was recorded: read the check and retry"
 	}
 	refusal := errorf(apicode.CheckContended, message, request.check.BlockID, resolutionAttempts)
-	refusal.retryAfter = checkContendedRetryAfter
+	refusal.RetryAfter = checkContendedRetryAfter
 
 	resolved := false
 	written, err := resolveThenLock(ctx,
@@ -637,7 +639,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	trees := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	body, _, err := s.readIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -646,11 +648,11 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if _, atCut := asof.CutFrom(r.Context()); !atCut {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
-	trees.resolve()
+	trees.Resolve()
 	WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *texttrees.Reader) (issueCheckResults, *comparisonReader, error) {
 	return s.readIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, resultsView{})
 }
 
@@ -660,7 +662,7 @@ type resultsView struct {
 	noComparisons bool
 }
 
-func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *texttrees.Reader, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
@@ -673,7 +675,7 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, r
 	return body, reader, nil
 }
 
-func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *texttrees.Reader, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -773,7 +775,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			check.PassStands.Subjects = nil
 		}
 		for i := range check.Results {
-			trees.text(&check.Results[i].ObservedTree, check.Results[i].Observed)
+			trees.Text(&check.Results[i].ObservedTree, check.Results[i].Observed)
 		}
 	}
 	body.Checks = checks

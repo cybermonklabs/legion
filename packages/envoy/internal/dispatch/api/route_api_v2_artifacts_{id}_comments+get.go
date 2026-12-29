@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -18,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listArtifactCommentsV2,
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Query:    artifactCommentsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[shapedComment]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.ShapedComment]{}},
 		IDs:      v2DocumentIDs(),
 		Refusals: listRefusals(projectDocumentRefusals()...),
 	}

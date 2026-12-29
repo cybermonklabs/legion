@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func questionMapReadShapeOf(kind string, copied, visible bool) questionMapReadShape {
@@ -88,15 +89,15 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 			"message":  {{id: message}},
 		}
 		for kind := range document.sources {
-			if !slices.Contains(questionSourceKinds, kind) {
-				t.Fatalf("the inventory holds a source of kind %q, which the route does not read (%v)", kind, questionSourceKinds)
+			if !slices.Contains(refs.QuestionSourceKinds, kind) {
+				t.Fatalf("the inventory holds a source of kind %q, which the route does not read (%v)", kind, refs.QuestionSourceKinds)
 			}
 		}
 		qmSetNodeVisibility(t, db, graphstore.KindArtifact, qmArtifactRefKey(t, db, document.spec), graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
 	}
 
 	for _, document := range documents {
-		for _, kind := range questionSourceKinds {
+		for _, kind := range refs.QuestionSourceKinds {
 			sources := document.sources[kind]
 			if len(sources) == 0 {
 				t.Fatalf("the inventory holds no source of kind %q on %s, which the route reads", kind, document.name)

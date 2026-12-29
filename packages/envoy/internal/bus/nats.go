@@ -390,6 +390,7 @@ type Client struct {
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
+	ciDeliveries                sync.Map
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
 	jetStreamWatchTaken         func()
@@ -427,7 +428,6 @@ type Client struct {
 	bucketRefusedUntil         map[bucketRequestKey]time.Time
 	bucketKeeperLogged         map[bucketRequestKey]struct{}
 	bucketProbes               map[bucketRequestKey]chan struct{}
-	keptBuckets                []string
 	copiedBucketNoGrantBackoff time.Duration
 	refusal                    atomic.Pointer[refusalWake]
 	streamNamesRefusalLogged   atomic.Bool
@@ -481,6 +481,7 @@ type Client struct {
 	slowConsumers           atomic.Uint64
 	marker                  atomic.Pointer[markerGate]
 	coreQueues              []string
+	queueSubscriptions      []*QueueSubscriptions
 	streamMessageReads      bool
 	maxPayloadCap           int64
 	inboxPrefix             string
@@ -511,8 +512,9 @@ type Client struct {
 	stopCh     chan struct{}
 	closeOnce  sync.Once
 
-	keeperDone chan struct{}
-	keepPasses atomic.Uint64
+	keeperDone  chan struct{}
+	keptBuckets []string
+	keepPasses  atomic.Uint64
 }
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
@@ -537,7 +539,18 @@ type Client struct {
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
-	dial, err := PrepareDial(name, urls, environment, options...)
+	return DialContext(context.Background(), name, urls, environment, options...)
+}
+
+// DialContext is Dial under ctx: a connect still dialling when ctx ends returns ctx's error, and a
+// connection one of its dials makes after that is closed (connectTrying), so a caller that stops
+// is not held for the connect's ten tries, and gets no connection after it stopped
+// (cmd/listener's dialLease). With WithConnectInBackground the connect returns at once, and ctx
+// bounds nothing after that.
+// With StreamsOperatorMadeEnvVar set in environment, no open of a bucket on the connection makes or
+// changes one, as on a Client's.
+func DialContext(ctx context.Context, name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
+	dial, err := prepareDial(ctx, name, urls, environment, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -550,6 +563,10 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 // under WithConnectionChanges, and a server that takes the connection and says nothing holds it for the
 // connect timeout. A caller that cannot wait for that runs it in a goroutine of its own.
 func PrepareDial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (func() (*nats.Conn, error), error) {
+	return prepareDial(context.Background(), name, urls, environment, options...)
+}
+
+func prepareDial(ctx context.Context, name string, urls []string, environment func(string) (string, bool), options ...DialOption) (func() (*nats.Conn, error), error) {
 	opts := parseConnectOptions(options)
 	name = connectionName(name)
 	dialled, err := checkedNATSURLs(urls)
@@ -569,11 +586,20 @@ func PrepareDial(name string, urls []string, environment func(string) (string, b
 	if err != nil {
 		return nil, err
 	}
+	raw, _ := environment(StreamsOperatorMadeEnvVar)
+	operatorMade, err := ParseStreamsOperatorMade(raw)
+	if err != nil {
+		return nil, err
+	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
 	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil}
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
+		conn, err := connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
+		if err == nil && operatorMade {
+			markOperatorMade(conn, ownStores{})
+		}
+		return conn, err
 	}
 	return func() (*nats.Conn, error) {
 		if opts.background {
@@ -648,11 +674,18 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 	}
 	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
 		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, 1, 0)
-		if err != nil && failedAt != stepDial && !credentialRefusal(err) {
+		if err != nil && failedAt != stepDial && !startRefusal(failedAt, err) {
 			return nil, endsStart{err}
 		}
 		return client, err
 	})
+}
+
+func startRefusal(failedAt startStep, err error) bool {
+	if failedAt == stepInstall {
+		return authorizationRefusal(err)
+	}
+	return credentialRefusal(err)
 }
 
 type startStep uint8
@@ -742,7 +775,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if opts.background {
 		c.awaitingConnection = true
 		if ownsStream {
-			c.AddReconnectHook(c.startKeeperOnce(c.keptBuckets, opts.keepInterval))
+			c.AddReconnectHook(c.startKeeperOnce(opts.keepInterval))
 		} else {
 			c.AddReconnectHook(c.readDeployedSubjectsUntilRead)
 		}
@@ -771,7 +804,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	readable := true
 	if ownsStream {
 		c.AddReconnectHook(c.ensureStreamOn)
-		c.startKeeper(stream, c.keptBuckets, opts.keepInterval)
+		c.startKeeper(stream, opts.keepInterval)
 	} else {
 		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
 	}
@@ -1003,7 +1036,7 @@ func (c *Client) followRead(conn *nats.Conn) bool {
 	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, streamSubjectsRead))
 }
 
-func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(context.Context, *nats.Conn) error {
+func (c *Client) startKeeperOnce(interval time.Duration) func(context.Context, *nats.Conn) error {
 	keeping := false
 	return func(ctx context.Context, conn *nats.Conn) error {
 		if err := c.ensureStreamOn(ctx, conn); err != nil {
@@ -1011,7 +1044,7 @@ func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(
 		}
 		if !keeping {
 			keeping = true
-			c.startKeeper(*c.streamConfig, buckets, interval)
+			c.startKeeper(*c.streamConfig, interval)
 		}
 		return nil
 	}
@@ -1481,10 +1514,6 @@ func (c *Client) endBind(subscription *recoverableSubscription, sub *nats.Subscr
 	return nil
 }
 
-func (c *Client) SubOK() bool {
-	return c.subscriptionOK(jetStreamSubscription)
-}
-
 func (c *Client) CoreSubOK() bool {
 	return c.subscriptionOK(coreSubscription)
 }
@@ -1599,7 +1628,7 @@ func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn,
 		c.releaseAttempt(conn, sub)
 		return nil, false, errSendSuperseded
 	}
-	return sub, sameError(after, before), nil
+	return sub, SameError(after, before), nil
 }
 
 func (c *Client) releaseAttempt(conn *nats.Conn, sub *nats.Subscription) {
@@ -1659,6 +1688,9 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	if nc != c.Conn {
 		return
 	}
+	for _, held := range c.queueSubscriptions {
+		held.refused(refusal)
+	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
 	core := &c.subscriptions[coreSubscription]
@@ -1695,16 +1727,6 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 		}
 	}
 	return subscriptionRefusalText{subject: subject, queue: queue, taken: match[3] != "", revoked: match[2] == "" && match[3] != ""}, true
-}
-
-func (c *Client) SubSubject() string {
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	active := c.subscriptions[jetStreamSubscription].active
-	if active == nil || !active.IsValid() {
-		return ""
-	}
-	return active.Subject
 }
 
 var ErrSubscriptionHeld = errors.New("bus: client already holds a subscription of this transport")
@@ -2281,7 +2303,6 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
 	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
-		// A file-backed JetStream record stores its 22-byte header, four-byte NATS header length and eight-byte checksum.
 		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
 	}
 	return ack, err
@@ -2532,9 +2553,14 @@ func (k MsgKey) String() string { return k.key }
 
 // MsgIDKey is the base of an envelope's key-derived Nats-Msg-Ids and of the listener's delivery
 // records: the dedupe key itself for a publisher-owned key and for the Legion daemon's legion-
-// family, followed by '#' and a digest of the summary and payload for a daemon outbox key, and
-// CallerKeyPrefix followed by the dedupe key for every other key.
+// family, followed by '#' and a digest of the summary and payload for a daemon outbox key,
+// ProgramKeyPrefix followed by the topic, a space, which no subject holds, and the dedupe key for a
+// program's message, whatever form its key has, and CallerKeyPrefix followed by the dedupe key for
+// every other key.
 func MsgIDKey(item contracts.Envelope) MsgKey {
+	if item.Source == contracts.ProgramSource {
+		return MsgKey{key: contracts.ProgramKeyPrefix + item.Topic + " " + item.DedupeKey}
+	}
 	if contracts.IsLegionOutboxKey(item.DedupeKey) {
 		content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
 		content = append(content, ':')

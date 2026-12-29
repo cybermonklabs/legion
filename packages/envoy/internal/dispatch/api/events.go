@@ -19,12 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -61,7 +62,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := restrictedPersonViewer(r.Context())
 	var kept listAnswerKey
@@ -98,7 +99,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events, reader)
-	reader.resolve()
+	reader.Resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
@@ -202,9 +203,9 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	attachEventTrees(events, reader)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, events)
 }
 
@@ -744,7 +745,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	for index := range asks {
 		askPointers[index] = &asks[index]
 	}
-	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, askPointers); err != nil {
+	if err := s.askReads().Describe(ctx, who, askPointers); err != nil {
 		return err
 	}
 	for index := range payloads {
@@ -841,51 +842,19 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 	for askID := range payloads {
 		askIDs = append(askIDs, askID)
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
-			pa.project_key, pa.slug, pa.name, pa.is_primary
-		from asks a
-		left join artifacts aa on aa.id = `+inboxsql.AskAnchorArtifactID+`
-		left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid
-		where a.id::text = any($1)
-	`, askIDs)
+	named, err := asks.NamedDocumentsUnchecked(ctx, s.deps.Store.Pool, askIDs)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	anchorArtifacts := make(map[string]model.AskAnchorArtifact, len(payloads))
-	approvalArtifacts := make(map[string]model.AskAnchorArtifact, len(payloads))
-	for rows.Next() {
-		var askID string
-		var anchor, approval nullableAskArtifactRef
-		if err := rows.Scan(
-			&askID,
-			&anchor.project, &anchor.slug, &anchor.name, &anchor.primary,
-			&approval.project, &approval.slug, &approval.name, &approval.primary,
-		); err != nil {
-			return err
-		}
-		if artifact := anchor.artifact(); artifact != nil {
-			anchorArtifacts[askID] = *artifact
-		}
-		if artifact := approval.artifact(); artifact != nil {
-			approvalArtifacts[askID] = *artifact
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
 	for askID, asks := range payloads {
-		anchorArtifact, anchorFound := anchorArtifacts[askID]
-		approvalArtifact, approvalFound := approvalArtifacts[askID]
 		for _, ask := range asks {
 			delete(ask.payload, "anchor_artifact")
 			delete(ask.payload, "approval_artifact")
-			if anchorFound {
-				ask.payload["anchor_artifact"] = anchorArtifact
+			if anchor := named[askID].Anchor; anchor != nil {
+				ask.payload["anchor_artifact"] = *anchor
 			}
-			if approvalFound {
-				ask.payload["approval_artifact"] = approvalArtifact
+			if request := named[askID].Request; request != nil {
+				ask.payload["approval_artifact"] = *request
 			}
 		}
 	}

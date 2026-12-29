@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -183,7 +184,7 @@ func callerKindFactsOf(kind CallerKind) callerKindFacts {
 			message: docSocketCredentialRefusal, socketGate: (*server).refuseDocumentSocketCredential}
 	case callerThePerson:
 		return callerKindFacts{name: "callerThePerson", auth: "any", scopes: v2PersonScope, intoAnotherSession: true, code: apicode.PersonPodToken,
-			message: personPodDecisionRefusal("this route makes the person's own decision"),
+			message: apiform.PersonPodRefusal("this route makes the person's own decision"),
 			refuses: refusesAPersonsPod}
 	case callerPersonalCredential:
 		return callerKindFacts{name: "callerPersonalCredential", auth: "any", code: apicode.RunNeedsPersonCredential,
@@ -305,15 +306,10 @@ func (s *server) gateTaskCustodyWriter(route apiRoute, next http.HandlerFunc) ht
 			return
 		}
 		if !writer.provesProjectDaemon(project) {
-			executes := false
-			if rule.Kind == callerTaskRelease {
-				// The proven daemon of another project that executes the issue's task work releases
-				// the custody its team holds; closeTask and openTask decide which (heldTaskRelease).
-				executes, err = s.executesOutsideTask(r, route, writer)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
+			executes, err := s.executesOutsideTask(r, route, writer)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
 			}
 			if !executes {
 				s.refuseCaller(w, r, rule)

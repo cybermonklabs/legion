@@ -43,14 +43,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -1139,6 +1142,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: hnswfreeze.Lease},
+	{name: embedqueue.ReportLease},
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
@@ -1175,9 +1179,9 @@ var workerTakeovers = []workerTakeover{
 	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
+	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
-	{name: "restore-decided-wordings", otherTest: bootRepairTakeoverTest},
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
 }
 
@@ -2054,6 +2058,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
+	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
+		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -2066,7 +2072,12 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
+	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
+	{job: jobVersionPass, wait: 2 * time.Second, seed: (*workerAloneRig).seedVersionPass, check: workerAloneSQL(`select exists (
+		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
+		where a.slug = 'version-pass' and v.number = 1 and v.markdown is null and f.text_form = 2
+			and artifact_version_text(v.artifact_id, v.number) = 'The older version.')`)},
 	{job: jobHNSWFreeze, check: (*workerAloneRig).checkHNSWFreeze, unitTests: []string{
 		"TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
 		"TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
@@ -2204,7 +2215,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, pushSenderEnv(t, r.push))
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
-		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
+		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
 	} {
 		env[name] = "2s"
 	}
@@ -2528,6 +2539,18 @@ func (r *workerAloneRig) seedRetiredIndexes() {
 	}
 }
 
+func (r *workerAloneRig) seedSearchSegments() {
+	r.exec(`alter index search_items_bm25_message set (compaction = 'manual')`)
+	for n := range 9 {
+		r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			values ('message', $1, now(), 'message', $1, 'a segment', to_tsvector('english', 'a segment'))`, fmt.Sprintf("segment-%d", n))
+		r.exec(`select bm25_spill_index('search_items_bm25_message')`)
+	}
+	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
+		r.t.Fatal("nine spills left another number of segments than nine")
+	}
+}
+
 func (r *workerAloneRig) seedDeferredIndex() {
 	r.exec(`delete from schema_migrations where version = 20261222175305`)
 	r.exec(`drop index issue_task_progress_rules_rule`)
@@ -2634,6 +2657,11 @@ func (r *workerAloneRig) checkCompaction() {
 	r.waitSQL(`select count(*) = 1 and coalesce(max(version) = $2, false) from doc_updates where artifact_id = $1`, r.compaction, r.compactionHead)
 }
 
+func (r *workerAloneRig) seedVersionPass() {
+	id := r.seedDocument("version-pass", "The older version.")
+	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
+}
+
 func (r *workerAloneRig) seedEditNotice() {
 	r.editNotice = r.seedDocument("notice", "Before the human edit.")
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -2661,11 +2689,11 @@ func (r *workerAloneRig) checkBlockIndex() {
 
 func (r *workerAloneRig) seedDecisionStep() {
 	const spec = "# Spec\n\nThe corpus is written once.\n"
-	const ask = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
+	const block = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
 	const decisions = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
 	var issue textversionstest.WrittenIssue
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+ask, spec)
+		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+block, spec)
 	})
 	var document string
 	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
@@ -2675,10 +2703,34 @@ func (r *workerAloneRig) seedDecisionStep() {
 	r.seedUpdates(issue.Artifact, spec)
 	r.seedUpdates(document, decisions)
 	r.exec(`delete from doc_settlements_pending where artifact_id in ($1, $2)`, issue.Artifact, document)
-	r.exec(`insert into asks (issue_key, author, question, state, answer, block_id, block_artifact_id, created_at)
-		values ('ACME-8', `+workerAloneActor+`, 'Which build writes the corpus?', 'answered',
-			'{"user":"alice","selected":[],"text":"The base release.","at":"2026-11-01T01:00:00Z"}',
-			'q-alone', $1, '2026-11-01T00:00:00Z')`, issue.Artifact)
+	var ask string
+	r.scan(`insert into asks (issue_key, author, question, block_id, block_artifact_id, created_at)
+		values ('ACME-8', `+workerAloneActor+`, 'Which build writes the corpus?', 'q-alone', $1, '2026-11-01T00:00:00Z')
+		returning id::text`, []any{issue.Artifact}, &ask)
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		at, words := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC), "The base release."
+		places, err := graphstore.ReadAskPlaces(r.ctx, tx, nil, nil, &issue.Artifact)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		nodes, facts, _ := graphstore.AskFacts(ask, "ACME", nil, model.Actor{Kind: "session", ID: "worker-alone"}, at.Add(-time.Hour),
+			graphstore.NoEvent, places)
+		if err := graphstore.Write(r.ctx, tx, nodes, facts); err != nil {
+			r.t.Fatalf("state the ask that the step restores: %v", err)
+		}
+		if _, err := tx.Exec(r.ctx, `update asks set node_kind = 'ask', node_address = id::text where id = $1::uuid`, ask); err != nil {
+			r.t.Fatalf("mark the ask that the step restores: %v", err)
+		}
+		answered := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &words, At: at})
+		answered.Who, answered.At = model.Actor{Kind: "user", ID: "alice"}, at
+		if _, err := asks.SettleAtOnce(r.ctx, tx, ask, answered); err != nil {
+			r.t.Fatalf("answer the ask that the step restores: %v", err)
+		}
+	})
+	if !r.sqlBool(`select exists (select from graph_tuples where from_kind = 'ask' and from_id = $1
+		and kind = 'answer_state' and to_id = 'answered' and asserted)`, ask) {
+		r.t.Fatal("the node of the ask that the step restores holds no answer")
+	}
 }
 
 func (r *workerAloneRig) checkDecisionStep() {
@@ -2823,6 +2875,13 @@ func (r *workerAloneRig) seedCoverage() {
 func (r *workerAloneRig) checkCoverage() {
 	r.waitSQL(`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)
 	r.waitFor(coverageRecountedLine, func() bool { return r.p.logged(coverageRecountedLine) })
+}
+
+func (r *workerAloneRig) checkCoverageReport() {
+	r.waitFor("the worker's whole search coverage report", func() bool {
+		return r.p.logged(`msg="dispatch embedqueue: search coverage of a kind" kind=document_block`) &&
+			r.p.logged(`msg="dispatch embedqueue: search coverage reported"`)
+	})
 }
 
 func (r *workerAloneRig) seedDisplayTrees() {

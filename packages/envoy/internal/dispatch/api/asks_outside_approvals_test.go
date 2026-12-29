@@ -4,31 +4,18 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
-)
 
-type outsideApprovalAnswer struct {
-	Ask        *outsideAsk `json:"ask"`
-	ArtifactID string      `json:"artifact_id"`
-	Version    int         `json:"version"`
-	Approval   struct {
-		State         string        `json:"state"`
-		LatestVersion int           `json:"latest_version"`
-		AskID         string        `json:"ask_id"`
-		WaitingOn     string        `json:"waiting_on"`
-		RequestedBy   *outsideActor `json:"requested_by"`
-	} `json:"approval"`
-	Coverage []string `json:"coverage"`
-}
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+)
 
 var outsideApprovalOptions = []outsideOption{
 	{Label: "Approve", Description: "Approve this version of the document."},
 	{Label: "Request changes", Description: "Say what must change before it can be approved."},
-}
-
-func approvalRequestsAt(version, document string) string {
-	return "/api/" + version + "/artifacts/" + document + "/approval-requests"
 }
 
 func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
@@ -195,6 +182,85 @@ func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 	}
 }
 
+func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	session, follower := outsideSession("session-asks-again"), outsideSession("session-follows-the-request")
+	for _, names := range [][]string{{"spec.md"}, {"spec.md", "verification.md"}} {
+		t.Run(fmt.Sprint(names), func(t *testing.T) {
+			cited := createOutsideIssue(t, rig.handler, "AGAIN", fmt.Sprintf("Cited with %d", len(names)), "Cited.\n")
+			issue := createOutsideIssue(t, rig.handler, "AGAIN", fmt.Sprintf("Asks about %d", len(names)), "A spec.\n")
+			documents := map[string]string{"spec.md": issue.Spec}
+			body := map[string]any{}
+			if len(names) > 1 {
+				documents["verification.md"] = uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID
+				body["include_verification"] = true
+			}
+			request := func() string {
+				t.Helper()
+				return decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), body, http.StatusCreated)).Ask.ID
+			}
+			ask := request()
+			follower.must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/followers/"+follower.session, nil, http.StatusOK)
+			for _, name := range names {
+				uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, name, "# Revised\n\nTwo.\n")
+				rig.settle(t, documents[name])
+			}
+
+			body["summary"] = "It now follows dispatch://" + cited.Key + "."
+			if again := request(); again != ask {
+				t.Fatalf("the second request opened the ask %s, want the open one, %s, asked again", again, ask)
+			}
+
+			type editedEvent struct {
+				ID      int64  `json:"id"`
+				Type    string `json:"type"`
+				Payload struct {
+					Quiet    bool `json:"quiet"`
+					Approval struct {
+						RequestedVersion int                       `json:"requested_version"`
+						Documents        []outsideApprovalDocument `json:"documents"`
+					} `json:"approval"`
+				} `json:"payload"`
+			}
+			events := outsideRead[[]editedEvent](t, rig.handler, "/api/v1/issues/"+issue.Key+"/events?limit=200")
+			events = slices.DeleteFunc(events, func(event editedEvent) bool {
+				return event.Type != "ask.edited"
+			})
+			edited := events[len(events)-1]
+			if edited.Payload.Quiet {
+				t.Errorf("the ask.edited of the second request is quiet, so nobody is told of its new summary")
+			}
+			told, err := outbox.SelectWriteDestinations(t.Context(), t.Context, outbox.Deps{Store: rig.database}, []int64{edited.ID})
+			if err != nil {
+				t.Fatalf("read whom the ask.edited goes to: %v", err)
+			}
+			if !slices.ContainsFunc(told[0].Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "session" && item.ID == follower.session
+			}) {
+				t.Errorf("the ask.edited of the second request goes to %+v, want the follower %s among them", told[0].Items, follower.session)
+			}
+			if edited.Payload.Approval.RequestedVersion != 2 || len(edited.Payload.Approval.Documents) != len(names) {
+				t.Errorf("the ask.edited of the second request states %s, want version 2 of %v", asJSON(t, edited.Payload.Approval), names)
+			}
+			for _, document := range edited.Payload.Approval.Documents {
+				if document.Version != 2 || document.RequestedVersion != 2 {
+					t.Errorf("the ask.edited of the second request asks about version %d of %s, which is at %d, want 2 and 2", document.RequestedVersion, document.Name, document.Version)
+				}
+			}
+			var mentions []string
+			for _, edge := range graphEdges(t, rig.handler, url.Values{"to": {"dispatch://" + cited.Key}}).Edges {
+				if edge.Node.Kind == "block" && strings.HasPrefix(edge.Node.ID, "ask/"+ask+"#") {
+					mentions = append(mentions, fmt.Sprintf("%s at %s", edge.Kind, asJSON(t, edge.SourceSeq)))
+				}
+			}
+			if want := []string{fmt.Sprintf("mentions at %d", edited.ID)}; !slices.Equal(mentions, want) {
+				t.Errorf("the issue that the new summary names is linked from the ask by %q, want %q, the ask.edited", mentions, want)
+			}
+		})
+	}
+}
+
 func TestAV2ApprovalRequestAnswersItsAskItsApprovalAndItsCoverage(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
@@ -301,5 +367,73 @@ func requireV2ApprovalRefusal(
 	}
 	if appended := len(outsideEventsOf(t, handler, issue)) - events; appended != 0 {
 		t.Fatalf("the refusal appended %d events, want none", appended)
+	}
+}
+
+func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	alice := outsidePerson("alice")
+	issue := createOutsideIssue(t, rig.handler, "SHOWN", "An answered question", "A spec.\n\n"+outsideAskBlock("way", "Which way?"))
+	rig.settle(t, issue.Spec)
+	ask := outsideAskOfBlock(t, outsideAsksOf(t, rig.handler, issue.Key, "open"), "way").ID
+	copied := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", documentMarkdown(t, rig.handler, issue.Spec)).Artifact.ID
+	alice.must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
+		map[string]any{"state": "answered", "text": "West.", "expected_edited_at": nil}, http.StatusOK)
+	documents := map[string]string{"the document of the question": issue.Spec, "a copy of it": copied}
+	approved := map[string]int{}
+	for name, document := range documents {
+		rig.settle(t, document)
+		approved[name] = reviewDocument(t, rig.handler, document, "alice", "approved", "").Version
+	}
+	seedExec(t, rig.database, "the question open in its row alone", `update asks set state = 'open', answer = null where id = $1`, ask)
+
+	for name, document := range documents {
+		t.Run(name, func(t *testing.T) {
+			before := approved[name]
+			reviseDocument(t, rig.handler, document, "A spec.", "Another spec.", before+1)
+			reviseDocument(t, rig.handler, document, "Another spec.", "A spec.", before+2)
+
+			if text := versionMarkdown(t, rig.handler, document, before+2); !strings.Contains(text, `answered_by="alice"`) {
+				t.Fatalf("version %d reads\n%s\nwant it to show alice's answer, which the graph alone still holds", before+2, text)
+			}
+			requireCarriedTo(t, rig.handler, document, before, before+2, "with the approved text back")
+		})
+	}
+}
+
+func TestACarryOverACopiedQuestionIsJudgedForWhoAnsweredItInTheGraph(t *testing.T) {
+	t.Parallel()
+	const statement = "Dispatch reads UNSEEN-1."
+	rig := newOutsideRig(t, func(options *testServerOptions) { options.specRoots = "ACME-1" })
+	tree := seedSpecFormTree(t, rig.handler, rig.database, rig.deps)
+	seedMember(t, rig.database, rig.deps, accessRestricted, "restricted", "ACME")
+	alice := outsidePerson("alice")
+	alice.must(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "UNSEEN", "name": "Unseen"}, http.StatusCreated)
+	seedExec(t, rig.database, "the project only its members see", `update projects set visibility = 'private' where key = 'UNSEEN'`)
+
+	for _, answer := range []struct{ node, row, state string }{
+		{node: accessRestricted, row: "alice", state: "approved"},
+		{node: "alice", row: accessRestricted, state: "stale"},
+	} {
+		t.Run("answered by "+answer.node, func(t *testing.T) {
+			issue := createFormIssue(t, rig.handler, tree.outside, "A question for "+answer.node, carrySpec("Dispatch keeps each message.")+"\n"+carryBlock(statement))
+			rig.settle(t, issue.PrimaryArtifactID)
+			ask := outsideAskOfBlock(t, outsideAsksOf(t, rig.handler, issue.Key, "open"), "which").ID
+			copied := uploadFormDocument(t, rig.handler, issue.Key, "verification.md",
+				"# Verification\n\n:::check{#person}\n"+statement+"\n:::\n\n"+documentMarkdown(t, rig.handler, issue.PrimaryArtifactID)).ID
+			rig.settle(t, copied)
+			reviewDocument(t, rig.handler, copied, "alice", "approved", "")
+			reparentFormIssue(t, rig.handler, issue.Key, tree.root)
+			outsidePerson(answer.node).must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
+				map[string]any{"state": "answered", "selected": []string{"Keep it"}, "expected_edited_at": nil}, http.StatusOK)
+			seedExec(t, rig.database, "another person's answer in the row", `update asks set answer = jsonb_set(answer, '{user}', to_jsonb($2::text)) where id = $1`, ask, answer.row)
+
+			rig.settle(t, copied)
+
+			if approval := readApproval(t, rig.handler, copied).Approval; approval == nil || approval.State != answer.state {
+				t.Errorf("the approval of the copy is %+v, want %s: the graph says that %s answered", approval, answer.state, answer.node)
+			}
+		})
 	}
 }

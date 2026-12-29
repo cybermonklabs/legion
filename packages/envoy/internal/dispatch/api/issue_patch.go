@@ -20,14 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -82,14 +86,14 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		return
 	}
 	if call.fields.Labels != nil {
-		warnOfALoneCR(r, "labels", (*call.fields.Labels)...)
+		apiform.WarnLoneCR(r.Context(), "labels", (*call.fields.Labels)...)
 	}
 	if call.fields.LabelsAdd != nil {
-		warnOfALoneCR(r, "labels_add", (*call.fields.LabelsAdd)...)
+		apiform.WarnLoneCR(r.Context(), "labels_add", (*call.fields.LabelsAdd)...)
 	}
 	if call.fields.ExternalLinks != nil {
 		for _, link := range *call.fields.ExternalLinks {
-			warnOfALoneCR(r, "external_links.url", link.URL)
+			apiform.WarnLoneCR(r.Context(), "external_links.url", link.URL)
 		}
 	}
 	call.writer, call.key = writer, r.PathValue("key")
@@ -104,7 +108,7 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		return
 	}
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
-	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange,
+	WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange,
 		AdmissionChecked: call.fields.CheckAdmission}, written.advice))
 }
 
@@ -222,7 +226,7 @@ func errIssueChanged() error {
 
 type issueWriteResult struct {
 	issue           model.Issue
-	advice          *writeAdvice
+	advice          *displaymodel.WriteAdvice
 	previousLastSeq int
 	wrote           bool
 	appended        []*model.Event
@@ -298,7 +302,7 @@ func (s *server) readIssueWrite(ctx context.Context, call issueWriteCall) (issue
 			return issueWriteRead{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
 		if length := text.Units16(*input.Title); length > contracts.IssueTitleMax {
-			return issueWriteRead{}, capExceededError("title", length, contracts.IssueTitleMax)
+			return issueWriteRead{}, apiform.CapExceeded("title", length, contracts.IssueTitleMax)
 		}
 	}
 	if input.Status != nil {
@@ -996,20 +1000,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 	linksMoved := needsChange != nil && needsChange.moved()
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
-	var closingAsks withdrawal
-	var restore restoration
-	var restoredEvents []*model.Event
+	var closingAsks *asking.Withdrawal
+	var restored asking.Restoration
 	switch {
 	case closing:
-		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
+		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, ledger, key, actor)
 	case reopening:
-		if restore, err = s.prepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
-		}
+		restored, err = s.restoreAsks(documentCtx, tx, ledger, key, actor)
 	}
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	restoredEvents := restored.Events
 	var above reopenAbove
 	if reopening && s.deps.ParentStatusRule.On() {
 		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chain); err != nil {
@@ -1026,8 +1028,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: scopedAskIDs(closingAsks.asks),
-		opened:   scopedAskIDs(restore.restored),
+		excluded: closingAsks.AskIDs(),
+		opened:   restored.Restored,
 	})
 	if input.ExternalLinks != nil {
 		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
@@ -1206,7 +1208,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	var withdrawn []model.Ask
 	appended := append([]*model.Event{}, restoredEvents...)
 	if closing {
-		if withdrawn, appended, err = s.recordWithdrawnAsksTx(ledger, key, closingAsks, actor); err != nil {
+		if withdrawn, appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1260,9 +1262,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	var logins *events.Logins
 	if statusChanged || movedAssignees != nil {
 		if statusChanged && slices.Contains(changedFields, "closed_at") {
-			logins = events.IssueLoginsOf(key, movedLogins(nil, movedAssignees...)...)
+			logins = events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key, events.MovedLogins(nil, movedAssignees...)...)
 		} else {
-			payload.ThreadLogins = movedLogins(nil, movedAssignees...)
+			payload.ThreadLogins = events.MovedLogins(nil, movedAssignees...)
 		}
 	}
 	// An issue's own field write made for a run (store.WithRun, which withinGoingRun puts on a
@@ -1499,7 +1501,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			issue := after
 			issue.LastSeq = appendedIssueLastSeq(key, appended)
 			projectWrittenIssue(ctx, tx, &issue)
-			reply, err := json.Marshal(withAdvice(issuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
+			reply, err := json.Marshal(displaymodel.WithAdvice(issuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
 			if err != nil {
 				return fmt.Errorf("encode the checked admission reply: %w", err)
 			}
@@ -1611,7 +1613,7 @@ func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 		counted--
 	}
 	if counted > contracts.MaxIssueLabels {
-		return nil, countExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+		return nil, apiform.CountExceeded(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
 	}
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))

@@ -41,7 +41,6 @@ import (
 //go:fix inline
 type AbsentField = absent.Field
 
-// Reasons a past-time answer can leave out a field.
 const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
