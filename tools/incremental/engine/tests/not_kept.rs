@@ -283,8 +283,12 @@ fn a_part_of_the_start_hides_nothing_where_nobody_watched() {
         };
         let run = |name: &str| {
             let mut ran = done(name, Vec::new());
-            ran.parts =
-                vec![Part { files: vec!["module".to_owned()], asked: vec![got(own("part", name), "1")], start, later: Vec::new() }];
+            ran.parts = vec![Part {
+                files: vec!["module".to_owned()],
+                asked: vec![got(own("part", name), "1")],
+                start,
+                later: Vec::new(),
+            }];
             ran
         };
         let mut plugin = Closures::new(vec![asker("a", "P")], answer, run);

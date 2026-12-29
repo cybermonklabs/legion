@@ -584,11 +584,17 @@ fn what_stands_for_a_file_of_the_start_that_is_used_later_keeps_the_unit_where_t
     assert_eq!(project.ran(), NONE);
     for (unit, is_used) in [("early", false), ("reads", true), ("looks", true), ("child", true), ("never", true)] {
         let record = project.records(unit)[0].to_string();
-        let has = [r#"{"own":["later","prog"]}"#, r#"{"file":"prog"}"#, r#"{"link":"prog"}"#].map(|one| record.contains(one));
+        let has =
+            [r#"{"own":["later","prog"]}"#, r#"{"file":"prog"}"#, r#"{"link":"prog"}"#].map(|one| record.contains(one));
         assert_eq!(has, [is_used, false, false], "{unit}: {record}");
     }
     fs::remove_file(project.scratch.path("prog")).unwrap();
     assert_eq!(project.ran(), ["without"]);
+    let mut engine = project.engine("run");
+    engine.arg("--root").arg(project.scratch.path("")).args(["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin")]);
+    let refused = engine.arg("whole=start:later:nothing").output().unwrap();
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && error.contains("of whole: only a part with start can have later"), "{error}");
 }
 
 /// Test 13 of the contract: the same part, and the program never looks at its `ready` mark. Then the part hides nothing.

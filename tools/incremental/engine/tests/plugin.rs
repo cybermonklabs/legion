@@ -126,10 +126,6 @@ fn a_plugin_that_breaks_the_messages_ends_the_engine_with_its_name() {
             "a boolean",
         ),
         (
-            r#"{"ran": {"unit": "a", "ended": "done", "parts": [{"files": [], "asked": [], "later": [{"own": ["x", "a"]}]}]}}"#,
-            "of a: only a part with start can have later",
-        ),
-        (
             r#"{"ran": {"unit": "a", "ended": "done", "parts": [{"files": [], "asked": [], "starts": true}]}}"#,
             "`starts`",
         ),

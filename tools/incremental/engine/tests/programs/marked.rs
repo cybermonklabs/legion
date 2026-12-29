@@ -251,7 +251,8 @@ fn main() {
             // What stands for the content of that file does not change here.
             if ["start", "warm"].contains(&how) {
                 let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
-                ran["parts"] = json!([{"files": ["prog"], "asked": asked, "start": true}]);
+                // One that gives `later` to a part that is not of the start.
+                ran["parts"] = json!([{"files": ["prog"], "asked": asked, "start": name != "whole"}]);
                 if what.starts_with("later:") {
                     ran["parts"][0]["later"] = json!([[{"own": ["later", "prog"]}, "yes"]]);
                 }
