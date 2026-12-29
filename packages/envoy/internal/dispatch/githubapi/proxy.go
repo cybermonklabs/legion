@@ -266,7 +266,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub installation token: " + err.Error(), "code": codeUpstream})
 		return
 	}
-	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub &&
+	revalidate := revalidateCache(r.Header)
+	useStored := r.Header.Get(SourceHeader) != SourceGitHub && (!revalidate || group != "pulls")
+	if facts != nil && read.stored != nil && useStored &&
 		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
 		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
 		switch {
@@ -291,7 +293,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		stales = read.stales(owner, repo, group)
 	}
 	key := responseKey{client: client, path: target}
-	answer, err := cache.read(r.Context(), key, revalidateCache(r.Header), stales, func(ctx context.Context, etag string) (proxyResponse, error) {
+	answer, err := cache.read(r.Context(), key, revalidate, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
 		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 		if err == nil {
 			if limited := githubapp.RateLimit(status, header, body); limited != nil {

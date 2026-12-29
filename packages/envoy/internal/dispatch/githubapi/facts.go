@@ -8,17 +8,10 @@ import (
 	"strings"
 )
 
-// The dashboard polls a pull request, a head's check runs and a head's workflow runs every 30
-// seconds (GitHubLink). Dispatch stores each of them from GitHub's events: a pull request's head,
-// state and title from each pull_request event, and a head's check runs and workflow runs in the CI
-// record, from the CI lane's deliveries. The proxy answers such a read from Facts, with no call to
-// GitHub, and asks Facts on every request, so the first request after an event's write answers
-// what the event wrote. A read Facts cannot answer goes to GitHub, conditional on the ETag the
-// cache keeps (responseCache).
-
-// Facts is what Dispatch stores from GitHub's events, read for the proxy (githubfacts.Store).
-// Each method answers false where the store holds no answer it can stand behind, and the proxy
-// then reads GitHub.
+// Facts is the pull request and continuous integration data Dispatch stores from GitHub events
+// (githubfacts.Store). The proxy asks Facts on each request eligible for a stored answer.
+// A method returns false where the store holds no complete answer, and the proxy then asks
+// GitHub with the cached ETag when it has one.
 type Facts interface {
 	// PullRequest is the pull request number of repository (owner/name).
 	PullRequest(ctx context.Context, repository string, number int) (PullRequest, bool, error)

@@ -1,17 +1,19 @@
 kind: Fixed
 body: |-
-  GitHub cards in Dispatch no longer poll every 30 seconds. Check-state events refresh the
-  matching pull request links and checks, including pull requests from forks. Dispatch's
-  automatic closes, pull request finalization, and attribution changes refresh the matching
-  links and unfurls. If the socket misses events during replay, Dispatch rereads mounted
-  GitHub cards once.
+  GitHub cards in Dispatch no longer poll every 30 seconds. Dispatch check-state events reread
+  the matching pull request links and check lists. A check event from a fork can identify the
+  parent pull request. Finalization, attribution changes, and Dispatch's automatic closes reread
+  the matching pull request links and unfurls. A close-triggered read asks GitHub to revalidate
+  while Dispatch may still be waiting for the close webhook. If socket replay misses events,
+  Dispatch rereads mounted GitHub cards once, including GitHub issue unfurls.
 
-  Known gap: GitHub issue cards have no matching content event. A title or body edit alone can
-  leave even an attributed pull request's unfurl stale. Finalization requires completed
-  attribution and a closed or merged pull request. Removing attribution sends an event to the
-  former issue. A cross-repository link on a Dispatch issue can qualify an open pull request for
-  check-state events. Cards can read missing or stale data on mount and refresh stale data when
-  the window regains focus. Unfurls also retry transient proxy failures up to the retry limit.
+  Known gap: GitHub issue cards have no matching content event. A GitHub check run that leaves
+  Dispatch's published check state unchanged can wait for the next window focus that refreshes
+  stale data. A title or body edit alone can leave even an attributed pull request's unfurl stale.
+  Finalization requires completed attribution and a closed or merged pull request. Removing
+  attribution sends an event to the former issue. A cross-repository link on a Dispatch issue can
+  qualify an open pull request for check-state events. Cards can read missing or stale data on
+  mount, and unfurls retry transient proxy failures up to the retry limit.
 time: 2026-12-29T16:51:52.061669511Z
 custom:
     Issue: INFRA-3663

@@ -583,12 +583,16 @@ const GITHUB = {
   refetchOnReconnect: false,
 } as const;
 
+export function githubQueryNeedsRevalidation({ client, queryKey }: QueryFunctionContext): boolean {
+  return client.getQueryState(queryKey)?.isInvalidated === true;
+}
+
 export function readGitHubQuery(
-  { client, queryKey }: QueryFunctionContext,
+  context: QueryFunctionContext,
   path: string,
   headers?: Readonly<Record<string, string>>
 ): Promise<Response> {
-  if (client.getQueryState(queryKey)?.isInvalidated) {
+  if (githubQueryNeedsRevalidation(context)) {
     return api.githubRest(path, { headers: { ...headers, "Cache-Control": "no-cache" } });
   }
   return headers === undefined ? api.githubRest(path) : api.githubRest(path, { headers });

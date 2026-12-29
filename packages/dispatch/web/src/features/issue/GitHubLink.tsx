@@ -3,7 +3,7 @@ import { type QueryFunctionContext, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { isFinalGitHubProxyError } from "../../api/client";
-import { GITHUB, readGitHubQuery } from "../../api/queries";
+import { GITHUB, githubQueryNeedsRevalidation, readGitHubQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -160,16 +160,28 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
+  const checksKey = ["github-link-checks", link.url] as const;
   const githubReference = useQuery({
     ...GITHUB,
     enabled: address !== undefined,
     queryKey: ["github-link", link.url],
     queryFn: async (context) => {
+      const revalidate = isPullRequest && githubQueryNeedsRevalidation(context);
+      const { client, queryKey } = context;
+      const previousHead = client.getQueryData<GitHubReference>(queryKey)?.head?.sha;
       const response = await readGitHubQuery(
         context,
         `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`
       );
-      return (await response.json()) as GitHubReference;
+      const reference = (await response.json()) as GitHubReference;
+      const nextHead = reference.head?.sha;
+      if (revalidate && nextHead !== undefined && nextHead !== previousHead) {
+        client
+          .getQueryCache()
+          .build(client, { ...GITHUB, queryKey: [...checksKey, nextHead] })
+          .invalidate();
+      }
+      return reference;
     },
     retry: false,
   });
@@ -177,7 +189,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const checks = useQuery({
     ...GITHUB,
     enabled: headSHA !== undefined,
-    queryKey: ["github-link-checks", link.url, headSHA],
+    queryKey: [...checksKey, headSHA],
     queryFn: async (context) => {
       const head = await readHeadChecks(
         context,

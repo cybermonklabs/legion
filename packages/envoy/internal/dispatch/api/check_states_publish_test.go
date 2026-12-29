@@ -284,6 +284,22 @@ func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *
 		t.Fatalf("the payload of k1 at H1 is\n%s\nwant\n%s", gotJSON, wantJSON)
 	}
 	parseWithContractsSchema(t, events[0].Raw)
+
+	t.Run("fork payload", func(t *testing.T) {
+		const parent = "acme-upstream/widgets"
+		rig := newCheckStatesRig(t, checkStatesWithCI)
+		writeHead(t, rig.database, parent, 70, eachHeadH3, "open", rig.issue)
+		rig.exec(t, `update pull_request_heads set read_via = $2 where repo = $1 and number = 70`, parent, ciJobRepository)
+		settleOwed(t, rig)
+
+		rig.ci.webhook(ciJobRepository, eachHeadH3, checkStatesJob, 961, "completed", "success", ciRunCompletedAt)
+		published := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH3)
+		wantCISuccess(t, "the fork's success", published, eachHeadH3)
+		if want := []model.CheckStatePullRequestRef{{Repo: parent, Number: 70}}; !slices.Equal(published[0].Payload.PullRequestRefs, want) {
+			t.Fatalf("the fork's event names pull request refs %v, want %v", published[0].Payload.PullRequestRefs, want)
+		}
+		parseWithContractsSchema(t, published[0].Raw)
+	})
 }
 
 var publishContractsBun = sync.OnceValue(func() error {
