@@ -22,13 +22,21 @@
   Verify that `ci`'s own selection determines what ran again.
 
   - **After only merges of `main` and their conflict resolutions**, count qualifying older passes even if `main` changed an input.
-    Find conflicts with `git merge-tree --write-tree <older-head> <newest-main>`, using the newest `main` included in the new head.
+    Find conflicts with `git merge-tree --write-tree --name-only <older-head> <newest-main>`, using the newest `main` included in the new head.
     Outside the files that command names as conflicts, require the new head to match its result except for the changes below.
     Find the base with `git merge-base <older-head> <newest-main>`.
-    Use `comm -12` on the sorted results of `git diff --name-only <merge-base> <side>` for the older head and that `main`.
-    Omit files with the same contents at the older head and that `main`.
+    Check if the older head contains the exact pull request head that later landed on that `main` as a squash.
+    Verify this with `git merge-base --is-ancestor <other-pull-request-head> <older-head>`.
+    In that case, run `git merge-tree --write-tree <original-main> <other-pull-request-head>`.
+    Use the `main` commit on which the older head was built as `<original-main>`.
+    If the command succeeds without conflicts, use its tree as the base.
+    Otherwise keep the plain merge base.
+    List the files that differ from the base on each side with `git diff --name-only <base> <side>`.
+    Sort both lists and use `comm -12` to find files that both sides changed.
+    Omit files outside the conflict list if their contents match on both sides.
+    Treat every file in the trial merge's conflict list as changed by both sides, including for point 11b's package list.
     Require the whole build of the current selection to pass at the new head.
-    Run each selected small test reached by a file that both sides changed to different contents.
+    Run each selected small test reached by a file that both sides changed.
     Find those tests with `bazel query 'kind(test, rdeps(//..., set(<files>)))'`.
     For a `BUILD.bazel` file, include every selected small, non-manual test in its package and every such test that depends on that package.
     Check a changed `.bzl` file's loads at the new head with `git grep -l`.
@@ -40,6 +48,81 @@
     For a generated file outside the conflict list that differs from the trial merge, require its generator's check to pass at the new head.
     For any other difference outside the conflict list, verify it holds only what the merge needs to compile or behave correctly.
     Treat these files as changed by both sides and rerun the tests they reach.
+
+    - **11b. Approval before tests finish.**
+      You can approve before the other required tests finish at the new head if a case below applies.
+      Point 11b takes precedence over the general requirement for a pass for every test that `ci` would run.
+      It also takes precedence over the requirement below for every rerun test to pass at the new head.
+      The three-overtaking and Go comment cases also take precedence over both build pass requirements above.
+      Apply every other merge condition.
+
+      - A run is complete when every label in its selection has a qualifying pass.
+        Count passes from older heads if they qualify under this section's rules.
+        Count an overtaking when one commit on `main` makes a new head necessary after a run became complete.
+        The commit must cause a conflict, a compile failure, or a vet failure in the merge.
+        Count each `main` commit only once.
+
+      - Verify that the new head contains only a plain merge of `main` and the changes the rule above permits.
+
+      - Use one of these cases.
+
+        - **After an overtaking.**
+          Verify that `main` overtook at least one complete run of this pull request.
+
+        - **After three overtakings.**
+          Verify that `main` overtook complete runs of this pull request at least three times.
+          Those overtakings can follow different complete runs.
+          Find each target, such as an image or web build, that contains a non-Go file the pull request changes.
+          Require these targets to build at the new head.
+
+        - **Conflicts only in Go comments.**
+          Require a complete earlier run of this pull request.
+          This case needs no overtaking.
+          Verify that the plain trial merge reports at least one conflict.
+          Require each conflict to be a content conflict in a Go file.
+          Reject modify/delete, rename/delete and rename/rename conflicts.
+          Require the new head to match the plain trial merge outside the conflict files.
+          Compute a trial tree with `git merge-tree --write-tree -X ours <older-head> <newest-main>`.
+          Compute another with `git merge-tree --write-tree -X theirs <older-head> <newest-main>`.
+          Compare each conflicted Go file across both trial trees and the new head after removing ordinary comments.
+          Treat compiler-read comments as code.
+          Keep `//go:` lines, `// +build` lines and the text before `import "C"` in the comparison.
+          Require all three versions to match.
+
+      - Require one vet of the merge to pass at the new head under the build tag sets that `ci` uses.
+        Use the selected `go_vet` test targets of each changed Go module.
+        For Envoy, use `//packages/envoy:code_rules_vet` and `//packages/envoy:go_vet_darwin`.
+        In the three-overtaking case, require both Envoy targets together with `//packages/envoy:go_vet_linux`.
+        In that case, also require the `go_vet` targets of each other changed Go module.
+
+      - Find each Go package in which both sides changed a file.
+        Compare both sides to the base from the merge rule above.
+        Count files of any type.
+        The two sides can change different paths in the package.
+        Use only the package's small tests in `ci`'s selection at the new head.
+        If the package has no small tests, use all its `medium` tests.
+        Require these tests in every case.
+        In the overtaking cases, require them to pass at the new head.
+
+      - If the pull request changes access or stored data, identify the checks that cover those changes.
+        Require those checks to pass at the new head.
+
+      - If the pull request migrates the Dispatch store, require `//packages/envoy/internal/dispatch/store:store_test` to pass at the new head.
+        Require every `store_test_shard_<n>` target in that package to pass at the new head.
+        The `store_test` target runs only shard 1.
+        If the pull request migrates another database, require its own migration tests to pass at the new head.
+        For the cipher store, use `//packages/envoy/internal/cipher/store:store_test` and `//packages/envoy/internal/cipher/store:store_migrations_test`.
+
+      - Verify that each other required test has started at the new head.
+        If the whole build may run beside the merge, verify that it has started at the new head.
+        Block approval for a compile, type or test error at the new head.
+        After a build failure, approve only if the sole error was in infrastructure.
+        For each target that did not build, verify that another `--sh` run at the new head built its whole package.
+        A `ci` run that has started at the new head counts as a start for the tests it selects.
+        Apply the failure and timeout rules below to each started test, wherever it ran.
+        Use that test run's log to verify any timeout.
+        Name the unfinished tests and any unfinished whole build in your approval.
+
     Require a pass at the new head for every test these merge rules require you to run again.
   - **After any other change**, verify the tested commit, flags, configuration, and platform in the linked run record.
     Count passes only from GitHub's `ci`, the build service, or a qualifying `test-target.yaml` run.
