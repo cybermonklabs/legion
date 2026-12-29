@@ -156,56 +156,81 @@ describe("keepNatsCredential", () => {
 		expect(fake.reconnects).toEqual([]);
 	});
 
-  test("a renewal leaves the reconnect to a switch that lands a newer token during its flush", async () => {
-    const broker = stubBroker(2);
-    let session = "ses_a";
-    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-    await credential.ready();
-    credential.authenticator("nonce-1");
-    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    let flushing = false;
-    fake.connection.flush = () => {
-      flushing = true;
-      return new Promise<void>(() => {});
-    };
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
-    jest.advanceTimersByTime(1_000);
-    await turnsUntil("the renewal's flush asked for", () => flushing);
-    session = "ses_b";
-    await credential.renew(AbortSignal.timeout(1_000), true);
-    jest.advanceTimersByTime(5_000);
-    await turn();
-    stop();
-    expect(credential.needsReconnect()).toBe(true);
-    expect(fake.reconnects).toEqual([]);
-  });
+	test("a renewal leaves the reconnect to a switch that lands a newer token during its flush", async () => {
+		const broker = stubBroker(2);
+		let session = "ses_a";
+		const credential = brokerNatsCredential(
+			podEnvironment(broker.url),
+			() => session,
+		);
+		await credential.ready();
+		credential.authenticator("nonce-1");
+		const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+		let flushing = false;
+		fake.connection.flush = () => {
+			flushing = true;
+			return new Promise<void>(() => {});
+		};
+		const stop = keepNatsCredential(fake.connection, credential, () => {});
+		jest.advanceTimersByTime(1_000);
+		await turnsUntil("the renewal's flush asked for", () => flushing);
+		session = "ses_b";
+		await credential.renew(AbortSignal.timeout(1_000), true);
+		jest.advanceTimersByTime(5_000);
+		await turn();
+		stop();
+		expect(credential.needsReconnect()).toBe(true);
+		expect(fake.reconnects).toEqual([]);
+	});
 
-  test("a renewal that lands no new token is logged, never naming the token", async () => {
-    const broker = stubBroker(2);
-    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
-    await credential.ready();
-    credential.authenticator("nonce-1");
-    broker.state.down = true;
-    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const warnings: string[] = [];
-    const logged: string[] = [];
-    const stop = keepNatsCredential(
-      fake.connection,
-      credential,
-      (text) => warnings.push(text),
-      (text) => logged.push(text),
-    );
-    try {
-      jest.advanceTimersByTime(1_000);
-      await turnsUntil("logged the renewal", () => logged.length > 0);
-      expect(logged.join("\n")).toContain("landed no new token");
-      for (const one of broker.state.minted) expect(logged.join("\n")).not.toContain(one.value);
-      expect(warnings).toEqual([]);
-      expect(fake.reconnects).toEqual([]);
-    } finally {
-      stop();
-    }
-  });
+	test("successive renewal failures within WARN_AGAIN_MS are each logged, recovery is logged, no warnings", async () => {
+		const broker = stubBroker(2);
+		const credential = brokerNatsCredential(
+			podEnvironment(broker.url),
+			"ses_a",
+		);
+		await credential.ready();
+		credential.authenticator("nonce-1");
+		broker.state.down = true;
+		const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+		const warnings: string[] = [];
+		const logged: string[] = [];
+		const stop = keepNatsCredential(
+			fake.connection,
+			credential,
+			(text) => warnings.push(text),
+			(text) => logged.push(text),
+		);
+		try {
+			// First failure at the renewal due (~1s into the token).
+			jest.advanceTimersByTime(1_000);
+			await turnsUntil("first failure logged", () => logged.length >= 1);
+			expect(logged[0]).toContain("landed no new token");
+			expect(logged[0]).toContain("1 renewal failed since");
+			for (const one of broker.state.minted)
+				expect(logged[0]).not.toContain(one.value);
+
+			// Second failure at the first retry (2s later) — must not be suppressed.
+			jest.advanceTimersByTime(2_000);
+			await turnsUntil("second failure logged", () => logged.length >= 2);
+			expect(logged[1]).toContain("landed no new token");
+			expect(logged[1]).toContain("2 renewals failed since");
+
+			// Bring the broker back so the next renewal succeeds.
+			broker.state.down = false;
+
+			// Third retry (4s later) — should succeed and log recovery.
+			jest.advanceTimersByTime(4_000);
+			await turnsUntil("recovery logged", () => logged.length >= 3);
+			expect(logged[2]).toContain("renewal recovered after 2 failures");
+
+			// No warnings were emitted for any recoverable failure.
+			expect(warnings).toEqual([]);
+			expect(fake.reconnects).toEqual([]);
+		} finally {
+			stop();
+		}
+	});
 
 	test("a closed connection ends the keeper, its status reader too", async () => {
 		const broker = stubBroker(2);
@@ -454,8 +479,9 @@ describe("keepNatsCredential with a refused live token", () => {
 					state: () => `${broker.state.trades} trades`,
 				},
 			);
-			expect(logged).toHaveLength(6);
-			expect(logged[5]).toContain("(Authorization Violation)");
+			expect(logged).toHaveLength(7);
+			expect(logged[4]).toContain("recovered after 4 server refusal");
+			expect(logged[6]).toContain("(Authorization Violation)");
 		} finally {
 			stop();
 		}
@@ -561,8 +587,9 @@ describe("keepNatsCredential with a refused live token", () => {
 
 			fake.push("error", VIOLATION);
 			await readerAtRest(fake);
-			expect(logged).toHaveLength(3);
-			expect(logged[2]).toContain("(Authorization Violation)");
+			expect(logged).toHaveLength(4);
+			expect(logged[2]).toContain("recovered after 2 server refusal");
+			expect(logged[3]).toContain("(Authorization Violation)");
 			expect(warnings).toEqual([]);
 		} finally {
 			stop();
