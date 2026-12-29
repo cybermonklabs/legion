@@ -22,7 +22,18 @@ func blockCarryAgainstWhole(t *testing.T, approvedText string, version *pmdoc.No
 	}
 	input.approved, input.approvedText, input.version = approvedTree, approvedText, version
 	input.approvedOtherRenderer = pmdoc.OtherRenderer(stamp)
-	want, carried, wantErr := carryVerdictOver(input, carryCases[:])
+	counted := 0
+	input.renders = func() { counted++ }
+	var want string
+	var carried bool
+	var wantErr error
+	actual, _, _ := pmdoc.RenderActivityForTest(func() {
+		want, carried, wantErr = carryVerdictOver(input, carryCases[:])
+	})
+	if counted != actual || actual == 0 {
+		t.Fatalf("the whole carry counted %d renders and rendered %d documents, want each render counted", counted, actual)
+	}
+	input.renders = nil
 	approved, err := buildApprovedCarry(nil, wholeCauseApprovedVersion, pmdoc.ServedSchema(), 1, approvedText, stamp)
 	if err != nil {
 		t.Fatalf("the approved version's carry records: %v", err)

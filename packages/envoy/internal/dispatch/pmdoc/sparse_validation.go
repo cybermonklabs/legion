@@ -50,7 +50,7 @@ func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent
 	if l.Schema() != ServedSchema() {
 		return nil, ErrSchemaChangedTwice
 	}
-	parsed, err := parseForWriteHoldingLayout(markdown, nil, live.node(), opensDocument && parent == "", parent, keepLeadingMark, budget, l)
+	parsed, _, err := parseForWriteHoldingLayout(markdown, nil, live.node(), opensDocument && parent == "", parent, keepLeadingMark, budget, l)
 	if l.Schema() != ServedSchema() {
 		return nil, ErrSchemaChangedTwice
 	}

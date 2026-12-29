@@ -125,6 +125,7 @@ type carryInput struct {
 	steps decisionStepCases
 	// kept for one release: decisions-step
 	pointersLeft *[]string
+	renders      pmdoc.WholeRenderCount
 }
 
 // kept for one release: decisions-step
@@ -208,7 +209,7 @@ func carryVerdict(input carryInput) (string, bool, error) {
 }
 
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
-	approvedText, err := pmdoc.Render(input.approved)
+	approvedText, err := input.render(input.approved)
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
 		return "", false, err
 	}
@@ -217,7 +218,7 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 	if !took {
 		return "", false, nil
 	}
-	if same, err := renderSame(approved, version); err != nil || !same {
+	if same, err := input.renderSame(approved, version); err != nil || !same {
 		return "", false, err
 	}
 	if !blockIDsStand(approved, version) {
@@ -227,7 +228,7 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 	for index, carried := range cases {
 		skipped[index] = true
 		approvedWithout, versionWithout, _ := input.neutral(cases, skipped)
-		same, err := renderSame(approvedWithout, versionWithout)
+		same, err := input.renderSame(approvedWithout, versionWithout)
 		if err != nil {
 			return "", false, err
 		}
@@ -281,19 +282,28 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !readable {
 		return false, err
 	}
-	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
+	write := joinedLiveWrite(ctx, artifactID)
+	defer write.wholeRenderAt("askTurn", "")()
+	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree, renders: write.wholeRenders()}, turnCases)
 	if err != nil {
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return alone, nil
 }
 
-func renderSame(a, b *pmdoc.Node) (bool, error) {
-	aText, err := pmdoc.Render(a)
+func (input carryInput) render(tree *pmdoc.Node) (string, error) {
+	if input.renders != nil {
+		input.renders()
+	}
+	return pmdoc.Render(tree)
+}
+
+func (input carryInput) renderSame(a, b *pmdoc.Node) (bool, error) {
+	aText, err := input.render(a)
 	if err != nil {
 		return false, err
 	}
-	bText, err := pmdoc.Render(b)
+	bText, err := input.render(b)
 	return err == nil && aText == bText, err
 }
 

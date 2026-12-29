@@ -122,10 +122,9 @@ type carryDecision struct {
 
 func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, schema pmdoc.Schema, markdown string, tree *pmdoc.Node, rendering *pmdoc.Layout, newest model.ArtifactReview, steps decisionStepCases) (carryDecision, error) {
 	layout, otherSchema := carryLayoutUnder(rendering, schema)
+	wholeCause := ""
 	if otherSchema {
-		write := joinedLiveWrite(ctx, artifactID)
-		defer write.wholeRenderAt("carryVerdict", wholeCauseSchemaInstall)()
-		write.countWholeRender()
+		wholeCause = wholeCauseSchemaInstall
 	}
 	// kept for one release: decisions-step
 	blocks := layout != nil && !steps.restore && !steps.conversion
@@ -160,15 +159,15 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 		if whole == "" {
 			return decision, err
 		}
-		write := joinedLiveWrite(ctx, artifactID)
-		defer write.wholeRenderAt("carryVerdict", whole)()
-		write.countWholeRender()
+		wholeCause = whole
 		if tree == nil {
 			if tree, err = pmdoc.ParseRendering(markdown); err != nil {
 				return carryDecision{unreadable: err}, nil
 			}
 		}
 	}
+	write := joinedLiveWrite(ctx, artifactID)
+	defer write.wholeRenderAt("carryVerdict", wholeCause)()
 	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
 	if err != nil || !readable {
 		return carryDecision{}, err
@@ -182,6 +181,7 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 		approverAnswered: approverAnswers(shown, newest), answered: answered,
 		// kept for one release: decisions-step
 		decided: decidedAskBlocks(shown), steps: steps,
+		renders: write.wholeRenders(),
 	}
 	// kept for one release: decisions-step
 	if steps.restore {

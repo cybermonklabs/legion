@@ -208,12 +208,15 @@ func TestAnAskDocumentRendersItsApprovedVersionOnceAcrossTwoEdits(t *testing.T) 
 
 // TestACarryAnInstallOvertakesKeepsNoApprovedRenderingFromItsFirstAttempt installs a different
 // schema after the carry has rendered its approved version but before the step's schema check.
-// The discarded attempt keeps no entry, its whole render is still counted, and the retry refuses
-// the prose edit as the whole carry does, with its whole path counted as a schema install.
+// Neither attempt publishes before its check; the original render and each retry render are
+// counted with their actual causes, including the approved version rendered again after the install.
 func TestACarryAnInstallOvertakesKeepsNoApprovedRenderingFromItsFirstAttempt(t *testing.T) {
 	// Not parallel: useCalloutKindUncreatable swaps the block schema of the whole process.
 	useCalloutKindUncreatable(t)
 	service, id, approved, room := approvedCarryRoomFixture(t, "Context, original.\n\n:::decision{#d1}\nShip on Friday.\n:::\n")
+	if _, err := service.store.Pool.Exec(t.Context(), `update artifact_versions set renderer_version = $3 where artifact_id = $1 and number = $2`, id, approved, pmdoc.RendererVersion-1); err != nil {
+		t.Fatal(err)
+	}
 	before := pmdoc.ServedSchema()
 	installed := false
 	service.OnWriteSchemaCheckForTest(func() {
@@ -234,13 +237,76 @@ func TestACarryAnInstallOvertakesKeepsNoApprovedRenderingFromItsFirstAttempt(t *
 	if entry := room.approvedCarry.get(approved, before); entry != nil {
 		t.Fatalf("the discarded carry kept version %d under the earlier schema", entry.number)
 	}
-	if causes := approvedRenderCauses(t, service); len(causes) != 1 || causes[0] != wholeCauseApprovedVersion {
-		t.Fatalf("the discarded carry recorded renders %v, want one approved-version render", causes)
+	if causes := approvedRenderCauses(t, service); len(causes) != 2 || causes[0] != wholeCauseOtherRenderer || causes[1] != wholeCauseSchemaInstall {
+		t.Fatalf("the attempts recorded approved renders %v, want other renderer then schema install", causes)
 	}
-	if causes := wholeCausesAt(t, service, "carryVerdict"); len(causes) != 1 || causes[0] != wholeCauseSchemaInstall {
-		t.Fatalf("the retried carry recorded whole paths %v, want one schema-install path", causes)
+	if causes := wholeCausesAt(t, service, "carryVerdict"); len(causes) == 0 {
+		t.Fatal("the retried carry recorded no whole renders")
+	} else {
+		for _, cause := range causes {
+			if cause != wholeCauseSchemaInstall {
+				t.Fatalf("the retried carry recorded cause %q, want schema install", cause)
+			}
+		}
+	}
+	if entry := room.approvedCarry.get(approved, pmdoc.ServedSchema()); entry == nil {
+		t.Fatal("the accepted retry kept no approved rendering under the installed schema")
 	}
 	if reviews, approvals := carriedReviews(t, service.store, id); reviews != 1 || approvals != 0 {
 		t.Fatalf("the prose edit left %d reviews and %d carried approvals, want the original review alone", reviews, approvals)
+	}
+}
+
+// TestEachWholeCarryRenderIsCountedOnItsOwnWrite compares the actual render count with the
+// per-write recorder while another write's scope is open, including a render that returns an error.
+func TestEachWholeCarryRenderIsCountedOnItsOwnWrite(t *testing.T) {
+	t.Parallel()
+	service := &Service{}
+	service.startBlockWork()
+	first, second := &liveWrite{}, &liveWrite{}
+	first.scope = &blockWorkScope{service: service, write: first}
+	second.scope = &blockWorkScope{service: service, write: second}
+	firstScope := first.wholeRenderAt("carryVerdict", "a blank empty code block")
+	defer firstScope()
+	secondScope := second.wholeRenderAt("unrelated", "schema install")
+	defer secondScope()
+	approved, err := pmdoc.ParseRendering("Context.\n\n:::check{#k1}\nThe check passes.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := pmdoc.Render(approved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := pmdoc.ParseRendering("Context.\n\n:::check{#k1 subject=\"code\"}\nThe check passes.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := carryInput{approved: approved, approvedText: stored, version: version, renders: first.wholeRenders()}
+	var carried bool
+	actual, _, _ := pmdoc.RenderActivityForTest(func() {
+		_, carried, err = carryVerdict(input)
+	})
+	if err != nil || !carried || actual < 2 || first.wholeWork != actual || second.wholeWork != 0 {
+		t.Fatalf("carry=%t error=%v actual=%d first=%d second=%d; want each actual render on the first write alone", carried, err, actual, first.wholeWork, second.wholeWork)
+	}
+	input.approved = nil
+	failed, _, _ := pmdoc.RenderActivityForTest(func() {
+		_, _, err = carryVerdict(input)
+	})
+	if err == nil || failed != 1 || first.wholeWork != actual+failed || second.wholeWork != 0 {
+		t.Fatalf("failed render: error=%v actual=%d first=%d second=%d", err, failed, first.wholeWork, second.wholeWork)
+	}
+	if causes := wholeCausesAt(t, service, "carryVerdict"); len(causes) != actual+failed {
+		t.Fatalf("recorded %d carry renders, want %d", len(causes), actual+failed)
+	} else {
+		for _, cause := range causes {
+			if cause != "a blank empty code block" {
+				t.Fatalf("carry render cause=%q, want the first write's cause", cause)
+			}
+		}
+	}
+	if causes := wholeCausesAt(t, service, "unrelated"); len(causes) != 0 {
+		t.Fatalf("the other write recorded the carry's renders: %v", causes)
 	}
 }
