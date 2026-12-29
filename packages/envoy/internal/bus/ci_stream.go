@@ -51,6 +51,7 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
 	if answer.Error != nil {
+		eventline.APIErrorCode("StreamEpochFromLeader", "STREAM.INFO", int(answer.Error.ErrorCode))
 		if answer.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {
 			return 0, nil
 		}

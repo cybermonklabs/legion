@@ -63,11 +63,12 @@ func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 	})
 }
 
-// The reads of the expiry walk and the read of a stored message by its subject share the decoding of
-// the answer, and each error answer names the function that asked.
+// The reads by number and the read of a stored message by its subject share the decoding of the
+// answer, and each error answer names the function that asked, also where the caller takes the answer
+// as "none".
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestEachReadOfTheStreamsEndNamesItselfInItsAPIErrorLine(t *testing.T) {
+func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 	url := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{url}, answered(t)...)
 	if err != nil {
@@ -75,7 +76,8 @@ func TestEachReadOfTheStreamsEndNamesItselfInItsAPIErrorLine(t *testing.T) {
 	}
 	t.Cleanup(func() { closeClient(t, client) })
 	ctx := testwait.Context(t)
-	admin, err := testnats.Connect(t, url).JetStream(nats.Context(ctx))
+	conn := testnats.Connect(t, url)
+	admin, err := conn.JetStream(nats.Context(ctx))
 	if err != nil {
 		t.Fatalf("open the admin's JetStream: %v", err)
 	}
@@ -112,6 +114,11 @@ func TestEachReadOfTheStreamsEndNamesItselfInItsAPIErrorLine(t *testing.T) {
 			},
 			refused: true,
 			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "requestStoredMessage", Code: 10037},
+		},
+		{
+			name: "the epoch of a stream that does not exist",
+			read: func() error { _, err := StreamEpochFromLeader(ctx, conn, "ENVOY_ABSENT"); return err },
+			want: eventlinetest.APIError{Family: "STREAM.INFO", Caller: "StreamEpochFromLeader", Code: 10059},
 		},
 		{
 			name: "the retention durable, which does not exist",
