@@ -66,7 +66,7 @@ diff -r "$work/timeout-21/casecap" "$work/timeout-1/casecap"
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
 if ! read -r -t 5 -u 3 || ! read -r -t 5 -u 3; then
-  kill -KILL -- "-$outer" 2>/dev/null || true
+  kill -KILL -- "-$outer" "$outer" 2>/dev/null || true
   wait "$outer" || true
   echo 'inner and its child did not both become ready' >&2
   exit 1
