@@ -2925,6 +2925,39 @@ import Mid
 def beside : Nat := mid
 """, [("Give", "(· + 1)", "(· + 2)")], {"Used": "reads what the start-up left"})
 
+# With this option the import of a file with the header loads the code of each module below it, also of `Give`.
+case("server-start-up-behind", "form", "the same with the option by which an editor compiles, behind an import that is not passed on", """
+== Far
+module
+public initialize gate : IO.Ref Nat ← IO.mkRef 1
+== Give
+module
+import Far
+initialize gate.modify (· + 1)
+== Mid
+module
+import Give
+public def mid : Nat := 3
+== Used
+module
+meta import Far
+import Mid
+public meta import Lean.Elab.Command
+open Lean Elab Command
+run_cmd logInfo m!"the gate stands at {← gate.get}"
+== Plain
+import Far
+import Mid
+import Lean.Elab.Command
+open Lean Elab Command
+run_cmd logInfo m!"the gate stands at {← gate.get}"
+== Beside
+module
+import Far
+def beside : Nat := 3
+""", [("Give", "(· + 1)", "(· + 2)")], {"Used": "reads what the start-up left", "Plain": "reads what the start-up left"},
+     lakefile="\n[leanOptions]\nElab.inServer = true\n")
+
 case("all-import-chain", "form", "a module drops an import of its own that `import all` of it shows", """
 == Give
 module
