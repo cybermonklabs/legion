@@ -195,6 +195,13 @@ for key in envoy_infra legion_targets legion_embed_ready worker_any_reserved; do
   check "a changelog family cannot overwrite the release plan key $key" \
     "$([ "$rc" = 1 ] && names "$key" .github/scripts/changelog-families.jq && echo true)"
 done
+
+for prefix in --print-paths server-v envoy-infra-v; do
+  jq --arg prefix "$prefix" '.extra.changelog.prefix = $prefix' "$inventory.normal" > "$inventory"
+  fold_orphans
+  check "the guard refuses an unusable release tag prefix $prefix even when both packages render" \
+    "$([ "$rc" = 1 ] && names extra prefix .github/scripts/changelog-families.jq && echo true)"
+done
 mv "$inventory.normal" "$inventory"
 
 printf '%s\n' "${listed[@]}" > .github/changelog-packages

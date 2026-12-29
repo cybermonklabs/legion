@@ -1655,12 +1655,13 @@ check "fold-check: no package directory is refused" \
 refuse_run fold-check packages/quiet
 check "fold-check: a package with a .changie.yaml and no fragment at HEAD exits 0, saying nothing" \
   "$(is "$rc|$out|$err" "0||")"
+config_required='regular \.changie\.yaml at HEAD'
 refuse_run fold-check packages/absent
 check "fold-check: a directory holding no .changie.yaml at HEAD is refused, naming it" \
-  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: packages/absent at HEAD: each holds no \.changie\.yaml to render its fragments with, so it is no package')" "1|true")"
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: packages/absent ')|$(contains "$err" "$config_required")" "1|true|true")"
 refuse_run fold-check packages/quiet packages/absent packages/missing
 check "fold-check: a list with wrong lines names each in one error, and not the package beside them" \
-  "$(is "$rc|$(grep -c '^::error::' <<<"$err")|$(contains "$err" '^::error::release-push\.sh fold-check: packages/absent packages/missing at HEAD: ')|$(contains "$err" 'packages/quiet')" "1|1|true|false")"
+  "$(is "$rc|$(grep -c '^::error::' <<<"$err")|$(contains "$err" '^::error::release-push\.sh fold-check: packages/absent packages/missing ')|$(contains "$err" "$config_required")|$(contains "$err" 'packages/quiet')" "1|1|true|true|false")"
 
 # A copy of the tree with no repository, as `git archive` makes: git lists nothing, and each
 # command that reads HEAD's tree is refused rather than passing a tree it never read. fold-check

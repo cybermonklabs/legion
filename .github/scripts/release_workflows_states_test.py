@@ -43,7 +43,7 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                     self.assertIn(("consume", "legion", "linux/amd64", "11.2.3", "32.3.4", "44.5.6"), run.ledger("consume"))
                     [worker] = run.ledger("worker-input")
                     self.assertIn("PI_ENVOY_VERSION=32.3.4", worker)
-                    self.assert_infra_notes(run, "")
+                    self.assert_infra_notes(run, b"")
                 if options.get("superseded") and name != "all-superseded":
                     self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
                     self.assertEqual(run.job_results["worker_image"]["result"], "skipped")

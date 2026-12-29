@@ -65,13 +65,18 @@ def release_plan_step(document):
 
 
 def planned_calls(trace):
-    return [shlex.split(line) for line in trace.read_text().splitlines()]
+    raw = trace.read_bytes().decode().removesuffix("\0")
+    if not raw:
+        return []
+    fields = iter(raw.split("\0"))
+    return [[next(fields) for _ in range(int(count))] for count in fields]
 
 
-def version_args(family, inventory):
+def version_args(family):
     result = subprocess.run(
-        ["jq", "-er", "--arg", "family", family, "-f", str(SCRIPTS / "release-version-args.jq")],
-        input=json.dumps(inventory).encode(), capture_output=True, check=True,
+        ["jq", "-er", "--arg", "family", family, "-f", str(SCRIPTS / "release-version-args.jq"),
+         str(WORKFLOWS.parent / "release-version-args.json")],
+        capture_output=True, check=True,
     )
     return result.stdout.decode().removesuffix("\n").split("\n")
 
@@ -275,7 +280,7 @@ program=${0##*/}
 if [ -n "${DEPLOY_KEY+x}" ] && [ "$program ${1:-}" != 'release-push.sh push-pin' ]; then event exposed "$program"; exit 1; fi
 case $program in
   release-plan.sh)
-    printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
+    printf '%s\0' "$#" "$@" >> "$EVENTS.plans"
     if [ "${REAL_PLAN:-false}" = true ] && [ "$1" = pi-envoy-v ]; then
       exec "$REAL_SCRIPTS/release-plan.sh" "$@"
     fi
@@ -308,7 +313,7 @@ case $program in
     [[ $1 != -* && $# -gt 2 ]]
     [ "$(<"$ORIGIN_GIT/refs/tags/$1")" = "$GITHUB_SHA" ]
     for asset in "${@:3}"; do [ -f "$asset" ]; done
-    printf '%s\n' "$(<"$2")" > "$EVENTS.$1.md"
+    cp -- "$2" "$EVENTS.$1.md"
     : > "$RELEASES/$1"
     event assets "$1" "${@:3}"
     event release "$1" ;;
@@ -891,7 +896,7 @@ class WorkflowRun:
 
     def output_files(self, safe):
         paths = [*self.root.glob("events.*.md"), self.root / f"{safe}.summary"]
-        return {path.name: path.read_text() for path in paths if path.is_file()}
+        return {path.name: path.read_bytes() for path in paths if path.is_file()}
 
     def run_steps(self, scoped, job_id, job, ctx, kind):
         safe = scoped.replace("/", "__")
@@ -928,15 +933,15 @@ class WorkflowRun:
             self.artifacts.update(copy.deepcopy(artifacts))
             for row in self.restore(events):
                 self.record(*row)
-            with self.planned.open("a") as stream:
-                stream.write(self.restore(planned))
-            for name, value in self.restore(outputs).items():
-                (self.root / name).write_text(value)
+            with self.planned.open("ab") as stream:
+                stream.write(self.restore(planned).encode())
+            for name, value in outputs.items():
+                (self.root / name).write_bytes(value)
             self.world.replay_state(changed, removed)
             return outcome
         previous_artifacts = self.artifacts.copy()
         previous_events = len(self.ledger())
-        previous_planned = len(self.planned.read_text())
+        previous_planned = self.planned.stat().st_size
         previous_outputs = self.output_files(safe)
         previous_state = self.world.state() if kind == "publisher" else {}
         repo, temp = self.root / safe / "repo", Path(ctx["runner"]["temp"])
@@ -962,8 +967,9 @@ class WorkflowRun:
             self.world.fixtures.jobs[cache_key] = (
                 outcome, self.normalized(ctx["steps"]),
                 {name: files for name, files in self.artifacts.items() if previous_artifacts.get(name) != files},
-                self.normalized(self.ledger()[previous_events:]), self.normalized(self.planned.read_text()[previous_planned:]),
-                self.normalized(outputs),
+                self.normalized(self.ledger()[previous_events:]),
+                self.normalized(self.planned.read_bytes()[previous_planned:].decode()),
+                outputs,
                 {path: value for path, value in current_state.items() if previous_state.get(path) != value},
                 tuple(previous_state.keys() - current_state.keys()),
             )
@@ -1615,12 +1621,15 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
         return ReleaseWorld(self.work / name, self.fixtures)
 
     def assert_infra_notes(self, run, planned):
-        notes = (run.root / "events.envoy-infra-v66.7.8.md").read_text()
-        self.assertRegex(notes, "".join((
-            rf"\A## Before you apply\n\n[^#]*/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store\.md#[^#]*\n\n",
-            re.escape(planned), rf"## AWS provider\n\n[^#]*{re.escape(PROVIDER_TAG)}\)\.\n\Z",
-        )))
-        self.assertEqual(notes.count("Frozen"), planned.count("Frozen"))
+        notes = (run.root / "events.envoy-infra-v66.7.8.md").read_bytes()
+        heading, guide, listener, body = notes.split(b"\n\n", 3)
+        self.assertEqual(heading, b"## Before you apply")
+        self.assertIn(f"/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store.md#".encode(), guide)
+        self.assertIn(b"/releases?q=legion-envoy", listener)
+        changelog, separator, provider = body.rpartition(b"## AWS provider\n\n")
+        self.assertTrue(separator)
+        self.assertEqual(changelog, planned + (b"\n" if planned else b""))
+        self.assertRegex(provider, rb"\A[^\n]+/releases/tag/" + re.escape(PROVIDER_TAG.encode()) + rb"\)\.\n\Z")
 
 
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
@@ -1677,10 +1686,12 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertEqual(step["run"].count(call), 1)
         step["run"] = step["run"].replace(call, f'  [ "$family" != {shlex.quote(family)} ] || continue\n' + call)
 
-    def run_plan_step(self, name, step):
+    def run_plan_step(self, name, step, registry=None):
         root = self.work / name
         checkout = root / "repo"
         shutil.copytree(self.fixtures.seed / "repo", checkout)
+        if registry is not None:
+            (checkout / ".github/release-version-args.json").write_text(json.dumps(registry))
         events = root / "events"
         trace = events.with_suffix(".plans")
         trace.touch()
@@ -1739,17 +1750,67 @@ families=$reversed
                 self.assertEqual((calls, outputs), ([], ""))
 
     def test_version_args_keep_argument_boundaries(self):
+        patch_path = "tools/widget with spaces/"
+        changed_path = "tools/widget\twith\rcontrols/"
         registry = {
-            "example": {
+            "pi_envoy": {
+                "changelog": {"prefix": "pi-envoy-v", "package": "packages/pi-envoy"},
                 "npm": ["@example/widget"],
-                "patch_paths": ["tools/widget with spaces/"],
-                "paths": ["tools/widget with spaces/", "--flag-like-path"],
+                "patch_paths": [patch_path],
+                "paths": [patch_path, changed_path, "--flag-like-path"],
             },
         }
-        self.assertEqual(version_args("example", registry), [
-            "--npm", "@example/widget", "--patch-path", "tools/widget with spaces/",
-            "--", "tools/widget with spaces/", "--flag-like-path",
+        step = release_plan_step(load_workflow("release-plan-reserve.yaml"))
+        result, calls, _ = self.run_plan_step("literal-argv", step, registry)
+        self.assertEqual(result.returncode, 0, result)
+        [planned] = [call for call in calls if call[0] == "pi-envoy-v"]
+        self.assertEqual(planned[3:], [
+            "--npm", "@example/widget", "--patch-path", patch_path,
+            "--", patch_path, changed_path, "--flag-like-path",
         ])
+
+    def test_unusable_prefix_stops_the_plan_before_any_calls(self):
+        step = release_plan_step(load_workflow("release-plan-reserve.yaml"))
+        registry = load_version_args()
+        for prefix, message in (
+            ("--print-paths", "invalid changelog prefix"),
+            (registry["legion"]["changelog"]["prefix"], "duplicate changelog prefix"),
+            ("envoy-infra-v", "duplicate changelog prefix"),
+        ):
+            with self.subTest(prefix=prefix):
+                changed = copy.deepcopy(registry)
+                changed["pi_envoy"]["changelog"]["prefix"] = prefix
+                result, calls, outputs = self.run_plan_step("prefix-" + prefix, step, changed)
+                self.assertNotEqual(result.returncode, 0, result)
+                self.assertIn(message, result.stderr)
+                self.assertEqual((calls, outputs), ([], ""))
+
+    def test_publisher_cache_replays_note_bytes(self):
+        world = self.world("note-bytes")
+        world.tag("fixture-v1.2.3", world.source_sha)
+        document = {"jobs": {"publish": {"steps": [
+            {"uses": "actions/checkout@fixture", "with": {
+                "persist-credentials": False, "sparse-checkout": ".github/scripts/release-create.sh",
+                "sparse-checkout-cone-mode": False,
+            }},
+            {"run": r"""
+                printf 'First line\r\nLiteral <run> marker.\0\n\n' > notes
+                cp notes "$GITHUB_STEP_SUMMARY"
+                touch asset
+                .github/scripts/release-create.sh fixture-v1.2.3 notes asset
+            """},
+        ]}}}
+        with patch(f"{__name__}.load_workflow", return_value=document):
+            live = WorkflowRun("original", world, "notes.yaml")
+            replay = WorkflowRun("replay", world, "notes.yaml")
+        self.assertTrue((live.root / "publish/repo").is_dir())
+        self.assertFalse((replay.root / "publish/repo").exists())
+        expected = b"First line\r\nLiteral <run> marker.\0\n\n"
+        for run in (live, replay):
+            self.assertEqual(run.results["publish"]["result"], "success")
+            for receipt in ("events.fixture-v1.2.3.md", "publish.summary"):
+                with self.subTest(run=run.name, receipt=receipt):
+                    self.assertEqual((run.root / receipt).read_bytes(), expected)
 
     def test_missing_planned_family_stops_reservation_and_publish(self):
         workflow_name = "release-plan-reserve.yaml"
@@ -1835,7 +1896,7 @@ families=$reversed
         for workflow_name in ("release.yaml", "release-plan-reserve.yaml"):
             self.assertEqual([key for key in (load_workflow(workflow_name).get("env") or {}) if key.endswith("_VERSION_ARGS")], [])
         for family, entry in inventory.items():
-            self.assertEqual(inputs[entry["prefix"]], version_args(family, load_version_args()), family)
+            self.assertEqual(inputs[entry["prefix"]], version_args(family), family)
         self.assertTrue({f"fixture-dependency/{target}/" for target in ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")} <= set(inputs["envoy-infra-v"]))
         targets = json.loads((WORKFLOWS.parent / "go-release-targets.json").read_text())["legion"]
         [assets] = [row[2:] for row in run.ledger("assets") if row[1] == "legion-v11.2.3"]
@@ -1875,11 +1936,14 @@ families=$reversed
         self.assertEqual(run.ledger("dist-check"), [dist_read, dist_read])
         self.assertIn(dist_read, rows[order[-1] + 1:])
         for family, (prefix, version, *_) in FAMILIES.items():
-            if family != "envoy_infra":
-                published = (run.root / f"events.{prefix}{version}.md").read_bytes()
-                self.assertTrue(published.startswith(planned[family]), family)
-        self.assert_infra_notes(run, planned["envoy_infra"].decode() + "\n")
-        self.assertIn(IMAGE_DIGEST, (run.root / "events.legion-v11.2.3.md").read_text())
+            if family in ("legion", "envoy_infra"):
+                continue
+            published = (run.root / f"events.{prefix}{version}.md").read_bytes()
+            self.assertEqual(published, planned[family], family)
+        self.assert_infra_notes(run, planned["envoy_infra"])
+        legion = (run.root / "events.legion-v11.2.3.md").read_bytes()
+        worker_section = f"\n## Worker image\n\n`{WORKER_IMAGE}@{IMAGE_DIGEST}`\n".encode()
+        self.assertEqual(legion, planned["legion"] + worker_section)
         before = len(run.ledger())
         run.rerun_call("publish")
         retried = run.ledger()[before:]

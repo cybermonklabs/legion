@@ -2,7 +2,6 @@ import fnmatch
 import hashlib
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import tarfile
@@ -25,6 +24,7 @@ from release_workflows_test import (
     check_worker_notice_recipes,
     expected_effects,
     load_workflow,
+    planned_calls,
     rendered,
     string,
     version_args,
@@ -70,7 +70,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 else:
                     self.assertEqual(run.ledger("dist-input", "dist-archive"), [])
                 self.assertEqual(run.ledger("notices"), notices)
-                planned = {call[0]: call[3:] for call in (shlex.split(line) for line in run.planned.read_text().splitlines())}
+                planned = {call[0]: call[3:] for call in planned_calls(run.planned)}
                 self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_envoy", "pi_legion")})
                 rows, images = run.ledger(), run.ledger("image-input")
                 for row in images:
