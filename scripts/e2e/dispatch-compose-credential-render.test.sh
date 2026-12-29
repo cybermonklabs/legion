@@ -44,6 +44,28 @@ def invoke(what, arguments, *, cwd, env, input=None):
     return subprocess.CompletedProcess(arguments, status, stdout, stderr)
 
 
+import resource as _resource
+import time as _time
+_M_START = _time.monotonic()
+_m_invoke = invoke
+
+
+def _m_cpu():
+    usage = _resource.getrusage(_resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def invoke(what, arguments, **kw):
+    began, cpu = _time.monotonic(), _m_cpu()
+    answer = _m_invoke(what, arguments, **kw)
+    print(f"MEASURE invoke wall {_time.monotonic() - began:8.3f} cpu {_m_cpu() - cpu:8.3f} {what}", flush=True)
+    return answer
+
+
+import atexit as _atexit
+_atexit.register(lambda: print(f"MEASURE whole wall {_time.monotonic() - _M_START:8.3f} cpu {_m_cpu():8.3f}", flush=True))
+
+
 def limits_of(service):
     deploy = service.get("deploy") or {}
     declared = (deploy.get("resources") or {}).get("limits") or {}
