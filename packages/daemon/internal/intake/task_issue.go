@@ -1121,6 +1121,7 @@ func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last u
 		return false, nil
 	}
 	info, err := stream.Info(ctx, jetstream.WithDeletedDetails(true))
+	eventline.APIError("Consumers.taskStreamSequenceMissing", "STREAM.INFO", err)
 	if err != nil {
 		return false, err
 	}
