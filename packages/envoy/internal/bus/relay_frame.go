@@ -19,6 +19,8 @@ const (
 	RelayHeaderStoredAt     = "Envoy-Stored-At"
 	RelayHeaderGap          = "Envoy-Gap"
 	RelayHeaderGapReason    = "Envoy-Gap-Reason"
+	RelayHeaderGapStreamID  = "Envoy-Gap-Stream-Id"
+	RelayHeaderGapStreamSeq = "Envoy-Gap-Stream-Seq"
 )
 
 type RelayGapReason uint8

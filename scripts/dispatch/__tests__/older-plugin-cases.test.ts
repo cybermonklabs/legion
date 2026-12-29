@@ -284,6 +284,15 @@ describe("the session lists", () => {
     ]);
   });
 
+  test("give a comment's session no program that only a saved list knows", () => {
+    const saved = parseSessionList(
+      '[{"session_id":"e","plugin":"another-client","last_seen":1798455600000}]'
+    );
+    const withSaved = sessionLists([], [], saved);
+    expect(withSaved.find("e", undefined).program).toBe("unknown");
+    expect(withSaved.find("e", "codex").program).toBe("codex");
+  });
+
   test("take the program of an unlisted session from its transcript", () => {
     expect(lists.find("e", "codex").program).toBe("codex");
   });
@@ -753,6 +762,7 @@ describe("a pair of a comment and a session", () => {
     async *deliveries(ids) {
       yield* deliveries().filter(({ sessionId }) => ids.includes(sessionId));
     },
+    async *prompts() {},
     conversations: async (ids) => {
       onTurns(ids);
       return new Map(
@@ -997,16 +1007,24 @@ test("the report gives each number after the release beside the one before it", 
   const day = { from: "2026-12-25T00:00:00.000Z", to: "2026-12-26T00:00:00.000Z" };
   const release = { from: RELEASE, to: "2026-12-29T00:00:00.000Z" };
   const expired: Judged = { ...pair, commentId: OTHER, outcome: "expired" };
+  const noDirectPosts = {
+    leftOut: { command: 0, withdrawn: 0, notSent: 0, btwAnswered: 0, btwNotAnswered: 0 },
+    posts: [],
+  };
   const report = renderReport({
     releaseAt: RELEASE,
     countedAt: "2026-12-29T01:00:00.000Z",
     listsReadAtCount: true,
-    after: windowReport(release, { comments: 5, leftOut, pairs: [pair, expired] }),
-    before: windowReport(day, {
-      comments: 7,
-      leftOut: { ...leftOut, ownComment: 3 },
-      pairs: [pair, { ...pair, commentId: OTHER }],
-    }),
+    after: windowReport(release, { comments: 5, leftOut, pairs: [pair, expired] }, noDirectPosts),
+    before: windowReport(
+      day,
+      {
+        comments: 7,
+        leftOut: { ...leftOut, ownComment: 3 },
+        pairs: [pair, { ...pair, commentId: OTHER }],
+      },
+      noDirectPosts
+    ),
   });
   expect(report).toContain(`After the release: ${release.from} to ${release.to}, 5 comments`);
   expect(report).toContain(`Before the release: ${day.from} to ${day.to}, 7 comments`);

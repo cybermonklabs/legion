@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,11 +15,9 @@ import (
 
 type heldChildPlans struct {
 	*heldChildSnapshots
-	puts atomic.Int64
 }
 
-func (p *heldChildPlans) PutTaskPlan(context.Context, string, string, dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
-	p.puts.Add(1)
+func (*heldChildPlans) PutTaskPlan(context.Context, string, string, dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
 	return dispatch.WorkflowPlan{}, nil
 }
 
@@ -45,24 +42,34 @@ func TestASingleNativeListingAppliesAHoldingNoticeAndTheLaterTodo(t *testing.T) 
 		log     []json.RawMessage
 		resumes bool
 	}{
-		{name: "the holding notice at 6, then the person's todo at 7", log: []json.RawMessage{notice(6), todo(7)}, resumes: true},
-		{name: "control: the person's todo at 6, then the holding notice at 7", log: []json.RawMessage{todo(6), notice(7)}},
+		{name: "the holding notice at 6, then the person's todo at 7", log: []json.RawMessage{
+			nativeStatusMove(writeChild, 5, person, "todo", map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}, "changed": []string{"title"}}),
+			notice(6), todo(7),
+		}, resumes: true},
+		{name: "control: the person's todo at 6, then the holding notice at 7", log: []json.RawMessage{
+			nativeStatusMove(writeChild, 5, person, "todo", map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}, "changed": []string{"title"}}),
+			todo(6), notice(7),
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newHeldChildRig(t, tc.log, 4, walked)
 			r.w.bootStore = openOutboxStore(t, r.w.pool)
 			plans := &heldChildPlans{heldChildSnapshots: r.snaps}
-			var applied atomic.Int64
 			r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
-				applied.Add(1)
 				return r.w.applyTaskSnapshot(ctx, snapshot, plans, nil)
 			}
+			applied := observeListedProofTasks(t, r.queue, r.logs)
 			r.held("after the walk", writeRoot, 0)
 			r.listing(7)
-			if applied.Load() == 0 {
-				t.Fatalf("the listing of %s at 7 reached no snapshot apply; want the real queue and apply to drain", writeChild)
+			first, last := nativeLifecycleHint(writeChild, 6), intake.IssueHint{
+				Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1007, Revision: 7,
 			}
+			if tc.resumes {
+				first, last = intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6},
+					nativeLifecycleHint(writeChild, 7)
+			}
+			applied(first, last)
 			if tc.resumes {
 				r.resumed("after one listing at 7", 7)
 				return
