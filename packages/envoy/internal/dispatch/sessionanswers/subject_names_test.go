@@ -3,6 +3,7 @@ package sessionanswers
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,19 +13,22 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TestEachReaderOfARecordedNameReadsBothForms records a person's comments as the outbox published
-// them: one copy of the session's under its old-form agent subject and one under the row's form. The
-// answers read (List) and the after read (Changes) each list both copies, read the same way. The
-// after read's copies are two that were published after the cursor of an event below it, and two
-// written after it. The answers window's sessions (answerswindow.SessionsQuery) name the session
-// once, with both deliveries counted.
+// TestEachReaderOfARecordedNameReadsBothForms records a person's comments as an older build's outbox
+// published them, with no row of event_recipients: one copy of the session's under its old-form
+// agent subject and one under the row's form. The catch-up pass (store.CatchUpRecipients) writes the
+// rows that the answers read (List) and the after read (Changes) list, so each lists both copies,
+// read the same way, and no copy is in the answers of the project and the session joined. The after
+// read's copies are two that were published after the cursor of an event below it, and two written
+// after it. The answers window's sessions (answerswindow.SessionsQuery) name the session once, with
+// both deliveries counted.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	const session = answersReader
 	for name, form := range map[string]string{
-		"under its project":  contracts.AgentSubject("TEST", session),
-		"under no project":   contracts.AgentSubject(contracts.NoProject, session),
-		"on Dispatch's form": native.DispatchAgentPrefix + "TEST." + session,
+		"under its project":                      contracts.AgentSubject("TEST", session),
+		"under a project projects does not hold": contracts.AgentSubject("ZZ", session),
+		"under a wildcard project":               contracts.AgentTopicPrefix + "*." + session,
+		"on Dispatch's form":                     native.DispatchAgentPrefix + "TEST." + session,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -33,12 +37,20 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice'), ('TEST', 'Test', 'alice')`)
 			f.issue("AN-1", 1, "Both forms", nil, nil)
 			forms := []string{contracts.LegacyAgentSubject(session), form}
+			f.rowless = true
+			catchUp := func() {
+				t.Helper()
+				if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+					t.Fatal(err)
+				}
+			}
 			written := make([]*writtenComment, len(forms))
 			for index, form := range forms {
 				written[index] = f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Take the flaky test next.", at: at})
 				f.commentCreated(written[index], form)
 			}
 			f.send()
+			catchUp()
 
 			items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false)
 			if err != nil {
@@ -62,6 +74,11 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				t.Errorf("the answers read reads the copy recorded under %s as %+v and the one under %s as %+v, want the same",
 					forms[0], readings[0], forms[1], readings[1])
 			}
+			joined := strings.TrimPrefix(strings.TrimPrefix(form, contracts.AgentTopicPrefix), native.DispatchAgentPrefix)
+			if others, err := List(t.Context(), f.database.Pool, *model.ServerViewer, joined, f.now.Add(-72*time.Hour), false); err != nil || len(others) != 0 {
+				t.Errorf("the answers read of %s lists %+v (%v), want none: the copy under %s is %s's", joined, others, err, form, session)
+			}
+
 			rows, err := f.database.Pool.Query(t.Context(), answerswindow.SessionsQuery, f.now.Add(-answerswindow.Length))
 			if err != nil {
 				t.Fatalf("read the answers window's sessions: %v", err)
@@ -106,6 +123,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 					model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: next.ID})
 			}
 			f.send()
+			catchUp()
 			change := f.changesSince(t, session, cursor)
 			f.requireChanged(t, session, change.Changed, wanted...)
 			if len(change.Removed) > 0 {
@@ -113,45 +131,6 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestACopyUnderAProjectDispatchDoesNotHoldIsTheWholeNamesAlone records a person's comments under a
-// project that projects does not hold and under the wildcard. List and Changes bind a session's
-// names by the projects Dispatch holds, so each copy is in the answers of the id that is the whole
-// name after the agent prefix, and not in those of the session the name's last token is.
-func TestACopyUnderAProjectDispatchDoesNotHoldIsTheWholeNamesAlone(t *testing.T) {
-	t.Parallel()
-	f := newCommandAnswersFixture(t)
-	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
-	f.issue("AN-1", 1, "A project Dispatch does not hold", nil, nil)
-	cursor := f.position(t)
-	wanted := map[string][]string{answersReader: {}}
-	for _, project := range []string{"ZZ", "*"} {
-		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Take the flaky test next.", at: f.now.Add(-time.Hour)})
-		f.commentCreated(comment, contracts.AgentSubject(project, answersReader))
-		wanted[project+"."+answersReader] = []string{comment.ID}
-	}
-	f.send()
-	for session, want := range wanted {
-		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := answerIDs(items); !slices.Equal(got, want) {
-			t.Errorf("the answers read of %s lists %v, want %v", session, got, want)
-		}
-		if got := answerIDs(f.changesSince(t, session, cursor).Changed); !slices.Equal(got, want) {
-			t.Errorf("the after read of %s names %v, want %v", session, got, want)
-		}
-	}
-}
-
-func answerIDs(items []model.SessionAnswer) []string {
-	ids := make([]string, 0, len(items))
-	for _, item := range items {
-		ids = append(ids, item.ID)
-	}
-	return ids
 }
 
 func equalAnswers(a, b model.SessionAnswer) bool {

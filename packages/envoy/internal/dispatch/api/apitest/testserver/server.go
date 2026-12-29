@@ -139,14 +139,16 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 }
 
 type TestServerOptions struct {
-	TestHooks              bool
-	ServedOrigins          []string
-	FormerOrigins          []string
-	PushPublicKey          string
-	PushEndpointOrigins    []string
-	Store                  *store.Store
-	Telemetry              *telemetry.Reader
-	Settle                 time.Duration
+	TestHooks           bool
+	ServedOrigins       []string
+	FormerOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	Store               *store.Store
+	Telemetry           *telemetry.Reader
+	Settle              time.Duration
+	// recipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
+	RecipientsAtCommit     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
@@ -285,6 +287,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
 	}
 	broker := events.NewBroker()
+	if options.RecipientsAtCommit {
+		broker.RecordRecipients()
+	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.identityTestOptions, database)
 	origins := text.ServerOrigins(apitest.TestServerURL, options.ServedOrigins, options.FormerOrigins)

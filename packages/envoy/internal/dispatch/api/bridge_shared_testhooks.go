@@ -542,6 +542,8 @@ var ParseSpecRootsForTest = parseSpecRoots
 
 type PointerWrittenForTest = pointerWritten
 
+const PossiblySentSupersededTextForTest = possiblySentSupersededText
+
 type PostHistoryReadForTest = postHistoryRead
 
 type PreparedPullForTest = preparedPull
@@ -861,6 +863,8 @@ var ServerSettleOwedDeliveriesForTest = (*server).settleOwedDeliveries
 
 var ServerSettleRelayIntentForTest = (*server).settleRelayIntent
 
+var ServerSinceHorizonForTest = (*server).SinceHorizon
+
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }
@@ -890,6 +894,8 @@ var ServerWriteBroadcastForTest = (*server).writeBroadcast
 var ServerWriteHandlerErrorForTest = (*server).WriteHandlerError
 
 var ServerWriteNeedsASignedInPersonForTest = (*server).writeNeedsASignedInPerson
+
+const SessionAnswersOldestForTest = sessionAnswersOldest
 
 type SessionAnswersV2ForTest = sessionAnswersV2
 
@@ -953,11 +959,15 @@ type TaskNoticeMessageForTest = taskNoticeMessage
 
 var UndecodableRoutesForTest = undecodableRoutes
 
+const UndeliverableMentionGoneForTest = undeliverableMentionGone
+
 const UnguardedFileReplacementsMetricForTest = unguardedFileReplacementsMetric
 
 const UnguardedReplacementsMetricForTest = unguardedReplacementsMetric
 
 var UnionMemberForTest = unionMember
+
+const UntriedSupersededTextForTest = untriedSupersededText
 
 var V1RouteForTest = v1Route
 

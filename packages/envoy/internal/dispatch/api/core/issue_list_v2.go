@@ -1794,7 +1794,7 @@ func changedAfterCursor(examined, largest, horizon int64) (through int64, comple
 
 func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
 	ctx := r.Context()
-	horizon, err := s.SinceHorizon(ctx, changedAfterSinceWait)
+	horizon, _, err := s.SinceHorizon(ctx, changedAfterSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
