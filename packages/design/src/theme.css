@@ -4,6 +4,8 @@
 @source not "./compositions/*.test.tsx";
 @source "./forms";
 @source not "./forms/*.test.tsx";
+@source "./dom";
+@source not "./dom/*.test.tsx";
 
 /* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
    layers are plain custom properties. */
