@@ -22,7 +22,7 @@ export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
 export const lazyPieces = {
   "answer-card":
     "the search bar's answer card (features/search/GoingCard.tsx), which the bar shows above " +
-    "its hits once a reader who turned the card on pauses on words that are no issue key and " +
+    "its hits once a reader pauses on words that are no issue key and " +
     "no hit's title, on a Dispatch with an answer model (features/search/SearchPalette.tsx)",
   "code-highlighting":
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
