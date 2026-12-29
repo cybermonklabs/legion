@@ -134,8 +134,8 @@ func holdRowAnswer(row natshold.Row) holdRow {
 // operator's client read it, and what was refused, with the hold row it was refused against.
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
-	// no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew or
-	// issuer_unavailable.
+	// no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew, kubernetes_account,
+	// cut_off or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
