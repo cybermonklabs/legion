@@ -654,6 +654,10 @@ execute fixture_going_plan_writes(:'plan_run') \g /dev/null
 \echo '# captured at cae6f56f (source: internal/dispatch/api/going_plan_caller.go:37; standalone SQL capture on an isolated database)'
 select 'going-plan-writes', 'exclusive', 'transaction', 'run=' || :'plan_run', * from fixture_advisory_locks;
 rollback;
+begin;
+select pg_try_advisory_xact_lock(hashtextextended('going_plan_writes:' || :'plan_run', 0)) \g /dev/null
+select 'going-plan-writes', 'tried', 'transaction', 'run=' || :'plan_run', * from fixture_advisory_locks;
+rollback;
 
 -- 3d5945b4 internal/dispatch/api/issue_patch.go:1277, the link lock of one GitHub issue that an
 -- import's create and a PATCH of external links take
