@@ -204,12 +204,13 @@ func gateAppend(ctx context.Context, logger *slog.Logger, tx gateTransaction, ro
 }
 
 func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx gateTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {
-	lost := store.AllowIdleDuring(ctx, tx, coldReadTimeout, func() {
+	var lost error
+	func() {
 		err = loadTimedOut(store.Within(ctx, logTo(logger), coldReadTimeout, "an append's read of the stored document", func(ctx context.Context) (err error) {
 			holds, err = storedHistoryHolds(ctx, logger, tx, room, head, updates, maxPending)
 			return err
 		}))
-	})
+	}()
 	switch {
 	case err != nil:
 		return false, err
