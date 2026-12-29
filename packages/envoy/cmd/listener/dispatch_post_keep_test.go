@@ -998,10 +998,10 @@ func TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch(t *t
 
 // Every expiry notice names why its copy ended, from the drop the walk judged: the end of the hour,
 // the delivery mode the holder does not advertise (with that mode, where the walk read it: a walk
-// that took over another's claim of the drop knows no mode), and a key the hub holds a message for
-// another role under. Dispatch words the attempt's failure by it (model.KeptDeliveryFailure). With
-// the cause taken away, every notice reads as the end of the hour, and the delivery mode and key
-// conflict rows fail.
+// that took over another's claim of the drop knows no mode), a key the hub holds a message for
+// another role under, and a copy the bus takes no room for with its header. Dispatch words the
+// attempt's failure by it (model.KeptDeliveryFailure). With the cause taken away, every notice
+// reads as the end of the hour, and the delivery mode, key conflict and too large rows fail.
 func TestEachExpiryNoticeNamesWhyItsCopyEnded(t *testing.T) {
 	t.Parallel()
 	body, err := json.Marshal(contracts.Envelope{EventID: "evt_cause", Topic: contracts.RoleTopicPrefix + "cause-role", DedupeKey: "cause-key"})
@@ -1024,6 +1024,8 @@ func TestEachExpiryNoticeNamesWhyItsCopyEnded(t *testing.T) {
 		{"a walk took over the claim of a delivery mode drop", rolenotice.Drop{Reason: rolenotice.DeliveryMode}, listenerwire.KeptExpiryCauseDeliveryMode, ""},
 		{"the hub holds a message for another role under the copy's id", rolenotice.Drop{Reason: rolenotice.KeyConflict, Forwarded: true},
 			listenerwire.KeptExpiryCauseKeyConflict, ""},
+		{"the copy is too large for the bus with its header", rolenotice.Drop{Reason: rolenotice.TooLarge},
+			listenerwire.KeptExpiryCauseTooLarge, ""},
 	} {
 		notice := keptCopyExpiry("cause-role", stored, item, stored.Time.Add(time.Minute), tc.drop)
 		if notice.Cause != tc.cause || notice.Mode != tc.mode || notice.ForwardUnconfirmed != tc.drop.Forwarded {

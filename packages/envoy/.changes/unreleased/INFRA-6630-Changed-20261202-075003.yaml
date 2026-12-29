@@ -19,7 +19,7 @@ body: |-
     (store migrations `20261224234619_kept_expiry_envelope_comments` and
     `20261224234620_kept_expiry_envelope_messages`). The listener's expiry notice of a kept copy
     names its cause in the optional `cause` field (`expired`, `delivery_mode` with the mode in
-    `mode`, or `key_conflict`), and Dispatch records it (store migration
+    `mode`, `key_conflict`, or `too_large`), and Dispatch records it (store migration
     `20261224234618_kept_delivery_expiry_causes`) and words by it the attempt's failure and the
     comment about the post that ended undelivered; a notice with no cause reads as the end of the
     hour. An attempt whose copy's forward to the holder may

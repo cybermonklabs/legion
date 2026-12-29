@@ -18,6 +18,9 @@ func KeptDeliveryFailure(role string, forwardUnconfirmed bool, cause, mode strin
 	case listenerwire.KeptExpiryCauseKeyConflict:
 		return "The listener deferred the message, and did not forward it to the holder of " + address +
 			": the Envoy hub already stores a message for another role under its id."
+	case listenerwire.KeptExpiryCauseTooLarge:
+		return "The listener deferred the message, and did not forward it to the holder of " + address +
+			": with the header that names where it was first published, the message is too large for the message bus."
 	}
 	return "The listener deferred the message for one hour, and no live session was the holder of " + address +
 		" in that time."

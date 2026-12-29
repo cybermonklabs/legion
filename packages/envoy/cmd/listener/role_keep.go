@@ -1604,6 +1604,8 @@ func keptExpiryCause(d rolenotice.Drop) string {
 		return listenerwire.KeptExpiryCauseDeliveryMode
 	case rolenotice.KeyConflict:
 		return listenerwire.KeptExpiryCauseKeyConflict
+	case rolenotice.TooLarge:
+		return listenerwire.KeptExpiryCauseTooLarge
 	}
 	return listenerwire.KeptExpiryCauseExpired
 }

@@ -507,6 +507,7 @@ const (
 	KeptExpiryCauseExpired      = "expired"
 	KeptExpiryCauseDeliveryMode = "delivery_mode"
 	KeptExpiryCauseKeyConflict  = "key_conflict"
+	KeptExpiryCauseTooLarge     = "too_large"
 )
 
 const (

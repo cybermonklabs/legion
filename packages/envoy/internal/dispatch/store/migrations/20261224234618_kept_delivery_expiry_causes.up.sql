@@ -3,8 +3,8 @@
 -- Why each copy of Dispatch's delivery of a post that the listener deferred for a role ended.
 --
 --   kept_delivery_expiries.cause          the cause the listener's expiry notice named
---                                         (bus.KeptCopyExpiry.Cause): expired, delivery_mode
---                                         or key_conflict. Null on a row whose notice named
+--                                         (bus.KeptCopyExpiry.Cause): expired, delivery_mode,
+--                                         key_conflict or too_large. Null on a row whose notice named
 --                                         none, from a listener of an earlier release, and on
 --                                         every row stored before this migration; Dispatch
 --                                         reads a null as the end of the copy's hour.
