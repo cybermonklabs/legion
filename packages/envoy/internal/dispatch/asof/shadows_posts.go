@@ -118,8 +118,9 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // CommentAnchorBlocksNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id
 // of each comment whose anchor's block id at the cut $2 (timestamptz) no record gives (reason E).
 // The backfill of anchor blocks (docs' Service.BackfillAnchorBlocks, the command
-// backfill-anchor-blocks) writes a block id into the row of a comment or an ask whose anchor names
-// none, an anchor written before anchors named their block, and appends no event. The shadow
+// backfill-anchor-blocks) writes a block id into the row of a comment whose anchor names none, as
+// an earlier release's did for an ask: an anchor written before anchors named their block. It
+// appends no event. The shadow
 // gives the anchor of the item's newest state event at the cut (s), so where that anchor names no
 // block (its block_id missing, null or empty), the anchor may have named one at the cut. The
 // backfill writes a block id only where the anchor names none, and no write clears one, so the

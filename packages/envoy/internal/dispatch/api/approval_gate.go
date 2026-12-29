@@ -6,9 +6,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const issueGatedStepsStatement = `
@@ -126,7 +128,7 @@ func fillGates(gates map[string][]displaymodel.ApprovalGateLine, inputs map[stri
 }
 
 func approvalGateAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateLine, place string) {
-	at := elementsOf(place + "/approval_gate")
+	at := asof.ElementsOf(place + "/approval_gate")
 	for index, line := range gate {
 		if line.Approval != nil {
 			approvalAtTheCut(ctx, &line.Approval.ArtifactApproval, at(index))
@@ -134,10 +136,10 @@ func approvalGateAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateL
 	}
 }
 
-func registerApprovalGateTrees(reader *displayTreeReader, gate []displaymodel.ApprovalGateLine) {
+func registerApprovalGateTrees(reader *texttrees.Reader, gate []displaymodel.ApprovalGateLine) {
 	for _, line := range gate {
 		if line.Approval != nil {
-			reader.textOf(&line.Approval.ReasonTree, line.Approval.Reason)
+			reader.TextOf(&line.Approval.ReasonTree, line.Approval.Reason)
 		}
 	}
 }

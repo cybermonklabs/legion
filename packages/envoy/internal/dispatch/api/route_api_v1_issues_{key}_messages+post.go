@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -25,6 +26,6 @@ var routePostV1IssuesKeyMessages = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	Delegation: delegationIssueMessage,
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: issueMessageResponse{}, Request: createMessageInput{}, Advice: writeAdvice{},
+		Status: http.StatusCreated, Response: issueMessageResponse{}, Request: createMessageInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 })

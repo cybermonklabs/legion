@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 )
 
 type group string
@@ -519,7 +521,6 @@ type reopenAbove struct {
 type reopenMove struct {
 	before   model.Issue
 	private  bool
-	restore  restoration
 	restored []*model.Event
 }
 
@@ -586,15 +587,11 @@ func (s *server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restore, err := s.prepareRestoration(documentCtx, tx, key, parentStatusRuleActor)
+		restored, err := s.restoreAsks(documentCtx, tx, ledger, key, parentStatusRuleActor)
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restored, err := s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, parentStatusRuleActor)
-		if err != nil {
-			return reopenAbove{}, err
-		}
-		above.moves = append(above.moves, reopenMove{before: before, private: row.private, restore: restore, restored: restored})
+		above.moves = append(above.moves, reopenMove{before: before, private: row.private, restored: restored.Events})
 	}
 	return above, nil
 }
@@ -639,7 +636,7 @@ func (s *server) queueReopenAboveEvents(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", parentStatusRuleActor, payload, events.IssueLoginsOf(key))
+		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", parentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 		if err != nil {
 			return nil, nil, nil, err
 		}

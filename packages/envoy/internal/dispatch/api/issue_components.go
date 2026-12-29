@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -29,7 +30,7 @@ type issueComponentsInput struct {
 }
 
 func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
-	return decodeTriState(raw, func() *componentsInput {
+	return apiform.TriState(raw, func() *componentsInput {
 		return &componentsInput{Mode: "inherit"}
 	}, parseIssueComponentsValue)
 }
@@ -48,7 +49,7 @@ func parseIssueComponentsValue(raw json.RawMessage) (*componentsInput, error) {
 			return nil, errorf(apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
 		}
 		if len(*input.IDs) > contracts.MaxIssueComponents {
-			return nil, countExceededError(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
+			return nil, apiform.CountExceeded(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
 		}
 		seen := make(map[string]struct{}, len(*input.IDs))
 		for _, raw := range *input.IDs {

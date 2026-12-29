@@ -154,7 +154,7 @@ func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 			s.writeHandlerError(w, r, err)
 			return false
 		}
-		if viewerReads(viewer, project) {
+		if viewer.Reads(project) {
 			return true
 		}
 	}
@@ -302,8 +302,9 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, ok := actingPersonOf(w, r, caller)
-		if !ok {
+		acting, err := actingPersonOf(r, caller)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
 		return actSessionFromBody(w, r, acting, named)

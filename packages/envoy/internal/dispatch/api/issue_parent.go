@@ -15,12 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
-	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var key string
 		if err := json.Unmarshal(raw, &key); err != nil {
 			return nil, errorf(apicode.ParentInput, "parent must be an issue key or null")
@@ -549,7 +550,7 @@ func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 		}
 	}
 	if count := len(held) + len(change.Added) - len(change.Removed); count > contracts.MaxIssueBlockers {
-		return issueNeedsChange{}, countExceededError(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
+		return issueNeedsChange{}, apiform.CountExceeded(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
 	}
 	return change, nil
 }

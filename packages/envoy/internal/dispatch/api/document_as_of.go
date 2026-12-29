@@ -93,7 +93,7 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 		return docs.AskedText{}, nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
 	if token == nil {
-		leaveOut(ctx, "/token")
+		asof.LeaveOut(ctx, "/token")
 	}
 	text, err := s.deps.Docs.VersionAskedText(ctx, artifactID, stored, blocks, kept)
 	if err != nil {
@@ -128,7 +128,7 @@ func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.Artifac
 	if len(blocks) == 0 {
 		return
 	}
-	leaveOut(ctx, place+"/*/token", place+"/*/embedding", place+"/*/references")
+	asof.LeaveOut(ctx, place+"/*/token", place+"/*/embedding", place+"/*/references")
 	digestOf := make([]string, len(blocks))
 	untyped := make(map[string]int, len(blocks))
 	for index := range blocks {
@@ -143,7 +143,7 @@ func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.Artifac
 	for id, digest := range digests {
 		holders[digest] = append(holders[digest], id)
 	}
-	at := elementsOf(place)
+	at := asof.ElementsOf(place)
 	for index := range blocks {
 		block := &blocks[index]
 		block.Token = ""
@@ -158,7 +158,7 @@ func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.Artifac
 			continue
 		}
 		block.ID = ""
-		leaveOut(ctx, at(index)+"/id")
+		asof.LeaveOut(ctx, at(index)+"/id")
 	}
 }
 
@@ -172,10 +172,10 @@ func tableAtTheCut(ctx context.Context, table *model.BlockTable, place string) {
 		}
 	}
 	if len(table.Rows) > 0 {
-		leaveOut(ctx, place+"/table/rows/*/id")
+		asof.LeaveOut(ctx, place+"/table/rows/*/id")
 	}
 	if cells {
-		leaveOut(ctx, place+"/table/rows/*/cells/*/id")
+		asof.LeaveOut(ctx, place+"/table/rows/*/cells/*/id")
 	}
 }
 
@@ -186,10 +186,10 @@ func approvalAtTheCut(ctx context.Context, approval *model.ArtifactApproval, pla
 		return
 	}
 	if approval.DocumentsUnknown {
-		leaveOut(ctx, place+"/approval/documents")
+		asof.LeaveOut(ctx, place+"/approval/documents")
 	}
 	if backfillPinned(approval) {
-		leaveOut(ctx, place+"/approval/content_sha256", place+"/approval/content_sha256_source")
+		asof.LeaveOut(ctx, place+"/approval/content_sha256", place+"/approval/content_sha256_source")
 	}
 }
 
@@ -201,7 +201,7 @@ func approvalsAtTheCut(ctx context.Context, artifacts []model.Artifact) {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return
 	}
-	at := elementsOf("")
+	at := asof.ElementsOf("")
 	for index := range artifacts {
 		approvalAtTheCut(ctx, artifacts[index].Approval, at(index))
 	}
