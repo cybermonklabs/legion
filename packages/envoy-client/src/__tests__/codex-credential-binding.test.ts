@@ -20,52 +20,38 @@ describe("bindCodexCredential", () => {
   test("two overlapping sessions see their own identity through the dynamic accessor", async () => {
     const base = stubCredential();
 
-    // Thread A starts as root: its accessor returns POD_SESSION.
     let idA = POD_SESSION;
     const credentialA = bindCodexCredential(base, A, () => idA);
 
-    // Thread B starts but is not root: its accessor returns B.
     let idB = B;
     const credentialB = bindCodexCredential(base, B, () => idB);
 
-    // A's credential accepts its own thread and POD_SESSION.
     await expect(credentialA.headers("GET", "/", A)).resolves.toBeDefined();
     await expect(credentialA.headers("GET", "/", POD_SESSION)).resolves.toBeDefined();
 
-    // A's credential rejects B.
     await expect(credentialA.headers("GET", "/", B)).rejects.toThrow(
       "the broker credential cannot act for a different Codex thread"
     );
 
-    // B's credential accepts its own thread.
     await expect(credentialB.headers("GET", "/", B)).resolves.toBeDefined();
 
-    // B's credential rejects POD_SESSION (its accessor returns B, not POD_SESSION).
     await expect(credentialB.headers("GET", "/", POD_SESSION)).rejects.toThrow(
       "the broker credential cannot act for a different Codex thread"
     );
 
-    // --- Marker changes to B ---
-    // A loses root: its id reverts to A.
     idA = A;
-    // B gains root: its id becomes POD_SESSION.
     idB = POD_SESSION;
 
-    // A's credential no longer accepts POD_SESSION.
     await expect(credentialA.headers("GET", "/", POD_SESSION)).rejects.toThrow(
       "the broker credential cannot act for a different Codex thread"
     );
 
-    // A's credential still accepts A (its own thread).
     await expect(credentialA.headers("GET", "/", A)).resolves.toBeDefined();
 
-    // B's credential now accepts POD_SESSION.
     await expect(credentialB.headers("GET", "/", POD_SESSION)).resolves.toBeDefined();
 
-    // B's credential still accepts B (its own thread).
     await expect(credentialB.headers("GET", "/", B)).resolves.toBeDefined();
 
-    // B's credential rejects A.
     await expect(credentialB.headers("GET", "/", A)).rejects.toThrow(
       "the broker credential cannot act for a different Codex thread"
     );
@@ -75,7 +61,6 @@ describe("bindCodexCredential", () => {
     const base = stubCredential();
     const credential = bindCodexCredential(base, A, () => POD_SESSION);
 
-    // Acting as POD_SESSION: the underlying credential receives A (the bound thread).
     const headers = await credential.headers("GET", "/", POD_SESSION);
     expect(headers).toEqual({ Authorization: `Bearer stub-for-${A}` });
   });

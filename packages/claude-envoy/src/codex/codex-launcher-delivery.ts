@@ -1,21 +1,3 @@
-/**
- * Adapter: delivers Envoy messages as turns through the LauncherClient socket.
- *
- * When ENVOY_LAUNCHER_SOCKET is set, the Codex Envoy plugin sends turns via the
- * launcher protocol instead of the filesystem inbox. The launcher (Codex app server)
- * owns the conversation and starts the model turn. This module adapts that protocol
- * to the channel session's delivery interface.
- *
- * The adapter handles: busy waiting, model-read proof, stop forwarding, interruption,
- * and re-delivery after a turn that did not prove a read of the held message.
- *
- * Contract: connection-draft9-v12.txt (draft 9, 28 December 2026).
- *
- * On busy: after EVERY end without read proof (including stopped), ask the launcher
- * again with the same message ID and existing row when present. Only a returned
- * `stopped` refusal defers the message until the next genuine human turn. Never done
- * on stopped. A message that arrives only after a stop gets a turn as always.
- */
 import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
@@ -32,52 +14,25 @@ import {
 } from "@legion/envoy-client/launcher-client"
 import type { CodexInboxItem } from "./codex-inbox"
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
 export interface LauncherTurnDelivery {
-  /**
-   * Deliver an Envoy message as a turn. Returns when the launcher confirms
-   * the message, or when the delivery cannot proceed.
-   *
-   * On "busy", the adapter waits for the running turn to end and re-requests
-   * with the same message ID (plus `existing` when the conversation showed it).
-   * Only a `stopped` refusal from the launcher on the re-request keeps the
-   * message for the next human turn.
-   */
   deliver(item: CodexInboxItem, signal: AbortSignal): Promise<LauncherTurnDeliveryResult>
 
-  /** Forward a stop request to the launcher. */
   stop(turn: string): Promise<StopAnswer>
 
-  /** The conversation ID the launcher reported, or the session ID used to open it. */
   readonly conversation: string
 
-  /** The authoritative root identity, constant across conversation switches. */
   readonly rootId: string
 
-  /** The current turn, if one is running. */
   readonly currentTurn: string | undefined
 
-  /** The last turn end reason observed. */
   readonly lastEndReason: LauncherEndReason | undefined
 
-  /** Subscribe to conversation state changes. */
   onConversationState(cb: (state: ConversationState) => void): void
 
-  /** Clean shutdown. */
   destroy(): void
 }
 
 export interface LauncherTurnDeliveryResult {
-  /**
-   * "confirmed" = the launcher started a turn or proved a model read.
-   * "closing"   = the agent is being ended; Envoy keeps the message.
-   * "stopped"   = the launcher refused with `stopped`; the plugin keeps the
-   *               message for the next human turn (v9). Never from busy-end
-   *               alone — only from the launcher's refusal after re-request.
-   */
   readonly outcome: "confirmed" | "closing" | "stopped"
   readonly turn?: string
   readonly proof?: LauncherProof
@@ -86,35 +41,14 @@ export interface LauncherTurnDeliveryResult {
 export interface LauncherTurnDeliveryOptions {
   readonly socketPath: string
   readonly sessionId: string
-  /**
-   * Authoritative root identity for this session, from the launcher's
-   * agent-identity response (`agent().session`).  It stays constant
-   * across conversation switches (after /new).  When omitted,
-   * `sessionId` is used.  The root is separate from the Envoy session
-   * ID and from the conversation ID.
-   */
   readonly rootId?: string
-  /**
-   * Shared launcher client.  When provided, the adapter uses this
-   * client instead of creating one from `socketPath`.  The production
-   * server creates one client per session and passes it here so the
-   * conversation watcher shares the same socket.
-   */
   readonly client?: LauncherClient
   readonly warn: (text: string) => void
   readonly signal: AbortSignal
 }
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
 const NOT_OPEN_RETRY_MS = 1_000
 const MAX_NOT_OPEN_RETRIES = 30
-
-// ---------------------------------------------------------------------------
-// Implementation
-// ---------------------------------------------------------------------------
 
 export function launcherSocketPath(): string | undefined {
   const path = process.env[LAUNCHER_SOCKET_VARIABLE]
@@ -132,26 +66,6 @@ export function createLauncherTurnDelivery(
   const endedTurns = new Map<string, LauncherEndReason>()
   const stateListeners: Array<(state: ConversationState) => void> = []
 
-  // --- Conversation switch tracking ---
-  //
-  // The launcher contract (launcher.schema.json): "The launcher serves
-  // one Unix socket for each agent, so the socket says which agent
-  // asks."  The conversation subscription on this socket delivers
-  // state for THIS agent's conversation.  After other-conversation,
-  // the contract says "the plugin reads the new one from
-  // conversation."  Since the socket is per-agent, every conversation
-  // event from the subscription is authoritative.
-  //
-  // latestConversation tracks the most recent conversation the
-  // subscription reported.  It may differ from conversationId when
-  // the subscription event arrives before the deliver loop receives
-  // other-conversation.  When the deliver loop sees other-conversation
-  // and latestConversation already differs, it switches immediately.
-  // Otherwise it sets awaitingConversationSwitch and the state handler
-  // commits the next conversation event.
-  //
-  // The deliver loop sends ONLY to conversationId.  No unverified
-  // conversation ever receives payload blocks.
   let latestConversation = sessionId
   let awaitingConversationSwitch = false
   const switchWaiters: Array<() => void> = []
@@ -166,7 +80,6 @@ export function createLauncherTurnDelivery(
       onDisconnected: () => warn("launcher: socket disconnected"),
     })
 
-  /** Accept latestConversation as the new conversationId. */
   function commitConversationSwitch(): void {
     conversationId = latestConversation
     awaitingConversationSwitch = false
@@ -174,27 +87,17 @@ export function createLauncherTurnDelivery(
     for (const cb of switchWaiters.splice(0)) {
       try {
         cb()
-      } catch {
-        /* swallow */
-      }
+      } catch {}
     }
   }
 
-  // Subscribe to conversation state.  Per the contract, the socket
-  // is per-agent: every conversation event is for this agent.
   const watcher = client.watchConversation((state) => {
     if (state.state === "open") {
       latestConversation = state.conversation
       if (state.conversation !== conversationId) {
         if (awaitingConversationSwitch) {
-          // The new conversation arrived — accept it.
           commitConversationSwitch()
-          // Fall through to process turn/ended.
         } else {
-          // Subscription reported a conversation change before the
-          // deliver loop received other-conversation.  Record it
-          // in latestConversation (already done above).  The
-          // deliver loop picks it up after the refusal.
           return
         }
       }
@@ -217,7 +120,6 @@ export function createLauncherTurnDelivery(
     }
   })
 
-  /** Wait until a specific turn ends. Returns the end reason. */
   async function waitForTurnEnd(busyTurn: string): Promise<LauncherEndReason | undefined> {
     const known = endedTurns.get(busyTurn)
     if (known !== undefined) return known
@@ -248,12 +150,6 @@ export function createLauncherTurnDelivery(
     return promise
   }
 
-  /**
-   * Wait for the conversation to switch.  If latestConversation
-   * already differs from conversationId, the state handler has
-   * already committed.  Otherwise waits for the next subscription
-   * event to trigger commitConversationSwitch.
-   */
   async function waitForConversationSwitch(combined: AbortSignal): Promise<void> {
     if (!awaitingConversationSwitch) return
     const { promise, resolve } = Promise.withResolvers<void>()
@@ -301,8 +197,6 @@ export function createLauncherTurnDelivery(
     for (let attempt = 0; ; attempt++) {
       combined.throwIfAborted()
 
-      // The deliver loop sends ONLY to conversationId.
-
       let outcome: LauncherDeliveryOutcome
       try {
         outcome = await client.deliver(conversationId, messageId, blocks, existing)
@@ -341,10 +235,6 @@ export function createLauncherTurnDelivery(
             continue
           }
           if (outcome.code === "other-conversation") {
-            // Per the contract: "the plugin reads the new one from
-            // conversation."  The subscription may have already
-            // delivered the new conversation (latestConversation
-            // differs), or it may arrive later.
             if (latestConversation !== conversationId) {
               conversationId = latestConversation
               warn(`launcher: conversation switched to ${conversationId}`)

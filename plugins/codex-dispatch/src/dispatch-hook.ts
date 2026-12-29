@@ -1,9 +1,3 @@
-/**
- * codex-dispatch session hook.
- *
- * SessionStart: tells the model about the dispatch tool and reads open asks.
- */
-
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";

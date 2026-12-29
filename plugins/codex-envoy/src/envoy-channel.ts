@@ -1,14 +1,3 @@
-/**
- * codex-envoy MCP server entry point.
- *
- * Runs the Codex Envoy channel server that handles Envoy tools
- * (subscribe, send, role claims, etc.) but NOT the dispatch tool,
- * which now lives in codex-dispatch.
- *
- * This file delegates to the existing claude-envoy server code.
- * In the final split, the server code will be moved into this package.
- * For now it re-exports from the shared source location.
- */
 import { scrubProcessStreams } from "@legion/contracts/held-secrets";
 import { stopOnSignals } from "../../../packages/claude-envoy/src/codex/codex-process-reads";
 import {

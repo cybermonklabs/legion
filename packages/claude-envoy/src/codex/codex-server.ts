@@ -892,10 +892,6 @@ async function serveCodex(): Promise<void> {
       )
     }, OWNER_RECHECK_MS)
     recheck.unref?.()
-    // Start the host-abi server for dispatch and other plugin processes.
-    // The pointer file goes into the envoy plugin data directory, where
-    // the dispatch plugin's sibling walk discovers it.  The socket
-    // directory is stable per codex process.
     const envoyDataDir = pluginDataDirectory(process.env, "codex")
     if (envoyDataDir !== undefined) {
       const socketDir = join(stateDirectory, "host-abi", String(codexPid))
@@ -1323,11 +1319,6 @@ async function runSharedCodexOwner(
         const ready = state.live
           .entries()
           .filter(([thread]) => !threads.has(thread) && backoff.mayStart(thread))
-        // Every live thread gets its own runtime and Envoy registration.
-        // The launcher socket is read by exactly one thread: the root,
-        // identified by isLauncherReader inside startCodexThreadRuntime.
-        // Helpers register with their own bound.session_id and never
-        // claim the launcher socket or the pod identity.
         for (const [thread, record] of ready) {
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
@@ -1450,22 +1441,6 @@ export async function cleanEndedSharedRegistrations(
   )
 }
 
-/**
- * Decide whether this specific thread should read the launcher socket.
- *
- * All threads get runtimes (Envoy session, host-abi registration).
- * But the launcher socket must be read by exactly one thread: the
- * root identified by the thread marker (LEGION_CODEX_THREAD_FILE).
- *
- * When managedSession matches bound.session_id, this is the root and
- * it reads the launcher.  When the marker hasn't been written yet
- * (managedSession is undefined), no thread reads the launcher -- they
- * all run their normal Envoy/host-abi registrations while waiting for
- * the Go daemon to write the marker.
- *
- * When there is no launcher (person at a terminal), no thread reads
- * the launcher; delivery goes through the filesystem inbox.
- */
 export function isLauncherReader(
   managedSession: string | undefined,
   boundSessionId: string,
@@ -1529,26 +1504,9 @@ function startCodexThreadRuntime(
 
   const run = async (): Promise<void> => {
     const marker = markerFile
-    // The marker lifecycle drives root identity and launcher access.
-    //
-    // When no marker exists, managedSession = bound.session_id and
-    // isRoot is true: a single-thread session uses podSession at once.
-    //
-    // When a marker is configured, subscribe to its parent directory
-    // BEFORE reading so the watcher survives atomic rename (the Go
-    // daemon writes marker.tmp then renames).  Await the first
-    // successful read so isRoot, sessionId and phaseRole are correct
-    // for the whole runtime.  After the first read the watcher stays
-    // live to track replacements; on a change it updates
-    // managedSession, rechecks isRoot, and calls id.set(podSession)
-    // when this thread becomes root (or id.set(bound.session_id) if
-    // it loses root on a replacement).
     let managedSession: string | undefined
     let isRoot = false
     let unwatchMarker: (() => void) | undefined
-    // After the first read the watcher stays live for replacements.
-    // onMarkerRead is wired after id is constructed so the callback
-    // can call id.set(); before that it is a no-op.
     let onMarkerRead: () => void = () => undefined
     if (marker === undefined) {
       managedSession = bound.session_id
@@ -1568,8 +1526,6 @@ function startCodexThreadRuntime(
           () => {},
         )
       }
-      // Arm watcher before first read: directory subscription survives
-      // file creation and atomic rename.
       const watcher = watch(dirname(marker), (_, filename) => {
         if (filename === markerBase || filename === null) tryReadMarker()
       })
@@ -1607,16 +1563,7 @@ function startCodexThreadRuntime(
         },
         RECORD_POLL_MS,
       )
-    // Start the identity with bound.session_id.  codexRoleBroker in
-    // sessionSettings checks marker.threadId === sessionName, and the
-    // marker's threadId IS the bound thread UUID.  After settings
-    // resolve, onMarkerRead (and the initial upgrade below) calls
-    // id.set(podSession) when this thread is root.
     const id = new SessionIdentity(bound.session_id, bound.cwd)
-    // Wire the replacement callback: when the directory watcher fires
-    // after the first read, update identity to match the new marker.
-    // The launcher lifecycle callback is composed in after the
-    // launcher delivery setup (see onLauncherMarkerChange below).
     let onLauncherMarkerChange: () => void = () => undefined
     onMarkerRead = () => {
       id.set(isRoot ? (podSession ?? bound.session_id) : bound.session_id)
@@ -1632,10 +1579,6 @@ function startCodexThreadRuntime(
       codexPaneWait: AbortSignal.any([stopping.signal, AbortSignal.timeout(receiptWaitMs)]),
       currentSession: () => id.id,
     })
-    // Now that sessionSettings has resolved with the thread's own UUID
-    // (so codexRoleBroker matched the marker), upgrade the identity to
-    // the pod session when this thread is root.  The Envoy registration
-    // that happens later will use id.id, which now returns podSession.
     if (isRoot && podSession !== undefined) id.set(podSession)
     if (notice !== null) warn(notice)
     const title = await sessionTitle(
@@ -1680,8 +1623,6 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
-    // managedSession was resolved by the marker await (or set
-    // synchronously for no-marker).  isRoot is correct here.
     const phaseRole =
       marker !== undefined && isRoot && bound.codex_home === process.env["CODEX_HOME"]
         ? () =>
@@ -1954,19 +1895,6 @@ function startCodexThreadRuntime(
     delivery = codexDelivery
     let deliver = codexDelivery.deliver
 
-    // When a launcher socket is available AND this thread is the root
-    // (marker match), create a launcher delivery that sends turns
-    // through the launcher protocol instead of the filesystem inbox.
-    // The contract says one socket per agent; the conversation
-    // subscription on it is the authoritative source for the current
-    // conversation.  Helpers run normal Envoy runtimes but do NOT
-    // read the launcher -- only the root does.
-    //
-    // On a marker replacement the directory watcher fires
-    // tryReadMarker, which updates isRoot and calls onMarkerRead.
-    // The onLauncherMarkerChange callback (composed below) destroys
-    // the former launcher delivery when this thread loses root, and
-    // creates a fresh one when it gains root.
     const launcherSocket = launcherSocketPath()
     const bindLauncher = (): void => {
       if (
@@ -1997,8 +1925,6 @@ function startCodexThreadRuntime(
       }
     }
     bindLauncher()
-    // Wire the marker-replacement callback so that a root change
-    // retires the old launcher reader and binds the new root.
     if (marker !== undefined && launcherSocket !== undefined) {
       onLauncherMarkerChange = () => {
         const wasRoot = launcherDelivery !== undefined
@@ -2008,19 +1934,6 @@ function startCodexThreadRuntime(
       }
     }
 
-    // When the host-abi server is running, register this thread and
-    // provide a person-turn gate to the user-turn router.  The gate
-    // sends PersonTurnEvent data to the dispatch subscriber; the
-    // subscriber calls acceptUserTurn and returns a disposition.
-    //
-    // Three host-abi failure cases:
-    //   NO_SUBSCRIBER      -- dispatch was never connected (standalone).
-    //                         Return "standalone" so the router falls
-    //                         through to in-process acceptance.
-    //   SUBSCRIBER_DISCONNECTED -- dispatch was once connected but the
-    //                         connection was lost.  Throw so the consumer
-    //                         retries when the subscriber reconnects.
-    //   Unknown error       -- propagate so the consumer retries.
     let personTurnGate:
       | ((
           rendered: RenderInboundResult,
@@ -2058,19 +1971,16 @@ function startCodexThreadRuntime(
         try {
           const disposition = await hostAbiServer.deliver(runningSession(), delivery.id, eventData)
           if (!disposition.accepted) {
-            // Parse the disposition result from the subscriber.
             const result = disposition.result as PersonTurnDisposition | undefined
             if (result !== undefined && typeof result === "object" && "kind" in result) {
               return result
             }
             return { kind: "refused", messageId: delivery.id, reason: String(disposition.result) }
           }
-          // Parse the accepted disposition from the subscriber.
           const result = disposition.result as PersonTurnDisposition | undefined
           if (result !== undefined && typeof result === "object" && "kind" in result) {
             return result
           }
-          // Fallback: subscriber accepted but didn't return a typed disposition.
           return {
             kind: "accepted",
             messageId: delivery.id,
@@ -2081,13 +1991,9 @@ function startCodexThreadRuntime(
         } catch (err: unknown) {
           if (err instanceof HostAbiDeliveryError) {
             if (err.code === "STANDALONE") {
-              // Session explicitly registered as standalone: no subscriber
-              // expected.  Fall through to in-process acceptUserTurn.
               return "standalone"
             }
             if (err.code === "NO_SUBSCRIBER" || err.code === "SUBSCRIBER_DISCONNECTED") {
-              // Subscriber unavailable or lost.  Throw so the consumer
-              // retries when the subscriber reconnects.
               throw new Error(
                 `dispatch subscriber unavailable for person-turn ${delivery.id}: ${err.code}`,
               )
@@ -2322,14 +2228,10 @@ function startCodexThreadRuntime(
       follower?.stop()
       stream?.stop()
       stopNatsKeeper()
-      // Unregister from host-abi so the dispatch plugin sees a clean
-      // disconnect rather than a stale subscription.
       if (hostAbiServer !== undefined) {
         try {
           hostAbiServer.unregister(record.session_id)
-        } catch {
-          // Best-effort: session teardown should not fail on this.
-        }
+        } catch {}
       }
       const settled = await Promise.allSettled([
         delivery?.stop(),

@@ -26,15 +26,7 @@ export interface CodexShellState {
 }
 
 export interface CodexShellCallbacks {
-  /**
-   * Inject the report into the model's next-turn context without triggering
-   * a new model turn.  Called when the command finishes and the session is
-   * still open.
-   */
   onContextInject?(threadId: string, report: string, messageId: string): Promise<void>
-  /**
-   * Record the report to the agent stream so it appears in the live view.
-   */
   onReport?(threadId: string, report: string, messageId: string): void
   onCommandStarted?(threadId: string, command: string): void
   warn?(text: string): void

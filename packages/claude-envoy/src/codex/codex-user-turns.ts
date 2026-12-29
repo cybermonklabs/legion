@@ -44,19 +44,6 @@ export interface CodexUserTurnOptions {
           })
         | undefined)
     | undefined
-  /**
-   * When present, the router sends person-turn events through this gate
-   * instead of calling acceptUserTurn locally.  The gate forwards the
-   * event to the dispatch subscriber via host-abi; the subscriber runs
-   * acceptUserTurn and returns a disposition.
-   *
-   * Returns a PersonTurnDisposition, or throws on delivery failure
-   * (NO_SUBSCRIBER, SUBSCRIBER_DISCONNECTED).
-   *
-   * "standalone" means STANDALONE was returned (session explicitly
-   * registered as standalone with no subscriber expected) and the
-   * caller should fall through to the in-process acceptUserTurn path.
-   */
   readonly personTurnGate?:
     | ((
         rendered: RenderInboundResult,
@@ -99,9 +86,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         }
       }
 
-      // When a person-turn gate is configured, the subscriber runs
-      // acceptUserTurn.  "standalone" means no subscriber was present;
-      // fall through to the in-process path.
       if (options.personTurnGate !== undefined) {
         const disposition = await options.personTurnGate(rendered, frame, undefined)
         if (disposition !== "standalone") {
@@ -110,8 +94,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             warn(`dispatch refused person-turn ${disposition.messageId}: ${disposition.reason}`)
             return undefined
           }
-          // Accepted by the subscriber.  Construct the item from the
-          // disposition and deliver without calling acceptUserTurn again.
           const item = {
             content: disposition.body,
             dispatchMessageId: disposition.messageId,
@@ -128,7 +110,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             },
           }
         }
-        // "standalone": no subscriber.  Fall through to in-process acceptance.
       }
 
       const retained = options.managedAcceptance?.(acceptingSessionId)

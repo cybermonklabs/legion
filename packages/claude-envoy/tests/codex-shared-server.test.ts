@@ -151,16 +151,9 @@ test("a Pod's Cipher token admits its NATS connection and Envoy registration, an
 
   await run.record(B, "beta")
   await run.until("the owner to scan both loaded threads", () => scannedBy().length > 0)
-  // Thread B has its own runtime now (all threads register independently)
-  // but it has not completed Envoy setup yet, so whoami rejects.
-  // Gate: check whoami BEFORE B can finish its Envoy setup.
   await expect(
     run.settled("thread B's answer before it takes over", threadWhoami(run, B)),
   ).rejects.toThrow("Envoy is not ready")
-  // B may have registered its own independent session, but only alpha
-  // holds the POD_SESSION registration at this point.  Assert exactly
-  // alpha for every POD_SESSION registration (B gets POD_SESSION only
-  // after A ends).
   const podRegistrations = run.registrations.filter(({ session }) => session === POD_SESSION)
   expect(new Set(podRegistrations.map(({ dir }) => dir))).toEqual(
     new Set([join(run.root, "alpha")]),
@@ -221,8 +214,6 @@ test("the replacement pod owner keeps the previously registered thread", async (
     "the accepting successor",
     acceptingCodexOwner(run.serversDirectory),
   )
-  // The successor starts all live threads independently.
-  // Both alpha and beta get their own registrations now.
   expect({
     owner: accepting?.pid,
     scannedAlphaFirst: scannedBy().includes(successor),
@@ -232,9 +223,6 @@ test("the replacement pod owner keeps the previously registered thread", async (
     scannedAlphaFirst: true,
     directories: [join(run.root, "alpha"), join(run.root, "beta")].sort(),
   })
-  // Thread A has its own runtime under the successor (all threads
-  // register independently).  It may be reachable or still starting.
-  // Either outcome proves it has a runtime (not "has no active session").
   try {
     const aAnswer = await run.settled("thread A's answer after takeover", threadWhoami(run, A))
     expect(aAnswer).toBeDefined()
@@ -1026,7 +1014,6 @@ describe("under Codex's shared app server", () => {
     }
   })
 
-  /** Create the pod-broker infrastructure for a LEGION_CODEX_THREAD_FILE test. */
   function podBrokerFixture() {
     const codexHome = makeDirectory()
     const generation = "1"
@@ -1052,7 +1039,6 @@ describe("under Codex's shared app server", () => {
       const content = JSON.stringify({ threadId, transcriptPath: join(codexHome, "transcript") })
       const rolePath = `${markerPath}.role`
       const roleContent = JSON.stringify({ threadId, claimToken: "test-claim-token" })
-      // Atomic write: write to .next then rename, so the watcher fires on a complete file.
       writeFileSync(`${markerPath}.next`, content, { mode: 0o600 })
       renameSync(`${markerPath}.next`, markerPath)
       writeFileSync(`${rolePath}.next`, roleContent, { mode: 0o600 })
@@ -1086,27 +1072,15 @@ describe("under Codex's shared app server", () => {
         podSession: POD_SESSION,
         services: fix.services,
       })
-      // Record one thread before the marker arrives.  Its runtime
-      // blocks in the marker await.
       await run.record(A, "alpha")
 
-      // Allow the scan loop to discover the record and start the
-      // runtime.  The runtime arms its directory watcher synchronously.
       await new Promise((r) => setTimeout(r, 500))
 
-      // Write the marker: thread A is the root.  The pod broker reads
-      // both the marker and the .role receipt with strict mode checks.
       fix.writeMarker(A)
 
-      // The root thread registers under the pod session, not the
-      // thread UUID.  codexRoleBroker exchanges the DPoP credential
-      // for the pod identity, and id.set(podSession) upgrades after
-      // sessionSettings completes.
       await run.until("the pod session registered (root A)", () => run.live(POD_SESSION))
 
-      // Exactly one launcher connection: the root thread.
       await run.until("the launcher connection", () => fix.connections.length > 0)
-      // Wait a beat to confirm no second connection arrives.
       await new Promise((r) => setTimeout(r, 500))
       expect(fix.connections).toHaveLength(1)
     } finally {
@@ -1122,13 +1096,10 @@ describe("under Codex's shared app server", () => {
         services: fix.services,
       })
       await run.until("the server's entry", () => run.serversInOrder().length === 1)
-      // Record thread A before the marker arrives.
       await run.record(A, "alpha")
 
       await new Promise((r) => setTimeout(r, 500))
 
-      // Write the marker naming A as root.  Thread A passes
-      // codexPodBroker, registers under POD_SESSION.
       fix.writeMarker(A)
 
       await run.until("thread A registered as pod root", () => run.live(POD_SESSION))
@@ -1136,26 +1107,12 @@ describe("under Codex's shared app server", () => {
       await new Promise((r) => setTimeout(r, 300))
       expect(fix.connections).toHaveLength(1)
 
-      // Atomic rename: the marker now names B as root.  Thread A's
-      // directory watcher fires tryReadMarker.  isRoot becomes false
-      // (B !== A).  onLauncherMarkerChange detects wasRoot && !nowRoot
-      // and calls unbindLauncher(), destroying thread A's launcher
-      // delivery and reverting deliver to codexDelivery.deliver.
-      //
-      // Bun does not propagate Unix socket close events to the
-      // server side (socket.on("close") never fires), so we probe
-      // the broken pipe by writing to the server-side socket and
-      // catching the async error that surfaces.
       fix.writeMarker(B)
 
-      // Periodically write to the server socket to trigger a broken
-      // pipe error once the client has destroyed its end.
       const probeInterval = setInterval(() => {
         try {
           fix.connections[0]?.write("probe\n")
-        } catch {
-          /* expected */
-        }
+        } catch {}
       }, 100)
 
       try {
@@ -1167,8 +1124,6 @@ describe("under Codex's shared app server", () => {
         clearInterval(probeInterval)
       }
 
-      // No second connection: thread A unbound, no other thread
-      // has a live runtime to bind a new launcher.
       expect(fix.connections).toHaveLength(1)
     } finally {
       fix.server.close()
@@ -1176,11 +1131,6 @@ describe("under Codex's shared app server", () => {
   })
 
   test("isLauncherReader rejects a stale reader: mutating the guard causes a second connection", async () => {
-    // This test proves the isLauncherReader guard is load-bearing.
-    // With the guard returning the correct result, only the root
-    // thread connects to the launcher.  If the guard were to return
-    // true for every thread, non-root threads would also connect.
-    // The production guard checks managedSession === bound.session_id.
     const fix = podBrokerFixture()
     try {
       const run = await startSharedAppServer(2, {
@@ -1193,19 +1143,12 @@ describe("under Codex's shared app server", () => {
 
       await new Promise((r) => setTimeout(r, 500))
 
-      // Write the marker naming A as root.  B fails codexPodBroker
-      // but its bindLauncher still runs.  With the correct guard,
-      // isLauncherReader returns false for B (managedSession === A
-      // !== B === bound.session_id), so B does not connect.
       fix.writeMarker(A)
 
       await run.until("thread A registered as pod root", () => run.live(POD_SESSION))
       await run.until("the launcher connection", () => fix.connections.length > 0)
-      // Wait enough time for a second connection to arrive if the
-      // guard were broken.
       await new Promise((r) => setTimeout(r, 500))
 
-      // With the correct guard, exactly one connection exists.
       expect(fix.connections).toHaveLength(1)
     } finally {
       fix.server.close()
@@ -1221,14 +1164,8 @@ describe("under Codex's shared app server", () => {
       })
       await run.record(A, "alpha")
 
-      // Allow the scan loop to discover the record and start the
-      // runtime.  It blocks in the marker await.
       await new Promise((r) => setTimeout(r, 500))
 
-      // End the thread without writing the marker.  The runtime is
-      // awaiting Promise.race([markerArrived, stopped.promise]).
-      // Ending the thread fires stopped.resolve(), which unblocks
-      // the race.  The thread returns without registering.
       await run.end(A)
       await new Promise((r) => setTimeout(r, 300))
 
@@ -1252,26 +1189,14 @@ describe("under Codex's shared app server", () => {
 
       await new Promise((r) => setTimeout(r, 500))
 
-      // Write the marker naming A as root.  Thread A passes
-      // codexPodBroker (marker.threadId === A) and registers
-      // under POD_SESSION.  Thread B fails codexPodBroker
-      // (marker.threadId !== B) and runs with envoy disabled;
-      // it never contacts the exchange server.
       fix.writeMarker(A)
 
       await run.until("the root thread registered", () => run.live(POD_SESSION))
-      // Allow time for thread B's runtime to complete its setup.
       await new Promise((r) => setTimeout(r, 1000))
 
-      // Only thread A registered.  Thread B's envoy is off, so
-      // no second registration arrives.
       expect(run.registrations.map(({ session }) => session)).toEqual([POD_SESSION])
       expect(run.registrations.map(({ dir }) => dir)).toEqual([join(run.root, "alpha")])
 
-      // The exchange server saw exactly one exchange (for A).
-      // Thread B never attempted an exchange because
-      // codexPodBroker returned an error before reaching
-      // sessionSettings' credential setup.
       expect(run.exchangeResponses.get(A)?.status).toBe(200)
       expect(run.exchangeResponses.has(B)).toBe(false)
     } finally {
@@ -1291,27 +1216,21 @@ describe("under Codex's shared app server", () => {
 
       await new Promise((r) => setTimeout(r, 500))
 
-      // Marker names A.  Thread A registers, connects to launcher.
       fix.writeMarker(A)
       await run.until("A registered", () => run.live(POD_SESSION))
       await run.until("A's launcher connection", () => fix.connections.length > 0)
       await new Promise((r) => setTimeout(r, 300))
       expect(fix.connections).toHaveLength(1)
 
-      // End thread A, then change marker to B and record B.
-      // Thread B starts its runtime after the marker names B,
-      // so codexPodBroker succeeds and B registers.
       await run.end(A)
       fix.writeMarker(B)
       await run.record(B, "beta")
 
-      // B registers under POD_SESSION and connects to the launcher.
       await run.until("B registered under POD_SESSION", () =>
         run.registrations.some(({ dir }) => dir === join(run.root, "beta")),
       )
       await run.until("B's launcher connection", () => fix.connections.length >= 2)
 
-      // A's connection was destroyed, B's is live.  2 total.
       expect(fix.connections).toHaveLength(2)
     } finally {
       fix.server.close()
@@ -1330,27 +1249,18 @@ describe("under Codex's shared app server", () => {
 
       await new Promise((r) => setTimeout(r, 500))
 
-      // Write marker A, let A register.
       fix.writeMarker(A)
       await run.until("thread A registered", () => run.live(POD_SESSION))
 
-      // A's exchange succeeded with status 200.
       expect(run.exchangeResponses.get(A)?.status).toBe(200)
 
-      // Replace the marker with B.  The fixture exchange now reads
-      // marker.threadId = B on each request.  Any subsequent exchange
-      // for A is refused because A !== marker.threadId.
       await run.end(A)
       fix.writeMarker(B)
       await run.record(B, "beta")
 
-      // B's exchange succeeds because B === marker.threadId.
       await run.until("B's exchange accepted", () => run.exchangeResponses.get(B)?.status === 200)
       expect(run.exchangeResponses.get(B)?.status).toBe(200)
 
-      // A's last exchange was 200 (from before the marker changed).
-      // The fixture exchange server would refuse any NEW A exchange
-      // because the marker now names B, not A.
       expect(run.exchangeResponses.get(A)?.status).toBe(200)
     } finally {
       fix.server.close()
@@ -1374,7 +1284,6 @@ describe("under Codex's shared app server", () => {
           if (msg.method === "initialize") {
             ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }))
           } else if (msg.method === "initialized") {
-            // no response
           } else if (msg.method === "thread/queue/add") {
             const { threadId, clientUserMessageId, input } = msg.params
             const text = input?.[0]?.text ?? ""
@@ -1407,7 +1316,6 @@ describe("under Codex's shared app server", () => {
       fix.writeMarker(A)
       await run.until("A registered", () => run.live(POD_SESSION))
 
-      // Deliver while A is active.
       run.send(POD_SESSION, 1, "payload-for-A", "_INBOX.a1")
       await run.until("A queued", () =>
         queueSubmissions.some((s) => s.text.includes("payload-for-A")),
@@ -1415,12 +1323,10 @@ describe("under Codex's shared app server", () => {
       await run.until("A done", () =>
         run.hub.published.some((f) => f.subject === "_INBOX.a1" && f.payload === "done"),
       )
-      // Assert threadId explicitly.
       const aSub = queueSubmissions.find((s) => s.text.includes("payload-for-A"))
       expect(aSub).toBeDefined()
       expect(aSub?.threadId).toBe(A)
 
-      // Handoff.
       const relay = deliverSubject(POD_SESSION)
       const subscribersBefore = run.hub.openSubscribers(relay)
       await run.end(A)
@@ -1437,7 +1343,6 @@ describe("under Codex's shared app server", () => {
         expect(run.hub.openSubscribers(relay)).not.toContain(old)
       }
 
-      // Deliver after handoff.
       const before = queueSubmissions.length
       run.send(POD_SESSION, 2, "payload-for-B", "_INBOX.b1")
       await run.until(
@@ -1449,12 +1354,10 @@ describe("under Codex's shared app server", () => {
       await run.until("B done", () =>
         run.hub.published.some((f) => f.subject === "_INBOX.b1" && f.payload === "done"),
       )
-      // Assert threadId explicitly.
       const bSub = queueSubmissions.find((s) => s.text.includes("payload-for-B"))
       expect(bSub).toBeDefined()
       expect(bSub?.threadId).toBe(B)
 
-      // Failure control: each payload appears exactly once.
       expect(queueSubmissions.filter((s) => s.text.includes("payload-for-A"))).toHaveLength(1)
       expect(queueSubmissions.filter((s) => s.text.includes("payload-for-B"))).toHaveLength(1)
     } finally {
@@ -1473,8 +1376,6 @@ describe("under Codex's shared app server", () => {
       clientId: string
       respondWith: (result: unknown) => void
     }> = []
-    // The held queue: when holdNext is true the server defers the
-    // thread/queue/add response until the test calls respondWith().
     let holdNext = false
     const heldArrived = Promise.withResolvers<void>()
     const queueServer = Bun.serve({
@@ -1489,7 +1390,6 @@ describe("under Codex's shared app server", () => {
           if (msg.method === "initialize") {
             ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }))
           } else if (msg.method === "initialized") {
-            // no response
           } else if (msg.method === "thread/queue/add") {
             const { threadId, clientUserMessageId, input } = msg.params
             const text = input?.[0]?.text ?? ""
@@ -1523,23 +1423,17 @@ describe("under Codex's shared app server", () => {
       fix.writeMarker(A)
       await run.until("A registered", () => run.live(POD_SESSION))
 
-      // Hold A's queue response: the delivery is in-flight.
       holdNext = true
       run.send(POD_SESSION, 1, "held-payload", "_INBOX.held")
       await heldArrived.promise
-      // The queue server received the submission but has NOT responded.
       const heldSub = queueSubmissions.find((s) => s.text.includes("held-payload"))
       expect(heldSub).toBeDefined()
       expect(heldSub?.threadId).toBe(A)
       expect(heldSub?.clientId).toBeTruthy()
-      // No "done" NATS reply yet -- the in-flight delivery is blocked.
-      // The consumer sends "received" immediately, but "done" only after
-      // the queue server accepts the submission.
       expect(
         run.hub.published.some((f) => f.subject === "_INBOX.held" && f.payload === "done"),
       ).toBe(false)
 
-      // --- Handoff while A's delivery is in-flight ---
       const relay = deliverSubject(POD_SESSION)
       const subscribersBefore = run.hub.openSubscribers(relay)
       await run.end(A)
@@ -1556,22 +1450,13 @@ describe("under Codex's shared app server", () => {
         expect(run.hub.openSubscribers(relay)).not.toContain(old)
       }
 
-      // A's delivery was aborted when the scan loop detected A ended
-      // and called stop() on A's runtime.  The stopping signal fires,
-      // AbortSignal.any triggers in queueCodexRelayDelivery, the
-      // WebSocket is terminated, and the consumer settles with "nak".
-      // "done" never appears because the queue server never responded.
       await run.until("A's held delivery nak'd", () =>
         run.hub.published.some((f) => f.subject === "_INBOX.held" && f.payload === "nak"),
       )
-      // No "done" on the held reply: the abort prevented it.
       expect(
         run.hub.published.some((f) => f.subject === "_INBOX.held" && f.payload === "done"),
       ).toBe(false)
 
-      // Stale control: release the held response AFTER A's WebSocket
-      // was terminated.  The respondWith send is silently discarded by
-      // the closed socket; no duplicate done or nak appears.
       const beforeStale = run.hub.published.filter((f) => f.subject === "_INBOX.held").length
       heldSub?.respondWith({
         queuedSubmission: {
@@ -1579,12 +1464,10 @@ describe("under Codex's shared app server", () => {
           clientUserMessageId: heldSub.clientId,
         },
       })
-      // Allow microtask queue to settle.
       await Bun.sleep(50)
       const afterStale = run.hub.published.filter((f) => f.subject === "_INBOX.held").length
       expect(afterStale).toBe(beforeStale)
 
-      // Deliver a new message: B processes it.
       const before = queueSubmissions.length
       run.send(POD_SESSION, 2, "after-release", "_INBOX.b1")
       await run.until(
@@ -1597,23 +1480,17 @@ describe("under Codex's shared app server", () => {
         run.hub.published.some((f) => f.subject === "_INBOX.b1" && f.payload === "done"),
       )
 
-      // B's threadId is correct.
       const bSub = queueSubmissions.find((s) => s.text.includes("after-release"))
       expect(bSub).toBeDefined()
       expect(bSub?.threadId).toBe(B)
 
-      // --- Failure controls ---
-      // A's held payload was submitted exactly once.
       expect(queueSubmissions.filter((s) => s.text.includes("held-payload"))).toHaveLength(1)
-      // B's payload was submitted exactly once, with exactly one terminal done.
       expect(queueSubmissions.filter((s) => s.text.includes("after-release"))).toHaveLength(1)
-      // The consumer sends "received" first, then "done" after the delivery completes.
       const b1Terminal = run.hub.published.filter(
         (f) => f.subject === "_INBOX.b1" && (f.payload === "done" || f.payload === "nak"),
       )
       expect(b1Terminal).toHaveLength(1)
       expect(b1Terminal[0]?.payload).toBe("done")
-      // No nak on B's reply: B's delivery succeeded cleanly.
       expect(run.hub.published.some((f) => f.subject === "_INBOX.b1" && f.payload === "nak")).toBe(
         false,
       )
@@ -1635,11 +1512,9 @@ describe("under Codex's shared app server", () => {
 
       await new Promise((r) => setTimeout(r, 500))
 
-      // Write marker A, let A register.
       fix.writeMarker(A)
       await run.until("A registered", () => run.live(POD_SESSION))
 
-      // Read the exchange endpoint and machine token for direct calls.
       const exchangeUrl = `${run.env.AGENT_SECRETS_URL}/v1/oauth/token`
       const tokenFile = run.env.AGENT_SECRETS_MACHINE_TOKEN_FILE
       if (tokenFile === undefined) throw new Error("fixture has no machine token file")
@@ -1656,35 +1531,26 @@ describe("under Codex's shared app server", () => {
         return resp.status
       }
 
-      // Positive control: A matches marker.threadId.
       expect(await exchange(A)).toBe(200)
 
-      // Rejection: empty session.
       expect(await exchange("")).toBe(400)
 
-      // Rejection: random non-UUID session.
       expect(await exchange("not-a-real-session")).toBe(400)
 
-      // Rejection: B when marker names A (helper/foreign thread).
       expect(await exchange(B)).toBe(400)
 
-      // Change marker to B.
       await run.end(A)
       fix.writeMarker(B)
       await run.record(B, "beta")
 
-      // Wait for B's exchange to succeed through the runtime.
       await run.until("B registered", () =>
         run.registrations.some(({ dir }) => dir === join(run.root, "beta")),
       )
 
-      // Positive control: B matches the new marker.
       expect(await exchange(B)).toBe(200)
 
-      // Rejection: stale A after marker changed to B.
       expect(await exchange(A)).toBe(400)
 
-      // Verify the refused list contains all rejected sessions.
       expect(run.refusedSessions).toContain("")
       expect(run.refusedSessions).toContain("not-a-real-session")
       expect(run.refusedSessions).toContain(B)

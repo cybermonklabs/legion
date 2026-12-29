@@ -1,10 +1,3 @@
-/**
- * codex-dispatch MCP server.
- *
- * Serves the dispatch tool for Codex sessions.
- * Uses host-abi's Unix socket client to look up thread info from codex-envoy.
- * Refuses without codex-envoy, naming it.
- */
 import { spawn } from "node:child_process";
 import { accessSync, existsSync, readdirSync, readFileSync, unwatchFile, watchFile } from "node:fs";
 import { readdir } from "node:fs/promises";
@@ -53,7 +46,6 @@ const DispatchToolArguments = z.object({
 const DISPATCH_TOOL_TIMEOUT_MS =
   2 * DISPATCH_TOOL_DEADLINE_MS + DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs;
 
-/** Resolve the host-abi socket from env, pointer file, or PLUGIN_DATA convention. */
 function hostAbiClient(): HostAbiClient {
   // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
   const socket = process.env["HOST_ABI_SOCKET"]?.trim();
@@ -78,23 +70,16 @@ function discoverPointerFile(): string | undefined {
       const candidate = join(dataRoot, entry, HOST_ABI_POINTER_FILENAME);
       if (existsSync(candidate)) return candidate;
     }
-  } catch {
-    // data root not readable — no convention available
-  }
+  } catch {}
   return undefined;
 }
 
-/** Check whether codex-envoy is reachable via host-abi. */
 async function envoyReachable(client: HostAbiClient, session: string): Promise<boolean> {
   return client.ping(session);
 }
 
 const DISPATCH_USER_AGENT = `codex-dispatch/${DISPATCH_SERVER_VERSION}`;
 
-/**
- * Create a DispatchClient from the session's dispatch settings.
- * Returns undefined when Dispatch is off or unconfigured.
- */
 async function createDispatchClient(
   session: string,
   timeoutMs: number
@@ -112,10 +97,6 @@ async function createDispatchClient(
   });
 }
 
-/**
- * Validate that event data is a well-formed PersonTurnEvent.
- * Returns a reason string on failure, undefined on success.
- */
 function validateEvent(
   data: Readonly<Record<string, unknown>>,
   session: string
@@ -444,9 +425,7 @@ async function findTranscript(home: string, threadId: string): Promise<string | 
         } catch {}
       } catch {}
     }
-  } catch {
-    // fall through
-  }
+  } catch {}
   foundTranscripts.set(key, null);
   return null;
 }
@@ -668,7 +647,6 @@ async function serve(): Promise<void> {
       conn.onEvent(async (event) => {
         const data = event.data as Record<string, unknown>;
 
-        // Validate the event structure.
         const validationError = validateEvent(data, threadId);
         if (validationError !== undefined) {
           return { id: event.id, accepted: false, result: validationError };
@@ -714,8 +692,6 @@ async function serve(): Promise<void> {
         }
 
         if (result === "withdrawn") {
-          // Dispatch refused the take because a Stop withdrew the
-          // attempt first (409 ACCEPT_WITHDRAWN).
           return {
             id: event.id,
             accepted: false,
@@ -726,7 +702,6 @@ async function serve(): Promise<void> {
           };
         }
 
-        // Accepted: Dispatch's HTTP API confirmed the take.
         const disposition: PersonTurnAccepted = {
           kind: "accepted",
           messageId: result.turn.messageId,
@@ -754,9 +729,7 @@ async function serve(): Promise<void> {
         const raw = readFileSync(markerFile, "utf8");
         const parsed = JSON.parse(raw) as { threadId?: string };
         if (typeof parsed.threadId === "string") return parsed.threadId;
-      } catch {
-        // Not yet written or unreadable.
-      }
+      } catch {}
       return undefined;
     };
     const threadId = tryReadMarker();
@@ -775,7 +748,6 @@ async function serve(): Promise<void> {
     await connectAndSubscribe(threadEnv);
   }
 
-  // Keep alive until stdin closes
   const { promise } = Promise.withResolvers<void>();
   await promise;
 }
