@@ -3,7 +3,8 @@
 [Envoy infrastructure](../README.md) · [Published release rehearsal](../README.md#the-released-command)
 
 `envoy-infra roles generation` raises and reads a role's holder generation, which package `rolegeneration` keeps in one Cloud Storage object outside the NATS store.
-A recovery raises it before the role service serves again, and a NATS store restored from a backup cannot roll it back.
+A NATS store restored from a backup cannot roll it back.
+The role service of `packages/envoy/cmd/role-service` takes its epoch from the clock and never reads this object, and no other program does.
 
 ```sh
 envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]
