@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -97,30 +98,33 @@ func TestWALFsyncSamplerNamesWhyItReadsNoMinute(t *testing.T) {
 }
 
 // TestPGStatementsReadsTheWALFsyncsEachMinute: pg-statements reads the WAL's fsyncs at the window's
-// start and then at each minute's edge counted from it (here a minute of 100 ms), at its first lock
-// read past the edge, and its file holds each minute from one read to the next, the first starting
-// at the window's start.
+// start and then at each minute's edge counted from it, at its first lock read past the edge, and
+// its file holds each minute from one read to the next, the first starting at the window's start.
 func TestPGStatementsReadsTheWALFsyncsEachMinute(t *testing.T) {
 	t.Parallel()
-	every := 100 * time.Millisecond
+	synctest.Test(t, pgStatementsReadsTheWALFsyncsEachMinute)
+}
+
+func pgStatementsReadsTheWALFsyncsEachMinute(t *testing.T) {
+	const every, interval = time.Minute, 7 * time.Second
 	immediate := func() (time.Time, bool) { return time.Time{}, true }
 	out, err := collectPGStatements(context.Background(), newFakePGStats(), pgStatementsOptions{
-		top: 10, interval: 5 * time.Millisecond, window: 6 * every, windowStart: immediate, walEvery: every, lg: log.New(io.Discard, "", 0)})
+		top: 10, interval: interval, window: 6*every + interval, windowStart: immediate, walEvery: every, lg: log.New(io.Discard, "", 0)})
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
 	minutes := out.WALFsync.Minutes
-	if out.WALFsync.Reason != "" || len(minutes) < 2 {
-		t.Fatalf("the file holds %d minutes of WAL fsyncs and the reason %q, want at least 2 and none", len(minutes), out.WALFsync.Reason)
+	if out.WALFsync.Reason != "" || len(minutes) != 6 {
+		t.Fatalf("the file holds %d minutes of WAL fsyncs and the reason %q, want 6 and none", len(minutes), out.WALFsync.Reason)
 	}
 	if !minutes[0].From.Equal(out.StartedAt) {
 		t.Errorf("the first minute starts at %s, not at the window's start %s", minutes[0].From, out.StartedAt)
 	}
 	for i, m := range minutes {
 		late := m.To.Sub(out.StartedAt) % every
-		if late > every/4 || m.Fsyncs != 10 || m.FsyncTimeMs != 250 || m.MeanMs == nil || *m.MeanMs != 25 {
-			t.Errorf("minute %d ends %s past a minute's edge from the window's start, with %d fsyncs of %g ms (mean %v); want at most %s past one, 10 fsyncs of 250 ms, mean 25",
-				i, late, m.Fsyncs, m.FsyncTimeMs, m.MeanMs, every/4)
+		if late >= interval || m.Fsyncs != 10 || m.FsyncTimeMs != 250 || m.MeanMs == nil || *m.MeanMs != 25 {
+			t.Errorf("minute %d ends %s past a minute's edge from the window's start, with %d fsyncs of %g ms (mean %v); want less than %s past one, 10 fsyncs of 250 ms, mean 25",
+				i, late, m.Fsyncs, m.FsyncTimeMs, m.MeanMs, interval)
 		}
 		if i > 0 && !m.From.Equal(minutes[i-1].To) {
 			t.Errorf("minute %d starts at %s, not where minute %d ended (%s)", i, m.From, i-1, minutes[i-1].To)
