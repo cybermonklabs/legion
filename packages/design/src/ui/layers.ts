@@ -22,6 +22,15 @@ export function stopPopupKey(event: KeyboardEvent) {
 
 export type RestoreFocus = () => HTMLElement | false | null | undefined;
 
+const PANEL = "[data-anchored-panel]";
+
+function focusMovedAway(invoker: HTMLElement | null) {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body) return false;
+  const panel = active.closest(PANEL);
+  return panel === null || (invoker !== null && panel.contains(invoker));
+}
+
 export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus) {
   const wasOpen = useRef(false);
   const invoker = useRef<HTMLElement | null>(null);
@@ -34,6 +43,7 @@ export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus)
   wasOpen.current = open;
 
   return () => {
+    if (focusMovedAway(invoker.current)) return false;
     const target = restoreFocusTo?.();
     if (target === false) return false;
     if (target?.isConnected && !target.closest("[hidden]")) return target;

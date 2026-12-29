@@ -43,6 +43,9 @@ This package has no `AGENTS.md`.
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
 
+- A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to a control outside that popup, such as one that a press beside it focused.
+  A `Menu` is not modal by default, so a press beside it reaches the page, while a `Select` or a `Dialog` is modal and takes that press.
+
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
   Builds of the consumer page with a changed text role and a changed font prove that a check fails its own test if it misses such a change.
