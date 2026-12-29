@@ -335,10 +335,11 @@ func copyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) in
 		}
 		return err
 	})
-	if err != nil && result.step == MovedPostsCopyComments {
+	if err != nil && result.step == MovedPostsCopyComments && result.size == 1 {
 		var post, owner string
 		if readErr := pool.QueryRow(ctx, `
-			select m.id::text, coalesce('issue:' || m.issue_key, m.target)
+			select m.id::text, coalesce('issue:' || m.issue_key,
+				'session:' || public.message_thread_session(public.message_thread_head(m.id)))
 			from messages m cross join moved_posts_copy r
 			where r.cursor[1] is null or m.id > r.cursor[1]::uuid
 			order by m.id limit 1`).Scan(&post, &owner); readErr == nil {
