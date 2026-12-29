@@ -873,16 +873,26 @@ static CANNOT_TELL: OnceLock<String> = OnceLock::new();
 /// Opens a file to read it, and says whether somebody has it open for writing: what is read of it can be another thing than
 /// what it holds later, and its time does not show that. A read of a file of somebody else, about which the kernel answers
 /// nobody else, is as one of a file that nobody writes to. So is one on a file system that can't tell, which is said once.
+///
+/// A program that another thread starts has all that this process has open until it runs its own code, also a file that was
+/// just written and closed here. That lasts a few milliseconds and writes nothing, so a writer is looked for again before it
+/// counts. Nothing is read before the last look, so what is read is all that was there then.
 fn open(path: &Path) -> io::Result<(File, bool)> {
     let file = File::open(path)?;
-    let is_written_to = is_open_for_writing(&file).unwrap_or_else(|error| {
-        if error != libc::EACCES {
-            let error = io::Error::from_raw_os_error(error);
-            CANNOT_TELL.get_or_init(|| format!("{}: {error}", path.display()));
+    let mut pauses = [1, 2, 4, 8].map(Duration::from_millis).into_iter();
+    loop {
+        let is_written_to = is_open_for_writing(&file).unwrap_or_else(|error| {
+            if error != libc::EACCES {
+                let error = io::Error::from_raw_os_error(error);
+                CANNOT_TELL.get_or_init(|| format!("{}: {error}", path.display()));
+            }
+            false
+        });
+        match pauses.next() {
+            Some(pause) if is_written_to => std::thread::sleep(pause),
+            _ => return Ok((file, is_written_to)),
         }
-        false
-    });
-    Ok((file, is_written_to))
+    }
 }
 
 /// Runs `read`, which opens the file and closes it again, as [`apart`] does. Fails for a file that this process may not open

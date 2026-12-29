@@ -183,3 +183,31 @@ fn a_file_that_others_read_has_its_digest_and_a_writer_can_come_at_any_moment() 
     assert!(answers.iter().sum::<usize>() > 0, "{answers:?}");
     assert_eq!(World::new(scratch.path("")).answer(&file("in")), want);
 }
+
+/// A program that another thread starts keeps a file open for some milliseconds that was written and closed before: that is no
+/// writer. One that stays is one.
+#[test]
+fn an_output_that_somebody_still_has_open_for_a_moment_is_kept() {
+    for (holds, is_kept) in [(Duration::from_millis(6), true), (Duration::from_millis(400), false)] {
+        let scratch = Scratch::new();
+        let out = scratch.path("out");
+        let held = std::cell::RefCell::new(None);
+        let run = |_: &str| {
+            let mut file = File::create(&out).unwrap();
+            std::io::Write::write_all(&mut file, b"1").unwrap();
+            *held.borrow_mut() = Some(spawn(move || {
+                sleep(holds);
+                drop(file);
+            }));
+            with_path(done("u", Vec::new()), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        assert!(ran(&scratch.drive(&mut plugin)["u"]));
+        held.take().unwrap().join().unwrap();
+        let end = scratch.drive(&mut plugin).remove("u").unwrap();
+        assert_eq!(end == KEPT, is_kept, "held for {holds:?}: {end:?}");
+        if let Some(writer) = held.take() {
+            writer.join().unwrap();
+        }
+    }
+}
