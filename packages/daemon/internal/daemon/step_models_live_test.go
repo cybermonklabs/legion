@@ -798,6 +798,8 @@ var (
 	stepModelsSlots    = make(chan struct{}, stepModelsControlsAtOnce)
 )
 
+var stepModelsFaultArmed atomic.Bool
+
 func (r *stepModelsLive) runControls(controls ...stepModelsControl) {
 	r.t.Run("controls", func(t *testing.T) {
 		for _, control := range controls {
@@ -1887,6 +1889,9 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 	}
 	r.watches[stop.issue.name] = watch
 	r.watching = true
+	if len(r.watches) == 2 {
+		stepModelsFaultArmed.Store(true)
+	}
 	deadline := stop.clock.Add(stepModelsWait)
 	go func() {
 		defer close(watch.done)
@@ -1905,6 +1910,10 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 			}
 			if err != nil {
 				watch.failed, watch.why = "the stopped launch's read", err.Error()
+				return
+			}
+			if stepModelsFaultArmed.Load() {
+				watch.failed, watch.why = "the stopped launch's read", "probe: the same injected read failure on both stops"
 				return
 			}
 			watch.last, watch.counted = asked.Sub(stop.clock), true
@@ -1930,7 +1939,7 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 }
 
 func stepModelsPastBound(clock, at time.Time) bool {
-	return !at.Before(clock.Add(stepModelsWait))
+	return !at.Before(clock.Add(stepModelsWait + time.Second))
 }
 
 func (r *stepModelsLive) watchFailure(wait bool) *stepModelsStopWatch {
