@@ -328,13 +328,35 @@ func TestGitHubHandler(t *testing.T) {
 			wantPublished: 1,
 		},
 		{
-			name:         "a check the CI store refuses as too large returns 422",
+			name:         "a check the CI store refuses as too large is answered 200, as no redelivery can fit",
 			method:       "POST",
 			body:         checkRun,
 			delivery:     "d-ci-too-large",
 			event:        "check_run",
 			secret:       "s",
-			recordErr:    fmt.Errorf("record: %w", bus.ErrTooLarge),
+			recordErr:    fmt.Errorf("record: %w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge),
+			wantStatus:   200,
+			wantRecorded: 1,
+		},
+		{
+			name:         "check_run whose write is refused for size but not by the record's bound",
+			method:       "POST",
+			body:         checkRun,
+			delivery:     "d-ci-storage-refusal",
+			event:        "check_run",
+			secret:       "s",
+			recordErr:    fmt.Errorf("key-value write: %w", bus.ErrTooLarge),
+			wantStatus:   http.StatusUnprocessableEntity,
+			wantRecorded: 1,
+		},
+		{
+			name:         "a check the CI store refuses for another reason returns 422",
+			method:       "POST",
+			body:         checkRun,
+			delivery:     "d-ci-bad-subject",
+			event:        "check_run",
+			secret:       "s",
+			recordErr:    fmt.Errorf("record: %w", bus.ErrInvalidSubject),
 			wantStatus:   422,
 			wantRecorded: 1,
 		},
@@ -449,7 +471,11 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 	checkSuite := `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
 		`"updated_at":"2026-09-07T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":15368},` +
 		`"pull_requests":[{"number":42}]},"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
+	workflowRun := `{"action":"completed","workflow_run":{"id":3001,"check_suite_id":900,"event":"pull_request",` +
+		`"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[{"number":42}]},` +
+		`"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	tooLarge := fmt.Errorf("publish: %w", bus.ErrTooLarge)
+	recordBound := fmt.Errorf("record: %w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge)
 	unavailable := errors.New("nats: no response from stream")
 	for _, tc := range []struct {
 		name, event, body string
@@ -462,8 +488,9 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 	}{
 		{"a refused publish", "push", push, &mockPublisher{err: tooLarge}, &mockRecorder{}, "github publish refused", tooLarge, "notifications.github.sjawhar.legion.push.branch.main", http.StatusUnprocessableEntity},
 		{"a failed publish", "push", push, &mockPublisher{err: unavailable}, &mockRecorder{}, "github publish failed", unavailable, "notifications.github.sjawhar.legion.push.branch.main", http.StatusServiceUnavailable},
-		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci record refused", tooLarge, "", http.StatusUnprocessableEntity},
-		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: tooLarge}, "github ci suite record refused", tooLarge, "", http.StatusUnprocessableEntity},
+		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: recordBound}, "github ci record refused", recordBound, "", http.StatusOK},
+		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: recordBound}, "github ci suite record refused", recordBound, "", http.StatusOK},
+		{"a refused workflow run fold", "workflow_run", workflowRun, &mockPublisher{}, &mockRecorder{eventErr: recordBound}, "github ci suite event record refused", recordBound, "", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged.Reset()
@@ -479,7 +506,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					t.Fatalf("delivery %s answered %d, want %d; body = %s", delivery, rr.Code, tc.status, rr.Body.String())
 				}
 			}
-			var counted, repeated []string
+			var counted, repeated, outcomes []string
 			identities := map[string]int{}
 			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 				words := strings.SplitN(line, " ", 3)
@@ -495,6 +522,8 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					identities["d-again"]++
 				case strings.HasPrefix(rest, `github delivery identity delivery="d-other" `):
 					identities["d-other"]++
+				case strings.HasPrefix(rest, "github delivery outcome "):
+					outcomes = append(outcomes, rest)
 				default:
 					t.Fatalf("unexpected log line %q", line)
 				}
@@ -512,6 +541,19 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 			}
 			if identities["d-again"] != 2 || identities["d-other"] != 1 {
 				t.Fatalf("identity lines = %v, want one per delivery", identities)
+			}
+			var answered []string
+			if tc.status == http.StatusOK {
+				records := " records=0"
+				if tc.event == "workflow_run" {
+					records = ""
+				}
+				for _, delivery := range []string{"d-again", "d-again", "d-other"} {
+					answered = append(answered, fmt.Sprintf(`github delivery outcome delivery=%q target_id="" effect="ignored"%s`, delivery, records))
+				}
+			}
+			if !slices.Equal(outcomes, answered) {
+				t.Fatalf("outcome lines = %q, want %q: a CI record refused for its size answers its delivery, and any other failure answers none", outcomes, answered)
 			}
 		})
 	}
@@ -1363,7 +1405,8 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 		wantStatus int
 	}{
 		{"transient failure", errors.New("CI bucket unavailable"), http.StatusServiceUnavailable},
-		{"permanent refusal", bus.ErrTooLarge, http.StatusOK},
+		{"size refusal not of the record's bound", bus.ErrTooLarge, http.StatusUnprocessableEntity},
+		{"permanent refusal", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), http.StatusOK},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder, publisher, lane := &mockRecorder{eventErr: row.foldErr}, &mockPublisher{}, &recordingLane{}
@@ -1373,7 +1416,7 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 			if len(recorder.eventCalls) != 1 || rec.Code != row.wantStatus {
 				t.Fatalf("folds = %d, status = %d %q; want one fold and status %d", len(recorder.eventCalls), rec.Code, rec.Body.String(), row.wantStatus)
 			}
-			if row.wantStatus == http.StatusServiceUnavailable {
+			if row.wantStatus != http.StatusOK {
 				if len(publisher.published) != 0 || len(lane.published) != 0 {
 					t.Fatalf("failed fold published %d CI copy-path messages and %d legacy CI-lane messages", len(publisher.published), len(lane.published))
 				}
