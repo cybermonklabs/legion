@@ -160,7 +160,6 @@ type role struct {
 	lease       *lease
 	mail        []*stored
 	heardBroken int
-	gapPage     map[uint64]int
 	gapAt       uint64
 
 	wanted  bool
@@ -250,8 +249,12 @@ type known struct {
 	waits, untaken, ready map[string]bool
 	given                 map[string]bool
 	takenAt               map[string]time.Time
+	decidedAt             map[string]time.Time
 	pages                 int
+	firstPages            map[string]int
+	heldAtStop            map[string]bool
 	brought               map[string][]native.RoleMailCopy
+	paged                 map[string]bool
 	ends                  map[string]uint64
 	mayWait               map[string]time.Time
 
@@ -664,14 +667,10 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.gapPage = map[uint64]int{}
-		for _, m := range r.mail {
-			m.page = 0
-		}
 		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
-		waits: map[string]bool{}, untaken: map[string]bool{}, given: map[string]bool{}, takenAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
+		waits: map[string]bool{}, untaken: map[string]bool{}, given: map[string]bool{}, takenAt: map[string]time.Time{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, paged: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
 		sentAt: map[string]going{}, lastSent: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
 	}
 }

@@ -68,12 +68,7 @@ func looks(c *scripted) {
 	c.send(native.RoleCallVerbRead, body, err, func([]byte) {})
 }
 
-func readsAnew(c *scripted) {
-	c.mu.Lock()
-	c.copies = nil
-	c.mu.Unlock()
-	readsMail(c)
-}
+func readsAnew(c *scripted) { c.reads(0) }
 
 func readsMail(c *scripted) {
 	c.mu.Lock()
@@ -82,6 +77,10 @@ func readsMail(c *scripted) {
 		after = c.copies[n-1].Seq
 	}
 	c.mu.Unlock()
+	c.reads(after)
+}
+
+func (c *scripted) reads(after uint64) {
 	body, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: c.held(), After: after})
 	sent := time.Now()
 	c.send(native.RoleCallVerbCatchup, body, err, func(raw []byte) {
@@ -102,16 +101,25 @@ func (c *scripted) counts(a rolemailruns.Answer) int {
 	return c.offs
 }
 
+func (c *scripted) knows() (first native.RoleMailCopy, gap uint64, offs int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.copies[0], c.gap, c.offs
+}
+
 func gives(c *scripted) {
-	c.w.Handle(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, c.copies[0], c.offs, c.counts)
+	first, _, offs := c.knows()
+	c.w.Handle(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, first, offs, c.counts)
 }
 
 func tellsTheGap(c *scripted) {
-	c.w.Gap(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, c.gap, c.offs, c.counts)
+	_, gap, offs := c.knows()
+	c.w.Gap(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, gap, offs, c.counts)
 }
 
 func confirms(c *scripted) {
-	body, err := native.EncodeRoleReceiptRequest(native.RoleReceiptRequest{HeldRole: c.held(), Copy: c.copies[0].Copy, Seq: c.copies[0].Seq})
+	first, _, _ := c.knows()
+	body, err := native.EncodeRoleReceiptRequest(native.RoleReceiptRequest{HeldRole: c.held(), Copy: first.Copy, Seq: first.Seq})
 	c.send(native.RoleCallVerbReceipt, body, err, func([]byte) {})
 }
 
@@ -132,6 +140,7 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 		script string
 		faults []rolemailruns.At
 		acts   []act
+		needs  []string
 		says   string
 		finds  bool
 	}{
@@ -139,6 +148,7 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			"a slow answer to the first look does not give the third one five seconds of its own",
 			`{"slow": {"read b": 6}, "steps": [{"do": "start"}]}`, nil,
 			[]act{soft, {10 * time.Second, looks}, {15 * time.Second, looks}, {20 * time.Second, looks}, {20500 * time.Millisecond, releases}},
+			[]string{"read b: lease", "release b epoch"},
 			"a release of b goes out while a read has no answer", false,
 		},
 		{
@@ -146,6 +156,7 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "take", "role": "b"}, {"at": 3.5, "do": "store", "role": "b", "messages": ["plain"]}]}`,
 			[]rolemailruns.At{fault("read b 1", "answer_late"), fault("receipt b 1", "request_lost")},
 			[]act{{2900 * time.Millisecond, looks}, {3 * time.Second, claims(native.RoleClaimModeHard)}, {3800 * time.Millisecond, readsMail}, {4 * time.Second, gives}, {5100 * time.Millisecond, confirms}, {10200 * time.Millisecond, confirms}},
+			[]string{"fault: answer_late", "read b: lease", "receipt b epoch"},
 			"after an answer has named another holder", false,
 		},
 		{
@@ -153,12 +164,14 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			`{"steps": [{"do": "start"}, {"at": 6, "do": "host_release", "role": "b"}, {"at": 7, "do": "host_claim", "role": "b"}]}`,
 			[]rolemailruns.At{fault("catchup b 1", "answer_late")},
 			[]act{soft, {5 * time.Second, readsMail}, {7200 * time.Millisecond, readsMail}, {9050 * time.Millisecond, readsMail}, {9120 * time.Millisecond, readsMail}},
+			[]string{"fault: answer_late", "catchup b: page", "catchup b epoch"},
 			"a second read of b's mail goes out while one has no answer", true,
 		},
 		{
 			"the end begins just after a look",
 			`{"steps": [{"do": "start"}, {"at": 10.2, "do": "stop"}]}`, nil,
 			[]act{soft, {10 * time.Second, looks}, {10250 * time.Millisecond, looks}},
+			[]string{"== stop", "read b"},
 			"the same read of b goes again", false,
 		},
 		{
@@ -166,13 +179,62 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain", "plain"]}, {"at": 6, "do": "host_release", "role": "b"}, {"at": 7, "do": "host_claim", "role": "b"}]}`,
 			[]rolemailruns.At{fault("catchup b 1", "answer_late"), fault("catchup b 2", "page_misses_one")},
 			[]act{soft, {5 * time.Second, readsMail}, {7200 * time.Millisecond, readsMail}, {7400 * time.Millisecond, gives}, {9300 * time.Millisecond, readsMail}},
+			[]string{"fault: answer_late", "fault: page_misses_one", "host gets b2", "catchup b: page", "catchup b epoch"},
 			"the next page of b's mail is read", false,
 		},
 		{
 			"a new hold brings a gap before the message that came first",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}, {"at": 10, "do": "gap", "role": "b"}, {"at": 20, "do": "break"}]}`, nil,
 			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {10200 * time.Millisecond, readsMail}, {22200 * time.Millisecond, soft.do}, {22400 * time.Millisecond, readsAnew}, {22600 * time.Millisecond, tellsTheGap}, {22700 * time.Millisecond, gives}, {32 * time.Second, gives}},
+			[]string{"host answers gap b", "host answers b1: not now", "host gets b1"},
 			"a gap that it put off before has not come again", false,
+		},
+		{
+			"a new read from the start has no answer, and the old page still waits",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain", "plain"]}]}`,
+			[]rolemailruns.At{fault("catchup b 2", "request_lost")},
+			[]act{soft, {5 * time.Second, readsMail}, {6 * time.Second, readsAnew}, {11500 * time.Millisecond, readsMail}},
+			[]string{"catchup b: page", "fault: request_lost", "catchup b epoch"},
+			"the next page of b's mail is read", true,
+		},
+		{
+			"a message could not be handed over, and the next page is read",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}]}`,
+			[]rolemailruns.At{fault("host b 1", "host_not_given")},
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {8400 * time.Millisecond, readsMail}},
+			[]string{"catchup b: page", "the host does not get b1", "catchup b epoch"},
+			"the next page of b's mail is read", true,
+		},
+		{
+			"a put-off gap comes behind its message on a new connection",
+			`{"steps": [{"do": "start"}, {"at": 0.5, "do": "gap", "role": "b"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}, {"at": 6, "do": "break"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2500 * time.Millisecond, gives}, {8200 * time.Millisecond, soft.do}, {8400 * time.Millisecond, readsAnew}, {15 * time.Second, gives}},
+			[]string{"host answers gap b", "host answers b1: not now", "it is up again", "host gets b1"},
+			"a gap that it put off before has not come again", true,
+		},
+		{
+			"the program ends before its first heartbeat",
+			`{"steps": [{"do": "start"}, {"at": 0.05, "do": "stop"}]}`, nil, nil, []string{"== stop"},
+			"no end has gone out", true,
+		},
+		{
+			"the program ends in one second before its first heartbeat",
+			`{"steps": [{"do": "start"}, {"at": 0.05, "do": "stop", "within": 1}]}`, nil, nil, []string{"== stop", "the program is gone"},
+			"no end went out", true,
+		},
+		{
+			"the host had handled a message before another holder was named",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}, {"at": 3.9, "do": "take", "role": "b"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {4 * time.Second, looks}, {6 * time.Second, confirms}},
+			[]string{"host answers b1: handled", "read b: lease", "receipt b epoch"},
+			"after an answer has named another holder", true,
+		},
+		{
+			"a new look goes beside a release, and the release goes again beside it",
+			`{"slow": {"read b": 60, "release b": 60}, "steps": [{"do": "start"}]}`, nil,
+			[]act{soft, {time.Second, looks}, {6500 * time.Millisecond, releases}, {11600 * time.Millisecond, releases}, {12 * time.Second, looks}, {12050 * time.Millisecond, releases}},
+			[]string{"read b", "release b epoch", "read b", "release b epoch"},
+			"a release of b goes out while a read has no answer", true,
 		},
 	} {
 		t.Run(order.name, func(t *testing.T) {
@@ -188,6 +250,14 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 				}
 				return c
 			})
+			at := 0
+			for _, needed := range order.needs {
+				i := slices.IndexFunc(out.Log[at:], func(line string) bool { return strings.Contains(line, needed) })
+				if i < 0 {
+					t.Fatalf("no %q comes in its order:\n%s", needed, strings.Join(out.Log, "\n"))
+				}
+				at += i + 1
+			}
 			if found := slices.ContainsFunc(out.Broken, func(s string) bool { return strings.Contains(s, order.says) }); found != order.finds {
 				t.Errorf("%q is found %t, want %t:\n%s", order.says, found, order.finds, strings.Join(out.Log, "\n"))
 			}
