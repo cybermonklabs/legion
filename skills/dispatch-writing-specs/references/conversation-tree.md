@@ -2,7 +2,7 @@
 
 Write the spec as a conversation with the person in the issue's conversation tree.
 
-**Done when:** every post and answer of the person has your reply, question or proposal under it, and each requirement that the answers settled is accepted, with its accepted checks under it.
+**Done when:** every post and answer of the person has your reply, question or proposal under it, each requirement that the answers settled is accepted with its accepted checks under it, and the person has approved the issue's `spec.md`.
 
 ## Where you write
 
