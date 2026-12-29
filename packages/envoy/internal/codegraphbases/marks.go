@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,22 +20,49 @@ const (
 	optionalMarks
 )
 
+type marksLogWriter struct {
+	mu     sync.Mutex
+	output io.Writer
+}
+
+func (w *marksLogWriter) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.output.Write(data)
+}
+
+type repoMarksResult struct {
+	reads        map[string]int64
+	sourcesKnown bool
+	err          error
+}
+
 // Marks refreshes withdrawals from the bucket that supplied each installed base.
 func (c Consumer) Marks(ctx context.Context) error {
 	engines, err := c.storeEngines()
 	if err != nil {
 		return err
 	}
-	var failures []error
-	// Complete the supplying reads before optional reads spend the deadline.
-	for _, pass := range []marksPass{supplyingMarks, optionalMarks} {
-		for _, engine := range engines {
-			if pass == optionalMarks && (len(c.Buckets) == 0 || ctx.Err() != nil) {
-				break
+	if c.Log != nil {
+		c.Log = &marksLogWriter{output: c.Log}
+	}
+	failures := make([]error, len(engines))
+	var suppliers sync.WaitGroup
+	for i, engine := range engines {
+		suppliers.Go(func() {
+			if err := c.markEngine(ctx, engine, supplyingMarks); err != nil {
+				failures[i] = fmt.Errorf("marks for engine %s: %w", engine, err)
 			}
-			if err := c.markEngine(ctx, engine, pass); err != nil {
-				failures = append(failures, fmt.Errorf("marks for engine %s: %w", engine, err))
-			}
+		})
+	}
+	// Reserve the refresh deadline for suppliers before reading optional indexes.
+	suppliers.Wait()
+	for _, engine := range engines {
+		if len(c.Buckets) == 0 || ctx.Err() != nil {
+			break
+		}
+		if err := c.markEngine(ctx, engine, optionalMarks); err != nil {
+			failures = append(failures, fmt.Errorf("optional marks for engine %s: %w", engine, err))
 		}
 	}
 	return errors.Join(failures...)
@@ -50,24 +79,39 @@ func (c Consumer) markEngine(ctx context.Context, engine string, pass marksPass)
 	if err != nil {
 		return err
 	}
+	results := make([]repoMarksResult, len(repos))
+	var suppliers sync.WaitGroup
+	for i, repo := range repos {
+		refresh := func() {
+			lock, err := lockRepo(ctx, c.Root, repo)
+			if err != nil {
+				results[i].err = err
+				return
+			}
+			defer lock.Close()
+			reads, sourcesKnown, err := c.readRepoMarks(ctx, engine, repo, pass)
+			results[i] = repoMarksResult{reads, sourcesKnown, err}
+		}
+		if pass == supplyingMarks {
+			suppliers.Go(refresh)
+		} else {
+			if ctx.Err() != nil {
+				break
+			}
+			refresh()
+		}
+	}
+	suppliers.Wait()
+
 	times := make(map[string]int64)
 	allSourcesKnown := true
 	var failures []error
-	for _, repo := range repos {
-		if pass == optionalMarks && ctx.Err() != nil {
-			break
+	for _, result := range results {
+		allSourcesKnown = allSourcesKnown && result.sourcesKnown
+		if result.err != nil {
+			failures = append(failures, result.err)
 		}
-		lock, err := lockRepo(ctx, c.Root, repo)
-		if err != nil {
-			return errors.Join(errors.Join(failures...), err)
-		}
-		reads, sourcesKnown, err := c.readRepoMarks(ctx, engine, repo, pass)
-		lock.Close()
-		allSourcesKnown = allSourcesKnown && sourcesKnown
-		if err != nil {
-			failures = append(failures, err)
-		}
-		for bucket, readAt := range reads {
+		for bucket, readAt := range result.reads {
 			if previous, exists := times[bucket]; !exists || readAt < previous {
 				times[bucket] = readAt
 			}

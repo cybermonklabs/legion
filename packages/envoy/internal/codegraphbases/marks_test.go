@@ -173,6 +173,38 @@ func TestMarksReadsLaterSupplierBeforeOptionalIndexTimeout(t *testing.T) {
 	lifecycleExists(t, filepath.Join(root, engine, laterRepo, "bases", lifecycleGeneration, "withdrawn"), true)
 }
 
+func TestMarksAppliesReachableWithdrawalWhileOtherSuppliersTimeOut(t *testing.T) {
+	root := t.TempDir()
+	engine := strings.Repeat("a", 64)
+	const reachable = "forge.example/team/zz-reachable"
+	for _, repo := range []string{"forge.example/team/a", "forge.example/team/b", "forge.example/team/c", reachable} {
+		lifecycleWrite(t, filepath.Join(root, engine, repo, "bases", lifecycleGeneration, "source-bucket"), "fixture-west")
+	}
+	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"fixture-west":1234}`)
+	var unreachableAttempts atomic.Int32
+	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/o/v1/"+reachable+"/") {
+			writeMarksIndex(w, engine, lifecycleGeneration)
+			return
+		}
+		unreachableAttempts.Add(1)
+		<-r.Context().Done()
+	})
+	c := Consumer{Root: root, Objects: Store{Client: client}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := c.Marks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, filepath.Join(root, engine, reachable, "bases", lifecycleGeneration, "withdrawn"), true)
+	if got := unreachableAttempts.Load(); got != 3 {
+		t.Errorf("attempted %d unreachable supplying reads, want three", got)
+	}
+	if clock := marksClock(t, root, engine); clock["fixture-west"] != 1234 {
+		t.Errorf("failed supplying reads changed the shared bucket clock to %v", clock)
+	}
+}
+
 func TestMarksLogsEachFailedReadAndPreservesMarksAndClock(t *testing.T) {
 	root := t.TempDir()
 	engine := strings.Repeat("a", 64)
