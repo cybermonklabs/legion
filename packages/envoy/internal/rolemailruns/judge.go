@@ -216,20 +216,12 @@ func (w *world) judgeCatchup(c call) {
 	if r.barred {
 		w.fail("only what it may get", "a read of %s's mail goes out after a not_allowed for the present rights", c.l)
 	}
-	out, begun := w.out, r.begun
-	w.later(0, func() {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if r, stands := w.of[c.l], out == w.out; !stands || begun != r.begun {
+	for _, m := range w.of[c.l].mail {
+		if m.copy.Seq <= c.after && w.paged[m.copy.Copy] && gives(m) && w.sees(w.rights, c.l, m) && !m.ended && w.record[m.name] == "" && !w.given[m.name] {
+			w.fail("the limits", "the next page of %s's mail is read, and the host has not had %s of the page before", c.l, m.name)
 			return
 		}
-		for _, m := range w.of[c.l].mail {
-			if m.copy.Seq <= c.after && w.paged[m.copy.Copy] && gives(m) && w.sees(w.rights, c.l, m) && !m.ended && w.record[m.name] == "" && !w.given[m.name] {
-				w.fail("the limits", "the next page of %s's mail is read, and the host has not had %s of the page before", c.l, m.name)
-				return
-			}
-		}
-	})
+	}
 }
 
 func (w *world) judgeStop() {
