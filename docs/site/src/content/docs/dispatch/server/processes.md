@@ -137,14 +137,11 @@ Increase database capacity before starting processes whose combined connection d
 Use direct PostgreSQL connections rather than a transaction-mode pooler.
 A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advisory lock tied to one backend, while [transaction pooling](https://www.pgbouncer.org/features.html) can assign the next transaction to another backend and does not support session advisory locks or `LISTEN`.
 
-A test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
-
 A document's prune (`PruneAfter`) holds one connection outside every pool and outside the maximum connections per process, `application_name=dispatch-prune <process id>`: its two transactions share one session-level advisory lock on the document, which a pooled connection may not carry past them, and it closes the connection when it ends.
 No production path prunes, and a process runs one prune at a time, so it holds at most one such connection, which is why it is not counted, as the test hooks' fan-out connection is not.
 The document writers that hold a document's lock on a connection of the shared pool, snapshots and history deletions, hold it for one transaction.
 
-**A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
-that retires reused HTTP connections, so new processes receive traffic.
+`maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
 It does not retire a hijacked WebSocket or close an idle connection.
 A client can race an idle connection's close; a proxied `POST` can then receive `502`, so a failed answer does not establish whether a write ran.
@@ -257,8 +254,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The head notification `dispatch_doc_head` carries the generation as `g`: the build before decodes the payload with `json.Unmarshal`, which drops `g`, and this build reads a payload with no `g` as the build before's.
   The room writers of both builds take the lock on one key, `hashtext` of the document: this build's transaction locks and the build before's session locks exclude each other.
 
-- **Stored versions.**
-  Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
+- Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
@@ -328,9 +324,6 @@ The stamp is a commit that no release has, so every row still tells this tree fr
 
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
-
-Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
-An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts
 
