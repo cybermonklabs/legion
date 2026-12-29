@@ -51,6 +51,7 @@ type launchers struct {
 	memoryKills      memoryKillQueues
 	volume           runtime.VolumeReported
 	reported         func(token claim.Token)
+	agentRuns        AgentRuns
 	log              *slog.Logger
 }
 
@@ -64,6 +65,7 @@ type launcherSession struct {
 	resumesBySession bool
 	readsWorkspace   bool
 	credentialWait   bool
+	agentPrograms    []string
 
 	mu                 sync.Mutex
 	conn               net.Conn
@@ -86,7 +88,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -106,6 +108,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 	if closed {
 		return
 	}
+	serving, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	frames := shimwire.NewReader(reader)
 	for {
 		line, err := frames.ReadLine()
@@ -151,6 +155,10 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			s.owner.memoryKilled(s, value)
 		case shimwire.LauncherVolumeReport:
 			s.owner.volumeReported(s, value)
+		case shimwire.LauncherStartTask:
+			go s.startTask(serving, value)
+		case shimwire.LauncherTurnEnded:
+			go s.turnEnded(serving, value)
 		default:
 			return
 		}

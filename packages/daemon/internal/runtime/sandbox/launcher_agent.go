@@ -1,0 +1,89 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
+
+const (
+	startTaskAnswerBound = 25 * time.Second
+	turnEndedSaveBound   = 25 * time.Second
+
+	startTaskUndecided = "The daemon cannot say yet if this task may start. Ask again."
+)
+
+var errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
+
+// AgentRuns decides what the launcher of an agent program asks. TurnEnded returns nil only after the
+// end is saved, because the launcher then forgets it.
+type AgentRuns interface {
+	StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
+	TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error
+}
+
+func (s *launcherSession) startTask(ctx context.Context, ask shimwire.LauncherStartTask) {
+	wait := shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskWait, Reason: startTaskUndecided}
+	if err := ask.Validate(); err != nil {
+		s.owner.log.Warn("launcher: a request to start a task cannot be read; it is answered with a wait", "launcher", s.token, "pod", s.podUID, "error", err)
+		s.answer(ctx, wait)
+		return
+	}
+	if s.owner.agentRuns == nil {
+		s.answer(ctx, wait)
+		return
+	}
+	deciding, cancel := context.WithTimeout(ctx, startTaskAnswerBound)
+	defer cancel()
+	decided := make(chan shimwire.LauncherStartTaskAnswer, 1)
+	go func() { decided <- s.owner.agentRuns.StartTask(deciding, s.token, ask) }()
+	select {
+	case answer := <-decided:
+		answer.ID = ask.ID
+		s.answer(ctx, answer)
+	case <-deciding.Done():
+		s.answer(ctx, wait)
+	}
+}
+
+func (s *launcherSession) turnEnded(ctx context.Context, ended shimwire.LauncherTurnEnded) {
+	answer := shimwire.LauncherTurnEndedAnswer{ID: ended.ID}
+	if err := s.saveTurnEnd(ctx, ended); err != nil {
+		answer.Error = err.Error()
+		s.owner.log.Warn("launcher: the end of a turn is not saved; the launcher sends it again",
+			"launcher", s.token, "pod", s.podUID, "session", ended.Session, "turn", ended.End.Turn, "error", err)
+	}
+	s.answer(ctx, answer)
+}
+
+func (s *launcherSession) saveTurnEnd(ctx context.Context, ended shimwire.LauncherTurnEnded) error {
+	if err := ended.Validate(); err != nil {
+		return err
+	}
+	if s.owner.agentRuns == nil {
+		return errTurnEndsNotSaved
+	}
+	saving, cancel := context.WithTimeout(ctx, turnEndedSaveBound)
+	defer cancel()
+	return s.owner.agentRuns.TurnEnded(saving, s.token, ended)
+}
+
+func (s *launcherSession) answer(ctx context.Context, frame shimwire.Frame) {
+	s.mu.Lock()
+	if s.closed || s.write == nil {
+		s.mu.Unlock()
+		return
+	}
+	err := s.conn.SetWriteDeadline(time.Now().Add(apiTimeout))
+	if err == nil {
+		err = s.owner.writeFrame(ctx, s, frame)
+		_ = s.conn.SetWriteDeadline(time.Time{})
+	}
+	s.mu.Unlock()
+	if err != nil {
+		s.close()
+	}
+}
