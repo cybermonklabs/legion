@@ -27,6 +27,7 @@ go_test(
     size = "small",
     srcs = [
         "conversation_test.go",
+        "counts_test.go",
         "faults_test.go",
         "messages_test.go",
         "operations_test.go",

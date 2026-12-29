@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar comment that waits for another keeps that wait when other comments wait for each other, and a comment that speaks of a left-out comment is left out with it."
+time: 2026-12-29T06:27:31Z
+custom:
+  Issue: INFRA-1588

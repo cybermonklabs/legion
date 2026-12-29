@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar plan with many comments keeps each comment that does not speak of what is left out, and past the question limit a comment waits for the rows before it instead of being dropped with an untrue reason."
+time: 2026-12-29T06:27:30Z
+custom:
+  Issue: INFRA-1588

@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar request to message two agents among more than one batch of agents plans both, or says that no second agent was found."
+time: 2026-12-29T06:27:32Z
+custom:
+  Issue: INFRA-1588
