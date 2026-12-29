@@ -309,7 +309,7 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 		none := []record.ModelCalls{}
 		return "", &none, ""
 	}
-	setModel := spans[0].setModel
+	setModel := ""
 	for _, span := range spans[1:] {
 		if span.setModel != setModel {
 			setModel = ""
