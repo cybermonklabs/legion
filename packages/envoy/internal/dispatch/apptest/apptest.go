@@ -26,7 +26,6 @@ import (
 // composition composed.
 type Server struct {
 	Mux      *routing.RecordingMux
-	Modules  []app.Module
 	Composed []app.ComposedRoute
 }
 
@@ -64,7 +63,7 @@ func New(t testing.TB, options ...Option) Server {
 	mux := &routing.RecordingMux{}
 	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules), roles.All)
 	testcleanup.Add(t, background.Wait)
-	return Server{Mux: mux, Modules: set.modules, Composed: composed}
+	return Server{Mux: mux, Composed: composed}
 }
 
 func appContext(t testing.TB, testHooks bool) *routes.AppContext {

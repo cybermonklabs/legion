@@ -250,7 +250,8 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 }
 
-// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
+// Every kind the auth service admits at the hub has an entry in rigServices: each kind config
+// declares (config.NATSServiceKinds) but session-move, whose entry has no grant.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
@@ -259,7 +260,7 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 			missing = append(missing, string(kind))
 		}
 	}
-	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
+	require.Equal(t, []string{natsgrant.KindSessionMove}, missing, "the kinds that rigServices holds no entry of, want the one the hub refuses")
 }
 
 func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }
