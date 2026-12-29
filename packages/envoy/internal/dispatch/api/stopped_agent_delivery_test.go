@@ -124,6 +124,7 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 			listener.publishes = append(listener.publishes, input)
 			count := len(listener.publishes)
 			topic, _ := input["topic"].(string)
+			claim, _ := contracts.RoleClaimOf(strings.TrimPrefix(topic, contracts.RoleTopicPrefix))
 			switch {
 			case listener.publishAnswer.Load() == http.StatusOK:
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -131,9 +132,9 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 				})
 			case listener.publishAnswer.Load() == http.StatusNotFound:
 				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no holder for role ` + strings.TrimPrefix(topic, contracts.RoleTopicPrefix) +
+				_, _ = w.Write([]byte(`{"error":"no holder for role ` + claim.Key +
 					`","reason":"unclaimed","claim_revision":0}`))
-			case topic == contracts.RoleTopicPrefix+handedOffRole && !listener.notAnswering.Load():
+			case claim.Key == handedOffRole && !listener.notAnswering.Load():
 				listener.handoffs = append(listener.handoffs, listenerwire.LegionHandoffSubject("test", stoppedNewest))
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"event_id": "handed-off-" + strconv.Itoa(count), "topic": topic, "recipient": stoppedNewest,
@@ -434,7 +435,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			}
 			if wantPublished == 1 {
 				post, ok := published[0]["dispatch_post"].(map[string]any)
-				if published[0]["topic"] != contracts.RoleTopicPrefix+tc.role || !ok || post["kind"] != "comment" || post["id"] != comment.ID {
+				if published[0]["topic"] != contracts.RoleSubject("TEST", tc.role) || !ok || post["kind"] != "comment" || post["id"] != comment.ID {
 					t.Fatalf("the role publish = %#v, want the comment for %s's first holder", published[0], tc.role)
 				}
 			}
