@@ -36,12 +36,12 @@ func (w *slowHeadWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHe
 	return w.Writer.RecordHeadRuns(ctx, head, listing)
 }
 
-func (w *slowHeadWriter) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, suites []contracts.CIObservation, statuses []contracts.StatusObservation) (bool, error) {
+func (w *slowHeadWriter) RecordHeadStatuses(ctx context.Context, head contracts.CIHead, statuses []contracts.StatusObservation) (bool, error) {
 	w.statuses++
 	if w.refuse != nil {
 		return false, w.refuse
 	}
-	return w.Writer.RecordHeadEvidence(ctx, head, suites, statuses)
+	return w.Writer.RecordHeadStatuses(ctx, head, statuses)
 }
 
 func (w *slowHeadWriter) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
@@ -105,6 +105,8 @@ func TestAHeadsRecordsStopAtTheirLimitAndTheNextPassTakesTheHead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
+	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
+	h.github.setStatuses(gitHubRepository, headSHA, object{"id": 1, "context": "ci", "state": "success", "created_at": "2026-11-05T03:01:00Z"})
 	h.listHead()
 	h.reconciler.headWriteLimit = 600 * time.Millisecond
 	slow := h.slowHeads(func(ctx context.Context, _ int) error {
@@ -129,6 +131,9 @@ func TestAHeadsRecordsStopAtTheirLimitAndTheNextPassTakesTheHead(t *testing.T) {
 	advance(verifyRetryAfter(1))
 	h.pass()
 	h.requireBothSuites()
+	if state, _, _ := h.record(); len(state.Statuses) != 1 {
+		t.Errorf("the next pass left statuses %+v, want the head's one", state.Statuses)
+	}
 }
 
 type stoppedStatusWriter struct {
@@ -137,7 +142,7 @@ type stoppedStatusWriter struct {
 	statuses []string
 }
 
-func (w *stoppedStatusWriter) RecordHeadEvidence(context.Context, contracts.CIHead, []contracts.CIObservation, []contracts.StatusObservation) (bool, error) {
+func (w *stoppedStatusWriter) RecordHeadStatuses(context.Context, contracts.CIHead, []contracts.StatusObservation) (bool, error) {
 	return false, bus.ErrTooLarge
 }
 

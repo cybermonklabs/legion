@@ -49,9 +49,8 @@ func TestHeadEvidenceBatchSizeRefusalWritesNothing(t *testing.T) {
 			}
 			tooBig := h.status("ci/large", "failure", "2026-12-01T00:05:00Z")
 			tooBig.Description = strings.Repeat("x", maxRecordBytes)
-			changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h),
-				[]contracts.CIObservation{h.suite("100", "completed", "success", "2026-12-01T00:05:00Z")},
-				[]contracts.StatusObservation{tooBig})
+			changed, err := writer.RecordHeadStatuses(t.Context(), evidenceHead(h),
+				[]contracts.StatusObservation{h.status("ci/small", "success", "2026-12-01T00:05:00Z"), tooBig})
 			if changed || !errors.Is(err, bus.ErrTooLarge) {
 				t.Fatalf("oversized group = changed %v, %v; want no change and size refusal", changed, err)
 			}
@@ -72,7 +71,7 @@ func TestHeadEvidenceBatchSizeRefusalWritesNothing(t *testing.T) {
 	}
 }
 
-func TestHeadEvidenceBatchKeepsEachItemsReadMarkAndRepository(t *testing.T) {
+func TestHeadEvidenceBatchKeepsTheRecordsWebhookMarkAndRepository(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -85,20 +84,21 @@ func TestHeadEvidenceBatchKeepsEachItemsReadMarkAndRepository(t *testing.T) {
 	putRecord(t, s, h, func(st *State) {
 		st.Webhook, st.WebhookAt, st.LastEventAt = true, 0, before
 		st.RepositoryID, st.RepositoryNodeID = "held", "held-node"
-		st.Suites = map[string]Suite{"100": {ID: "100", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T00:05:00Z"}}
+		st.Statuses = map[string]Status{"ci/build": {Context: "ci/build", State: "success", CreatedAt: "2026-12-01T00:05:00Z"}}
 	})
-	stale := h.suite("100", "completed", "failure", "2026-12-01T00:04:00Z")
-	stale.Repository = contracts.RepositoryIDs{ID: "stale", NodeID: "stale-node"}
-	fresh := h.suite("101", "completed", "success", "2026-12-01T00:06:00Z")
-	fresh.Repository = contracts.RepositoryIDs{ID: "fresh"}
-	changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h), []contracts.CIObservation{stale, fresh},
-		[]contracts.StatusObservation{h.status("ci/build", "success", "2026-12-01T00:06:00Z")})
+	changed, err := writer.RecordHeadStatuses(t.Context(), evidenceHead(h), []contracts.StatusObservation{
+		h.status("ci/build", "failure", "2026-12-01T00:04:00Z"),
+		h.status("ci/lint", "success", "2026-12-01T00:06:00Z"),
+	})
 	if !changed || err != nil {
 		t.Fatalf("group = changed %v, %v", changed, err)
 	}
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
-	if !st.Webhook || st.WebhookAt != before || st.LastEventAt != fake.Now().UnixMilli() || st.RepositoryID != "fresh" || st.RepositoryNodeID != "held-node" || st.Suites["100"].Conclusion != "success" {
-		t.Fatalf("group changed an item's marks or identity incorrectly: webhook %v at %d, last event %d, repository %s/%s, suites %+v", st.Webhook, st.WebhookAt, st.LastEventAt, st.RepositoryID, st.RepositoryNodeID, st.Suites)
+	if !st.Webhook || st.WebhookAt != before || st.LastEventAt != fake.Now().UnixMilli() || st.RepositoryID != "held" || st.RepositoryNodeID != "held-node" {
+		t.Fatalf("the read changed the record's marks or identity: webhook %v at %d, last event %d, repository %s/%s", st.Webhook, st.WebhookAt, st.LastEventAt, st.RepositoryID, st.RepositoryNodeID)
+	}
+	if st.Statuses["ci/build"].State != "success" || st.Statuses["ci/lint"].State != "success" {
+		t.Fatalf("the read left statuses %+v, want the newer ci/build kept and ci/lint added", st.Statuses)
 	}
 }
 
@@ -111,31 +111,32 @@ func TestHeadEvidenceBatchRetryDoesNotKeepEarlierChangedResult(t *testing.T) {
 	fake, steps, start := onBackoffFake(writer.store)
 	h := statusHead
 	putRecord(t, s, h, func(st *State) {
-		st.Suites = map[string]Suite{"100": {ID: "100", AppID: "15368", Status: "in_progress", ObservedAt: "2026-12-01T00:04:00Z"}}
+		st.Statuses = map[string]Status{"ci/build": {Context: "ci/build", State: "error", CreatedAt: "2026-12-01T00:04:00Z"}}
 	})
+	other := dispatchWriter(t, conn)
 	attempts := 0
-	var webhookRevision uint64
+	var newerRevision uint64
 	writer.store.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
-			if _, err := s.RecordSuite(t.Context(), h.suite("100", "in_progress", "", "2026-12-01T00:06:00Z")); err != nil {
+			if _, err := other.RecordStatus(t.Context(), h.status("ci/build", "success", "2026-12-01T00:06:00Z")); err != nil {
 				t.Error(err)
 			}
-			webhookRevision = getRecord(t, s, h.key()).revision
+			newerRevision = getRecord(t, s, h.key()).revision
 		}
 	}
 	var changed bool
 	var err error
 	drive(t, fake, steps, start, func() {
-		changed, err = writer.RecordHeadEvidence(t.Context(), evidenceHead(h),
-			[]contracts.CIObservation{h.suite("100", "completed", "success", "2026-12-01T00:05:00Z")}, nil)
+		changed, err = writer.RecordHeadStatuses(t.Context(), evidenceHead(h),
+			[]contracts.StatusObservation{h.status("ci/build", "failure", "2026-12-01T00:05:00Z")})
 	})
 	if changed || err != nil || attempts != 1 {
 		t.Fatalf("retried stale group = changed %v, %v, %d write attempts; want no change and only the conflicted attempt", changed, err, attempts)
 	}
 	stored := getRecord(t, s, h.key())
-	if stored.revision != webhookRevision || stored.state.Suites["100"].Status != "in_progress" {
-		t.Fatal("retried read rewrote evidence that the intervening webhook replaced")
+	if stored.revision != newerRevision || stored.state.Statuses["ci/build"].State != "success" {
+		t.Fatal("retried read rewrote the newer status that landed between its attempts")
 	}
 }
 
@@ -146,15 +147,14 @@ func TestHeadEvidenceBatchInvalidStatusLeavesFittingPeers(t *testing.T) {
 	s := openStore(t, conn)
 	writer := dispatchWriter(t, conn)
 	h := statusHead
-	changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h),
-		[]contracts.CIObservation{h.suite("100", "completed", "success", "2026-12-01T00:05:00Z")},
+	changed, err := writer.RecordHeadStatuses(t.Context(), evidenceHead(h),
 		[]contracts.StatusObservation{h.status("", "success", ""), h.status("ci/pending", "pending", ""), h.status("ci/valid", "failure", "2026-12-01T00:05:00Z")})
 	if !changed || err == nil || errors.Is(err, bus.ErrTooLarge) {
 		t.Fatalf("partly invalid group = changed %v, %v; want valid changes beside invalid-item refusal", changed, err)
 	}
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
-	if len(st.Suites) != 1 || len(st.Statuses) != 1 || st.Statuses["ci/valid"].State != "failure" {
-		t.Fatalf("invalid items displaced fitting peers: suites %+v, statuses %+v", st.Suites, st.Statuses)
+	if len(st.Statuses) != 1 || st.Statuses["ci/valid"].State != "failure" {
+		t.Fatalf("invalid items displaced a fitting peer: statuses %+v", st.Statuses)
 	}
 }
 
@@ -169,7 +169,7 @@ func TestHeadEvidenceBatchEmptyGroupDoesNotReadStorage(t *testing.T) {
 		reads++
 		return bus.KeyValue{}
 	}
-	if changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(statusHead), nil, nil); changed || err != nil || reads != 0 {
+	if changed, err := writer.RecordHeadStatuses(t.Context(), evidenceHead(statusHead), nil); changed || err != nil || reads != 0 {
 		t.Fatalf("empty group = changed %v, %v, %d storage calls; want none", changed, err, reads)
 	}
 }
@@ -204,7 +204,7 @@ func TestHeadEvidenceBatchCombinedSizeRefusalKeepsExistingStatuses(t *testing.T)
 			t.Fatalf("fixture's individual status does not fit: %d bytes, %v", len(data), err)
 		}
 	}
-	if changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h), nil, statuses); changed || !errors.Is(err, bus.ErrTooLarge) {
+	if changed, err := writer.RecordHeadStatuses(t.Context(), evidenceHead(h), statuses); changed || !errors.Is(err, bus.ErrTooLarge) {
 		t.Fatalf("combined statuses = changed %v, %v; want size refusal without a write", changed, err)
 	}
 	after := getRecord(t, s, h.key())

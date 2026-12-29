@@ -51,6 +51,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A settlement reports one record, from that record's content alone.
   A head can have a second record, under another name of its repository, and nothing that happens to it writes to the first, wakes it, settles it or changes whether its run list is whole: a copy of another record's runs would have to stay right against every listing, claim, mark, expiry and earlier build, and no transaction spans two records.
   So one can lack a failure that the other holds, after a rename, a move or a change of letter case between two results.
+  Commit statuses can also be stored under a lower-case repository name beside check runs under GitHub's spelling.
   A full listing reaches every record of the head under a name that differs in letter case, in one write each, and carries only what GitHub listed.
   A run that a record holds and a full listing leaves out is kept, one that only a per-App row or a concluded run held included, since a listing that leaves it out proves no replacement.
   An incomplete record carries no head by itself; an existing full-head reconciler listing brings the head's completed suites and the runs the verdict rule leaves out, which their suites still count.

@@ -304,25 +304,26 @@ each replaced one. A head with several thousand check runs can pass it while its
 fits. The listener shortens no settlement to make it fit, so such a head gets none at all, not even
 one that gives each check name's newest run alone. Where the settlement or the packed record would
 pass its bound, or the list takes more than 4 MiB unpacked and so is not packed, the record keeps
-none of the delivery's observation and is marked overflowed; where the mark itself would pass the
-bound, the record also drops its run history, which no reader reads from an
-overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
-bytes, to at most 393,234 bytes. The bucket sets no value limit of its own, and the NATS server's
-`max_payload` is 1,048,576 bytes. A claim of a settlement and Dispatch's hold of a verify request
-are writes of the record too: one that would take it past its bound marks it overflowed in the same
-way, publishes nothing and logs `ci record refused a settlement's mark past its bound` once. A
-delivery's refusal logs `github ci record refused` (or its `suite`, `suite event` or
-`status` form), the line the webhook-refused alarm counts, whose error names the record's key,
-`<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery
-of it would meet the same full record. A redelivery that meets the refusal again logs the line
-behind `redelivery <delivery>: `, which the alarm does not count, so the alarm counts each
-delivery's first refusal only. An overflowed record refuses in the same way each later
+none of the delivery's observation and is marked overflowed. Where the mark itself would pass the
+bound, the record also drops its run history, which no reader reads from an overflowed record, and
+may then pass the bound by the mark's 18 bytes, to at most 393,234 bytes. A record that is larger
+still, as one stored before this bound can be, is emptied: its checks, suites, statuses and claim go
+too, and it keeps its head, its overflow and webhook marks, and its count of settlements. The bucket
+sets no value limit of its own, and the NATS server's `max_payload` is 1,048,576 bytes. A claim of a
+settlement and Dispatch's hold of a verify request are writes of the record too: one that would take
+it past its bound marks it overflowed in the same way, publishes nothing and logs `ci record refused
+a settlement's mark past its bound` once. A delivery's refusal logs `github ci record refused` (or
+its `suite`, `suite event` or `status` form), the line the webhook-refused alarm counts, whose error
+names the record's key, `<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered
+`200`, as a redelivery of it would meet the same full record. A redelivery that meets the refusal
+again logs the line behind `redelivery <delivery>: `, which the alarm does not count, so the alarm
+counts each delivery's first refusal only. An overflowed record refuses in the same way each later
 write that would change it; a refused job-attempt or dropped-run note logs `github CI job attempt
 refused` or `github dropped CI run note refused`, which the alarm also counts, and the note still
-goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no
-whole run list, and the record stays overflowed until the bucket's age limit removes it, 7 days
-after its last write, or the pull request gets a new head. A size refusal from NATS itself leaves
-no mark and answers `503`, so a redelivery can store the delivery once NATS accepts it.
+goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no whole
+run list, and the record stays overflowed until the bucket's age limit removes it, 7 days after its
+last write, or the pull request gets a new head. A size refusal from NATS itself leaves no mark and
+answers `503`, so a redelivery can store the delivery once NATS accepts it.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
 record's `github ci record failed: <error>`), names after the error the delivery, its event and,

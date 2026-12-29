@@ -1442,9 +1442,7 @@ func verifyRetryAfter(failures int) time.Duration {
 // both, so no *githubapp.StatusError carries them), or 410, a page past githubapp's response
 // limit, a listing that does not end within maxPages, or the bound's refusal of the answer's own
 // write (bus.ErrTooLarge from MarkVerified, where the record is Overflowed already, or the stamp
-// alone would take it past its bound and the store writes it marked Overflowed). A write of what
-// GitHub answered past the record's bound never reaches here: record takes it as written
-// (refused), and the store writes the record marked Overflowed.
+// alone would take it past its bound and the store writes it marked Overflowed).
 func permanentVerifyFailure(err error) bool {
 	var tooLarge *githubapp.ResponseTooLargeError
 	var status *githubapp.StatusError

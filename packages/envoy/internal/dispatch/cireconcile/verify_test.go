@@ -1646,15 +1646,15 @@ func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T)
 func TestAVerifyReadOfAnOverflowedHeadEndsItsRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		past       int
-		status     bool
-		keepsClaim bool
+		name         string
+		past         int
+		held, listed bool
+		emptied      bool
 	}{
-		{"emptied by the mark, whose commit status GitHub lists again", 1024, true, false},
-		{"emptied by the mark, with no commit status", 1024, false, false},
-		{"that keeps its checks, where GitHub lists a commit status it lacks", 0, true, true},
-		{"that keeps its checks, with no commit status", 0, false, true},
+		{name: "emptied by the mark, whose commit status GitHub lists again", past: 1024, held: true, listed: true, emptied: true},
+		{name: "emptied by the mark, with no commit status", past: 1024, emptied: true},
+		{name: "that keeps its checks, where GitHub lists a commit status it lacks", listed: true},
+		{name: "that keeps its checks, with no commit status"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1667,23 +1667,16 @@ func TestAVerifyReadOfAnOverflowedHeadEndsItsRequest(t *testing.T) {
 			full := h.completedRecord()
 			full.RunsWhole = false
 			full.Owner, full.Repo, full.Number, full.SHA, full.Schema, full.Generation = gitHubOwner, gitHubName, "7", headSHA, 1, 1
-			earlier := cistore.Check{Name: "earlier", CheckRunID: 3, URL: "x", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:00:00Z"}
-			full.Checks["earlier"] = earlier
-			if tc.status {
-				if !tc.keepsClaim {
-					full.Statuses = map[string]cistore.Status{"ci/external": {ID: "1", Context: "ci/external", State: "success", CreatedAt: "2026-11-05T03:01:30Z"}}
-				}
+			full.Checks["earlier"] = cistore.Check{Name: "earlier", CheckRunID: 3, URL: "x", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:00:00Z"}
+			if tc.held {
+				full.Statuses = map[string]cistore.Status{"ci/external": {ID: "1", Context: "ci/external", State: "success", CreatedAt: "2026-11-05T03:01:30Z"}}
+			}
+			if tc.listed {
 				h.github.setStatuses(gitHubRepository, headSHA, object{"id": 1, "context": "ci/external", "state": "success", "created_at": "2026-11-05T03:01:30Z"})
 			}
 			claim := cistore.SettlementClaim{ID: claimID, Generation: 1, Hash: full.Hash(), ClaimedAt: h.ciClock.Now().UnixMilli(), Verify: true}
 			full.Claim = &claim
-			raw, err := json.Marshal(full)
-			if err != nil {
-				t.Fatal(err)
-			}
-			const recordBound = 384 << 10
-			earlier.URL = strings.Repeat("x", 1+recordBound-len(raw)+tc.past)
-			full.Checks["earlier"] = earlier
+			padRecord(t, full, "earlier", headBatchRecordBound+tc.past)
 			h.putRecordAt(gitHubOwner, gitHubName, fakePull{number: 7, sha: headSHA}, full)
 			h.github.setCheckRuns(gitHubRepository, headSHA,
 				checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
@@ -1705,30 +1698,34 @@ func TestAVerifyReadOfAnOverflowedHeadEndsItsRequest(t *testing.T) {
 
 			h.verifyPass()
 
-			checks := 0
-			if tc.keepsClaim {
-				checks = len(full.Checks)
+			checks, gaveUp := len(full.Checks), 1
+			if tc.emptied {
+				checks, gaveUp = 0, 0
 			}
 			if state, _, ok := h.record(); !ok || !state.Overflowed || len(state.Checks) != checks || state.Checks["late"].CheckRunID != 0 || len(state.Statuses) != 0 || state.VerifiedRev != 0 {
 				t.Fatalf("the record after the read holds %d checks and %d statuses, overflowed %t, verified at %d (held %t); want it overflowed and unverified, with the %d checks it had and no status",
 					len(state.Checks), len(state.Statuses), state.Overflowed, state.VerifiedRev, ok, checks)
 			}
-			const mostBytes = recordBound + len(`,"overflowed":true`)
-			if entry, err := h.ci.Get(key); err != nil || len(entry.Value()) > mostBytes {
-				t.Fatalf("the full record is stored in %d bytes (%v), want at most %d", len(entry.Value()), err, mostBytes)
+			const mostBytes = headBatchRecordBound + len(`,"overflowed":true`)
+			entry, err := h.ci.Get(key)
+			if err != nil {
+				t.Fatalf("read the full record: %v", err)
 			}
-			if state, held := authorized(); held || (state.Claim != nil) != tc.keepsClaim {
-				t.Fatalf("the full record's settlement is authorized %t under the claim %+v; want it refused, the claim kept %t", held, state.Claim, tc.keepsClaim)
+			if stored := len(entry.Value()); stored > mostBytes {
+				t.Fatalf("the full record is stored in %d bytes, want at most %d", stored, mostBytes)
 			}
-			if refused := h.logged("ci reconcile did not record a commit status"); refused != tc.status {
-				t.Fatalf("the full record refused a commit status: %t, want %t", refused, tc.status)
+			if state, held := authorized(); held || (state.Claim == nil) != tc.emptied {
+				t.Fatalf("the full record's settlement is authorized %t under the claim %+v; want it refused, the claim gone %t", held, state.Claim, tc.emptied)
+			}
+			if refused := h.logged("ci reconcile did not record a commit status"); refused != tc.listed {
+				t.Fatalf("the full record refused a commit status: %t, want %t", refused, tc.listed)
 			}
 			h.requireNoVerifyRequest(asked, "after a read of a head whose record is full")
 			if _, err := h.ci.GetFromLeader(t.Context(), verifyRequestKey(asked)); !errors.Is(err, nats.ErrKeyNotFound) {
 				t.Fatalf("the bucket's leader answers the request of the full record's head with %v, want no such key", err)
 			}
-			if gaveUp := len(h.lines(verifyGaveUp)); gaveUp != 0 != tc.keepsClaim || gaveUp > 1 {
-				t.Fatalf("the pass logged %d give-ups, want one where the record keeps its checks and none where it is empty", gaveUp)
+			if logged := len(h.lines(verifyGaveUp)); logged != gaveUp {
+				t.Fatalf("the pass logged %d give-ups, want %d: one where the record keeps its checks, none where it is empty", logged, gaveUp)
 			}
 			sent := h.github.count()
 			for range 3 {

@@ -19,9 +19,9 @@ body: |-
   at least five seconds apart. Older read requests no longer wait behind a backlog.
   A head's check runs and finished suites share one head-record write, and its commit statuses
   share the next, without losing their individual ordering against webhooks. Where the first
-  write exceeds the record bound, the suites go with the statuses. A group of suites and
-  statuses that exceeds the bound writes nothing before retrying its items separately, so one
-  refused item cannot drop another item's evidence.
+  write exceeds the record bound, the record is marked overflowed and takes none of them. A
+  group of statuses that exceeds the bound writes nothing before retrying its statuses
+  separately, so one refused status cannot drop another.
 time: 2026-12-23T13:30:00Z
 custom:
     Issue: INFRA-7885

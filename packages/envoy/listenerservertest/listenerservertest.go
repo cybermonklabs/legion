@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -294,9 +295,8 @@ func (s *Server) ReleaseRole(role string) error {
 	return claims.Delete(role)
 }
 
-// EndSession removes sessionID's registration from the session bucket, as its plugin does when
-// the agent stops. It returns once the listener's GET /v1/sessions, which it answers from the copy
-// of the bucket it keeps, lists the session no more, so nothing is left for the listener to read.
+// EndSession removes sessionID's registration from the session bucket and waits until
+// the listener's registry lookup no longer finds it among live or unresponsive sessions.
 func (s *Server) EndSession(t testing.TB, sessionID string) {
 	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
@@ -306,22 +306,14 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	if err := sessions.Delete(sessionID); err != nil {
 		t.Fatalf("end %s: %v", sessionID, err)
 	}
-	s.awaitListed(t, sessionID, false)
-}
-
-func (s *Server) awaitListed(t testing.TB, sessionID string, want bool) {
-	t.Helper()
+	path := "/v1/registry/" + url.PathEscape(sessionID) + "?include=" + string(session.Unresponsive)
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, fmt.Sprintf("the listener's GET /v1/sessions to list the %d-byte session %.16s: %t", len(sessionID), sessionID, want), func() (string, bool) {
-		status, answer, err := s.call(reading, http.MethodGet, "/v1/sessions?include="+string(session.Unresponsive), nil)
+	testwait.Until(t, fmt.Sprintf("the listener to forget session %.16s", sessionID), func() (string, bool) {
+		status, answer, err := s.call(reading, http.MethodGet, path, nil)
 		if err != nil {
 			return err.Error(), false
 		}
-		var rows []listenerwire.SessionInfo
-		if status != http.StatusOK || json.Unmarshal(answer, &rows) != nil {
-			return fmt.Sprintf("status %d %.300s", status, answer), false
-		}
-		return fmt.Sprintf("%d rows", len(rows)), slices.ContainsFunc(rows, func(row listenerwire.SessionInfo) bool { return row.SessionID == sessionID }) == want
+		return fmt.Sprintf("status %d %.300s", status, answer), status == http.StatusNotFound
 	})
 }
 
@@ -410,7 +402,18 @@ func (s *Server) StoreSession(t testing.TB, sessionID, title string) {
 	if _, err := s.client.JS().Publish("$KV."+bus.SessionBucket+"."+sessionID, entry, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store the %d-byte session %.16s by a direct bucket write: %v", len(sessionID), sessionID, err)
 	}
-	s.awaitListed(t, sessionID, true)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the listener's GET /v1/sessions to list the %d-byte session %.16s", len(sessionID), sessionID), func() (string, bool) {
+		status, answer, err := s.call(reading, http.MethodGet, "/v1/sessions", nil)
+		if err != nil {
+			return err.Error(), false
+		}
+		var rows []listenerwire.SessionInfo
+		if status != http.StatusOK || json.Unmarshal(answer, &rows) != nil {
+			return fmt.Sprintf("status %d %.300s", status, answer), false
+		}
+		return fmt.Sprintf("%d rows", len(rows)), slices.ContainsFunc(rows, func(row listenerwire.SessionInfo) bool { return row.SessionID == sessionID })
+	})
 }
 
 // Frame is one frame the listener relayed to a session's stand-in: the envelope it carried.

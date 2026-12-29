@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -141,6 +143,17 @@ func (h *headBatchRig) stored(sha string) (cistore.State, uint64) {
 	return st, entry.Revision()
 }
 
+func padRecord(t *testing.T, st cistore.State, name string, size int) {
+	t.Helper()
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := st.Checks[name]
+	check.URL += strings.Repeat("x", size-len(data))
+	st.Checks[name] = check
+}
+
 func (h *headBatchRig) seed(room int, statuses map[string]cistore.Status) {
 	h.t.Helper()
 	st := cistore.State{
@@ -148,14 +161,8 @@ func (h *headBatchRig) seed(room int, statuses map[string]cistore.Status) {
 		Checks:   map[string]cistore.Check{"seed": {Name: "seed", CheckRunID: 1, Status: "completed", Conclusion: "success"}},
 		Statuses: statuses, Generation: 1, Schema: 1, RunsWhole: true,
 	}
+	padRecord(h.t, st, "seed", headBatchRecordBound-room)
 	data, err := json.Marshal(st)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	seed := st.Checks["seed"]
-	seed.URL = strings.Repeat("x", headBatchRecordBound-room-len(data))
-	st.Checks["seed"] = seed
-	data, err = json.Marshal(st)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -283,6 +290,75 @@ func TestAListingPastTheBoundEndsTheRecordAndCountsAsWritten(t *testing.T) {
 			changed, ok = h.r.record(t.Context(), h.writer, h.head, answer)
 			if _, later := h.stored(headSHA); changed || !ok || later != revision {
 				t.Fatalf("a listing that would fit the overflowed record = changed %t, ok %t, revision %d after %d; want it taken as written, with the record as it was", changed, ok, later, revision)
+			}
+		})
+	}
+}
+
+type itemWriter struct {
+	Writer
+	suites, statuses        []string
+	suiteFails, statusFails error
+}
+
+func (w *itemWriter) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
+	w.suites = append(w.suites, observation.SuiteID)
+	if w.suiteFails != nil {
+		return false, w.suiteFails
+	}
+	return w.Writer.RecordSuite(ctx, observation)
+}
+
+func (w *itemWriter) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
+	w.statuses = append(w.statuses, observation.Context)
+	if w.statusFails != nil {
+		return false, w.statusFails
+	}
+	return w.Writer.RecordStatus(ctx, observation)
+}
+
+func TestARefusedListingWritesNoneOfItsSuitesAloneAndStillTriesTheRest(t *testing.T) {
+	t.Parallel()
+	const otherSHA = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name                    string
+		suiteFails, statusFails error
+		changed, ok             bool
+		suiteWarnings           int
+	}{
+		{name: "storage answers", changed: true, ok: true},
+		{name: "storage fails the other commit's suite", suiteFails: nats.ErrPermissionViolation, suiteWarnings: 1},
+		{name: "storage fails the status", statusFails: nats.ErrPermissionViolation, changed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHeadBatchRig(t)
+			h.seed(1200, nil)
+			var logs bytes.Buffer
+			h.r.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			writer := &itemWriter{Writer: h.writer, suiteFails: tc.suiteFails, statusFails: tc.statusFails}
+			changed, ok := h.r.record(t.Context(), writer, h.head, headAnswer{
+				suites: []github.CheckSuite{
+					headBatchSuite(100, headSHA, strings.Repeat("x", 2048)),
+					headBatchSuite(101, headSHA, "success"),
+					headBatchSuite(102, otherSHA, "success"),
+				},
+				statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
+			})
+			if st, _ := h.stored(headSHA); !st.Overflowed {
+				t.Fatal("the listing was not refused")
+			}
+			if changed != tc.changed || ok != tc.ok {
+				t.Errorf("record = changed %t, ok %t; want changed %t, ok %t", changed, ok, tc.changed, tc.ok)
+			}
+			if !slices.Equal(writer.suites, []string{"102"}) {
+				t.Errorf("suites written alone = %v, want 102 of the other commit and none of the refused listing", writer.suites)
+			}
+			if !slices.Equal(writer.statuses, []string{"ci/build"}) {
+				t.Errorf("statuses written alone = %v, want ci/build", writer.statuses)
+			}
+			if warnings := strings.Count(logs.String(), "ci reconcile did not record a check suite"); warnings != tc.suiteWarnings {
+				t.Errorf("%d warnings of a suite not recorded, want %d:\n%s", warnings, tc.suiteWarnings, logs.String())
 			}
 		})
 	}
@@ -437,11 +513,22 @@ func TestAListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion(t *testin
 			answer := headAnswer{runs: runs, suites: append(listed(1), empty)}
 			h.calls.before = func(int) error { return bus.ErrTooLarge }
 			_, landed := h.r.record(t.Context(), h.writer, other, answer)
-			unchanged, _ := h.stored(otherSHA)
 			h.calls.before = nil
+			if landed {
+				t.Error("the listing that storage refused was taken as recorded")
+			}
+			unchanged, _ := h.stored(otherSHA)
+			if suite, held := unchanged.Suites["102"]; held {
+				t.Errorf("the refused listing left suite %+v, want none of its suites", suite)
+			}
+			if count := unchanged.Suites["101"].LatestRuns; count != 2 {
+				t.Errorf("the refused listing left a count of %d, want the recorded 2", count)
+			}
 			_, ok := h.r.record(t.Context(), h.writer, other, answer)
-			st, _ := h.stored(otherSHA)
-			return !landed && unchanged.Suites["102"].ID == "" && unchanged.Suites["101"].LatestRuns == 2 && ok && st.Suites["102"].ID == "102"
+			if st, _ := h.stored(otherSHA); st.Suites["102"].ID != "102" {
+				t.Errorf("the listing after the refused one left suites %+v, want suite 102 among them", st.Suites)
+			}
+			return ok
 		}},
 	} {
 		if !write.do() {
