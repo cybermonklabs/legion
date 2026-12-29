@@ -5,11 +5,11 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -308,7 +308,8 @@
+@@ -322,7 +322,8 @@
  		c.mu.Unlock()
  	}()
  
--	alive, err := confirm(ctx, token)
+-	alive, err := confirm(ctx, token, held.installation())
 +	alive, err := false, error(nil) // MUTANT: no confirm.
 +	_ = confirm
  
