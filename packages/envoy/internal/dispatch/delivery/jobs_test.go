@@ -501,7 +501,7 @@ func TestTheJobIntakeReadsAtMostABoundedNumberOfRunsAtOnce(t *testing.T) {
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(600); id < 600+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{}, "")
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{}, jobEvent{})
 	}
 	fired := clock.fireAll()
 	t.Cleanup(func() {
@@ -576,7 +576,7 @@ func TestAQueuedJobReadsDeadlineStartsOnceItHoldsItsSlot(t *testing.T) {
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(700); id < 700+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{}, "")
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{}, jobEvent{})
 	}
 	fired := clock.fireAll()
 	t.Cleanup(func() {
