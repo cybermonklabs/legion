@@ -280,6 +280,10 @@ def pr_number(topic, repository):
     return None
 
 
+def pull_request_key(number):
+    return f'pull request {number}'
+
+
 def wait_pr(text):
     match = PR_TEXT.search(text)
     return int(match[1]) if match else None
@@ -414,13 +418,14 @@ class Session:
         refusal = read_gap(self.pr_read, 'pullRequests', PR_PARTS)
         if refusal:
             return refusal
-        missing = gap('pullRequests', pr, 'absent', PR_PARTS)
+        source_key = pull_request_key(pr)
+        missing = gap('pullRequests', source_key, 'absent', PR_PARTS)
         record = self.prs.get(pr)
         if record is None:
             return missing
         queues, active, merged, _, _, bad = record
         if bad and x >= bad[0]:
-            return gap('pullRequests', pr, bad[1], PR_PARTS)
+            return gap('pullRequests', source_key, bad[1], PR_PARTS)
         if merged is not None and x >= merged:
             return None
         if any(inside(queue, x) for queue in queues):
@@ -436,7 +441,7 @@ class Session:
                 return gap('ciRuns', key, 'corrupt', ci_parts)
             if a <= x < min(b, a + CI_LIMIT):
                 return Decision('ci_wait', rule)
-        return gap('ciRuns', f'pull request {pr}', 'absent', ci_parts)
+        return gap('ciRuns', source_key, 'absent', ci_parts)
 
     def topic(self, topic, x, rule):
         prefix = topic.removeprefix('notifications.')
@@ -498,7 +503,7 @@ class Session:
                 if any(renewed < at <= x for at in occurrences):
                     continue
                 if any(at > renewed for at in receipts):
-                    sources = ordered_sources([*sources, ('pullRequests', str(pr), 'absent')])
+                    sources = ordered_sources([*sources, ('pullRequests', pull_request_key(pr), 'absent')])
             if sources:
                 decisions.append(Decision('cause_unknown', 'gap', ordered_sources([*sources, *cause.sources]),
                                           tuple(sorted(unresolved(cause)))))

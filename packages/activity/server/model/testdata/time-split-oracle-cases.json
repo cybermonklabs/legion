@@ -84,7 +84,7 @@
       },
       "points": [
         ["1499999999", "merge_queue_wait", "7", []],
-        ["1750000000", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]]
+        ["1750000000", "cause_unknown", "gap", [["pullRequests", "pull request 7", "absent"]]]
       ]
     },
     {
@@ -108,7 +108,31 @@
       },
       "points": [
         ["1399999999", "merge_queue_wait", "7", []],
-        ["1400000000", "cause_unknown", "gap", [["pullRequests", "7", "conflict"]]]
+        ["1400000000", "cause_unknown", "gap", [["pullRequests", "pull request 7", "conflict"]]]
+      ]
+    },
+    {
+      "id": "C-CI5-corrupt-merge-occurrence",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          { "pr": 7, "queue": [[0, 1500]], "invalid_merge_received_ats": [1500] }
+        ]
+      },
+      "points": [
+        ["1499999999", "merge_queue_wait", "7", []],
+        ["1500000000", "cause_unknown", "gap", [["pullRequests", "pull request 7", "corrupt"]]]
       ]
     },
     {
@@ -129,8 +153,39 @@
         "pullRequestSpans": [{ "pr": 7, "queue": [], "merged_ats": [1500] }]
       },
       "points": [
-        ["1499999999", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]],
+        ["1499999999", "cause_unknown", "gap", [["pullRequests", "pull request 7", "absent"]]],
         ["1500000000", "idle", "10", []]
+      ]
+    },
+    {
+      "id": "C-CI1-attempt-ends",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [{ "pr": 7, "active": [[0, 2000]] }],
+        "ciRuns": [
+          {
+            "pull_request": 7,
+            "run_id": "example-run",
+            "run_attempt": 1,
+            "from_ms": 0,
+            "to_ms": 1000
+          }
+        ]
+      },
+      "points": [
+        ["999999999", "ci_wait", "7", []],
+        ["1000000000", "cause_unknown", "gap", [["ciRuns", "pull request 7", "absent"]]]
       ]
     },
     {
@@ -186,7 +241,7 @@
         ]
       },
       "points": [
-        ["1750000000", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]],
+        ["1750000000", "cause_unknown", "gap", [["pullRequests", "pull request 7", "absent"]]],
         ["1850000000", "merge_queue_wait", "7", []]
       ]
     },
@@ -254,8 +309,8 @@
         ]
       },
       "points": [
-        ["1750000000", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]],
-        ["1850000000", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]],
+        ["1750000000", "cause_unknown", "gap", [["pullRequests", "pull request 7", "absent"]]],
+        ["1850000000", "cause_unknown", "gap", [["pullRequests", "pull request 7", "absent"]]],
         ["1870000000", "merge_queue_wait", "7", []]
       ]
     },
