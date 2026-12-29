@@ -32,7 +32,7 @@ func TestADisplayReadCountsALinkForEachPieceThatHoldsIt(t *testing.T) {
 			t.Parallel()
 			for _, limit := range []int{row.bytes, row.bytes - 1} {
 				budget := NewWriteBudget()
-				budget.linkLimit = limit
+				budget.elements.linkLimit = limit
 				if _, _, err := displayRoot([]byte(row.markdown), false, budget); (err == nil) != (limit == row.bytes) {
 					t.Errorf("a read of %q in a bound of %d bytes answers %v, and its links hold %d", row.markdown, limit, err, row.bytes)
 				}
@@ -44,7 +44,7 @@ func TestADisplayReadCountsALinkForEachPieceThatHoldsIt(t *testing.T) {
 func TestADisplayReadsBlocksShareItsLinkBound(t *testing.T) {
 	t.Parallel()
 	budget := NewWriteBudget()
-	budget.linkLimit = len("/first") + len("/second") - 1
+	budget.elements.linkLimit = len("/first") + len("/second") - 1
 	drawn := func(part string) string {
 		encoded, err := json.Marshal((&Node{Type: "doc", Children: displaySpanNodes([]byte(part), 0, budget, DisplayBody, unvisitedDisplay{})}).toDisplayJSON())
 		if err != nil {
@@ -60,34 +60,38 @@ func TestADisplayReadsBlocksShareItsLinkBound(t *testing.T) {
 	}
 }
 
+const usesAtTheLinkBound = 256
+
+func usesOfALink(uses int) string {
+	address := "/" + strings.Repeat("a", MaxDisplayLinkBytes/usesAtTheLinkBound-1)
+	return strings.Repeat("[x][r] ", uses) + "\n\n[r]: " + address + "\n"
+}
+
 func TestADisplayReadPastItsLinkBoundDrawsTheTextAsWritten(t *testing.T) {
 	t.Parallel()
-	const uses = 256
-	address := "/" + strings.Repeat("a", MaxDisplayLinkBytes/uses-1)
-	markdown := func(uses int) string { return strings.Repeat("[x][r] ", uses) + "\n\n[r]: " + address + "\n" }
 	links := 0
-	Walk(ReadForDisplay(markdown(uses), DisplayBody), func(node *Node) bool {
+	Walk(ReadForDisplay(usesOfALink(usesAtTheLinkBound), DisplayBody), func(node *Node) bool {
 		if len(node.Marks) == 1 && node.Marks[0].Type == "link" {
 			links++
 		}
 		return true
 	})
-	if links != uses {
-		t.Errorf("a text whose links hold the bound's %d bytes is drawn with %d links, want %d", MaxDisplayLinkBytes, links, uses)
+	if links != usesAtTheLinkBound {
+		t.Errorf("a text whose links hold the bound's %d bytes is drawn with %d links, want %d", MaxDisplayLinkBytes, links, usesAtTheLinkBound)
 	}
-	past := markdown(uses + 1)
+	past := usesOfALink(usesAtTheLinkBound + 1)
 	if drawn := ReadForDisplay(past, DisplayBody); !drawn.Equal(literalDocument(past)) {
 		t.Errorf("a text of one link more is not drawn as it was written")
 	}
 }
 
-func TestATextDrawnAsWrittenHidesNoTaskFormComment(t *testing.T) {
+func TestATextPastTheLinkBoundHidesNoTaskFormComment(t *testing.T) {
 	t.Parallel()
 	const form = "- [ ] <!-- -->\n"
 	if reading := ReadTaskFormComments(form); len(reading.Comments) != 1 || !reading.Comments[0].Form {
 		t.Fatalf("%q reads as %+v, want one form's comment", form, reading)
 	}
-	past := form + "\n" + strings.Repeat("[x][r] ", 257) + "\n\n[r]: /" + strings.Repeat("a", MaxDisplayLinkBytes/256) + "\n"
+	past := form + "\n" + usesOfALink(usesAtTheLinkBound+1)
 	if reading := ReadTaskFormComments(past); !reading.Unread || len(reading.Comments) != 0 {
 		t.Errorf("a text past the link bound reads %d comments, unread %v, want it unread", len(reading.Comments), reading.Unread)
 	}
