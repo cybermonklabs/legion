@@ -32,14 +32,23 @@ const (
 // long one request waits in all, over each of its transactions, before its first commit, and Requests
 // is how many requests wait for one owner. Zero is no limit for either. Places is how many writers, for
 // all locks together, wait at a lock in Postgres, each with a connection: eight, or one less than
-// the pool has.
+// the pool has. The others are of a step of the server (Pool.InBackground): GiveWay is how long it
+// lets each write go before it, Round is how long it waits for several locks before it begins again
+// with fewer, Partial is how long it waits in Postgres with some of its locks, and Hold is how long
+// it keeps its locks where it states no time.
 type TurnLimits struct {
 	Wait     time.Duration
 	Requests int
 	Places   int
+	GiveWay  time.Duration
+	Round    time.Duration
+	Partial  time.Duration
+	Hold     time.Duration
 }
 
-var defaultTurnLimits = TurnLimits{Places: 8}
+var defaultTurnLimits = TurnLimits{
+	Places: 8, GiveWay: 5 * time.Second, Round: 10 * time.Second, Partial: 5 * time.Second, Hold: 5 * time.Second,
+}
 
 func turnLimitsOf(connections int32) TurnLimits {
 	limits := defaultTurnLimits
@@ -54,7 +63,8 @@ type turnQueue struct {
 	places int
 	byLock map[turnLock][]*turn
 
-	metrics *turnMetrics
+	holdsEnded map[[2]string]holdEnds
+	metrics    *turnMetrics
 }
 
 type turn struct {
@@ -71,10 +81,12 @@ type turn struct {
 	granted time.Time
 	holds   int
 	ended   bool
+	outside bool
+	placed  bool
 }
 
 func newTurnQueue(limits TurnLimits) *turnQueue {
-	return &turnQueue{limits: limits, byLock: map[turnLock][]*turn{}}
+	return &turnQueue{limits: limits, byLock: map[turnLock][]*turn{}, holdsEnded: map[[2]string]holdEnds{}}
 }
 
 func (q *turnQueue) join(request *turnRequest) *turn {
@@ -153,12 +165,14 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int)
 func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !q.mayGo(t) || inLine && q.places >= q.limits.Places {
+	if !q.mayGo(t) || inLine && !t.outside && q.places >= q.limits.Places {
 		return false
 	}
 	t.state = turnTrying
 	if inLine {
-		t.state = turnInLine
+		t.state, t.placed = turnInLine, !t.outside
+	}
+	if t.placed {
 		q.places++
 		q.metrics.placesInUse(q.places)
 	}
@@ -178,7 +192,8 @@ func (q *turnQueue) giveBack(t *turn) {
 }
 
 func (q *turnQueue) leavePlace(t *turn) {
-	if t.state == turnInLine {
+	if t.placed {
+		t.placed = false
 		q.places--
 		q.metrics.placesInUse(q.places)
 	}
