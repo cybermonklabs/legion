@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/webhooktest"
 )
@@ -61,12 +62,6 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
-	p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
-		map[string]any{"databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
-			"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "head-7"}},
-		map[string]any{"databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:01:00Z",
-			"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}},
-	}
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
 		"parameters": map[string]any{"required_approving_review_count": 1}}}
 	fake.pulls = []map[string]any{p}
@@ -204,6 +199,55 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 	}
 }
 
+// TestReadinessFenceMatchesRulesetPatterns checks when the window can verify
+// a ruleset's contribution to the effective branch rules.
+func TestReadinessFenceMatchesRulesetPatterns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, branch, condition string
+		effective, verified     bool
+	}{
+		{"known-exclusion", "main", `"include":["~ALL"],"exclude":["refs/heads/main"]`, false, true},
+		{"known-non-match", "main", `"include":["refs/heads/release"],"exclude":["refs/heads/other"]`, false, true},
+		{"unknown-exclusion", "main", `"include":["refs/heads/release"],"exclude":["refs/heads/["]`, false, false},
+		{"unknown-inclusion", "main", `"include":["refs/heads/["],"exclude":["refs/heads/main"]`, false, false},
+		{"unknown-after-match", "main", `"include":["~ALL","~UNKNOWN"]`, true, false},
+		{"missing-includes", "main", `"exclude":["refs/heads/release"]`, false, false},
+		{"null-includes", "main", `"include":null,"exclude":["refs/heads/release"]`, false, false},
+		{"missing-includes-matching-rules", "main", `"exclude":["refs/heads/release"]`, true, true},
+		{"empty-includes", "main", `"include":[],"exclude":["refs/heads/release"]`, false, true},
+		{"missing-includes-known-exclusion", "main", `"exclude":["refs/heads/main"]`, false, true},
+		{"globstar", "qa/a/b", `"include":["refs/heads/qa/**/*"]`, true, true},
+		{"single-star", "qa/a/b", `"include":["refs/heads/qa/*"]`, false, true},
+		{"slash-in-set", "main", `"include":["refs/heads/[m/]ain"]`, true, true},
+		{"inner-bracket", "main", `"include":["refs/heads/[m[^]ain"]`, true, true},
+		{"leading-bracket-match", "main", `"include":["refs/heads/[]m]ain"]`, true, true},
+		{"leading-bracket-non-match", "xain", `"include":["refs/heads/[]m]ain"]`, false, true},
+		{"negated-leading-bracket-match", "!]topic", `"include":["refs/heads/[!]]*"]`, true, true},
+		{"negated-leading-bracket-non-match", "]topic", `"include":["refs/heads/[!]]*"]`, false, true},
+		{"unicode-star-does-not-split-a-rune", "€", `"include":["refs/heads/*??"]`, false, true},
+		{"unicode-two-runes", "€a", `"include":["refs/heads/*??"]`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var policy windowReadinessPolicy
+			body := `{"id":71,"target":"branch","enforcement":"active","conditions":{"ref_name":{` +
+				tc.condition + `}},"rules":[{"type":"required_status_checks"}]}`
+			if err := json.Unmarshal([]byte(body), &policy); err != nil {
+				t.Fatal(err)
+			}
+			var effective []githubapp.BranchRuleEvidence
+			if tc.effective {
+				effective = []githubapp.BranchRuleEvidence{{Type: "required_status_checks"}}
+			}
+			if got := policy.matches(tc.branch, effective); got != tc.verified {
+				t.Errorf("verified = %t, want %t", got, tc.verified)
+			}
+		})
+	}
+}
+
+// TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified retains check
+// events while it cannot yet determine which new runs the rules require.
 func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -398,6 +442,59 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessCompletesBesideACheckRecordWithNoApp: the CI record of #7's head holds a run
+// of its required check with no App id, as a check run GitHub sent without its App leaves, and the
+// rule names no App. GitHub's rollup shows run 7001 of that check by App 15368. A record that names
+// no App matches GitHub's run of any App, so a record of an earlier run leaves the rollup current,
+// the first complete read is recorded, and the window is read. A record of a later run with no App
+// id still holds the rollup behind: the read stays incomplete and the window reads "GitHub not
+// read yet".
+func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		run      uint64
+		complete bool
+	}{
+		{"a record of an earlier run", 1, true},
+		{"a record of a later run", 7002, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 7001)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{map[string]any{"type": "required_status_checks", "ruleset_id": 71,
+				"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}}}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			settlement, err := json.Marshal(cistore.Summary{CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: row.run, Conclusion: "success"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+				values ('acme/widgets', 7, 'head-7', $1::jsonb, '{}')
+				on conflict (repo, number, head_sha) do update set settlement = excluded.settlement, unread = false`, string(settlement)); err != nil {
+				t.Fatal(err)
+			}
+			err = r.sweepGitHubReadiness(ctx)
+			if row.complete && err != nil || !row.complete && !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the read of GitHub's readiness ended with %v, want it complete = %t", err, row.complete)
+			}
+			snapshot, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read := snapshot.Unread != "GitHub not read yet"; read != row.complete {
+				t.Fatalf("the window's unread fact = %q, want it read = %t", snapshot.Unread, row.complete)
+			}
+		})
+	}
+}
+
 func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -416,9 +513,10 @@ func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *te
 		}
 	}
 	setOpinion := func(id int, login, at string) {
-		p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
-			map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": "APPROVED", "submittedAt": at,
-				"author": map[string]any{"login": login}, "commit": map[string]any{"oid": "head-7"}},
+		p["latestOpinionatedReviews"] = map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false},
+			"nodes": []any{map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": "APPROVED", "submittedAt": at,
+				"author": map[string]any{"login": login}, "commit": map[string]any{"oid": "head-7"}}},
 		}
 	}
 	deliver(701, "alice", "changes_requested", "2026-09-03T12:01:00Z")
@@ -478,7 +576,8 @@ func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
 				"author": map[string]any{"login": "alice-renamed", "id": "user-alice"}, "commit": map[string]any{"oid": "head-7"}}
 			fake.mu.Lock()
 			fake.reviewPageHead = tc.pageHead
-			page := withReviewPage(p, windowMorePages())["latestOpinionatedReviews"].(map[string]any)
+			page := map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-0"}}
+			p["latestOpinionatedReviews"] = page
 			page["nodes"] = []any{map[string]any{"databaseId": 703, "state": "APPROVED", "submittedAt": "2026-09-03T12:03:00Z",
 				"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}}}
 			if tc.pastBound {
@@ -607,8 +706,6 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			r, fake := newReadinessTestReconcile(t)
 			p := readinessTestPull("MERGEABLE", "base")
 			p["headRefOid"] = headSHA
-			reviews := p["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)
-			reviews[0].(map[string]any)["commit"] = map[string]any{"oid": headSHA}
 			p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
 			merge := p["potentialMergeCommit"].(map[string]any)
 			merge["oid"] = mergeSHA
@@ -618,6 +715,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
 			}
 			fake.pulls = []map[string]any{p}
+			fake.rest[7] = windowRESTPullAt(7, "the work", "main", headSHA)
 			fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
 			primeReadiness(t, r)
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}

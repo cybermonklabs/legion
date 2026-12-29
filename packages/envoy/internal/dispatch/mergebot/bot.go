@@ -31,6 +31,7 @@ type GitHubReads interface {
 type PullRequestState struct {
 	Head        string
 	Base        string
+	BaseSHA     string
 	Merged      bool
 	Closed      bool
 	MergedAt    time.Time
@@ -189,6 +190,10 @@ type evaluated struct {
 	refresh    bool
 	snapshot   mergewindow.Snapshot
 	evaluation mergewindow.Evaluation
+}
+
+func (seen *evaluated) readinessCurrent() bool {
+	return seen.snapshot.Unread == "" && seen.snapshot.GitHubReadinessCompleteAt != nil
 }
 
 func (b *Bot) init() {
@@ -368,7 +373,8 @@ func (b *Bot) Step(ctx context.Context) {
 }
 
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unreadResults bool, err error) {
-	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
+	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
+		!seen.readinessCurrent() {
 		return false, nil
 	}
 	log := b.log().With("repo", repo)
@@ -380,7 +386,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	if latest > seen.evaluation.Judgement {
 		return false, nil
 	}
-	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
@@ -428,20 +433,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	return unreadResults, nil
 }
 
-func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
-	prs := make(map[int]mergewindow.PullRequest, len(s.PullRequests))
-	for _, p := range s.PullRequests {
-		prs[p.Number] = p
-	}
-	kept := make([]mergewindow.Admission, 0, len(admissions))
-	for _, a := range admissions {
-		if p, held := prs[a.Number]; !held || mergewindow.ApprovalSubject(s, p) {
-			kept = append(kept, a)
-		}
-	}
-	return kept
-}
-
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
@@ -451,7 +442,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !held || !readyBeforeIssue(pr, &admission, seen.snapshot.DefaultBranch, bases[pr.BaseRef], seen.snapshot.Producer.DispatchApp).Ready {
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef])
@@ -465,20 +456,26 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 }
 
 // SameGroup compares group contents, not their record ids, judgement ids or
-// decision times. A rank does not matter beside the member's resulting place. A left-out row's
+// decision times. Only the claim fields of the rank affect departure routing. A left-out row's
 // head and the window's verdicts (Verdicts) are the group's evidence, so a change of either is a
 // new group. What a verdict names, and whether a left-out row's names are known, do not matter beside
 // their texts, and a group that an older build recorded holds neither.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
-		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
+		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool {
+			return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower && sameClaim(x.Rank, y.Rank)
+		}) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
-				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness
+				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness && sameClaim(x.Rank, y.Rank)
 		}) &&
 		slices.EqualFunc(a.Verdicts, b.Verdicts, func(x, y WindowVerdict) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Line == y.Line && x.Fact == y.Fact && x.Trunk == y.Trunk && x.DefaultBranch == y.DefaultBranch
 		})
+}
+
+func sameClaim(a, b mergewindow.DeliveryRank) bool {
+	return a.Known == b.Known && a.HasIssue == b.HasIssue && a.IssueKey == b.IssueKey
 }
 
 type headKey struct {

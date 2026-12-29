@@ -325,7 +325,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 				Now:     func() time.Time { return botPassAt },
 				Builder: paths, Tokens: paths, Writes: paths,
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
+					return acceptedIssueResults(), nil
 				}}
 
 			deliverEvaluation(t, pool, bot, botRepo, snapshot, evaluation)
