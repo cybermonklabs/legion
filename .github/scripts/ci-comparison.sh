@@ -84,9 +84,23 @@ if result.returncode:
     if code == 75:
         print("Bazel query exited 75", file=sys.stderr)
     raise SystemExit(1 if code in (7, 75) else (128 - code if code < 0 else code))
+
+def checked_rules(stream):
+    for line in stream:
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if record.get("type") == "RULE":
+            rule = record["rule"]
+            for field in ("ruleInput", "ruleOutput"):
+                labels = rule.get(field, [])
+                if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+                    raise ValueError(f"{field} must be an array of labels")
+        yield line
+
 try:
     with rules.open() as stream:
-        if not graph_type(line for line in stream if line.strip()).tests():
+        if not graph_type(checked_rules(stream)).tests():
             raise ValueError("the rule graph contains no runnable tests")
 except (ValueError, AttributeError, KeyError, TypeError) as error:
     rules.unlink()
@@ -122,12 +136,10 @@ try:
     stat = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
     if stat[0] == "Z" or (stamp and stat[19] != stamp):
         sys.exit(0)
-    if not stamp:
-        # Bazel writes the PID before its start time. During that window the
-        # server's exact, private output-base argument identifies it instead.
-        arguments = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        if os.fsencode(f"--output_base={output}") not in arguments:
-            sys.exit("Cannot verify the comparison Bazel server during startup")
+    # The private output base identifies the server, including before Bazel writes the start time.
+    arguments = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    if os.fsencode(f"--output_base={output}") not in arguments:
+        sys.exit("Cannot verify that the process owns the comparison Bazel output base")
     poller = select.poll()
     poller.register(fd, select.POLLIN)
     if poller.poll(250):
@@ -210,6 +222,18 @@ if not isinstance(hashes, dict) or not hashes or any(
 ):
     sys.exit(75)
 PY
+  if (( validation == 0 )); then
+    local reader_error
+    reader_error=$(bazel-diff get-impacted-targets --startingHashes "$hashes" --finalHashes "$hashes" \
+      --excludeExternalTargets=false --output /dev/null 2>&1) || validation=$?
+    if [[ -n $reader_error ]]; then printf '%s\n' "$reader_error" >&2; fi
+    if (( validation != 0 )); then
+      if [[ $validation != 1 || $reader_error != '[Error] invalid hash JSON:'* ]]; then
+        return "$validation"
+      fi
+      validation=75
+    fi
+  fi
   case $validation in
     0) ;;
     75)

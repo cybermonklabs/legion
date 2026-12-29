@@ -383,9 +383,6 @@ jobs:
             ci_comparison_traps
           fi
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
-          base_tree=$scratch/base
-          # The runner discards this worktree and its output base after the job.
-          # A batch query needs no server cleanup before the head build can start.
           selected="$RUNNER_TEMP/affected-targets.txt"
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
@@ -420,8 +417,19 @@ jobs:
             fi
             if [[ ! -s "$scratch/base.json" ]]; then
               if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
-              git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
-              base_hashes "$base_tree" bazel-diff
+              (
+                base_tree=$scratch/base
+                remove_base_tree() {
+                  local status=$? cleanup=0
+                  git worktree remove --force "$base_tree" || cleanup=$?
+                  exit "$(( status != 0 ? status : cleanup ))"
+                }
+                git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+                trap remove_base_tree EXIT
+                trap 'exit 130' INT
+                trap 'exit 143' TERM
+                base_hashes "$base_tree" bazel-diff
+              )
             fi
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
               --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
