@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { openCalls } from "../native/session";
+import { heartbeatFence, openCalls } from "../native/session";
 import { copy, list, page, Rig } from "./native-session.test";
 import { ack, currentReceipt, idle } from "./native-session-cases.test";
 import { saveAll } from "./native-session-topics.test";
+import { known } from "./native-session-step.test";
 
 test("FO10: an older no_list answer keeps the repeat's wait and both answers begin one whole recovery", () => {
   const rig = idle();
@@ -56,6 +57,7 @@ test("RC4: an older receipt answer keeps the newer try's wait while another copy
 
 test("LV12: a stale page of the new mailbox still names the wait before its reset read", () => {
   const rig = new Rig().start();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known() }).run();
   const older = rig.last("mail");
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m2", copy: copy(1) } }).run();
   const count = rig.calls("mail").length;
@@ -65,4 +67,18 @@ test("LV12: a stale page of the new mailbox still names the wait before its rese
   expect(rig.calls("mail")).toHaveLength(count);
   rig.advance(2000);
   expect(rig.calls("mail")).toHaveLength(count + 1);
+});
+
+test("RD11: an older page counts without freeing the repeat's wait for another page", () => {
+  const rig = new Rig().start();
+  const older = rig.last("mail");
+  rig.advance(5000);
+  const newer = rig.last("mail");
+  const result = page([copy(1), copy(2)], 2n, { more: true });
+  rig.event({ kind: "answer", call: older.call, answer: { request_id: "older", result } }).run();
+  expect(rig.state.mailbox.number.seq).toBe(2n);
+  expect(rig.calls("mail")).toHaveLength(2);
+  expect(openCalls(rig.state).has(newer.call)).toBe(true);
+  rig.event({ kind: "answer", call: newer.call, answer: { request_id: "newer", result } }).run();
+  expect(rig.calls("mail")).toHaveLength(3);
 });

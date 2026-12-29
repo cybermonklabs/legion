@@ -66,7 +66,11 @@ export function callRead(turn: Turn): void {
     return;
   }
   const { version, otherStore, ...request } = demand;
-  update(turn, { attempts: turn.state.attempts.filter(({ kind }) => kind !== "mail") });
+  update(turn, {
+    attempts: turn.state.attempts.filter(
+      (attempt) => attempt.kind !== "mail" || attempt.read.version === demand.version
+    ),
+  });
   const call = send(turn, { verb: "mail", request }, { kind: "mail", read: demand });
   waiting(turn, "mail", call);
   const reason =
