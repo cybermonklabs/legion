@@ -561,6 +561,15 @@ export type DispatchEvent =
       readonly payload: PullRequestFinalizedPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "pull_request.dequeued";
+      readonly payload: {
+        readonly repository: string;
+        readonly number: number;
+        readonly head: string;
+        readonly reason: string;
+      };
+    })
+  | (DispatchEventBase & {
       readonly type: "comment.created";
       readonly payload: CommentEventPayload;
     })

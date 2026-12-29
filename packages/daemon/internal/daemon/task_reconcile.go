@@ -236,6 +236,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				"issue", hint.Issue, "seq", hint.Revision, "event_id", intake.DispatchEventID(hint.Event), "shown", snapshot.Revision)
 		case hint.Kind == intake.StopReachedEventType:
 			err = q.applyStopReached(ctx, hint)
+		case hint.Kind == report.PullRequestDequeuedEvent && snapshot.Open && snapshot.Plan != nil && !snapshot.PositionalPlan() && !taskSnapshotStops(snapshot):
+			err = q.work.queueTaskPullDequeued(ctx, hint)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&

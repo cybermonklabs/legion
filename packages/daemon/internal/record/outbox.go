@@ -52,6 +52,7 @@ const (
 	OutboxKindStepRecord               OutboxKind = "step_record"
 	OutboxKindReportRead               OutboxKind = "report_read"
 	OutboxKindReportReturn             OutboxKind = "report_return"
+	OutboxKindTaskPullDequeued         OutboxKind = "task_pull_dequeued"
 	OutboxKindPlanRecord               OutboxKind = "plan_record"
 	OutboxKindAttestationRecord        OutboxKind = "attestation_record"
 	OutboxKindTaskLaunchExecution      OutboxKind = workerevent.TaskLaunchExecutionKind
@@ -79,7 +80,7 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage},
-	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
+	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn, OutboxKindTaskPullDequeued},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution},
@@ -118,6 +119,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 	}
 	switch payload.OutboxKind() {
 	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindReportReturn, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
+		OutboxKindTaskPullDequeued,
 		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue:
 		return true
 	}
@@ -164,6 +166,7 @@ var pauseHolds = []pauseHold{
 	{kind: OutboxKindUpdateAsk},
 	{kind: OutboxKindAgentMessage},
 	{kind: OutboxKindReportReturn},
+	{kind: OutboxKindTaskPullDequeued},
 	{kind: OutboxKindCheckWake},
 	{kind: OutboxKindCheckBound},
 	{kind: OutboxKindWaitDue},
@@ -510,6 +513,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindReportReturn:
 		value := ReturnedReport{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindTaskPullDequeued:
+		value := TaskPullDequeued{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

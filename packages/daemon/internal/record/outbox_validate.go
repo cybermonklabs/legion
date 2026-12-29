@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -455,6 +456,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a returned report notice names its role, claim, session, run, launch, receipt and reason")
 		}
 		return namedClaim(value.Claim, issue)
+	case TaskPullDequeued:
+		if value.Event <= 0 || value.Number <= 0 || !commitid.Valid(value.Head) || value.Reason == "MERGE" {
+			return fmt.Errorf("a task dequeue wake requires an event, pull number and exact head for a removal other than MERGE")
+		}
+		_, err := ghrepo.Parse("the dequeued pull request repository", value.Repository)
+		return err
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a step record names no uuid as its id; it names %q", value.ID)

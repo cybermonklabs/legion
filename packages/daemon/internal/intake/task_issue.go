@@ -157,6 +157,25 @@ func ReadTaskStopReached(ctx context.Context, read taskIssueEventReader, hint Is
 	return fact.(StopReached), true, nil
 }
 
+// ReadPullRequestDequeued reads the stored GitHub fact before the daemon acts on its notification.
+func ReadPullRequestDequeued(ctx context.Context, read taskIssueEventReader, hint IssueHint) (report.PullRequestDequeued, bool, error) {
+	if hint.Kind != report.PullRequestDequeuedEvent {
+		return report.PullRequestDequeued{}, false, nil
+	}
+	event, found, err := readTaskIssueEvent(ctx, read, hint)
+	if err != nil || !found {
+		return report.PullRequestDequeued{}, false, err
+	}
+	if event.Actor.Kind != "system" || event.Actor.ID != report.PullRequestDequeuedActor {
+		return report.PullRequestDequeued{}, false, nil
+	}
+	var removal report.PullRequestDequeued
+	if err := json.Unmarshal(event.Payload, &removal); err != nil {
+		return report.PullRequestDequeued{}, false, fmt.Errorf("decode Dispatch dequeue event %d: %w", event.ID, err)
+	}
+	return removal, removal.Reason != "MERGE", nil
+}
+
 func taskCloseFactOf(event dispatchEvent) (Fact, error) {
 	var unread []string
 	fact, err := decodeDispatchEvent(event, &unread)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -24,6 +25,11 @@ type TaskWorkflowClient interface {
 	TaskLaunchEligible(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (bool, error)
 	CloseTaskRelease(context.Context, string, string, TaskReleaseClose) (TaskRelease, error)
 	OpenTaskRelease(context.Context, string, string, TaskReleaseOpen) (TaskRelease, error)
+}
+
+type TaskPullLaunchClient interface {
+	TaskWorkflowClient
+	TaskLaunchEligibleForPull(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof, report.PullRequestDequeued) (bool, error)
 }
 
 type TaskIssueClient interface {
@@ -612,6 +618,19 @@ func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt strin
 }
 
 func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+	return c.taskLaunchEligible(ctx, launch, session, proof, url.Values{"task": {launch.Task}})
+}
+
+func (c *HTTPClient) TaskLaunchEligibleForPull(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof, pull report.PullRequestDequeued) (bool, error) {
+	return c.taskLaunchEligible(ctx, launch, session, proof, url.Values{
+		"task":            {launch.Task},
+		"pull_repository": {pull.Repository},
+		"pull_number":     {strconv.Itoa(pull.Number)},
+		"pull_head":       {pull.Head},
+	})
+}
+
+func (c *HTTPClient) taskLaunchEligible(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof, query url.Values) (bool, error) {
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
 		return false, fmt.Errorf("the current claim has no exact task launch proof")
 	}
@@ -619,7 +638,7 @@ func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLa
 	headers.Set("X-Dispatch-Task-Session", session)
 	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
 	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
-	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
+	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?" + query.Encode()
 	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
 		return false, err

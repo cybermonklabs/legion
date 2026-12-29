@@ -70,6 +70,8 @@ type PullRequestHead struct {
 	commitKeys               *headCommitKeys
 	readInputs               *string
 	keep                     *keptRead
+	dequeue                  *string
+	dequeueOnly              bool
 }
 
 type headAttributionCheck struct {
@@ -472,6 +474,18 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
+	if head.dequeueOnly {
+		repo, err := storedHeadSpelling(ctx, tx, head.Repo, head.Number)
+		if err != nil {
+			return headWritten{}, err
+		}
+		head.Repo = repo
+		events, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, nil, false)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		return headWritten{repo: repo, moved: events}, nil
+	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
@@ -603,6 +617,13 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	} else if applied && head.AttributionComplete {
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	}
+	if !applied && broker != nil && head.dequeue != nil && head.State == "open" {
+		// A newer metadata observation can still hold the same open head.
+		head.dequeueOnly = true
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, nil, false); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -747,6 +768,13 @@ func writeHeadAttributionAndLinkRead(
 		}
 		changes = append(changes, finalized...)
 	}
+	if broker != nil && head.dequeue != nil {
+		dequeued, err := dequeuedPullEvent(ctx, tx, head)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, dequeued...)
+	}
 	if len(changes) > 0 {
 		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
 			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
@@ -761,7 +789,9 @@ func writeHeadAttributionAndLinkRead(
 			}
 		}
 		queueJoinedDeliveryRankWakes(batch, joined)
-		batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
+		if !head.dequeueOnly {
+			batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
+		}
 		return nil
 	}); err != nil {
 		return nil, err
@@ -3207,6 +3237,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 		commitKeys: readCommitKeys(at, attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
+		dequeue: pullRequestDequeue(ctx, payload),
 	})
 }
 

@@ -449,6 +449,7 @@ func consumerGenerationMetadata() map[string]string {
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
 	notStored := false
+	redeliverAfter := in.tuning.headWriteRedeliverAfter
 	defer func() {
 		if handling.Err() != nil {
 			in.tuning.log.Warn("dispatch delivery: the intake stopped before the event's handling finished; handing it back", "subject", msg.Subject)
@@ -456,7 +457,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			return
 		}
 		if notStored {
-			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
+			d.handBackOwn(msg, redeliverAfter)
 			return
 		}
 		d.acknowledge(msg)
@@ -487,7 +488,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			return
 		}
 	}
+	var pendingDequeueRead *dequeueReadPending
 	switch {
+	case errors.As(err, &pendingDequeueRead):
+		redeliverAfter = max(time.Millisecond, pendingDequeueRead.until.Sub(in.clock.Now()))
+		notStored = true
+		return
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
 		notStored = in.windowUndecodable(ctx, msg.Subject, err)
@@ -636,6 +642,15 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)
+	}
+	if reason := pullRequestDequeue(ctx, payload); reason != nil {
+		state, _ := envelopeHeadState(payload)
+		ids := envelopePullIdentity(payload)
+		return false, w.verifyDequeue(ctx, PullRequestHead{
+			Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], State: state,
+			PullRepositoryID: ids.repositoryID, PullRequestID: ids.pullID,
+			EventAt: envelopeEventTime(payload["updated_at"], receivedAt(ctx)), dequeue: reason,
+		})
 	}
 	if payload["action"] == "edited" && payload["merged"] == "true" {
 		if err := ForgetAttributionInputs(ctx, w.pool, repoFull, number); err != nil {

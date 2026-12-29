@@ -1,0 +1,1 @@
+drop table delivery_pull_dequeue_reads;

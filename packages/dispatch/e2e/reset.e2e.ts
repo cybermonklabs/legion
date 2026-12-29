@@ -124,6 +124,14 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
   try {
     await sql("insert into people (email) values ('carol')");
     await sql(
+      `insert into delivery_pull_dequeue_reads (delivery_id, attempts, next_read_at)
+        values ('reset-dequeue', 2, now() + interval '30 seconds')`
+    );
+    expect(
+      await sql("select count(*) from delivery_pull_dequeue_reads where delivery_id = 'reset-dequeue'"),
+      "the reset has a pending dequeue read to remove"
+    ).toBe("1");
+    await sql(
       `insert into podview_metric_refreshes (metric, attempted_at, held_until)
         values ('spend', now(), 'infinity'), ('turns', now(), 'infinity')
         on conflict (metric) do update
@@ -230,6 +238,10 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     expect(
       await sql("select count(*) from podview_metric_cache"),
       "the reset took the cached pod metrics"
+    ).toBe("0");
+    expect(
+      await sql("select count(*) from delivery_pull_dequeue_reads"),
+      "the reset took the pending dequeue read"
     ).toBe("0");
     expect(
       await tablesTheResetMisses(),

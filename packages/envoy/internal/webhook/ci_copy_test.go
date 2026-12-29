@@ -583,6 +583,40 @@ func TestACIDeliveryWithTheCopiesOffPublishesNoCICopy(t *testing.T) {
 	}
 }
 
+func TestASignedDequeueReachesTheOrdinaryPullSubjectWithCICopiesOff(t *testing.T) {
+	t.Parallel()
+	rig := newCILaneRig(t, nil)
+	const subject = "notifications.github.example-org.example-repo.pr.42"
+	const head = "2222222222222222222222222222222222222222"
+	body := bodyVariant(t, githubFixtureBody(t, "pull-request-dequeued.json"), func(body map[string]any) {
+		body["reason"] = "CI_FAILURE"
+		pull := body["pull_request"].(map[string]any)
+		pull["state"], pull["merged"], pull["merged_at"], pull["merge_commit_sha"] = "open", false, nil, nil
+		pull["id"] = 7042
+		pull["base"].(map[string]any)["repo"] = map[string]any{"id": 707}
+	})
+	delivery := uuid.NewString()
+	for range 2 {
+		if answer := rig.postFrom(t, "pull_request", delivery, body, "integration", ciCopyStatusApp); answer.Code != http.StatusOK {
+			t.Fatalf("signed dequeue returned %d %s, want 200", answer.Code, answer.Body)
+		}
+	}
+	messages := rig.notificationMessages(t)
+	if len(messages) != 1 || messages[0].Subject != subject {
+		t.Fatalf("signed dequeue stored subjects %v, want just %s", rig.notificationSubjects(t), subject)
+	}
+	item := envelopeOf(t, messages[0])
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if item.Source != "github" || item.SourceEventID != delivery || item.Topic != subject ||
+		payload["kind"] != "pr" || payload["action"] != "dequeued" || payload["reason"] != "CI_FAILURE" ||
+		payload["head_sha"] != head || payload["pull_repository_id"] != "707" || payload["pull_request_id"] != "7042" {
+		t.Fatalf("the ordinary pull subject carried %+v with payload %v", item, payload)
+	}
+}
+
 func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 	t.Parallel()
 	body := githubFixtureBody(t, "status-example.json")

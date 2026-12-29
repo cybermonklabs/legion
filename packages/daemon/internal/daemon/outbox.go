@@ -952,6 +952,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.roleMessage(ctx, row, value)
 	case record.ReturnedReport:
 		return r.sendReportReturn(ctx, row, value)
+	case record.TaskPullDequeued:
+		return r.deliverTaskPullDequeued(ctx, row, value)
 	case record.GatedStepsPublish:
 		return r.publishGatedSteps(ctx, value)
 	case record.ProjectControllerPublish:

@@ -999,6 +999,7 @@ export const QUESTION_MAP_RULES: Record<
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "pull_request.dequeued": "none",
   "pull_request.finalized": "none",
   "references.published": "none",
   "result.recorded": "none",
@@ -1500,6 +1501,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (
     event.type === "issue.pull_request_attribution_changed" ||
+    event.type === "pull_request.dequeued" ||
     event.type === "pull_request.finalized" ||
     event.type === "deploy.recorded"
   ) {

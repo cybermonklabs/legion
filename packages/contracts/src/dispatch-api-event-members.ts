@@ -72,6 +72,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "project.controller_changed": "no_text",
   "project.created": "no_text",
   "project.updated": "no_text",
+  "pull_request.dequeued": "no_text",
   "pull_request.finalized": "no_text",
   "references.published": "no_text",
   "result.recorded": "no_text",

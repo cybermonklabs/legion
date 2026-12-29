@@ -171,16 +171,20 @@ func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client 
 			continue
 		}
 		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)
-		if taskCustodyRefusal(err) {
+		if exactTaskCustodyDeclined(err) || err == nil && !owned {
+			if err := store.Transact(ctx, w.bootStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.NewStore().MarkProcessed(ctx, tx, projectTaskReopenDeclined, slot.ReleaseID)
+				return err
+			}); err != nil {
+				return err
+			}
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if owned {
-			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt); err != nil {
-				return err
-			}
+		if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt); err != nil {
+			return err
 		}
 	}
 	return nil

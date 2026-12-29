@@ -93,6 +93,13 @@ type Binding struct {
 	RoleType          string `json:"role_type,omitempty"`
 }
 
+// SavedTaskText is what Dispatch holds of a launch's task text. It is empty for a launch that has none.
+type SavedTaskText struct {
+	Text    string     `json:"text,omitempty"`
+	BoundAt *time.Time `json:"bound_at,omitempty" description:"When Dispatch saved the text with the launch."`
+	ReadAt  *time.Time `json:"read_at,omitempty" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
+}
+
 type Placement struct {
 	Workspace    string `json:"workspace" enum:"issue,worktree,pod"`
 	PlaceKey     string `json:"place_key"`

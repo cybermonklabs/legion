@@ -504,7 +504,7 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	err = s.authorizeTaskLaunch(r.Context(), target, number, v2Query[report.TaskLaunchQuery](r).Task, writer, r.Header)
+	text, err := s.authorizeTaskLaunch(r.Context(), target, number, v2Query[report.TaskLaunchQuery](r), writer, r.Header)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -512,16 +512,17 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true})
+	WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true, TaskText: &text})
 }
 
-func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget, number int64, task string, writer issueWriter, headers http.Header) error {
+func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget, number int64, query report.TaskLaunchQuery, writer issueWriter, headers http.Header) (report.SavedTaskText, error) {
+	var text report.SavedTaskText
 	pool, err := s.readyPool()
 	if err != nil {
-		return err
+		return text, err
 	}
 	ctx = taskDependencyContext(ctx, writer.callerProject)
-	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := taskSourceScope(ctx, tx, writer, target.issue); err != nil {
 			return err
 		}
@@ -529,31 +530,96 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 		if err != nil {
 			return err
 		}
-		attempt := workflow.Attempt(target.run)
-		slot, _ := workflow.MatchTask(task)
-		if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
-			return errReportMissing
-		}
-		latest := attempt.LatestLaunch()
-		retainedOutside := workflow.RetainsOutsideLaunch(attempt, number)
-		if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
-			latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil ||
-			!workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
-			return errReportStale
-		}
-		ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
-		if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
+		if _, err := authorizeCurrentTaskLaunch(ctx, tx, workflow, target, number, query.Task, writer, headers); err != nil {
 			return err
 		}
-		if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+		if err := requireCurrentLaunchPull(ctx, tx, workflow, workflow.Attempt(target.run), query); err != nil {
 			return err
 		}
-		teamIssue := attempt.TeamIssue
-		if teamIssue == "" {
-			teamIssue = target.issue
-		}
-		return requireUnstoppedTaskLaunch(ctx, tx, target, number, teamIssue)
+		text, err = workflowstore.ReadTaskTextTimes(ctx, tx, target.issue, target.run, number)
+		return err
 	})
+	return text, err
+}
+
+// requireCurrentLaunchPull checks the pull that the caller observed against the exact authorized launch.
+// A rename can change the requested repository, while its immutable repository and pull IDs must stand.
+func requireCurrentLaunchPull(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow,
+	attempt *workflowstore.TaskAttempt, query report.TaskLaunchQuery) error {
+	if query.PullRepository == nil && query.PullNumber == nil && query.PullHead == nil {
+		return nil
+	}
+	if query.PullRepository == nil || query.PullNumber == nil || query.PullHead == nil ||
+		*query.PullNumber <= 0 || !commitid.Valid(*query.PullHead) || commitid.Zero(*query.PullHead) {
+		return errorf(apicode.RunReportInput, "give pull_repository, pull_number and a valid pull_head together")
+	}
+	if _, _, err := refs.SplitGitHubRepo(*query.PullRepository); err != nil {
+		return errorf(apicode.RunReportInput, "pull_repository must be a GitHub owner and repository")
+	}
+	place := attempt.LatestLaunch().Placement
+	if place == nil || place.PullRequest != *query.PullNumber || place.Revision != *query.PullHead {
+		return errReportStale
+	}
+	original := workflowstore.ReportPullIdentity{RepositoryID: place.RepositoryID, PullID: place.PullID}
+	bound, err := workflowstore.ReadTaskBoundPullIdentity(ctx, tx, workflow.Issue, attempt.TaskKey, place.Repository, place.PullRequest)
+	if err != nil {
+		return err
+	}
+	if original == (workflowstore.ReportPullIdentity{}) {
+		original = bound
+	}
+	if !original.Known() || bound != (workflowstore.ReportPullIdentity{}) && bound != original {
+		return errReportStale
+	}
+	current, err := readLockedTaskPullHead(ctx, tx, *query.PullRepository, *query.PullNumber)
+	if err != nil {
+		return err
+	}
+	if current.Ambiguous || current.State != "open" || current.Head != *query.PullHead ||
+		!current.AttributionComplete || current.Issue != workflow.Issue ||
+		current.InRepository == nil || !*current.InRepository ||
+		current.RepositoryID != original.RepositoryID || current.PullRequestID != original.PullID {
+		return errReportStale
+	}
+	stands, err := workflowstore.TaskPullObservationStands(ctx, tx, current, *query.PullNumber)
+	if err != nil {
+		return err
+	}
+	if !stands {
+		return errReportStale
+	}
+	return nil
+}
+
+// authorizeCurrentTaskLaunch refuses a launch that may not work on task any more, and a caller that is
+// neither its worker nor its daemon. It answers whether the launch's inputs are ready, which it
+// requires of the daemon alone: a worker still hears of changes while its inputs are not.
+func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, target runReportTarget, number int64,
+	task string, writer issueWriter, headers http.Header) (bool, error) {
+	attempt := workflow.Attempt(target.run)
+	slot, _ := workflow.MatchTask(task)
+	if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
+		return false, errReportMissing
+	}
+	latest := attempt.LatestLaunch()
+	retainedOutside := workflow.RetainsOutsideLaunch(attempt, number)
+	if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
+		latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil ||
+		!workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
+		return false, errReportStale
+	}
+	ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
+	if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
+		return false, err
+	}
+	if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+		return false, err
+	}
+	teamIssue := attempt.TeamIssue
+	if teamIssue == "" {
+		teamIssue = target.issue
+	}
+	return ready, requireUnstoppedTaskLaunch(ctx, tx, target, number, teamIssue)
 }
 
 func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, teamIssue string) error {

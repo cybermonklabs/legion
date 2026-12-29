@@ -121,7 +121,9 @@ func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q d
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
 	var pruned int64
-	err := pool.QueryRow(ctx, `with removed as (
+	err := pool.QueryRow(ctx, `with expired_dequeue_reads as (
+			delete from delivery_pull_dequeue_reads where next_read_at < $1
+		), removed as (
 			delete from applied_deliveries a where a.applied_at < $1 and not exists (
 				select 1 from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
 			) returning a.delivery_id, a.effect

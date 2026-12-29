@@ -388,6 +388,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "Closed");
+    case "pull_request.dequeued": {
+      const { repository, number, head, reason } = event.payload;
+      return `Pull request ${repository}#${number} left the merge queue at ${head}${reason ? ` (${reason})` : ""}`;
+    }
     case "pull_request.finalized": {
       const { repository, number, state, base } = event.payload;
       return `Pull request ${repository}#${number} ${state === "merged" ? `merged into ${base}` : "closed without merging"}`;

@@ -56,3 +56,52 @@ func TestADaemonNoticeToAStoppedAgentIsRefusedInsteadOfHandedOff(t *testing.T) {
 		assertNothingKept(t, client, entry.RoleToken)
 	}
 }
+
+func TestAConnectedOnlyDequeueCannotReachAReplacementProcess(t *testing.T) {
+	t.Parallel()
+	rig := newKnownSessionRig(t)
+	const control, target = "ses_dequeue_control", "ses_dequeue_merger"
+	for _, id := range []string{control, target} {
+		rig.register(t, id, nil)
+		rig.stop(t, id)
+	}
+	controlSend := rig.send(t, control, map[string]any{
+		"message": "the pull request left the merge queue", "idempotency_key": "unfenced-dequeue", "handoff": false,
+	})
+	if controlSend.status != http.StatusOK {
+		t.Fatalf("the stopped-target control with handoff disabled answered %d %s, want 200", controlSend.status, controlSend.raw)
+	}
+	if n := rig.storedOn(t, contracts.LegacyAgentSubject(control)); n != 1 {
+		t.Fatalf("the control stored %d messages for its stopped session, want one", n)
+	}
+
+	refused := rig.send(t, target, map[string]any{
+		"message": "the pull request left the merge queue", "idempotency_key": "connected-dequeue",
+		"handoff": false, "connected_only": true,
+	})
+	if refused.status != http.StatusConflict {
+		t.Fatalf("the dequeue for the disconnected merger answered %d %s, want 409", refused.status, refused.raw)
+	}
+	subject := contracts.LegacyAgentSubject(target)
+	if n := rig.storedOn(t, subject); n != 0 {
+		t.Fatalf("the stopped merger's session has %d stored messages, want none", n)
+	}
+
+	startSessionStandIn(t, rig.url, target, answerDone)
+	rig.register(t, target, deliveryModes(map[string]any{
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-dequeue-replacement"},
+	}))
+	if n := rig.storedOn(t, subject); n != 0 {
+		t.Fatalf("the replacement resumed a session with %d stored messages, want none", n)
+	}
+	sent := rig.send(t, target, map[string]any{
+		"message": "the new process is connected", "idempotency_key": "live-dequeue-control",
+		"handoff": false, "connected_only": true,
+	})
+	if sent.status != http.StatusOK {
+		t.Fatalf("the connected replacement control answered %d %s, want 200", sent.status, sent.raw)
+	}
+	if n := rig.storedOn(t, subject); n != 1 {
+		t.Fatalf("the replacement's connected control stored %d messages, want one", n)
+	}
+}
