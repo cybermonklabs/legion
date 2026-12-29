@@ -32,6 +32,7 @@ import {
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
   putInbox,
+  recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
@@ -268,6 +269,40 @@ test.each(
       const row = await records.findRow(PERSON, identity)
       expect(row.kind).toBe(index + 1 === shown ? "found" : "absent")
     }
+  },
+)
+
+test.each(["a hook", "codex queue"] as const)(
+  "the line of a card that the release before this one gave to %s is found by the plugin's own record of it, for its own source, sender and words",
+  async (way) => {
+    const { home, state, open } = homes()
+    const records = open(THREAD)
+    const words = "the build is green"
+    const item = { content: cardOf(words), eventId: "evt-mail" }
+    const at = Date.now()
+    writeRollout(home, { thread: THREAD, made: 1 }).append(
+      ...(way === "a hook"
+        ? [hookContextRow(inboxContext([item]))]
+        : inputRows(item.content, Bun.randomUUIDv7("hex", at), at)),
+    )
+    const look = async (identity: HandledIdentity) => (await records.findRow(PERSON, identity)).kind
+    const own = mail(THREAD, words)
+    expect(await look(own)).toBe("absent")
+
+    const inbox = codexInboxDirectory(state, THREAD)
+    if (way === "codex queue") recordQueued(inbox, item.content, item, at)
+    else {
+      await putInbox(inbox, item)
+      expect(await takeInbox(inbox, "hook")).toHaveLength(1)
+    }
+    expect(await look(own)).toBe("found")
+    const others: readonly HandledIdentity[] = [
+      { ...own, eventId: "evt-other" },
+      { ...own, sender: "ses_other" },
+      mail(THREAD, "the build is red"),
+      { sessionId: THREAD, source: "github", eventId: "evt-mail" },
+    ]
+    for (const other of others) expect(await look(other)).toBe("absent")
   },
 )
 

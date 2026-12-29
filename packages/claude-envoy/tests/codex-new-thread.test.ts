@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject, ROLE_TOPIC_PREFIX } from "@legion/contracts"
-import { codexInboxDirectory, takenBy } from "../src/codex/codex-inbox"
+import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
+import { codexInboxDirectory, recordQueued, takenBy } from "../src/codex/codex-inbox"
 import { roleStateFile } from "../src/session-identity"
 import {
   codexConversations,
@@ -77,6 +78,48 @@ test("a person's prompt in a thread that Codex still holds gives that session it
   await run.until("the fork to be registered again", () => run.subscribed(NEXT))
 })
 
+test("a session goes on with its own follows after its fork ended one and began another", async () => {
+  const own = { topic: ISSUE_MESSAGE_TOPIC, words: "on the source's topic" }
+  const forks = {
+    topic: "notifications.dispatch.issue.CORE-2.message",
+    words: "on the fork's topic",
+  }
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  await run.callTool("envoy_subscribe", { topics: [own.topic] })
+  const follows = (thread: string, since = 0): readonly string[] => {
+    const subject = legacyAgentSubject(thread)
+    const last = run.registrations.slice(since).findLast(({ topics }) => topics.includes(subject))
+    return (last?.topics ?? []).filter((topic) => topic === own.topic || topic === forks.topic)
+  }
+
+  const fork = run.rollout({ thread: NEXT, made: 2, base: first.here(), forkedFrom: FIRST })
+  await run.record(fork, true)
+  await run.until("the fork to take the list along", () => follows(NEXT).includes(own.topic))
+  await run.callTool("envoy_unsubscribe", { topics: [own.topic] })
+  await run.callTool("envoy_subscribe", { topics: [forks.topic] })
+  await run.until("the fork to follow its own topic alone", () => {
+    const [topic, ...others] = follows(NEXT)
+    return topic === forks.topic && others.length === 0
+  })
+
+  const before = run.registrations.length
+  expect(await run.prompt(first, "user")).toBe(FIRST)
+  await run.until("the first session to register its follows again", () => {
+    return run.subscribed(FIRST) && follows(FIRST, before).includes(own.topic)
+  })
+  for (const { topic, words } of [forks, own]) {
+    run.send({ ...run.mail(`evt-${topic}`, words, topic), subject: topic })
+  }
+  const shown: string[] = []
+  while (!shown.at(-1)?.includes(own.words)) shown.push(await shows(run, first))
+  expect({
+    follows: follows(FIRST, before),
+    isForksPostShown: shown.some((text) => text.includes(forks.words)),
+  }).toEqual({ follows: [own.topic], isForksPostShown: false })
+})
+
 async function startWithRole(run: Conversation, journal: Rollout): Promise<void> {
   const file = roleStateFile(run.state, journal.thread)
   mkdirSync(dirname(file), { recursive: true })
@@ -115,35 +158,90 @@ async function shows(run: Conversation, { append, thread }: Rollout): Promise<st
   return queued.message
 }
 
-test("a message that a killed process left in a session's inbox shows once there, after the person comes back to that session", async () => {
+const RELEASES = ["this release", "the release before it"] as const
+
+const waitingFiles = (run: Conversation): string[] =>
+  readdirSync(join(codexInboxDirectory(run.state, FIRST), "waiting"))
+
+function rewriteAsLeftBy(
+  release: (typeof RELEASES)[number],
+  run: Conversation,
+): readonly unknown[] {
+  const waiting = join(codexInboxDirectory(run.state, FIRST), "waiting")
+  return waitingFiles(run).map((name) => {
+    const item = JSON.parse(readFileSync(join(waiting, name), "utf8"))
+    if (release === "this release") return item
+    const { cardIdentity: _card, identity: _own, ...older } = item
+    older.content = withoutCardMark(older.content)
+    writeFileSync(join(waiting, name), JSON.stringify(older))
+    return older
+  })
+}
+
+test.each(RELEASES)(
+  "a message that a killed process of %s left in a session's inbox shows once there, after the person comes back to that session",
+  async (release) => {
+    const run = openConversation(FIRST)
+    const first = run.rollout({ made: 1 })
+    first.append(turnStarted, toolCallRow())
+    await run.start(first)
+    const frame = run.mail("evt-left", "in the inbox at the kill")
+    run.send(frame)
+    await run.until("the message in the inbox", () => run.waiting() === 1)
+    await run.kill()
+    first.append(toolResultRow("done"), turnEnded)
+    const [left] = rewriteAsLeftBy(release, run)
+    if (release === "the release before it") {
+      expect(left).toEqual({ content: run.card(frame), eventId: "evt-left" })
+    }
+
+    await run.start(run.rollout({ thread: NEXT, made: 2 }))
+    expect(waitingFiles(run)).toHaveLength(1)
+    expect(await run.prompt(first, "user")).toBe(FIRST)
+    await run.until("the first session to register again", () => run.subscribed(FIRST))
+    const sent = run.send(frame)
+    expect(await shows(run, first)).toContain("in the inbox at the kill")
+    await run.until("the answer of the message", () => sent.answers().includes("done"))
+    run.send(run.mail("evt-after", "after it"))
+    expect(await shows(run, first)).toContain("after it")
+    expect(run.queuedRuns()).toBe(2)
+    expect(waitingFiles(run)).toEqual([])
+  },
+)
+
+test("a card of which the release before this one left only its queue receipt shows again, and its late line lets no third one through", async () => {
   const run = openConversation(FIRST)
   const first = run.rollout({ made: 1 })
-  first.append(turnStarted, toolCallRow())
-  await run.start(first)
-  const frame = run.mail("evt-left", "in the inbox at the kill")
-  run.send(frame)
-  await run.until("the message in the inbox", () => run.waiting() === 1)
-  await run.kill()
-  first.append(toolResultRow("done"), turnEnded)
+  const frame = run.mail("evt-queued", "in Codex's queue at the kill")
+  const card = run.card(frame)
+  const queuedAt = Date.now()
+  const inbox = codexInboxDirectory(run.state, FIRST)
+  recordQueued(inbox, card, { content: card, eventId: "evt-queued" }, queuedAt)
 
-  await run.start(run.rollout({ thread: NEXT, made: 2 }))
-  expect(readdirSync(join(codexInboxDirectory(run.state, FIRST), "waiting"))).toHaveLength(1)
-  expect(await run.prompt(first, "user")).toBe(FIRST)
-  await run.until("the first session to register again", () => run.subscribed(FIRST))
+  await run.start(first)
   const sent = run.send(frame)
-  expect(await shows(run, first)).toContain("in the inbox at the kill")
-  await run.until("the answer of the message", () => sent.answers().includes("done"))
-  run.send(run.mail("evt-after", "after it"))
-  expect(await shows(run, first)).toContain("after it")
-  expect(run.queuedRuns()).toBe(2)
+  expect(await shows(run, first)).toContain("in Codex's queue at the kill")
+  await run.until("the answer of the listener's copy", () => sent.answers().includes("done"))
+  first.append(...inputRows(card, Bun.randomUUIDv7("hex", queuedAt)))
+  const handled = { repeat: "done" } as const
+  expect(await run.fates({ repeat: frame })).toEqual(handled)
+  await run.kill()
+  await run.start(first)
+  expect(await run.fates({ repeat: frame })).toEqual(handled)
+  expect(run.queuedRuns()).toBe(1)
+  expect(run.completions().map(({ identity }) => identity.eventId)).toEqual(["evt-queued"])
+  const sameWords = run.mail("evt-later", "in Codex's queue at the kill")
+  expect(await run.fates({ sameWords })).toEqual({ sameWords: "queued" })
 })
 
 test.each([
-  ["comes before a hook takes the file", true],
-  ["comes after a hook took the file", false],
+  ["this release", "comes before a hook takes the file", true],
+  ["this release", "comes after a hook took the file", false],
+  ["the release before it", "comes before a hook takes the file", true],
+  ["the release before it", "comes after a hook took the file", false],
 ] as const)(
-  "a message that a killed process left in an inbox shows once when its session comes back while another message goes to Codex, and its copy %s",
-  async (_, isCopyFirst) => {
+  "a message that a killed process of %s left in an inbox shows once when its session comes back while another message goes to Codex, and its copy %s",
+  async (release, _, isCopyFirst) => {
     const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
     const first = run.rollout({ made: 1 })
     first.append(turnStarted, toolCallRow())
@@ -158,7 +256,8 @@ test.each([
     await run.until("the messages in the inbox", () => run.waiting() === 3)
     await run.kill()
     first.append(toolResultRow("done"), turnEnded)
-    const inbox = () => readdirSync(join(codexInboxDirectory(run.state, FIRST), "waiting"))
+    rewriteAsLeftBy(release, run)
+    const inbox = () => waitingFiles(run)
     const left = inbox()
 
     const next = run.rollout({ thread: NEXT, made: 2 })

@@ -528,9 +528,10 @@ exit "$(cat "$call/exit")"
       }
     }
 
-    let server: Bun.Subprocess<"pipe", "ignore", "pipe"> | undefined
+    let server: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined
     let serverChildPid: number | undefined
     let codexPid = process.pid
+    let stdout: Collected | undefined
     let stderr: Collected | undefined
     const describe = (): string =>
       `codex queue ran ${queuedRuns()} times; relay answers ${JSON.stringify(hub.published)}; stderr:\n${stderr?.text() ?? ""}`
@@ -578,7 +579,7 @@ exit "$(cat "$call/exit")"
     }
     stops.push(stopServer)
 
-    const record = async (transcript: Rollout): Promise<void> => {
+    const record = async (transcript: Rollout, isFork = false): Promise<void> => {
       const started = processStarted(codexPid)
       if (started === undefined) throw new Error("this process's start cannot be read")
       running = transcript
@@ -591,7 +592,7 @@ exit "$(cat "$call/exit")"
         source: "startup",
         transcript_path: transcript.path,
       })
-      await writeSessionHandoff(sessionHandoffFile(state, codexPid), transcript.thread)
+      await writeSessionHandoff(sessionHandoffFile(state, codexPid), transcript.thread, isFork)
     }
 
     const start = async (
@@ -643,11 +644,12 @@ exit "$(cat "$call/exit")"
             ...launch.env,
           },
           stdin: "pipe",
-          stdout: "ignore",
+          stdout: "pipe",
           stderr: "pipe",
         },
       )
       server = child
+      stdout = collected(child.stdout)
       stderr = collected(child.stderr)
       if (privateQueue) {
         serverChildPid = await waitUntil("the managed Codex parent to start Envoy", () => {
@@ -665,6 +667,26 @@ exit "$(cat "$call/exit")"
         }
         return (subscribed() && registrations.length > before) || takesNoMail()
       })
+    }
+
+    let calls = 0
+    const callTool = async (
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+    ): Promise<void> => {
+      for (;;) {
+        if (server === undefined) throw new Error("no Codex Envoy server runs")
+        calls += 1
+        const call = { jsonrpc: "2.0", id: calls, method: "tools/call" }
+        server.stdin.write(`${JSON.stringify({ ...call, params: { name, arguments: args } })}\n`)
+        await server.stdin.flush()
+        const answer = await waitUntil(`the answer of ${name}`, () =>
+          completeLines(stdout?.text() ?? "")
+            .map((line): { readonly id?: number; readonly result?: unknown } => JSON.parse(line))
+            .find(({ id }) => id === call.id),
+        )
+        if (answer.result !== undefined) return
+      }
     }
 
     let sequence = 0
@@ -1011,6 +1033,7 @@ exit "$(cat "$call/exit")"
       waiting,
       postToolUse,
       prompt,
+      callTool,
       managedRole,
       completions,
       recorded,

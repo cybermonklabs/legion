@@ -43,6 +43,7 @@ import {
   QUEUE_RUN_MAX_MS,
   recordQueued,
 } from "./codex-inbox"
+import { olderIdentity } from "./codex-older-item"
 import { hasProcessEnded, processStartTime } from "./codex-process-reads"
 import { codexThreadGone } from "./codex-session-record"
 import {
@@ -389,7 +390,10 @@ export function codexTakes(
       for (const thread of threads) {
         const inbox = codexInboxDirectory(stateDirectory, thread)
         for (const { name, item: held } of await itemsWithHooks(inbox)) {
-          const own = itemIdentity(held)
+          const older = olderIdentity(held, sessionId)
+          const isOlderCopy =
+            older !== undefined && repeats(heldAs(older, STILL_HELD), identity, Date.now())
+          const own = isOlderCopy ? identity : itemIdentity(held)
           if (own === undefined) continue
           const isSought = repeats(heldAs(own, STILL_HELD), identity, Date.now())
           const { isShown } = (await ask(sessionId, () => store.whereShown(own, thread))).value
@@ -400,7 +404,13 @@ export function codexTakes(
             continue
           }
           if (!isSought) continue
-          return { inbox, entry: name, thread, item: held, isSame: isSameMessage(own, identity) }
+          return {
+            inbox,
+            entry: name,
+            thread,
+            item: isOlderCopy ? item : held,
+            isSame: isSameMessage(own, identity),
+          }
         }
       }
       return undefined

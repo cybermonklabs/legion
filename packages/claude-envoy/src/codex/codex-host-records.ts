@@ -40,6 +40,7 @@ import {
 import type { TakenLines, UnnamedLine } from "../taken-lines"
 import { readSpilledEnding, readSpilledText } from "./codex-cli"
 import {
+  type CodexDeliveries,
   type CodexInboxItem,
   codexInboxDirectory,
   DISPATCH_ITEM_PREFIX,
@@ -50,6 +51,7 @@ import {
   readDispatchItemLabel,
   uuidV7Time,
 } from "./codex-inbox"
+import { olderIdentity } from "./codex-older-item"
 import {
   type CodexRecordRow,
   type CodexTurn,
@@ -293,14 +295,14 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   const contexts = new Map<string, readonly CodexInboxItem[]>()
   const spills = resolve(options.stateDirectory, "codex-long-messages")
 
+  const indexed = <Found>(read: (kept: CodexDeliveries) => Found | undefined): Found | undefined =>
+    threads
+      .values()
+      .map((each) => read(inboxDeliveries(codexInboxDirectory(options.stateDirectory, each))))
+      .find((found) => found !== undefined)
+
   function hookItems(text: string): readonly CodexInboxItem[] | undefined {
-    const items =
-      contexts.get(text) ??
-      threads
-        .values()
-        .map((each) => codexInboxDirectory(options.stateDirectory, each))
-        .map((inbox) => inboxDeliveries(inbox).context(text))
-        .find((found) => found !== undefined)
+    const items = contexts.get(text) ?? indexed((kept) => kept.context(text))
     if (items !== undefined) contexts.set(text, items)
     return items
   }
@@ -378,6 +380,29 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       return cardsIn(row)
         .filter((content) => post === undefined || content.includes(post))
         .map((content) => ({ row, content }))
+    })
+  }
+
+  function queuedCards(row: CodexRecordRow, eventId: string): readonly CodexInboxItem[] {
+    return cardsIn(row).flatMap((content) => {
+      const isOlder = readCardMarks(content) === undefined && content.includes(eventId)
+      const sent = isOlder ? indexed((kept) => kept.queued(row.text, row.clientId)) : undefined
+      return sent === undefined ? [] : [{ ...sent, content }]
+    })
+  }
+
+  function olderRows(
+    rows: readonly CodexRecordRow[],
+    eventId: string | undefined,
+  ): readonly CodexLegacyRow[] {
+    if (eventId === undefined) return []
+    return rows.flatMap((row) => {
+      const items = row.kind === "hook" ? (hookItems(row.text) ?? []) : queuedCards(row, eventId)
+      return items.flatMap((item): CodexLegacyRow[] => {
+        const isIt = item.eventId === eventId
+        const identity = isIt ? olderIdentity(item, binding.sessionId) : undefined
+        return identity === undefined ? [] : [{ identity, row: row.reference }]
+      })
     })
   }
 
@@ -501,28 +526,29 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       try {
         const times = new Map(rows.value.map((row) => [row.key, row.at]))
         const people = personRows(view, rows.value)
-        const person = findRepeat(
-          people,
-          (known) => heldAs(known.identity, times.get(rolloutRowKey(known.row)) || now()),
-          identity,
-          asOf,
-        )
-        if (person !== undefined) return { kind: "found", value: person.row }
-        const secret = view === undefined ? undefined : secretOf(view)
-        if (secret === undefined) return { kind: "absent" }
-        const wanted = new Set(marksOf(identity, secret))
-        const card = findRepeat(
-          shownCards(rows.value, people).flatMap(({ row, content }) => {
-            const marks = readCardMarks(content)
-            return marks?.some((mark) => wanted.has(mark)) ? [{ row, marks }] : []
-          }),
-          ({ row, marks }) => heldByMarks(marks, secret, row.at || now()),
-          identity,
-          asOf,
-        )
-        return card === undefined
-          ? { kind: "absent" }
-          : { kind: "found", value: card.row.reference }
+        const named = (known: readonly CodexLegacyRow[]): RowReference | undefined =>
+          findRepeat(
+            known,
+            ({ identity: held, row }) => heldAs(held, times.get(rolloutRowKey(row)) || now()),
+            identity,
+            asOf,
+          )?.row
+        const marked = (): RowReference | undefined => {
+          const secret = view === undefined ? undefined : secretOf(view)
+          if (secret === undefined) return undefined
+          const wanted = new Set(marksOf(identity, secret))
+          return findRepeat(
+            shownCards(rows.value, people).flatMap(({ row, content }) => {
+              const marks = readCardMarks(content)
+              return marks?.some((mark) => wanted.has(mark)) ? [{ row, marks }] : []
+            }),
+            ({ row, marks }) => heldByMarks(marks, secret, row.at || now()),
+            identity,
+            asOf,
+          )?.row.reference
+        }
+        const row = named(people) ?? marked() ?? named(olderRows(rows.value, identity.eventId))
+        return row === undefined ? { kind: "absent" } : { kind: "found", value: row }
       } catch (error) {
         return unavailable(error)
       }

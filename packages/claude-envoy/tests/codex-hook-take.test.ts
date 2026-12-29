@@ -79,7 +79,7 @@ const card: CodexInboxItem = {
     sessionMail: true,
     eventId: "evt-first",
     sender: "ses_peer",
-    wordsDigest: digestOfWords(cardWords),
+    wordsDigest: digestOfWords(JSON.stringify([null, "The build is green."])),
   },
 }
 const senders = [
@@ -473,6 +473,78 @@ test.each(senders)(
     }
   },
 )
+
+const asOlderRelease = ({ cardIdentity: _card, identity: _own, ...item }: CodexInboxItem) => item
+
+test.each([
+  [
+    "a person",
+    { ...person, eventId: "evt-send", identity: { ...personIdentity, eventId: "evt-send" } },
+  ],
+  ["an agent", card],
+] as const)(
+  "a file of the release before this one, with the message of %s, stays with the hook that has it when the message comes again",
+  async (_sender, sent) => {
+    const f = await fixture()
+    const item = await f.marked(sent)
+    f.rollout.append(turnStarted, toolCallRow())
+    await putInbox(f.inbox, asOlderRelease(sent))
+    const context = contextOf((await runHook(f)).stdout)
+    expect(context).toBe(inboxContext([sent]))
+
+    const again = deliverInTurn(f, item)
+    try {
+      await again.behind()
+      expect(contextOf((await runHook(f)).stdout)).toBe(inboxContext([STATUS]))
+      f.rollout.append(hookContextRow(context))
+      await again.settled
+      expect(filesIn(f, "waiting")).toEqual([])
+    } finally {
+      await again.close()
+    }
+  },
+)
+
+test("a file of the release before this one, whose hook can bring no row, goes to Codex's queue as the copy that came again", async () => {
+  const f = await fixture()
+  const item = await f.marked(card)
+  f.rollout.append(turnStarted, toolCallRow())
+  await putInbox(f.inbox, asOlderRelease(card))
+  await runHook(f)
+  const takes = f.takes()
+  const looked = Promise.withResolvers<unknown>()
+  const queued: CodexInboxItem[] = []
+  const delivery = createCodexDelivery({
+    sessionId: () => THREAD,
+    inboxDirectory: () => f.inbox,
+    heldByHook: async (one) => {
+      const held = await takes.heldByHook(one)
+      looked.resolve(held)
+      return held
+    },
+    answer: (current, held) => takes.answer(current, held),
+    queue: async (one) => {
+      queued.push(one)
+    },
+    warn: () => undefined,
+  })
+  try {
+    delivery.turnStarted()
+    const again = delivery.deliver(item)
+    expect(await looked.promise).toMatchObject({ thread: THREAD, item, isSame: true })
+    f.rollout.append(turnEnded)
+    await until("the message in Codex's queue", async () => {
+      await delivery.turnEnded()
+      return queued.length > 0
+    })
+    await again
+    expect(queued).toEqual([item])
+    expect(filesIn(f, "waiting")).toEqual([])
+  } finally {
+    await delivery.stop()
+    await f.close()
+  }
+})
 
 test("a new server gives a message again once the hook that has it can bring no row", async () => {
   const f = await fixture()

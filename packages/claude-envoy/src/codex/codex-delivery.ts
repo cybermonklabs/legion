@@ -23,6 +23,7 @@ import {
   takenBy,
   withdrawWaiting,
 } from "./codex-inbox"
+import { olderIdentity } from "./codex-older-item"
 import type { TakeAnswer } from "./codex-take-rule"
 
 export interface CodexInboxHandoff {
@@ -141,19 +142,32 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   let placing: Promise<void> = Promise.resolve()
   const halted = Promise.withResolvers<void>()
 
+  const isOwned = async (handoff: CodexInboxHandoff): Promise<boolean> => {
+    if (waiting.has(handoff.entry)) return true
+    const keeping = options.keepManagedHandoff?.(handoff)
+    return (await keeping?.catch(() => true)) === true
+  }
+
   const sweepOnce = async (): Promise<void> => {
-    const own = options.inboxDirectory(options.sessionId())
+    const sessionId = options.sessionId()
+    const own = options.inboxDirectory(sessionId)
     const directories = new Set([own])
     for (const waiter of waiting.values()) directories.add(waiter.directory)
     for (const directory of directories) {
       const recovered = (await options.recoverManagedHandoffs?.(directory)) ?? []
-      const taken = await takeInbox(directory, "server", undefined, async (name) =>
-        directory === own || forwarded.has(name) ? undefined : false,
+      const isLeft = async (entry: string, item: CodexInboxItem): Promise<boolean> =>
+        directory === own
+          ? olderIdentity(item, sessionId) !== undefined &&
+            !(await isOwned({ inbox: directory, entry }))
+          : !forwarded.has(entry)
+      const taken = await takeInbox(directory, "server", undefined, async (name, item) =>
+        (await isLeft(name, item)) ? false : undefined,
       )
-      for (const { name, item } of [...recovered, ...taken]) {
+      for (const { name, item: file } of [...recovered, ...taken]) {
         forwarded.delete(name)
         const handoff = { inbox: directory, entry: name }
         const waiter = waiting.get(name)
+        const item = waiter?.managed === false ? waiter.item : file
         if (waiter?.managed !== true) waiting.delete(name)
         const failed = (error: unknown): void => {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
@@ -197,12 +211,13 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     const next = itemIdentity(item)
     if (next === undefined) return Promise.resolve()
     const isKept = async (entry: string): Promise<boolean> => {
-      if (waiting.has(entry)) return true
       const older = await readWaiting(directory, entry)
-      const own = older === undefined ? undefined : itemIdentity(older)
+      const own =
+        older === undefined
+          ? undefined
+          : (itemIdentity(older) ?? olderIdentity(older, next.sessionId))
       if (own === undefined || !repeats(heldAs(own, STILL_HELD), next, Date.now())) return true
-      const keeping = options.keepManagedHandoff?.({ inbox: directory, entry })
-      return (await keeping?.catch(() => true)) === true
+      return await isOwned({ inbox: directory, entry })
     }
     const withdrawn = handing.then(async () => {
       await discardWaiting(directory, isKept)

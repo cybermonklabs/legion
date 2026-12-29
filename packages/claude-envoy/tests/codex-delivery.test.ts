@@ -1030,56 +1030,67 @@ describe("createCodexDelivery", () => {
     cardIdentity: { sessionId, source: "github", eventId },
   })
 
-  test("a line that a stopped process left gives way to the copy that comes again, after its session came back while another message was being placed", async () => {
-    const base = join(root, String(count++))
-    const back = codexInboxDirectory(base, "back")
-    const older = await putInbox(back, cardOf("back", "left"))
-    await putInbox(back, { content: "a notice" })
-    let session = "fork"
-    const arrived = Promise.withResolvers<void>()
-    const reading = Promise.withResolvers<void>()
-    const queued: string[] = []
-    const delivery = createCodexDelivery({
-      answer: takenIsShown,
-      inboxDirectory: (id) => codexInboxDirectory(base, id),
-      pollMs: 10,
-      queue: async ({ content }) => {
-        queued.push(content)
-      },
-      sessionId: () => session,
-      synchronize: async () => {
-        const read = session
-        if (read === "fork") {
-          arrived.resolve()
-          await reading.promise
-        }
-        return () => session === read
-      },
-      warn: () => undefined,
-    })
-    const other = delivery.deliver(cardOf("fork", "other"))
-    await arrived.promise
-    session = "back"
-    const swept = delivery.rebind()
-    delivery.turnStarted()
-    reading.resolve()
-    await expect(other).rejects.toThrow("changed while its transcript was being read")
-    await swept
-    const lines = () => readdirSync(join(back, "waiting"))
-    expect(lines()).toContain(older)
-
-    const written = delivery.deliver(cardOf("back", "left"))
-    await until(
-      "the copy in place of the older line",
-      () => lines().length === 2 && !lines().includes(older),
-    )
-    const taken = await takeInbox(back, "hook")
-    expect(taken.map(({ item }) => item.content)).toEqual(["a notice", "left"])
-    await written
-    await delivery.turnEnded()
-    expect(queued).toEqual([])
-    await delivery.stop()
+  const olderCard = (eventId: string, from: string, message: string) => ({
+    content: `envoy:\n  id: ${eventId}\n  from: ${from}\n  message: ${message}`,
+    eventId,
   })
+
+  test.each([
+    ["this release", cardOf("back", "left")],
+    ["the release before it", olderCard("left", "github", "left")],
+  ] as const)(
+    "a line that a stopped process of %s left gives way to the copy that comes again, after its session came back while another message was being placed",
+    async (_, line) => {
+      const base = join(root, String(count++))
+      const back = codexInboxDirectory(base, "back")
+      const older = await putInbox(back, line)
+      await putInbox(back, { content: "a notice" })
+      let session = "fork"
+      const arrived = Promise.withResolvers<void>()
+      const reading = Promise.withResolvers<void>()
+      const queued: string[] = []
+      const delivery = createCodexDelivery({
+        answer: takenIsShown,
+        inboxDirectory: (id) => codexInboxDirectory(base, id),
+        pollMs: 10,
+        queue: async ({ content }) => {
+          queued.push(content)
+        },
+        sessionId: () => session,
+        synchronize: async () => {
+          const read = session
+          if (read === "fork") {
+            arrived.resolve()
+            await reading.promise
+          }
+          return () => session === read
+        },
+        warn: () => undefined,
+      })
+      const other = delivery.deliver(cardOf("fork", "other"))
+      await arrived.promise
+      session = "back"
+      const swept = delivery.rebind()
+      delivery.turnStarted()
+      reading.resolve()
+      await expect(other).rejects.toThrow("changed while its transcript was being read")
+      await swept
+      const lines = () => readdirSync(join(back, "waiting"))
+      expect(lines()).toContain(older)
+
+      const written = delivery.deliver(cardOf("back", "left"))
+      await until(
+        "the copy in place of the older line",
+        () => lines().length === 2 && !lines().includes(older),
+      )
+      const taken = await takeInbox(back, "hook")
+      expect(taken.map(({ item }) => item.content)).toEqual(["a notice", "left"])
+      await written
+      await delivery.turnEnded()
+      expect(queued).toEqual([])
+      await delivery.stop()
+    },
+  )
 
   test("a left line that a sweep queues while its copy comes again is queued once", async () => {
     const directory = inbox()
@@ -1119,6 +1130,85 @@ describe("createCodexDelivery", () => {
     running.resolve()
     await Promise.all([swept, written])
     expect(queued).toEqual(["left"])
+    await delivery.stop()
+  })
+
+  test.each([
+    ["leaves", "for the copy that comes again", false],
+    ["queues", "where a managed role has accepted it", true],
+  ] as const)(
+    "a sweep %s a line that the release before this one left %s",
+    async (_, _why, isManaged) => {
+      const directory = inbox()
+      const line = olderCard("left", "github", "The build is green.")
+      const older = await putInbox(directory, line)
+      await putInbox(directory, { content: "a notice" })
+      const queued: string[] = []
+      const delivery = createCodexDelivery({
+        answer: takenIsShown,
+        inboxDirectory: () => directory,
+        keepManagedHandoff: async () => isManaged,
+        pollMs: 10,
+        queue: async ({ content }) => {
+          queued.push(content)
+        },
+        sessionId: () => "session/1",
+        warn: () => undefined,
+      })
+      await delivery.turnEnded()
+      expect(queued).toEqual([...(isManaged ? [line.content] : []), "a notice"])
+      expect(readdirSync(join(directory, "waiting"))).toEqual(isManaged ? [] : [older])
+      if (!isManaged) {
+        await delivery.deliver(cardOf("session/1", "left"))
+        expect(queued).toEqual(["a notice", "left"])
+        expect(waitingLines(directory)).toBe(0)
+      }
+      await delivery.stop()
+    },
+  )
+
+  test("a line of the release before this one gives way only to a copy with its event ID, source, sender and words", async () => {
+    const directory = inbox()
+    const words = "The build is green."
+    const own = olderCard("evt-1", "ses_peer", words)
+    const older = await putInbox(directory, own)
+    const others: string[] = []
+    for (const line of [
+      olderCard("evt-2", "ses_peer", words),
+      olderCard("evt-1", "github", words),
+      olderCard("evt-1", "ses_other", words),
+      olderCard("evt-1", "ses_peer", "The build is red."),
+      { content: own.content },
+    ]) {
+      others.push(await putInbox(directory, line))
+    }
+    const delivery = createCodexDelivery({
+      answer: takenIsShown,
+      inboxDirectory: () => directory,
+      pollMs: 10,
+      queue: async () => undefined,
+      sessionId: () => "session/1",
+      warn: () => undefined,
+    })
+    delivery.turnStarted()
+    const written = delivery.deliver({
+      content: "the copy",
+      cardIdentity: {
+        sessionId: "session/1",
+        source: "agent",
+        sessionMail: true,
+        eventId: "evt-1",
+        sender: "ses_peer",
+        wordsDigest: digestOfWords(JSON.stringify([null, words])),
+      },
+    })
+    const lines = () => readdirSync(join(directory, "waiting")).sort()
+    await until("the copy in the inbox", () =>
+      lines().some((name) => ![older, ...others].includes(name)),
+    )
+    expect(lines()).toEqual([...others, expect.any(String)])
+    await takeInbox(directory, "hook")
+    await written
     await delivery.stop()
   })
 
