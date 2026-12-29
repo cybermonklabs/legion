@@ -111,22 +111,24 @@ func TestNotifyPresentsTheAccountToken(t *testing.T) {
 
 type noticeListener struct {
 	answers []int
-	tries   int
-	stored  []string
+	taken   []string
+	keys    []string
+	stored  int
 }
 
 const answerLost = 0
 
 func (l *noticeListener) RoundTrip(r *http.Request) (*http.Response, error) {
-	status := l.answers[l.tries]
-	l.tries++
+	status := l.answers[len(l.keys)]
 	var sent listenerwire.SendRequest
 	if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
 		return nil, err
 	}
 	key := sent.IdempotencyKey
-	if (status == answerLost || status == http.StatusOK) && (key == "" || !slices.Contains(l.stored, key)) {
-		l.stored = append(l.stored, key)
+	l.keys = append(l.keys, key)
+	if (status == answerLost || status == http.StatusOK) && (key == "" || !slices.Contains(l.taken, key)) {
+		l.taken = append(l.taken, key)
+		l.stored++
 	}
 	if status == answerLost {
 		return nil, errors.New("the connection was lost before its answer")
@@ -136,21 +138,22 @@ func (l *noticeListener) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestNotifySendsTheSameNoticeAgainUntilAnAnswerIsFinal(t *testing.T) {
 	const unavailable = http.StatusServiceUnavailable
-	once := []string{"secret-request:req-456:expired"}
 	for _, row := range []struct {
 		name    string
+		taken   []string
 		answers []int
 		within  time.Duration
 		tries   int
-		stored  []string
+		stored  int
 		warned  bool
 	}{
-		{name: "the first answer is lost", answers: []int{answerLost, http.StatusOK}, tries: 2, stored: once},
-		{name: "two tries are answered 503", answers: []int{unavailable, unavailable, http.StatusOK}, tries: 3, stored: once},
+		{name: "the first answer is lost", answers: []int{answerLost, http.StatusOK}, tries: 2, stored: 1},
+		{name: "two tries are answered 503", answers: []int{unavailable, unavailable, http.StatusOK}, tries: 3, stored: 1},
 		{name: "every try is answered 500", answers: []int{500, 500, 500, 500}, tries: 3, warned: true},
-		{name: "every answer is lost", answers: []int{answerLost, answerLost, answerLost, answerLost}, tries: 3, stored: once, warned: true},
+		{name: "every answer is lost", answers: []int{answerLost, answerLost, answerLost, answerLost}, tries: 3, stored: 1, warned: true},
 		{name: "the listener refuses the notice", answers: []int{http.StatusNotFound, http.StatusOK}, tries: 1, warned: true},
 		{name: "the caller's context ends before the second try", answers: []int{unavailable, http.StatusOK}, within: time.Millisecond, tries: 1, warned: true},
+		{name: "another sender used the request and its state as a key first", taken: []string{"secret-request:req-456:expired"}, answers: []int{http.StatusOK}, tries: 1, stored: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -162,14 +165,17 @@ func TestNotifySendsTheSameNoticeAgainUntilAnAnswerIsFinal(t *testing.T) {
 					ctx, cancel = context.WithTimeout(ctx, row.within)
 					defer cancel()
 				}
-				listener := &noticeListener{answers: row.answers}
+				listener := &noticeListener{taken: row.taken, answers: row.answers}
 				e := Envoy{URL: "http://listener.invalid", Account: staticAccount("tok"), HTTP: &http.Client{Transport: listener}}
 				e.Notify(ctx, "sess-123", "req-456", "expired")
-				if listener.tries != row.tries {
-					t.Errorf("the notice was sent %d times, want %d", listener.tries, row.tries)
+				if len(listener.keys) != row.tries {
+					t.Errorf("the notice was sent %d times, want %d", len(listener.keys), row.tries)
 				}
-				if !slices.Equal(listener.stored, row.stored) {
-					t.Errorf("the listener stored one notice for each of the keys %q, want %q", listener.stored, row.stored)
+				if keys := slices.Compact(slices.Clone(listener.keys)); len(keys) != 1 {
+					t.Errorf("the tries of one notice carried the keys %q, want one key", keys)
+				}
+				if listener.stored != row.stored {
+					t.Errorf("the listener stored %d copies of the notice sent under %q, want %d", listener.stored, listener.keys, row.stored)
 				}
 				warnings := 0
 				for _, record := range records {
@@ -186,6 +192,17 @@ func TestNotifySendsTheSameNoticeAgainUntilAnAnswerIsFinal(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestTwoNoticesOfOneRequestAndStateCarryDifferentKeys(t *testing.T) {
+	listener := &noticeListener{answers: []int{http.StatusOK, http.StatusOK}}
+	e := Envoy{URL: "http://listener.invalid", Account: staticAccount("tok"), HTTP: &http.Client{Transport: listener}}
+	for range 2 {
+		e.Notify(context.Background(), "sess-123", "req-456", "expired")
+	}
+	if len(listener.keys) != 2 || listener.keys[0] == listener.keys[1] {
+		t.Fatalf("two notices were sent under the keys %q, want two that differ: a key that repeats can be known before its notice goes out", listener.keys)
 	}
 }
 

@@ -3,6 +3,7 @@ package wake
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -43,12 +44,15 @@ func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
 		return
 	}
 	payloadText := string(payload)
+	// The listener keeps one message for each session and key, whoever sent it. A key that another
+	// sender could guess would let its message take the notice's place.
+	key := "secret-request:" + requestID + ":" + state + ":" + rand.Text()
 	body, err := json.Marshal(listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
 			Source:         "envoy",
 			Message:        "secret request " + state,
 			Payload:        &payloadText,
-			IdempotencyKey: "secret-request:" + requestID + ":" + state,
+			IdempotencyKey: key,
 		},
 		TargetSession: sessionID,
 	})
