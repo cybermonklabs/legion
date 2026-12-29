@@ -1782,56 +1782,38 @@ const parkableLinkReads = `
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
 func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
-	return refs.LockPullRequestHeads(ctx, tx, repo, numbers)
+	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadsLock, repo, numbers)
 }
 
-const parkLockedLinkReads = `
-	with locked as materialized (` + parkableLinkReads + `
-		and l.number = any($2::bigint[])
-		order by l.number for no key update of l)
-	update pull_request_link_reads l set due_at = 'infinity'
-	from locked where l.repo = lower($1) and l.number = locked.number`
-
 func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {
-	for {
-		if more, err := r.parkSomeLinkReads(ctx, repo); err != nil || !more {
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	rows, err := tx.Query(ctx, parkableLinkReads, repo.full)
+	if err != nil {
+		return err
+	}
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	if len(numbers) > 0 {
+		if err := lockParkableLinkReadsOf(ctx, tx, repo.full, numbers); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			with locked as materialized (`+parkableLinkReads+`
+				and l.number = any($2::bigint[])
+				order by l.number for no key update of l)
+			update pull_request_link_reads l set due_at = 'infinity'
+			from locked where l.repo = lower($1) and l.number = locked.number`,
+			repo.full, numbers); err != nil {
 			return err
 		}
 	}
-}
-
-func (r *WindowReconcile) parkSomeLinkReads(ctx context.Context, repo windowRepo) (more bool, err error) {
-	var numbers []int64
-	err = r.pool.InBackground(ctx, store.BackgroundStep{
-		Name: "link-read-parking", Subject: repo.full,
-		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
-		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
-			if err := duty.CheckFence(ctx, tx); err != nil {
-				return err
-			}
-			var limit *int
-			if most > 0 {
-				limit = &most
-			}
-			rows, err := tx.Query(ctx, parkableLinkReads+` order by l.number limit $2`, repo.full, limit)
-			if err != nil {
-				return err
-			}
-			if numbers, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
-				return err
-			}
-			more = most > 0 && len(numbers) == most
-			return lockParkableLinkReadsOf(ctx, tx, repo.full, numbers)
-		},
-		Work: func(ctx context.Context, tx pgx.Tx) error {
-			if len(numbers) == 0 {
-				return nil
-			}
-			_, err := tx.Exec(ctx, parkLockedLinkReads, repo.full, numbers)
-			return err
-		},
-	})
-	return more, err
+	return tx.Commit(ctx)
 }
 
 func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, cost *windowPassCost, all bool) error {
@@ -2217,3 +2199,5 @@ func (d *windowDirectRepository) refuse(alias, answer string, failure error) {
 		d.failures[alias] = failure
 	}
 }
+
+const parkLockedLinkReads = "the old code has no such statement"
