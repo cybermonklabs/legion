@@ -491,6 +491,9 @@ func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStr
 	}); err != nil {
 		return err
 	}
+	if _, err := js.StreamInfo("KV_" + bus.LegionAgentBucket); err != nil {
+		return fmt.Errorf("read the legion agents' bucket: %w", err)
+	}
 	return missing.err()
 }
 
