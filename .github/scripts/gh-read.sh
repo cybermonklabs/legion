@@ -737,7 +737,7 @@ _gh_read_refusal() {
 # limit's sentence ("API rate limit exceeded", or GraphQL's "API rate limit already exceeded"; "API
 # rate limit" alone names none), and GraphQL's error type RATE_LIMITED as its JSON and gh print it.
 _GH_READ_PERMISSION='Resource not accessible by (integration|personal access token)|Must have admin rights|Resource protected by organization SAML enforcement|Although you appear to have the correct authorization credentials|This installation has been suspended'
-_GH_READ_SECONDARY='exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit|was submitted too quickly'
+_GH_READ_SECONDARY='exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit'
 _GH_READ_PRIMARY='API rate limit (already )?exceeded'
 _GH_READ_RATE_LIMITED='"type":[[:space:]]*"RATE_LIMITED"|\(RATE_LIMITED\)'
 
