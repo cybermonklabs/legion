@@ -55,9 +55,13 @@ const tableClasses = 12;
 const listLimit = 50;
 const numberCell = "px-2 py-1 text-end tabular-nums";
 const windowClock = new Intl.DateTimeFormat("en-GB", {
-  ...clock.resolvedOptions(),
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
   second: "2-digit",
   fractionalSecondDigits: 3,
+  timeZone: "UTC",
 });
 const windowTime = (bound: string) => {
   const at = new Date(bound);
