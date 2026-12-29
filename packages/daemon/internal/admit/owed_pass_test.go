@@ -267,6 +267,53 @@ func TestARankOrderRunsItsOwnPass(t *testing.T) {
 	}
 }
 
+func TestARankOrderOwesItsPassWhenAdmissionNeedsTaskReads(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission, reads := passCounted(t, 1)
+	reads.Store = publishingStore()
+	seedRewritten(t, pool)
+	oweOnePass(t, pool, admission)
+	seedWaiting(t, pool, inventoryRoot, "A")
+	seedNoRankRoute(t, pool)
+	waiting := issue(t, pool, inventoryRoot)
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		return dispatch.WorkflowSnapshot{
+			Issue: key, Project: testProject, Revision: waiting.LastDispatchSeq, Status: "todo",
+			Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: key == inventoryRoot},
+		}, nil
+	}, func(string) {})
+	reads.live = 0
+
+	applyUnsettled(t, pool, "ranking", "first-order", intake.RankOrder{
+		Project: testProject, Revision: 1, Keys: []string{inventoryRoot},
+	}, admission)
+
+	if reads.live != 0 || holdsSlot(t, pool, inventoryRoot) {
+		t.Fatalf("RankOrder made %d live reads and slot held is %t, want neither before the separate pass",
+			reads.live, holdsSlot(t, pool, inventoryRoot))
+	}
+	if owed, paid := owedCounts(admission); owed != 2 || paid != 0 {
+		t.Fatalf("RankOrder left %d passes owed and %d paid, want two owed and none paid", owed, paid)
+	}
+
+	_, _, last := admission.OwedPasses()
+	ctx := admission.ReadTaskAdmission(t.Context(), []string{inventoryRoot})
+	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := admission.Apply(ctx, tx, intake.OwedPass{Since: last.Began})
+		return err
+	}); err != nil {
+		t.Fatalf("pay the pass after reading current task admission: %v", err)
+	}
+	if !holdsSlot(t, pool, inventoryRoot) || reads.live == 0 {
+		t.Fatalf("the owed pass made %d live reads and slot held is %t, want a read and the waiting root admitted",
+			reads.live, holdsSlot(t, pool, inventoryRoot))
+	}
+	if owed, paid := owedCounts(admission); owed != paid {
+		t.Fatalf("after the separate pass, %d owed and %d paid, want all debt paid", owed, paid)
+	}
+}
+
 func TestAKeptNoticeOwesItsAdmissionPass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
