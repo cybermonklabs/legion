@@ -290,7 +290,7 @@ func checkGitHubAPIRoot(root string) error {
 	if err != nil {
 		return fmt.Errorf("--github-api %q is no URL: %w", root, err)
 	}
-	if parsed.Scheme == "https" || config.IsLoopbackHost(parsed.Hostname()) {
+	if parsed.Scheme == "https" || config.ProxylessLoopback(parsed.Hostname()) {
 		return nil
 	}
 	return fmt.Errorf("--github-api must be an https root, except on a loopback host; its scheme is %q", parsed.Scheme)
