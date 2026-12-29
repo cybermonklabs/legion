@@ -22,6 +22,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -257,7 +258,9 @@ type (
 	}
 )
 
-func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
+var _ routing.SessionAddressing = agentMarkV2Input{}
+
+func (agentMarkV2Input) SessionsAddressed(r *http.Request) []string {
 	return []string{r.PathValue("id")}
 }
 
@@ -267,7 +270,9 @@ type marksPatchV2Input struct {
 	Set    *markSetV2          `json:"set"`
 }
 
-func (body marksPatchV2Input) sessionsAddressed(*http.Request) []string {
+var _ routing.SessionAddressing = marksPatchV2Input{}
+
+func (body marksPatchV2Input) SessionsAddressed(*http.Request) []string {
 	var sessions []string
 	for _, item := range body.Items {
 		if item.Kind == "agent" {

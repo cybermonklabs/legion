@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
@@ -105,6 +106,8 @@ func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.W
 	}
 }
 
+var _ routing.JSONWriter = (*writeRecipientWriter)(nil)
+
 type writeRecipientWriter struct {
 	http.ResponseWriter
 	server  *server
@@ -114,7 +117,7 @@ type writeRecipientWriter struct {
 
 func (w *writeRecipientWriter) WriteHeader(status int) {
 	if status == http.StatusNoContent {
-		w.writeJSON(status, nil)
+		w.WriteJSON(status, nil)
 		return
 	}
 	w.ResponseWriter.WriteHeader(status)
@@ -136,7 +139,7 @@ func wantsWriteRecipients(r *http.Request) bool {
 	return false
 }
 
-func (w *writeRecipientWriter) writeJSON(status int, body any) {
+func (w *writeRecipientWriter) WriteJSON(status int, body any) {
 	if status < 200 || status >= 300 {
 		WriteJSON(w.ResponseWriter, status, body)
 		return
