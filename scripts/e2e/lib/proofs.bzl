@@ -146,7 +146,7 @@ PARENT_WAITS_PARTS = [
     "retry-echo",
 ]
 
-def fixture_proof_test(script, judges, fixtures, size, deadline):
+def fixture_proof_test(script, judges, fixtures, size, deadline, partitions = 1):
     """The entry script scripts/e2e/<script>, over its judges and scripts/e2e/testdata/<fixtures>.
 
     Args:
@@ -155,15 +155,25 @@ def fixture_proof_test(script, judges, fixtures, size, deadline):
       fixtures: its directory of scripts/e2e/testdata.
       size: the test's Bazel size.
       deadline: the hard outer deadline of the run, in seconds (deadline_test).
+      partitions: the number of independently selected tests. The first keeps the original label.
     """
-    tool_harness_test(
-        name = script[:-len(".sh")].replace("-", "_") + "_test",
-        src = "e2e/" + script,
-        size = size,
-        deadline = deadline,
-        data = ["e2e/" + judge for judge in judges] + native.glob(["e2e/testdata/%s/**" % fixtures]),
-        tools = ["jq"],
-    )
+    stem = script[:-len(".sh")].replace("-", "_")
+    data = ["e2e/" + judge for judge in judges] + native.glob(["e2e/testdata/%s/**" % fixtures])
+    tests = []
+    for part in range(1, partitions + 1):
+        name = (stem if part == 1 else "%s_part_%d" % (stem, part)) + "_test"
+        tool_harness_test(
+            name = name,
+            src = "e2e/" + script,
+            size = size,
+            deadline = deadline,
+            data = data,
+            args = [str(part), str(partitions)] if partitions > 1 else [],
+            tools = ["jq"],
+        )
+        tests.append(":" + name)
+    if partitions > 1:
+        native.test_suite(name = stem + "_suite", tests = tests)
 
 def live_proofs():
     """Declares a test for each entry script of the lists above, and the two fixture judges."""
@@ -205,6 +215,7 @@ def live_proofs():
         fixtures = "consumer-lag",
         size = "small",
         deadline = 60,
+        partitions = 6,
     )
     fixture_proof_test(
         script = "trees-in-flight-judge-fixtures.sh",
