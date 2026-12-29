@@ -614,8 +614,7 @@ func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T
 		done := make(chan error, 1)
 		go func() {
 			task.DeliveredAt, task.ConfirmedAt = fixedNow, fixedNow
-			_, err := claims.PutClaimAndDelivery(ctx, architect, task)
-			done <- err
+			done <- claims.PutDelivery(ctx, architect.Token, task)
 		}()
 		waiting(2)
 		if err := stop.Commit(ctx); err != nil {
