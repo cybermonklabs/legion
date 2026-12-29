@@ -36,7 +36,7 @@ import (
 func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), where the test server's broker warns.
 	published := &recordingOutboxPublisher{}
-	handler, database, _ := newTestServer(t, testServerOptions{outboxPublisher: published, relay: true})
+	handler, database, _ := newTestServer(t, testServerOptions{outboxPublisher: published, relay: true, recipientsAtCommit: true})
 	issue := createInteractionIssue(t, handler, "TEST", "A route past the bound", "A spec")
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
@@ -176,7 +176,7 @@ func newLongRoles(t *testing.T) *longRoles {
 		t.Fatalf("connect the bus client: %v", err)
 	}
 	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{recipientsAtCommit: true})
 	rig := &longRoles{handler: handler, database: database, client: client, logs: &logtest.Buffer{},
 		issue: createInteractionIssue(t, handler, "TEST", "A role past the subject bound", "A spec").Key}
 	rig.held = outbox.Deps{
@@ -437,7 +437,7 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 // most text.MaxTargetBytes, so the longest role an answer can name gets its row.
 func TestAnAnswerNamingTheLongestRoleItsTextCanCiteRecordsItsRow(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{recipientsAtCommit: true})
 	issue := createInteractionIssue(t, handler, "TEST", "An answer party at the bound", "A spec")
 	ask := createChangeableAsk(t, handler, issue.Key)
 	role := randText(text.MaxTargetBytes)

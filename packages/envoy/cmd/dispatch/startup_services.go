@@ -63,7 +63,7 @@ func (startup *startupState) prepareServices() {
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
-	broker := events.NewBroker()
+	broker := newBroker(boot)
 	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
@@ -313,4 +313,15 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
 	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+}
+
+// newBroker is the broker that the server and migrate append through. The commands that a person
+// runs by hand use one of their own, which records no recipient: the outbox looks up those of an
+// event with no mark.
+func newBroker(boot bootConfig) *events.Broker {
+	broker := events.NewBroker()
+	if boot.RecipientsAtCommit {
+		broker.RecordRecipients()
+	}
+	return broker
 }
