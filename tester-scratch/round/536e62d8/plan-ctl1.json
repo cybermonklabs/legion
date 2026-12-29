@@ -1,0 +1,22 @@
+{
+ "head": "536e62d8981a05621c8c19cc490bc4d9f44821fb",
+ "tree": "2c9f4a0631a1071d6b6a14da747bbb4f7dd984c1",
+ "positive": [],
+ "controls": [
+  {
+   "label": "j01",
+   "mutant": "j01",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "cmd/dispatch/startup_outbox.go: func startupState.startOutbox"
+   ]
+  }
+ ]
+}
