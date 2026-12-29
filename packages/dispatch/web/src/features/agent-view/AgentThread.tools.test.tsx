@@ -4,7 +4,12 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AgentStreamFrame, AgentStreamPart, AgentStreamToolResult } from "@legion/contracts";
+import type {
+  AgentStreamDiff,
+  AgentStreamFrame,
+  AgentStreamPart,
+  AgentStreamToolResult,
+} from "@legion/contracts";
 import { cleanup, type RenderResult, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -370,28 +375,49 @@ test("an edit with no changed lines opens to the tool's own words", async () => 
   );
 });
 
-test("a finished edit whose diff names no file opens to the tool's own words", async () => {
-  jest.useFakeTimers();
-  try {
-    jest.setSystemTime(6_000);
-    draw([
-      callFrame(1, [EDIT]),
-      resultFrame(2, {
-        isError: false,
-        output: "No changes were needed",
-        status: "completed",
-        toolCallId: "edit-1",
-        view: { diff: { files: [] }, kind: "edit" },
-      }),
-    ]);
-    const row = screen.getByTestId("agent-tool-call");
-    expect(header(row)).toEqual(["src/parser.ts", "done"]);
-    await press().click(within(row).getByTestId("agent-tool-header"));
-    expect(within(row).getByTestId("agent-tool-result").textContent).toBe("No changes were needed");
-  } finally {
-    realClock();
+const NO_CHANGE_DIFFS: ReadonlyArray<readonly [string, AgentStreamDiff]> = [
+  ["names no file", { files: [] }],
+  ["names a file with no hunk", { files: [{ hunks: [], path: "src/parser.ts" }] }],
+  [
+    "shows only unchanged lines",
+    {
+      files: [
+        {
+          hunks: [{ lines: [{ kind: "context", text: "const a = 1;" }], newStart: 4, oldStart: 4 }],
+          path: "src/parser.ts",
+        },
+      ],
+    },
+  ],
+];
+
+test.each(NO_CHANGE_DIFFS)(
+  "a finished edit whose diff %s opens to the tool's own words",
+  async (_case, diff) => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(6_000);
+      draw([
+        callFrame(1, [EDIT]),
+        resultFrame(2, {
+          isError: false,
+          output: "No changes were needed",
+          status: "completed",
+          toolCallId: "edit-1",
+          view: { diff, kind: "edit" },
+        }),
+      ]);
+      const row = screen.getByTestId("agent-tool-call");
+      expect(header(row)).toEqual(["src/parser.ts", "done"]);
+      await press().click(within(row).getByTestId("agent-tool-header"));
+      expect(within(row).getByTestId("agent-tool-result").textContent).toBe(
+        "No changes were needed"
+      );
+    } finally {
+      realClock();
+    }
   }
-});
+);
 
 function facts(row: HTMLElement): string[] {
   return within(row)
