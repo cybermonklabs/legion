@@ -569,6 +569,15 @@ _RUN_CONTROLS = [
 ]
 
 # keep
+# Under the mutant, memory/200MiB holds about 7 GB and takes 16-22 s. memory/50MiB gives the
+# held-turn message, and resume_bytes/200MiB the two resume messages, so the mutant run skips
+# memory/200MiB. The clean e2e_memory_checkpoint_history tests still run it.
+_RUN_CONTROL_SKIPS = {
+    "driver_loads_whole_history": ["^TestDriverMemoryCheckpointHistoryRun$/^memory$/^200MiB$"],
+    "driver_loads_whole_history_split": ["^TestDriverMemoryCheckpointHistorySplit$/^memory$/^200MiB$"],
+}
+
+# keep
 [
     go_control_run_test(
         name = "control_e2e_" + name + "_run",
@@ -584,6 +593,7 @@ _RUN_CONTROLS = [
         test = ":" + test,
         test_args = [
             "-test.run=" + cases,
+        ] + ["-test.skip=" + skip for skip in _RUN_CONTROL_SKIPS.get(name, [])] + [
             "-test.v",
             "-test.count=1",
         ],
