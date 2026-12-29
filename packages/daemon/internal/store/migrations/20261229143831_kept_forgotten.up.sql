@@ -70,10 +70,11 @@
 --   select string_agg(distinct format('%s of %s', standing.step, root.key), ', ') into refused
 --   from outbox queued join issues root on root.key = queued.issue
 --     join readmitted_approvals standing on standing.issue = root.key
---       and standing.approved_version = (queued.payload #>> '{catch_up,kept,approved}')::numeric
---       and standing.latest_version = (queued.payload #>> '{catch_up,kept,latest}')::numeric
---   where queued.kind = 'notice' and (queued.payload #>> '{catch_up,generation}')::numeric
---     < case when root.tree_generation > 0 then root.tree_generation else root.generation end;
+--       and standing.approved_version::text = queued.payload #>> '{catch_up,kept,approved}'
+--       and standing.latest_version::text = queued.payload #>> '{catch_up,kept,latest}'
+--   where queued.kind = 'notice' and case when queued.payload #>> '{catch_up,generation}' ~ '^[0-9]+$'
+--     then (queued.payload #>> '{catch_up,generation}')::numeric
+--       < case when root.tree_generation > 0 then root.tree_generation else root.generation end end;
 --   if refused is not null then
 --     raise exception 'a message of an earlier run that names the approval of these steps is still queued, and the release before would delete the approval: %. Keep this release running until the daemon has finished the message. Where no admission has decided on the step since, the way back can refuse once more, since the message can still end unread', refused;
 --   end if;
