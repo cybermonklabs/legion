@@ -268,6 +268,49 @@ describe("the end", () => {
     }
   }
 
+  for (const word of ["handled", "never"] as const) {
+    for (const when of ["before", "after"] as const) {
+      test(`E3: no read is answered after a superseded, the host hears that the role is gone, and a later look names the session, with m2 ${word} ${when} that look`, async () => {
+        const bench = await heldWithOpen("m1", "m2");
+        const before = epochOf(bench);
+        bench.service.loseLeases();
+        const raw = encodeRoleCatchupAnswer({ result: "unavailable", retry_after_ms: 60_000 });
+        bench.service.plan("claim", { answer: "lost" }, { answer: { raw } });
+        bench.service.plan("receipt", { request: { lateBy: 1_500 } });
+        bench.forgetAsked();
+        while (bench.asked("read").length === 0) await bench.run(0.001);
+        bench.answer("m1", "handled");
+        while (bench.asked("claim").length === 0) await bench.run(0.001);
+        bench.service.isSilentTo = (text) => text.startsWith("read");
+        await bench.run(8);
+        expect(bench.hears()).toEqual(["reviewer lost to nobody known"]);
+        const won = epochOf(bench);
+        expect(won).toBeGreaterThan(before);
+        expect(isFree(bench)).toBe(false);
+        if (when === "before") bench.answer("m2", word);
+        bench.service.isSilentTo = () => false;
+        bench.forgetAsked();
+        for (let i = 0; i < 120 && bench.asked("receipt").length === 0; i += 1) await bench.run(1);
+        await bench.run(5);
+        if (when === "after") {
+          expect(bench.asked("release")).toEqual([]);
+          bench.answer("m2", word);
+          await bench.run(1);
+        }
+        const end =
+          word === "handled"
+            ? `receipt reviewer ${won} m2`
+            : `refuse reviewer ${won} m2 host_refused`;
+        expect(bench.asked("receipt", "refuse", "release")).toEqual([
+          `receipt reviewer ${won} m1`,
+          end,
+          `release reviewer release ${won}`,
+        ]);
+        expect([isFree(bench), bench.service.waiting(), bench.hears()]).toEqual([true, 0, []]);
+      });
+    }
+  }
+
   test("E3: after a renewal that is under way the host's new wish still gets a claim of its own", async () => {
     const bench = await heldWithOpen("m1");
     bench.program.break();
