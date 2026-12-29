@@ -49,14 +49,20 @@ const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId sta
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Clock: r.clock, Wake: wake, MinGap: windowWakeGap,
-		Lease: windowReadinessSweepLease, Leases: leases, Logger: r.logger, Retry: windowWakeGap,
 		Pass: func(ctx context.Context) time.Time {
-			next, err := r.readOwedGitHubReadiness(ctx)
-			if err != nil && ctx.Err() == nil {
-				r.logger.Warn("dispatch: merge window readiness backstop", "error", err)
-				if next.IsZero() {
-					next = r.clock.Now().Add(windowReadinessRetry)
+			var next time.Time
+			served := duty.ExclusiveFenced(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(leased context.Context) {
+				var err error
+				next, err = r.readOwedGitHubReadiness(leased)
+				if err != nil && leased.Err() == nil {
+					r.logger.Warn("dispatch: merge window readiness backstop", "error", err)
+					if next.IsZero() {
+						next = r.clock.Now().Add(windowReadinessRetry)
+					}
 				}
+			})
+			if !served {
+				return r.clock.Now().Add(duty.Jittered(windowWakeGap))
 			}
 			return next
 		},
@@ -121,7 +127,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 			retryAt(due)
 			continue
 		}
-		if _, err := r.pool.Exec(ctx, `update merge_window_repositories
+		if _, err := duty.ExecFenced(ctx, r.pool, `update merge_window_repositories
 			set github_readiness_retry_at = clock_timestamp() + $2::interval where repo = $1`,
 			scope.repo, windowReadinessSweepTimeout+windowReadinessRetry); err != nil {
 			errs = append(errs, fmt.Errorf("%s: reserve readiness listing: %w", scope.repo, err))
@@ -130,9 +136,12 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		}
 		if _, err := r.readGitHubReadinessScope(ctx, scope, reason); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", scope.repo, err))
-			if _, writeErr := r.pool.Exec(ctx, `update merge_window_repositories
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			_, writeErr := duty.ExecFenced(writeCtx, r.pool, `update merge_window_repositories
 				set github_readiness_retry_at = clock_timestamp() + $2::interval where repo = $1`,
-				scope.repo, windowReadinessRetry); writeErr != nil {
+				scope.repo, windowReadinessRetry)
+			cancel()
+			if writeErr != nil {
 				errs = append(errs, fmt.Errorf("%s: record readiness retry: %w", scope.repo, writeErr))
 			}
 			retryAt(r.clock.Now().Add(windowReadinessRetry))
@@ -220,7 +229,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		return false, err
 	}
 	if len(census.heads) == 0 {
-		_, err := r.pool.Exec(ctx, `update merge_window_repositories
+		_, err := duty.ExecFenced(ctx, r.pool, `update merge_window_repositories
 			set github_readiness_empty_at = greatest(github_readiness_empty_at, $2), github_readiness_retry_at = null
 			where repo = $1`, repo.full, queue.started)
 		return false, err
@@ -272,7 +281,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if err := readinessCoverageError(uncovered); err != nil {
 		return false, err
 	}
-	tag, err := r.pool.Exec(ctx, `update merge_window_repositories
+	tag, err := duty.ExecFenced(ctx, r.pool, `update merge_window_repositories
 		set github_readiness_complete_at = $2, github_readiness_retry_at = null
 		where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)`,
 		repo.full, queue.started)
@@ -369,6 +378,7 @@ type windowReadinessRepo struct {
 	windowRepo
 	trunk        string
 	taskSubjects map[int]windowReadinessTaskSubject
+	repairHeads  map[int]windowReadinessRepair
 }
 
 type windowReadinessTaskSubject struct {
@@ -452,8 +462,11 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 	var declared, fields strings.Builder
 	for i, number := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
-		selection := windowReadinessIdentity + windowReadinessSelection +
-			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
+		selection := windowReadinessSubjectSelection
+		if !repo.repairHeads[number].light {
+			selection = windowReadinessIdentity + windowReadinessSelection +
+				` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
+		}
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
 		vars["n"+strconv.Itoa(i)] = number
 	}
@@ -468,9 +481,15 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 	}
 	observations := make([]windowReadinessSubject, 0, len(numbers))
 	missing := map[int]error{}
+	repaired := false
 	for i, number := range numbers {
 		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
 		if p == nil || p.Number != number || p.Refused != "" {
+			if held, repairing := repo.repairHeads[number]; repairing {
+				if err := r.reserveReadinessHeadRepair(ctx, repo.full, held, started); err != nil {
+					return missing, err
+				}
+			}
 			missing[number] = fmt.Errorf("the batch did not answer #%d", number)
 			continue
 		}
@@ -478,10 +497,58 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 			missing[number] = fmt.Errorf("the batch did not answer the listed pull request, head and target branch of #%d", number)
 			continue
 		}
+		if held, repairing := repo.repairHeads[number]; repairing &&
+			(p.State != "OPEN" || p.Head != held.head || p.BaseRef != held.baseRef) {
+			if err := r.reserveReadinessHeadRepair(ctx, repo.full, held, started); err != nil {
+				return missing, err
+			}
+			if !repo.canRepairHead(*p) {
+				missing[number] = fmt.Errorf("the batch did not answer the state, head and base of #%d", number)
+				continue
+			}
+			current, err := r.repairReadinessHead(ctx, repo.windowRepo, *p, started, cost)
+			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
+				return missing, errors.Join(err, ctx.Err())
+			}
+			if err != nil {
+				missing[number] = fmt.Errorf("confirm the head of #%d: %w", number, err)
+				continue
+			}
+			if !current {
+				missing[number] = fmt.Errorf("the head read of #%d did not confirm its readiness answer", number)
+				continue
+			}
+			held.head, held.baseRef = p.Head, p.BaseRef
+			repo.repairHeads[number] = held
+			repaired = true
+		}
 		observations = append(observations, windowReadinessSubject{pull: *p, started: started})
 	}
+	if repaired {
+		current, err := r.readinessRepo(ctx, repo.windowRepo, repo.trunk, numbers)
+		if err != nil {
+			return missing, err
+		}
+		repo.taskSubjects = current.taskSubjects
+	}
+	var full []int
+	observations = slices.DeleteFunc(observations, func(subject windowReadinessSubject) bool {
+		number := subject.pull.Number
+		held := repo.repairHeads[number]
+		if !held.light || !repo.candidate(subject.pull) {
+			return false
+		}
+		held.light = false
+		repo.repairHeads[number] = held
+		full = append(full, number)
+		return true
+	})
 	uncovered, err := r.storeReadinessSubjects(ctx, repo, observations, cost)
 	maps.Copy(missing, uncovered)
+	if err == nil && len(full) != 0 {
+		uncovered, err = r.readReadinessBatch(ctx, repo, full, nil, cost)
+		maps.Copy(missing, uncovered)
+	}
 	return missing, err
 }
 
@@ -496,13 +563,9 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	incomplete := map[int]error{}
 	for _, subject := range subjects {
 		p := subject.pull
-		if task, native := repo.taskSubjects[p.Number]; native && p.State != "OPEN" {
-			repositoryID, pullID := p.readinessPullIDs()
-			if p.State != "CLOSED" && p.State != "MERGED" ||
-				repositoryID <= 0 || pullID <= 0 || repositoryID != task.repositoryID || pullID != task.pullID {
-				incomplete[p.Number] = fmt.Errorf("#%d has no terminal answer for its native pull identity", p.Number)
-				continue
-			}
+		if _, native := repo.taskSubjects[p.Number]; native && p.State != "OPEN" && !repo.canRepairHead(p) {
+			incomplete[p.Number] = fmt.Errorf("#%d has no terminal answer for its native pull identity", p.Number)
+			continue
 		}
 		var observation *mergewindow.GitHubReadiness
 		var verified map[windowReadinessReviewProof]bool
@@ -532,6 +595,23 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 	}
 	return incomplete, nil
+}
+
+func (repo windowReadinessRepo) canRepairHead(p windowGitHubPull) bool {
+	switch p.State {
+	case "OPEN":
+		if p.Head == "" || p.BaseRef == "" {
+			return false
+		}
+	case "CLOSED", "MERGED":
+	default:
+		return false
+	}
+	if task, native := repo.taskSubjects[p.Number]; native {
+		repositoryID, pullID := p.readinessPullIDs()
+		return repositoryID > 0 && pullID > 0 && repositoryID == task.repositoryID && pullID == task.pullID
+	}
+	return true
 }
 
 func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
@@ -584,7 +664,7 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 
 func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time,
 	o *mergewindow.GitHubReadiness, verified map[windowReadinessReviewProof]bool) (bool, error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
@@ -673,6 +753,13 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		fence.Retry = wantsRetry || newerHeld && fence.Retry
 		fence.Incomplete = !covered || newerHeld && fence.Incomplete
 		covered = !fence.Incomplete && !fence.Retry
+		if _, repairing := repo.repairHeads[p.Number]; repairing && p.State == "OPEN" && o == nil &&
+			(fence.HeadRepairAt == nil || started.After(*fence.HeadRepairAt)) {
+			fence.HeadRepairAt = &started
+		}
+		if covered && fence.HeadRepairAt != nil && !fence.HeadRepairAt.After(started) {
+			fence.HeadRepairAt = nil
+		}
 	}
 	if o != nil && o.BaseRef != "" && o.Base != "" {
 		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)

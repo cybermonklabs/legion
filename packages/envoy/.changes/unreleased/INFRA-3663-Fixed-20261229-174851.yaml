@@ -1,5 +1,5 @@
 kind: Fixed
 body: |-
-  Dispatch lists a repository's open pull requests for GitHub readiness when it needs first coverage or the event intake records a gap. Readiness repairs check individual pull requests whose facts are due. A census that reads zero pull requests reports `UNKNOWN` and leaves the coverage timestamp in place.
+  Dispatch lists open pull requests for GitHub readiness at startup when coverage is missing, after a recorded event gap, and once an hour for recovery. Between listings it repairs missing, incomplete, or stale evidence by pull request number. A listing with zero results reports `UNKNOWN` and leaves the coverage timestamp in place.
 custom:
   Issue: INFRA-3663

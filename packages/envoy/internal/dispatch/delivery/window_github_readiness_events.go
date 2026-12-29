@@ -228,13 +228,14 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 }
 
 type windowReadinessFence struct {
-	Head       string                         `json:"head,omitempty"`
-	Review     bool                           `json:"review,omitempty"`
-	Dismissals []windowReadinessReviewRef     `json:"dismissals,omitempty"`
-	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
-	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
-	Retry      bool                           `json:"retry,omitempty"`
-	Incomplete bool                           `json:"incomplete,omitempty"`
+	Head         string                         `json:"head,omitempty"`
+	Review       bool                           `json:"review,omitempty"`
+	Dismissals   []windowReadinessReviewRef     `json:"dismissals,omitempty"`
+	Requests     []windowReadinessChangeRequest `json:"change_requests,omitempty"`
+	Statuses     []windowReadinessStatus        `json:"statuses,omitempty"`
+	Retry        bool                           `json:"retry,omitempty"`
+	Incomplete   bool                           `json:"incomplete,omitempty"`
+	HeadRepairAt *time.Time                     `json:"head_repair_at,omitempty"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {

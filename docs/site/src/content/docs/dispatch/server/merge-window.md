@@ -118,6 +118,9 @@ GitHub's review aggregate, effective rules and check rollup can lag a delivery.
 Dispatch wakes the readiness repair when an event invalidates a pull request's observation.
 It reads that pull request again five minutes after the event if the earlier read started before that deadline.
 The repair also reads open pull requests with pending mergeability, missing or incomplete evidence, or evidence for a previous head or base.
+When the default branch moves, the first recorded push that made an observation stale sets its five-minute repair deadline.
+If a by-number answer disagrees with the stored open state, head, or target branch, Dispatch confirms it through the normal pull request head read.
+An unconfirmed answer waits five minutes for another attempt unless newer head information or an invalidation arrives first.
 These reads work with or without the notification stream.
 Dispatch lists the repository's open pull requests for initial coverage, after a recorded event gap, and once an hour to recover changes that have no event.
 Workers share a five-minute retry deadline after a failed listing.

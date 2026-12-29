@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -51,15 +52,152 @@ func TestRunReadinessRepairsAfterOrdinaryPush(t *testing.T) {
 	t.Parallel()
 	rig := startReadinessRun(t, "APPROVED", true, false)
 	rig.answer("APPROVED", "base-2")
-	push := windowBodyEnvelope(t, "readiness-base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
-	if _, err := rig.in.route(t.Context(), nil, push); err != nil {
-		t.Fatal(err)
-	}
+	rig.pushBase(t, "readiness-base-push", "base", "base-2")
 	if got := rig.observation(t); got == nil || got.Base != "base" {
 		t.Fatalf("control: intake must leave the previous base in the raw observation, got %+v", got)
 	}
 	rig.advance(t, 5*time.Minute+time.Second)
 	rig.require(t, "APPROVED", "base-2", 1)
+}
+
+func TestRunReadinessRepairsBaseWhilePushesContinue(t *testing.T) {
+	t.Parallel()
+	rig := startReadinessRun(t, "APPROVED", true, false)
+	rig.answer("APPROVED", "base-2")
+	rig.pushBase(t, "readiness-first-base-push", "base", "base-2")
+	rig.advance(t, 3*time.Minute)
+	rig.require(t, "APPROVED", "base", 1)
+	rig.answer("APPROVED", "base-3")
+	rig.pushBase(t, "readiness-second-base-push", "base-2", "base-3")
+	rig.advance(t, 2*time.Minute+time.Second)
+	rig.require(t, "APPROVED", "base-3", 1)
+}
+
+func TestRunReadinessStartsBaseDeadlineAtFirstPush(t *testing.T) {
+	t.Parallel()
+	rig := startReadinessRun(t, "APPROVED", true, false)
+	rig.advance(t, 10*time.Minute)
+	rig.require(t, "APPROVED", "base", 1)
+	beforePush := rig.reads.Load()
+	rig.answer("APPROVED", "base-2")
+	rig.pushBase(t, "quiet-base-first-push", "base", "base-2")
+	rig.advance(t, 3*time.Minute)
+	if got := rig.reads.Load() - beforePush; got != 0 {
+		t.Fatalf("the first push should leave time for its burst to settle, got %d named reads in three minutes", got)
+	}
+	rig.answer("APPROVED", "base-3")
+	rig.pushBase(t, "quiet-base-second-push", "base-2", "base-3")
+	rig.advance(t, 2*time.Minute+time.Second)
+	rig.require(t, "APPROVED", "base-3", 1)
+	if got := rig.reads.Load() - beforePush; got != 1 {
+		t.Errorf("after the first push's deadline got %d named reads, want one", got)
+	}
+}
+
+func TestRunReadinessIgnoresDelayedOlderPush(t *testing.T) {
+	t.Parallel()
+	rig := startReadinessRun(t, "APPROVED", true, false)
+	rig.advance(t, 10*time.Minute)
+	held := rig.observation(t)
+	if held == nil || held.Base != "base" {
+		t.Fatalf("control: the current observation must be for base, got %+v", held)
+	}
+	if _, err := rig.r.pool.Exec(t.Context(), `insert into merge_window_events
+		(repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ('acme/widgets', 0, 'previous-tip', 'main_push', 'github', 'previous-tip',
+			$1, clock_timestamp() - interval '6 minutes')`, held.ReadAt.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	beforePush := rig.reads.Load()
+	rig.answer("APPROVED", "base-2")
+	rig.pushBase(t, "current-base-push", "base", "base-2")
+	rig.advance(t, 2*time.Minute)
+	if got := rig.reads.Load() - beforePush; got != 0 {
+		t.Errorf("a delayed older push brought the current deadline forward, got %d early reads", got)
+	}
+	rig.advance(t, 3*time.Minute+time.Second)
+	rig.require(t, "APPROVED", "base-2", 1)
+	if got := rig.reads.Load() - beforePush; got != 1 {
+		t.Errorf("the actual change caused %d reads, want one", got)
+	}
+}
+
+func TestRunReadinessRepairsAnUnknownBaseTip(t *testing.T) {
+	t.Parallel()
+	rig := startReadinessRun(t, "APPROVED", true, false)
+	ctx := t.Context()
+	seedNativeConflictReadinessSubject(t, rig.r, "acme/widgets")
+	if _, err := rig.r.pool.Exec(ctx, `update workflow_task_readiness_base_tips
+		set sha = 'another-parent', observed_at = '-infinity'
+		where repo = 'acme/widgets' and base_ref = 'main'`); err != nil {
+		t.Fatal(err)
+	}
+	rig.answer("APPROVED", "base-2")
+	body := windowPushBody("base", "base-2", "unrelated.txt")
+	body["forced"] = true
+	if _, err := rig.in.route(ctx, nil, windowBodyEnvelope(t, "unknown-base-tip", "push.branch.main", "push", body)); err != nil {
+		t.Fatal(err)
+	}
+	var tip *string
+	if err := rig.r.pool.QueryRow(ctx, `select workflow_task_readiness_base_tip(t.base_ref, t.sha, t.observed_at,
+		w.default_branch, w.base_sha, greatest(w.read_at, w.base_moved_at))
+		from workflow_task_readiness_base_tips t join merge_window_repositories w on w.repo = t.repo
+		where t.repo = 'acme/widgets' and t.base_ref = 'main'`).Scan(&tip); err != nil || tip != nil {
+		t.Fatalf("control: the force push must leave the recorded tip unknown, got %v, %v", tip, err)
+	}
+	if next, err := rig.r.nextPendingGitHubReadiness(ctx); err != nil || next.IsZero() {
+		t.Fatalf("the unknown base needs a repair deadline, got %s, %v", next, err)
+	}
+	rig.advance(t, 5*time.Minute+time.Second)
+	rig.require(t, "APPROVED", "base-2", 1)
+}
+
+func TestRunReadinessReadsNonCandidatesWithoutFullProjection(t *testing.T) {
+	t.Parallel()
+	rig := startReadinessRun(t, "REVIEW_REQUIRED", true, false)
+	beforeRead, beforeLight := rig.reads.Load(), rig.lightReads.Load()
+	rig.answer("REVIEW_REQUIRED", "base-2")
+	push := windowBodyEnvelope(t, "noncandidate-base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
+	if _, err := rig.in.route(t.Context(), nil, push); err != nil {
+		t.Fatal(err)
+	}
+	rig.advance(t, 5*time.Minute+time.Second)
+	rig.require(t, "REVIEW_REQUIRED", "base-2", 1)
+	if full, light := rig.reads.Load()-beforeRead, rig.lightReads.Load()-beforeLight; full != 0 || light != 1 {
+		t.Errorf("repair of a pull request still awaiting review used %d full and %d lightweight reads, want zero and one", full, light)
+	}
+	beforeRead, beforeLight = rig.reads.Load(), rig.lightReads.Load()
+	rig.answer("APPROVED", "base-3")
+	push = windowBodyEnvelope(t, "approved-base-push", "push.branch.main", "push", windowPushBody("base-2", "base-3", "unrelated.txt"))
+	if _, err := rig.in.route(t.Context(), nil, push); err != nil {
+		t.Fatal(err)
+	}
+	rig.advance(t, 5*time.Minute+time.Second)
+	rig.require(t, "APPROVED", "base-3", 1)
+	if full, light := rig.reads.Load()-beforeRead, rig.lightReads.Load()-beforeLight; full != 1 || light != 1 {
+		t.Errorf("repair of a newly approved pull request used %d full and %d lightweight reads, want one each", full, light)
+	}
+}
+
+func TestReadinessBackstopShortensReservationAfterCancellation(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	ctx := t.Context()
+	seedWindowRepository(t, ctx, r.pool)
+	readCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	fake.beforeList = cancel
+	if _, err := r.readOwedGitHubReadiness(readCtx); err == nil || readCtx.Err() == nil {
+		t.Fatalf("control: cancel the listing after it reserves retry time; got %v and %v", err, readCtx.Err())
+	}
+	var seconds float64
+	if err := r.pool.QueryRow(ctx, `select extract(epoch from github_readiness_retry_at - clock_timestamp())
+		from merge_window_repositories where repo = 'acme/widgets'`).Scan(&seconds); err != nil {
+		t.Fatal(err)
+	}
+	if delay := time.Duration(seconds * float64(time.Second)); delay < 4*time.Minute || delay > windowReadinessRetry {
+		t.Errorf("shutdown left a retry delay of %s, want about %s", delay, windowReadinessRetry)
+	}
 }
 
 func TestRunReadinessRepairsAfterFalseEmptyListing(t *testing.T) {
@@ -70,6 +208,232 @@ func TestRunReadinessRepairsAfterFalseEmptyListing(t *testing.T) {
 	}
 	rig.advance(t, 5*time.Minute+time.Second)
 	rig.require(t, "APPROVED", "base", 1)
+}
+
+func TestRunReadinessStopsReadingClosedHead(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"CLOSED", "MERGED"} {
+		t.Run(state, func(t *testing.T) {
+			rig := startReadinessRun(t, "REVIEW_REQUIRED", true, true)
+			ctx := t.Context()
+			if _, err := rig.r.pool.Exec(ctx, `delete from pull_request_reviews where repo = 'acme/widgets' and number = 7`); err != nil {
+				t.Fatal(err)
+			}
+			p := readinessTestPull("MERGEABLE", "base")
+			p["state"] = state
+			rest := windowRESTPullAt(7, "a change", "main", "head-7")
+			rest["state"], rest["merged"] = "closed", state == "MERGED"
+			rig.fake.mu.Lock()
+			rig.fake.pulls, rig.fake.direct[7], rig.fake.rest[7] = nil, p, rest
+			rig.fake.mu.Unlock()
+			rig.advance(t, 5*time.Minute+time.Second)
+			if got := rig.reads.Load(); got != 1 || rig.observation(t) != nil {
+				t.Fatalf("control: the first named read must find the pull %s without storing ready evidence, got %d reads", state, got)
+			}
+			for range 3 {
+				rig.advance(t, windowWakeGap)
+			}
+			var stored string
+			if err := rig.r.pool.QueryRow(ctx, `select state from pull_request_heads
+				where repo = 'acme/widgets' and number = 7`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if got := rig.reads.Load(); got != 1 || !strings.EqualFold(stored, state) {
+				t.Errorf("three more repair passes made %d named reads in all, stored state %q, observation %+v; want one read and state %s",
+					got, stored, rig.observation(t), state)
+			}
+		})
+	}
+}
+
+func TestRunReadinessPacesInvalidatedTerminalHeads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, state string
+		native      bool
+	}{
+		{"merged", "merged", false},
+		{"wrong native identity", "open", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := startReadinessRun(t, "REVIEW_REQUIRED", true, false)
+			ctx := t.Context()
+			if tc.native {
+				seedNativeConflictReadinessSubject(t, rig.r, "acme/widgets")
+			}
+			if _, err := rig.r.pool.Exec(ctx, `delete from pull_request_reviews where repo = 'acme/widgets' and number = 7;
+				update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+				where repo = 'acme/widgets' and number = 7`); err != nil {
+				t.Fatal(err)
+			}
+			p := readinessTestPull("MERGEABLE", "base")
+			p["state"], p["fullDatabaseId"] = "MERGED", "701"
+			p["repository"] = map[string]any{"fullDatabaseId": "300"}
+			rest := windowRESTPullAt(7, "a change", "main", "head-7")
+			rest["state"], rest["merged"] = "closed", true
+			rig.fake.mu.Lock()
+			rig.fake.pulls, rig.fake.direct[7], rig.fake.rest[7] = nil, p, rest
+			rig.fake.mu.Unlock()
+			beforeRead := rig.reads.Load()
+			rig.advance(t, 2*windowWakeGap)
+			if got := rig.reads.Load() - beforeRead; got != 1 {
+				t.Fatalf("the invalidation caused %d named reads, want one", got)
+			}
+			next, err := rig.r.nextPendingGitHubReadiness(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.native {
+				if next.IsZero() || next.Before(rig.run.clock.Now().Add(4*time.Minute)) {
+					t.Errorf("unverified native identity should stay due after a delay, next deadline %s", next)
+				}
+			} else if !next.IsZero() {
+				t.Errorf("a verified merged pull request still has a readiness deadline %s", next)
+			}
+			for range 3 {
+				rig.advance(t, windowWakeGap)
+			}
+			if got := rig.reads.Load() - beforeRead; got != 1 {
+				t.Errorf("three more wakes caused %d named reads in all, want one", got)
+			}
+			var state string
+			if err := rig.r.pool.QueryRow(ctx, `select state from pull_request_heads
+				where repo = 'acme/widgets' and number = 7`).Scan(&state); err != nil {
+				t.Fatal(err)
+			}
+			if state != tc.state {
+				t.Errorf("stored state %q, want %q", state, tc.state)
+			}
+		})
+	}
+}
+
+func TestReadinessDoesNotLetTerminalHeadsStarveOtherRepairs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	seedWindowRepository(t, ctx, r.pool)
+	next := windowRepairReads + 1
+	if _, err := r.pool.Exec(ctx, `with heads as (
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+			select 'acme/widgets', n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1, $1::integer) n
+			on conflict do nothing
+		)
+		insert into pull_request_window_facts (repo, number, head_sha, github_readiness_invalidated_at)
+		select 'acme/widgets', n, 'head-' || n, clock_timestamp() from generate_series(1, $1::integer) n
+		on conflict (repo, number) do update set github_readiness = null,
+			github_readiness_invalidated_at = excluded.github_readiness_invalidated_at`, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness =
+		jsonb_build_object('read_at', clock_timestamp() - interval '1 minute', 'head', head_sha,
+			'base_ref', 'main', 'base', 'base', 'review', 'REVIEW_REQUIRED', 'non_candidate', true)
+		where repo = 'acme/widgets' and number = $1`, next); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	head := fmt.Sprintf("head-%d", next)
+	approval := windowBodyEnvelope(t, "paged-approval", fmt.Sprintf("pr.%d.review", next), "pull_request_review",
+		windowReviewBody(next, 701, "alice", "approved", head, head, "2026-09-03T12:03:00Z"))
+	if _, err := in.route(ctx, nil, approval); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= next; n++ {
+		p := readinessTestPull("MERGEABLE", "base")
+		head := fmt.Sprintf("head-%d", n)
+		p["number"], p["headRefOid"], p["headRefName"] = n, head, fmt.Sprintf("branch-%d", n)
+		p["latestOpinionatedReviews"] = windowTestPullAt(n, "main", head)["latestOpinionatedReviews"]
+		p["potentialMergeCommit"].(map[string]any)["parents"] =
+			map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
+		if n != next {
+			p["state"] = "MERGED"
+			rest := windowRESTPullAt(n, "a change", "main", head)
+			rest["state"], rest["merged"] = "closed", true
+			fake.rest[n] = rest
+		}
+		fake.direct[n] = p
+	}
+	if more, err := r.refreshGitHubReadiness(ctx); err != nil || !more {
+		t.Fatalf("control: the first pass must leave work for the next pass, more=%t, %v", more, err)
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	firstReads, nextReads := fake.initialReads[1], fake.initialReads[next]
+	fake.mu.Unlock()
+	if firstReads != 1 || nextReads != 1 {
+		t.Errorf("pull #1 had %d reads and pull #%d had %d reads across both passes, want one each", firstReads, next, nextReads)
+	}
+	var review *string
+	if err := r.pool.QueryRow(ctx, `select github_readiness->>'review' from pull_request_window_facts
+		where repo = 'acme/widgets' and number = $1`, next).Scan(&review); err != nil {
+		t.Fatal(err)
+	}
+	if review == nil || *review != "APPROVED" {
+		t.Errorf("pull #%d did not record the unrelated approval", next)
+	}
+}
+
+func TestRunReadinessWaitsToRetryHeadConfirmation(t *testing.T) {
+	t.Parallel()
+	rig := startReadinessRun(t, "REVIEW_REQUIRED", true, true)
+	if _, err := rig.r.pool.Exec(t.Context(), `delete from pull_request_reviews where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	p := readinessTestPull("MERGEABLE", "base")
+	p["state"] = "CLOSED"
+	rig.fake.mu.Lock()
+	rig.fake.pulls, rig.fake.direct[7] = nil, p
+	rig.fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7")
+	rig.fake.mu.Unlock()
+	rig.advance(t, 5*time.Minute+time.Second)
+	for range 3 {
+		rig.advance(t, windowWakeGap)
+	}
+	if got := rig.reads.Load(); got != 1 || rig.observation(t) != nil {
+		t.Fatalf("the disagreement made %d named reads before the retry deadline; want one and no observation", got)
+	}
+	rig.fake.mu.Lock()
+	rig.fake.rest[7]["state"] = "closed"
+	rig.fake.mu.Unlock()
+	rig.advance(t, 5*time.Minute+time.Second)
+	var state string
+	if err := rig.r.pool.QueryRow(t.Context(), `select state from pull_request_heads
+		where repo = 'acme/widgets' and number = 7`).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.reads.Load(); got != 2 || state != "closed" {
+		t.Errorf("after the deadline got %d named reads and state %q; want two reads and closed", got, state)
+	}
+}
+
+func TestRunReadinessRepairsStaleStoredHead(t *testing.T) {
+	t.Parallel()
+	rig := startReadinessRun(t, "APPROVED", true, false)
+	p := readinessTestPull("MERGEABLE", "base")
+	p["headRefOid"] = "head-7b"
+	p["potentialMergeCommit"] = map[string]any{"oid": "new-merge", "statusCheckRollup": nil,
+		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": "head-7b"}}}}
+	rig.fake.mu.Lock()
+	rig.fake.direct[7], rig.fake.pulls = p, []map[string]any{p}
+	rig.fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7b")
+	rig.fake.mu.Unlock()
+	if _, err := rig.r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	rig.advance(t, 2*windowWakeGap)
+	got := rig.observation(t)
+	var head string
+	if err := rig.r.pool.QueryRow(t.Context(), `select head_sha from pull_request_heads
+		where repo = 'acme/widgets' and number = 7`).Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	if head != "head-7b" || got == nil || got.Head != head || got.Review != "APPROVED" {
+		t.Errorf("stored head %q, readiness %+v, want head-7b and its approval", head, got)
+	}
 }
 
 func TestRunReadinessRepairsWithoutEventFeed(t *testing.T) {
@@ -185,15 +549,17 @@ func TestReadinessLateWriteKeepsNewerRetry(t *testing.T) {
 }
 
 type readinessRunTest struct {
-	r       *WindowReconcile
-	fake    *windowTestGitHub
-	in      *Intake
-	run     *windowRunLoop
-	wake    chan struct{}
-	logs    lockedBuffer
-	lists   atomic.Int32
-	boot    *mergewindow.GitHubReadiness
-	hasFeed bool
+	r          *WindowReconcile
+	fake       *windowTestGitHub
+	in         *Intake
+	run        *windowRunLoop
+	wake       chan struct{}
+	logs       lockedBuffer
+	lists      atomic.Int32
+	reads      atomic.Int32
+	lightReads atomic.Int32
+	boot       *mergewindow.GitHubReadiness
+	hasFeed    bool
 }
 
 func startReadinessRun(t *testing.T, review string, hasFeed, empty bool) *readinessRunTest {
@@ -210,6 +576,12 @@ func startReadinessRun(t *testing.T, review string, hasFeed, empty bool) *readin
 	fake.readinessQueryTime = func(_, query string) {
 		if isReadinessRunListing(query) {
 			rig.lists.Add(1)
+		} else if strings.Contains(query, "p0:pullRequest") {
+			if strings.Contains(query, "readinessHead:statusCheckRollup") {
+				rig.reads.Add(1)
+			} else if strings.Contains(query, "potentialMergeCommit") {
+				rig.lightReads.Add(1)
+			}
 		}
 	}
 	if empty {
@@ -256,6 +628,20 @@ func (rig *readinessRunTest) answer(review, base string) {
 	rig.fake.direct[7] = pull
 }
 
+func (rig *readinessRunTest) pushBase(t *testing.T, delivery, before, after string) {
+	t.Helper()
+	now, err := rig.r.windowClock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := windowPushBody(before, after, "unrelated.txt")
+	body["repository"].(map[string]any)["pushed_at"] = now.Unix()
+	push := windowBodyEnvelope(t, delivery, "push.branch.main", "push", body)
+	if _, err := rig.in.route(t.Context(), nil, push); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (rig *readinessRunTest) sendApproval(t *testing.T) {
 	t.Helper()
 	approval := windowBodyEnvelope(t, "readiness-approval", "pr.7.review", "pull_request_review",
@@ -268,10 +654,18 @@ func (rig *readinessRunTest) sendApproval(t *testing.T) {
 func (rig *readinessRunTest) advance(t *testing.T, d time.Duration) {
 	t.Helper()
 	_, err := rig.r.pool.Exec(t.Context(), `
+		with shifted_heads as (
+			update pull_request_heads set checked_at = checked_at - $1::interval
+			where lower(repo) = 'acme/widgets'
+		)
 		update pull_request_window_facts set
 			github_readiness = case when github_readiness->>'read_at' is not null then
 				jsonb_set(github_readiness, '{read_at}', to_jsonb((github_readiness->>'read_at')::timestamptz - $1::interval))
 				else github_readiness end,
+			github_readiness_fence = case when github_readiness_fence->>'head_repair_at' is not null then
+				jsonb_set(github_readiness_fence, '{head_repair_at}',
+					to_jsonb((github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval))
+				else github_readiness_fence end,
 			github_readiness_invalidated_at = github_readiness_invalidated_at - $1::interval
 		where repo = 'acme/widgets';
 	`, d)
@@ -288,6 +682,11 @@ func (rig *readinessRunTest) advance(t *testing.T, d time.Duration) {
 	}
 	if _, err := rig.r.pool.Exec(t.Context(), `update workflow_task_readiness_base_tips set
 		observed_at = observed_at - $1::interval where repo = 'acme/widgets'`, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.r.pool.Exec(t.Context(), `update merge_window_events
+		set recorded_at = recorded_at - $1::interval, event_at = event_at - $1::interval
+		where repo = 'acme/widgets' and kind = 'main_push'`, d); err != nil {
 		t.Fatal(err)
 	}
 	before := rig.repairPasses()

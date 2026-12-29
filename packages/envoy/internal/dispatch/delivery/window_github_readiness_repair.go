@@ -16,11 +16,14 @@ import (
 
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 
-const windowReadinessDue = `with heads as (
-	select distinct on (lower(h.repo), h.number) lower(h.repo) as repo, h.number,
+const windowReadinessDue = `with open_pulls as (
+	select distinct lower(repo) as repo, number from pull_request_heads
+	where state = 'open' and lower(repo) = any($1)
+), heads as (
+	select distinct on (o.repo, o.number) o.repo, o.number,
 		h.state, h.head_sha, h.base_ref, greatest(h.checked_at, h.event_at) as head_at
-	from pull_request_heads h where lower(h.repo) = any($1)
-	order by lower(h.repo), h.number, h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C"
+	from open_pulls o join pull_request_heads h on lower(h.repo) = o.repo and h.number = o.number
+	order by o.repo, o.number, h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C"
 ), landing as (
 	select distinct st.repo, (member->>'number')::int as number, member->>'head' as head
 	from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
@@ -28,10 +31,11 @@ const windowReadinessDue = `with heads as (
 ), observations as (
 	select h.*, coalesce(w.default_branch, '') as trunk, w.github_readiness_empty_at as empty_at,
 		coalesce(h.head_at, w.github_readiness_complete_at, w.read_at, '-infinity') as known_at,
-		w.base_moved_at, w.base_sha as trunk_sha, f.github_readiness as evidence, f.github_readiness_invalidated_at as invalidated_at,
+		w.base_sha as trunk_sha, w.base_moved_at, f.github_readiness as evidence, f.github_readiness_invalidated_at as invalidated_at,
 		(f.github_readiness->>'read_at')::timestamptz as read_at,
 		f.github_readiness_fence->>'retry' = 'true' as retry,
 		f.github_readiness_fence->>'incomplete' = 'true' as incomplete,
+		(f.github_readiness_fence->>'head_repair_at')::timestamptz as head_repair_at,
 		workflow_task_readiness_base_tip(h.base_ref, tip.sha, tip.observed_at,
 			w.default_branch, w.base_sha, greatest(w.read_at, w.base_moved_at)) as base_sha,
 		l.number is not null as landing
@@ -41,8 +45,20 @@ const windowReadinessDue = `with heads as (
 	left join workflow_task_readiness_base_tips tip on tip.repo = h.repo and tip.base_ref = h.base_ref
 	left join landing l on l.repo = h.repo and l.number = h.number and l.head = h.head_sha
 	where h.state = 'open' and h.head_sha <> '' and h.base_ref <> ''
-), due as (
-	select *, least(
+), stale_trunk_observations as (
+	select distinct repo, read_at, evidence->>'base' as observed_base
+	from observations
+	where base_ref = trunk and read_at <= base_moved_at
+		and evidence->>'base' is distinct from base_sha
+), first_pushes as (
+	select s.repo as pushed_repo, s.read_at as observed_at, s.observed_base, min(e.recorded_at) as first_push_at
+	from stale_trunk_observations s
+	join merge_window_events e on e.repo = s.repo and e.source = 'github' and e.kind = 'main_push' and e.number = 0
+		and e.recorded_at > s.read_at and e.head <> '' and e.head is distinct from s.observed_base
+		and e.event_at >= date_trunc('second', s.read_at)
+	group by s.repo, s.read_at, s.observed_base
+), candidates as (
+	select o.*, least(
 		case when invalidated_at >= coalesce(read_at, '-infinity') then invalidated_at end,
 		case when retry then '-infinity'::timestamptz end,
 		case when landing and base_ref = trunk and
@@ -56,16 +72,27 @@ const windowReadinessDue = `with heads as (
 			or nullif(evidence->>'review', '') is null or incomplete
 			or (evidence->>'mergeability_pending' = 'true' and evidence->>'non_candidate' is distinct from 'true')
 			then coalesce(read_at, known_at) + $2::interval end,
-		case when read_at is not null and base_sha is not null and evidence->>'base' is distinct from base_sha
-			then coalesce(greatest(read_at, case when base_ref = trunk then base_moved_at end), head_at, '-infinity') + $2::interval end,
+		case when read_at is not null and evidence->>'base' is distinct from base_sha
+			then coalesce(p.first_push_at, read_at) + $2::interval end,
 		case when empty_at > coalesce(read_at, '-infinity') then empty_at + $2::interval end,
 		case when read_at < invalidated_at + $2::interval then invalidated_at + $2::interval end
-	) as due_at from observations
+	) as due_at from observations o left join first_pushes p on o.base_ref = o.trunk
+		and p.pushed_repo = o.repo and p.observed_at = o.read_at
+		and p.observed_base is not distinct from o.evidence->>'base'
+), due as (
+	select number, trunk, head_sha, base_ref, landing, read_at, head_repair_at,
+		coalesce(evidence->>'non_candidate' = 'true' and evidence->>'head' = head_sha
+			and evidence->>'base_ref' = base_ref and evidence->>'base' is distinct from base_sha, false) as light,
+		greatest(due_at, case when head_repair_at >= greatest(head_at, invalidated_at, '-infinity')
+			then head_repair_at + $2::interval end) as due_at
+	from candidates where due_at is not null
 ) `
 
 type windowReadinessRepair struct {
-	number int
-	trunk  string
+	number        int
+	trunk         string
+	head, baseRef string
+	light         bool
 }
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
@@ -153,8 +180,8 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			continue
 		}
 		rows, err := r.pool.Query(ctx, windowReadinessDue+`
-			select number, trunk from due where due_at <= statement_timestamp()
-			order by landing desc, read_at nulls first, number limit $3`,
+			select number, trunk, head_sha, base_ref, light from due where due_at <= statement_timestamp()
+			order by landing desc, head_repair_at nulls first, read_at nulls first, number limit $3`,
 			[]string{full}, windowReadinessRetry, windowRepairReads+1)
 		if err != nil {
 			errs = append(errs, err)
@@ -162,7 +189,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 		}
 		due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 			var p windowReadinessRepair
-			err := row.Scan(&p.number, &p.trunk)
+			err := row.Scan(&p.number, &p.trunk, &p.head, &p.baseRef, &p.light)
 			return p, err
 		})
 		if err != nil {
@@ -182,6 +209,10 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			errs = append(errs, err)
 			continue
 		}
+		scope.repairHeads = make(map[int]windowReadinessRepair, n)
+		for _, head := range due[:n] {
+			scope.repairHeads[head.number] = head
+		}
 		for start := 0; start < n; start += windowReadinessCheckBatch {
 			end := min(n, start+windowReadinessCheckBatch)
 			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[start:end], nil, &cost)
@@ -200,4 +231,34 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 	}
 	r.logUnread(&cost)
 	return more, errors.Join(errs...)
+}
+
+func (r *WindowReconcile) reserveReadinessHeadRepair(ctx context.Context, repo string, held windowReadinessRepair, started time.Time) error {
+	_, err := duty.ExecFenced(ctx, r.pool, `
+		insert into pull_request_window_facts as f (repo, number, head_sha, github_readiness_fence)
+		values ($1, $2, $3, jsonb_build_object('head_repair_at', $4::timestamptz))
+		on conflict (repo, number) do update
+		set github_readiness_fence = coalesce(f.github_readiness_fence, '{}') || excluded.github_readiness_fence
+		where coalesce((f.github_readiness_fence->>'head_repair_at')::timestamptz, '-infinity') < $4`,
+		repo, held.number, held.head, started)
+	return err
+}
+
+func (r *WindowReconcile) repairReadinessHead(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
+	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, nil,
+		repo.gitHubName(), p.Number, started, headReadMode{ownPullRequest: true})
+	if err != nil || !read.answered {
+		return false, errors.Join(err, read.refusal)
+	}
+	var current bool
+	err = r.pool.QueryRow(ctx, `
+		select coalesce((select upper(state) = $3
+			and (state <> 'open' or head_sha = $4 and base_ref = $5)
+			from pull_request_heads where lower(repo) = $1 and number = $2
+			order by event_at desc nulls last, checked_at desc nulls last, repo collate "C" limit 1), false)`,
+		repo.full, p.Number, p.State, p.Head, p.BaseRef).Scan(&current)
+	if current {
+		cost.headsRepaired++
+	}
+	return current, err
 }
