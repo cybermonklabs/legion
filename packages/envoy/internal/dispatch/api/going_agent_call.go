@@ -5,17 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"runtime/debug"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -109,18 +106,6 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 	case !caller.actor.SameAs(model.Actor{Kind: "user", ID: lease.Login}):
 		return resolvedCaller{}, goingAgentRefusal(agentwire.CodeGrantEnded, "the grant does not name the run's owner")
 	}
-	viewer, err := access.Resolve(ctx, q, caller.actor)
-	if err != nil {
-		return resolvedCaller{}, goingAgentFailed(agentwire.CallCall, err)
-	}
-	var seen bool
-	if err := q.QueryRow(ctx, `select exists (select from going_runs r where r.id=$1::uuid and `+
-		access.StoredRowReadable("going_runs", "r", "$2")+`)`, request.Run, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
-		return resolvedCaller{}, goingAgentFailed(agentwire.CallCall, err)
-	}
-	if !seen {
-		return resolvedCaller{}, goingAgentRefusal(agentwire.CodeCallRefused, "the run does not exist or is not available to this person")
-	}
 	if _, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken); err != nil {
 		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -204,8 +189,12 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
-	answer, err := a.serveRead(ctx, caller, request.Run, path)
-	return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
+	answer := a.serveRead(ctx, caller, path)
+	if request.Tool == agentwire.ReadRoster {
+		answer, err := a.s.goingRosterTold(ctx, caller.actor, answer)
+		return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	return answer, nil
 }
 
 func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *agentwire.Error) {
@@ -257,10 +246,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	if tool != agentwire.ReadRoster && checked[path] {
 		return nil
 	}
-	answer, err := a.serveRead(ctx, caller, run, path)
-	if err != nil {
-		return goingAgentFailed(agentwire.CallCall, err)
-	}
+	answer := a.serveRead(ctx, caller, path)
 	if err := ctx.Err(); err != nil {
 		return goingAgentFailed(agentwire.CallCall, err)
 	}
@@ -271,6 +257,10 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 		return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
 	}
 	if tool == agentwire.ReadRoster {
+		answer, err := a.s.goingRosterTold(ctx, caller.actor, answer)
+		if err != nil {
+			return goingAgentFailed(agentwire.CallCall, err)
+		}
 		if answer.Cut || !sameGoingRoster(saved, answer.Body) {
 			return goingAgentRefusal(agentwire.CodeCallRefused, "the saved view of roster claims cannot be reused; read the current roster")
 		}
@@ -280,70 +270,23 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	return nil
 }
 
-func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, run, path string) (agentwire.CallAnswer, error) {
-	ctx, protection := withContentProtection(ctx)
-	roster := path == "/api/v1/agents"
-	if roster {
-		protection.listed = map[string]*goingCopyProtection{}
-	}
+func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {
-		return agentwire.CallAnswer{}, err
+		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	a.s.agentReads.ServeHTTP(out, req)
-	answer := out.answer()
-	answer.ETag = out.header.Get("ETag")
-	if roster {
-		unknown, err := protection.fillListed(ctx, a.s)
-		if err != nil {
-			return agentwire.CallAnswer{}, err
-		}
-		if answer, err = goingRosterWithoutTitles(answer, unknown); err != nil {
-			return agentwire.CallAnswer{}, err
-		}
-		if answer, err = a.s.goingRosterTold(ctx, caller.actor, answer); err != nil {
-			return agentwire.CallAnswer{}, err
-		}
-	}
-	if answer.Status == http.StatusOK {
-		copied := protection.take()
-		if err := copied.addAgents(out.body.Bytes()); err != nil {
-			return agentwire.CallAnswer{}, err
-		}
-		if err := a.s.fillGoingSources(ctx, &copied); err != nil {
-			return agentwire.CallAnswer{}, err
-		}
-		if err := keepGoingCopyProtection(ctx, a.s.deps.Store.Pool, keepGoingRunProtection, run, copied); err != nil {
-			return agentwire.CallAnswer{}, err
-		}
-	}
-	return answer, nil
-}
-
-func goingRosterWithoutTitles(answer agentwire.CallAnswer, sessions []string) (agentwire.CallAnswer, error) {
-	if len(sessions) == 0 || answer.Cut {
-		return answer, nil
-	}
-	var listed []agentResponse
-	if err := json.Unmarshal(answer.Body, &listed); err != nil {
-		return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
-	}
-	for index := range listed {
-		if slices.Contains(sessions, listed[index].SessionID) {
-			listed[index].Title = ""
-		}
-	}
-	var err error
-	answer.Body, err = json.Marshal(listed)
-	return answer, err
+	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
+		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
 }
 
 type goingAgentResponse struct {
 	header http.Header
 	body   bytes.Buffer
 	status int
+	cut    bool
 }
 
 func (w *goingAgentResponse) Header() http.Header { return w.header }
@@ -354,10 +297,10 @@ func (w *goingAgentResponse) WriteHeader(status int) {
 }
 func (w *goingAgentResponse) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
-	return w.body.Write(p)
-}
-func (w *goingAgentResponse) answer() agentwire.CallAnswer {
-	whole := w.body.Bytes()
-	return agentwire.CallAnswer{Status: w.status, Body: whole[:min(len(whole), agentwire.CallBodyLimit)],
-		Cut: len(whole) > agentwire.CallBodyLimit, ContentType: w.header.Get("Content-Type")}
+	room := agentwire.CallBodyLimit - w.body.Len()
+	if len(p) > room {
+		w.cut = true
+	}
+	_, _ = w.body.Write(p[:min(len(p), room)])
+	return len(p), nil
 }

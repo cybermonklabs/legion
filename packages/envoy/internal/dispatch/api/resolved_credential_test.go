@@ -253,7 +253,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the visibility of a session's conversations, for a personal token that holds person",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
-					if _, _, err := snapshotViewerOf(r.Context(), nil); err != nil {
+					if _, err := conversationVisibility(r.Context(), nil); err != nil {
 						served.writeHandlerError(w, r, err)
 						return
 					}

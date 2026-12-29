@@ -14,10 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -164,9 +164,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
 		}
 	}
-	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
-		return model.Actor{}, false, err
-	}
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -181,7 +178,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
-	oneProject := heldToOneProject(caller)
+	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
 	switch {
 	case caller.ApproveOnly:
@@ -295,7 +292,6 @@ const sessionRecordsLimit = 4096
 type sessionRecord struct {
 	session string
 	person  string
-	use     store.SessionUse
 }
 
 type sessionRecords struct {
@@ -320,12 +316,8 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	made, err := s.tieSession(ctx, s.deps.System.Pool, session, person)
-	if err != nil {
+	if err := access.TieSession(ctx, s.deps.System.Pool, session, person); err != nil {
 		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
-	}
-	if !made {
-		return nil
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()

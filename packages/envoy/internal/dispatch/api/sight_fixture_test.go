@@ -28,7 +28,6 @@ type sightFixture struct {
 	seen, hidden, empty       projectFixture
 	hiddenChild, seenWaiting  string
 	hiddenSession, hiddenFile string
-	seenSession, seenReading  string
 	hiddenHandoff             string
 	walkValues, seenValues    map[string]string
 	walkMarkers               []string
@@ -51,8 +50,6 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 		map[string]any{"project": sightHidden, "title": "A HIDDEN child", "parent": fixture.seen.issue, "force": true})).Key
 	fixture.seenWaiting = createdIssue(t, "file SEEN's issue blocked by HIDDEN's", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": sightSeen, "title": "Waiting on another", "blocked_by": []string{fixture.hidden.issue}, "force": true})).Key
-	seedExec(t, rig.database, "place the session in HIDDEN", `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
-		values ($1, $2, true, array[$2::text])`, sightHiddenSession, sightHidden)
 	if err := rig.database.Pool.QueryRow(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ($1, 'hidden-png', 'HIDDEN.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
@@ -60,27 +57,9 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 	`, sightHiddenSession).Scan(&fixture.hiddenFile); err != nil {
 		t.Fatalf("store HIDDEN's session's file: %v", err)
 	}
-	for _, place := range []struct {
-		project string
-		values  map[string]string
-	}{
-		{sightHidden, fixture.walkValues},
-		{sightSeen, fixture.seenValues},
-	} {
-		var broadcast string
-		if err := rig.database.Pool.QueryRow(t.Context(), `
-			insert into broadcasts (author, body, delivery)
-			values (jsonb_build_object('kind', 'user', 'id', 'alice', 'project', $1::text), $1::text || ' broadcast source words.', 'btw')
-			returning id::text`, place.project).Scan(&broadcast); err != nil {
-			t.Fatalf("store %s's broadcast: %v", place.project, err)
-		}
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			place.values["GET "+version+"/broadcasts/{id} {id}"] = broadcast
-		}
-		if place.project == sightHidden {
-			fixture.walkMarkers = append(fixture.walkMarkers, broadcast)
-		}
-	}
+	seedExec(t, rig.database, "place the session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		sightHiddenSession, sightHidden)
+	seedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	if seed != nil {
 		seed(fixture)
 	}
@@ -96,7 +75,6 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 	seedMember(t, rig.database, rig.deps, sightControl, "full", sightHidden)
 	seedMember(t, rig.database, rig.deps, sightOutsider, "full", "")
 	seedMember(t, rig.database, rig.deps, sightRestricted, "restricted", sightSeen)
-	seedSightMetadata(t, fixture)
 	fixture.hiddenNoLonger = func(t *testing.T) {
 		t.Helper()
 		accessWrite(t, rig.database, "make HIDDEN public", func(tx pgx.Tx) error {
@@ -115,9 +93,6 @@ func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture)
 	case "session_id":
 		if of.key == sightHidden {
 			return f.hiddenSession
-		}
-		if of.key == sightSeen && f.seenSession != "" {
-			return f.seenSession
 		}
 	case "key":
 		if route.ProjectOf == projectPathProject {
@@ -142,8 +117,6 @@ func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture)
 			return of.message
 		case route.ProjectOf == projectPathResult:
 			return of.result
-		case route.ProjectOf == projectPathHandoff:
-			return f.lookup(`select id::text from handoffs where issue_key = $1 order by created_at limit 1`, of.issue)
 		}
 	case "slug":
 		if strings.Contains(route.Pattern, "/issues/{key}/artifacts/") {

@@ -199,7 +199,7 @@ func loadMessageFirstEvent(ctx context.Context, q queryer, messageID string) (*i
 		select id, seq
 		from events
 		where type in ('message.created', 'message.answered')
-		  and id = any(array(select found.id from public.dispatch_message_state_event_keys(array[$1::text]) found))
+		  and payload ->> 'id' = $1
 		order by id
 		limit 1
 	`, messageID).Scan(&id, &seq)

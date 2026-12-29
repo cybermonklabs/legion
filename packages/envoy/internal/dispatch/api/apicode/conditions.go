@@ -111,12 +111,6 @@ var (
 )
 
 var (
-	// ConversationOutOfReach is an upload by a limited member to a session that they may not see. It
-	// is refused as one to a session that does not exist, 404 NOT_FOUND, before the body is read.
-	ConversationOutOfReach = Condition{"conversation of a session that a limited member may not see"}
-)
-
-var (
 	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
@@ -646,7 +640,6 @@ var (
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
-	FollowerSessionUnseen   = Condition{"follower session is not visible to the caller and is not the credential's own session"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
@@ -952,10 +945,6 @@ var (
 	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
-	// SenderProjectHidden is a direct message or a broadcast of a session that has a project which
-	// its credential does not see. Only the write's transaction reads that project, after every
-	// refusal for something else that the request names.
-	SenderProjectHidden = Condition{"sending session's project hidden from its credential"}
 )
 
 // The conditions of who wrote what a request's path names.

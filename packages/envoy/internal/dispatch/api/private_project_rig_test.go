@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
@@ -109,27 +108,22 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 }
 
 const (
-	privateTestProject   = "PRIV"
-	secondPrivateProject = "PRIVTWO"
-	scopedToken          = "a-token-naming-its-own-project"
-	namingToken          = "a-token-naming-the-private-project"
-	missingIssue         = "NONE-1"
-	missingProject       = "NONE"
-	missingResult        = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
+	privateTestProject = "PRIV"
+	scopedToken        = "a-token-naming-its-own-project"
+	namingToken        = "a-token-naming-the-private-project"
+	missingIssue       = "NONE-1"
+	missingProject     = "NONE"
+	missingResult      = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
 )
 
 type privateProjectRig struct {
 	*brokerTokenRig
-	caller      *brokerCaller
-	alsoPrivate []string
+	caller *brokerCaller
 }
 
-// newPrivateProjectRig serves a database whose row security is on from the start, so a test that reads under the
-// policies does it before a project is private too.
 func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
 	t.Helper()
 	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving, options...), caller: newBrokerCaller(t)}
-	storetest.TurnRowSecurityOn(t, rig.database)
 	for token, project := range map[string]string{scopedToken: brokerTestProject, namingToken: privateTestProject} {
 		answer := liveNamedToken(rig.caller.jkt)
 		answer.Projects = []string{project}
@@ -155,54 +149,20 @@ func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields 
 func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	by := model.Actor{Kind: "user", ID: brokerTestPerson}
-	accessWrite(t, rig.database, "make the rig's projects private", func(tx pgx.Tx) error {
-		for _, project := range append([]string{privateTestProject}, rig.alsoPrivate...) {
-			if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, project, brokerTestPerson, by); err != nil {
-				return fmt.Errorf("give %s to %s: %w", project, brokerTestPerson, err)
-			}
-			if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, project, model.ProjectPrivate, by); err != nil {
-				return fmt.Errorf("make %s private: %w", project, err)
-			}
-		}
-		return nil
-	})
-}
-
-func (rig *privateProjectRig) limitCreator(t *testing.T, listed string) {
-	t.Helper()
-	const keeper = "project-keeper@example.com"
-	seedMember(t, rig.database, rig.deps, keeper, "full", "")
-	for _, project := range []string{brokerTestProject, privateTestProject} {
-		accessWrite(t, rig.database, "give "+project+" to another owner", func(tx pgx.Tx) error {
-			_, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, project, keeper, model.Actor{Kind: "user", ID: brokerTestPerson})
-			return err
-		})
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the visibility write: %v", err)
 	}
-	seedMember(t, rig.database, rig.deps, brokerTestPerson, "restricted", listed)
-}
-
-func TestALimitedCreatorSeesItsProjectsUntilAnotherPersonOwnsThem(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
-	for _, owned := range []struct {
-		name  string
-		limit func()
-		want  []string
-	}{
-		{"still_the_owner", func() { seedMember(t, rig.database, rig.deps, brokerTestPerson, "restricted", "") }, []string{brokerTestProject, privateTestProject}},
-		{"no_longer_the_owner", func() { rig.limitCreator(t, "") }, []string{}},
-	} {
-		t.Run(owned.name, func(t *testing.T) {
-			owned.limit()
-			viewer, err := access.Resolve(t.Context(), rig.database.Pool, model.BrowserActor(brokerTestPerson))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !viewer.Restricted || !slices.Equal(viewer.Sees, owned.want) {
-				t.Fatalf("the limited creator is restricted=%t and sees %v, want true and %v", viewer.Restricted, viewer.Sees, owned.want)
-			}
-		})
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
+		t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make %s private: %v", privateTestProject, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the visibility write: %v", err)
 	}
 }
 
@@ -260,8 +220,6 @@ func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
-// TestIssueEventsConcealPrivateIssueReferences: a public issue and a public document cite documents of a project that turns
-// private. Their events lose those references, and a tag from before is answered anew.
 func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -270,62 +228,11 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 	blocker := rig.issue(t, privateTestProject, "Private dependency", nil)
 	cited := rig.issue(t, privateTestProject, "Private citation", map[string]any{"spec": "A private document.\n"})
 	public := rig.issue(t, brokerTestProject, "Public citation and dependency", map[string]any{"spec": "A public document.\n"})
-	notes := createProjectDocument(t, rig.handler, privateTestProject, "Private notes", "# Notes\n")
-	citedDocuments := []string{notes.ID, decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+cited, nil)).PrimaryArtifactID}
-	toNotes := "dispatch://" + privateTestProject + "/artifact/" + notes.Slug
-	document := createProjectDocument(t, rig.handler, brokerTestProject, "Public document", fmt.Sprintf("Read %s and dispatch://%s/spec.\n", toNotes, cited))
 	issue := rig.issue(t, brokerTestProject, "Issue with relationships", map[string]any{
 		"parent": parent, "blocked_by": []string{blocker, public},
-		"spec": fmt.Sprintf("See %s and %s. Read dispatch://%s/spec, dispatch://%s/spec and %s.\n", cited, public, cited, public, toNotes),
+		"spec": fmt.Sprintf("See %s and %s. Read dispatch://%s/spec and dispatch://%s/spec.\n", cited, public, cited, public),
 	})
-	seedMember(t, rig.database, rig.deps, "bob", "full", "")
-	feeds := map[string]string{
-		"/api/v1/issues/" + issue + "/events": "", "/api/v2/issues/" + issue + "/events": "",
-		"/api/v1/artifacts/" + document.ID + "/events": "", "/api/v2/artifacts/" + document.ID + "/events": "",
-	}
-	requireCited := func(when, login string, response *httptest.ResponseRecorder) {
-		t.Helper()
-		requireTaken(t, when+", "+login+" reads the events", response, http.StatusOK)
-		type row struct {
-			Payload struct {
-				References []model.ChangedReference `json:"references_changed"`
-			} `json:"payload"`
-		}
-		var rows []row
-		if strings.HasPrefix(strings.TrimSpace(response.Body.String()), "[") {
-			rows = decodeBody[[]row](t, response)
-		} else {
-			rows = decodeBody[page[row]](t, response).Items
-		}
-		for _, id := range citedDocuments {
-			if !slices.ContainsFunc(rows, func(event row) bool { return namesReference(event.Payload.References, "artifact", id) }) {
-				t.Errorf("%s, no event that %s reads names the cited document %s: %s", when, login, id, response.Body)
-			}
-		}
-	}
-	for path := range feeds {
-		response := listRead(t, rig.handler, path, listReadOptions{login: "bob"})
-		requireCited("while every project is public", "bob", response)
-		feeds[path] = response.Header().Get("ETag")
-		if feeds[path] != "" {
-			requireNotModified(t, listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: feeds[path]}), feeds[path], "GET "+path+" while nothing changed")
-		} else if !strings.HasPrefix(path, "/api/v1/artifacts/") {
-			t.Errorf("GET %s carries no tag", path)
-		}
-	}
 	rig.makePrivate(t)
-	for path, tag := range feeds {
-		requireCited("once their project is private", "alice", listRead(t, rig.handler, path, listReadOptions{login: "alice"}))
-		response := listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: tag})
-		if response.Code != http.StatusOK {
-			t.Errorf("once the cited documents are private, GET %s with the tag from before answers bob %d, want 200 and the page without them", path, response.Code)
-		}
-		for _, id := range citedDocuments {
-			if strings.Contains(response.Body.String(), id) {
-				t.Errorf("once the cited documents are private, GET %s names %s to bob: %s", path, id, response.Body)
-			}
-		}
-	}
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
@@ -581,17 +488,10 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			if lost.failed.Load() == before {
 				t.Fatal("the relationship visibility query did not encounter the injected failure")
 			}
-			var title, status string
-			if err := rig.database.Pool.QueryRow(t.Context(), `select title, status from issues where key = $1`, tc.issue).Scan(&title, &status); err != nil {
-				t.Fatalf("read the committed change: %v", err)
-			}
-			if title != tc.wantTitle || status != tc.wantStatus {
-				t.Fatalf("the write did not commit before the query failure: title %q, status %q", title, status)
-			}
 			stored := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+tc.issue, nil)
-			requireTaken(t, "read the committed change as a person", stored, http.StatusOK)
+			requireTaken(t, "read the committed change", stored, http.StatusOK)
 			if got := decodeBody[model.Issue](t, stored); got.Title != tc.wantTitle || got.Status != tc.wantStatus {
-				t.Errorf("a person reads the committed issue as title %q, status %q: %s", got.Title, got.Status, stored.Body)
+				t.Fatalf("the write did not commit before the query failure: %s", stored.Body)
 			}
 			requireTaken(t, "answer the committed write", answer, http.StatusOK)
 			if strings.Contains(answer.Body.String(), parent) {
@@ -867,7 +767,7 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 			sees = append(sees, privateTestProject)
 		}
 		ctx := withHeldViewer(ctx, model.Viewer{Sees: sees, Open: true, AnyPrivate: true})
-		got, changed, _, err := projectKeptIssueKeys(ctx, rig.database.Pool, http.StatusConflict, original)
+		got, changed, err := projectKeptIssueKeys(ctx, rig.database.Pool, http.StatusConflict, original)
 		if err != nil {
 			t.Fatal(err)
 		}

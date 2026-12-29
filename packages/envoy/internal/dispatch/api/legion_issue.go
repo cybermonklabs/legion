@@ -78,8 +78,10 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 	}
 	defer tx.Rollback(ctx)
 	answer := legionIssueResponse{Issue: key}
-	if ctx, answer.readFor, err = snapshotViewerOf(ctx, tx); err != nil {
-		return legionIssueResponse{}, err
+	if _, resolved := resolvedViewer(ctx, true); resolved {
+		if ctx, answer.readFor, err = snapshotViewerOf(ctx, tx); err != nil {
+			return legionIssueResponse{}, err
+		}
 	}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -149,9 +151,16 @@ func childStartWait(answer *legionIssueResponse, admission *legion.Admission) (w
 	case answer.Read != nil && !answer.Read.OK:
 		return "daemon_unreachable", ""
 	}
-	_, _, queued := admission.Place(answer.Issue)
+	var blocked, queued bool
+	if answer.State != nil {
+		blocked = len(answer.State.BlockedBy) != 0
+		queued = answer.State.WaitingLine != nil
+	} else {
+		blocked = len(admission.BlockersOf(answer.Issue)) != 0
+		_, _, queued = admission.Place(answer.Issue)
+	}
 	switch {
-	case admission.IsBlocked(answer.Issue):
+	case blocked:
 		return "dependency", ""
 	case queued:
 		return "capacity", ""
@@ -214,30 +223,24 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 	return nil
 }
 
-// daemonWait is a stored waitingOn in the members that Dispatch knows.
-type daemonWait struct {
-	Kind        string     `json:"kind"`
-	Ask         string     `json:"ask,omitempty"`
-	ArtifactID  string     `json:"artifactId,omitempty"`
-	GateVersion *int       `json:"gateVersion,omitempty"`
-	Since       *time.Time `json:"since,omitempty"`
-	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
-	AnsweredBy  string     `json:"answeredBy,omitempty"`
-}
-
 func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn {
-	return (*legionIssueWaitingOn)(daemonWaitOf(key, stored))
-}
-
-func daemonWaitOf(key string, stored json.RawMessage) *daemonWait {
 	if stored == nil {
 		return nil
 	}
-	var daemon daemonWait
+	var daemon struct {
+		Kind        string     `json:"kind"`
+		Ask         string     `json:"ask"`
+		ArtifactID  string     `json:"artifactId"`
+		GateVersion *int       `json:"gateVersion"`
+		Since       *time.Time `json:"since"`
+		AnsweredAt  *time.Time `json:"answeredAt"`
+		AnsweredBy  string     `json:"answeredBy"`
+	}
 	reason := "does not decode"
 	if err := json.Unmarshal(stored, &daemon); err == nil {
 		if daemon.Kind != "" {
-			return &daemon
+			wait := legionIssueWaitingOn(daemon)
+			return &wait
 		}
 		reason = "names no kind"
 	}

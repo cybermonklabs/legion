@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -210,8 +209,8 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		}
 		return err
 	}
-	search := s.goingSearchForRequest(origin, request.Project, request.Author, caller, request.ID)
-	if s.deps.TestHooksEnabled && s.deps.GoingFrozenSearch != nil {
+	search := s.goingSearch(origin, request.Project, request.Author, caller)
+	if s.deps.GoingFrozenSearch != nil {
 		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
 	}
 	err := s.deps.Answerer.Run(answering, going.Request{
@@ -219,7 +218,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		Page:   page,
 		Search: search,
 		Bodies: s.goingBodies(request.ID, caller),
-		Named:  s.goingNamed(request.ID, request.Project, caller),
+		Named:  s.goingNamed(request.Project, caller),
 		OnOutcome: func(outcome going.Outcome) error {
 			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
 			if first := outcome.FirstCall; first.Metered {
@@ -243,11 +242,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 }
 
-var goingSourceTables = map[string]string{
-	"issue": "issues", "document": "artifacts", "comment": "comments", "ask": "asks", "message": "messages",
-}
-
-func (s *server) goingSearchForRequest(origin searchorigin.Origin, project string, author, caller model.Actor, requestID string) func(context.Context, string) ([]going.Hit, error) {
+func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
 		ctx = withRequestViewer(ctx, caller)
 		viewer, err := s.requestViewer(ctx)
@@ -259,37 +254,17 @@ func (s *server) goingSearchForRequest(origin searchorigin.Origin, project strin
 		if err != nil {
 			return nil, err
 		}
-		if requestID != "" {
-			var protection goingCopyProtection
-			for _, result := range found.Results {
-				protection.add(store.SourceOf(goingSourceTables[result.Kind], result.ID, result.Protection))
-			}
-			if err := s.fillGoingSources(ctx, &protection); err != nil {
-				return nil, err
-			}
-			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
-				return nil, err
-			}
-		}
 		return goingHits(found), nil
 	}
 }
 
-func (s *server) goingNamed(requestID, project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
+func (s *server) goingNamed(project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
 	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
-		ctx = withRequestViewer(ctx, caller)
-		viewer, err := s.requestViewer(ctx)
+		viewer, err := s.viewerOf(ctx, caller)
 		if err != nil {
 			return nil, err
 		}
-		hits, protection, err := goingNamedProtected(ctx, s.deps.Store.Pool, keys, project, viewer)
-		if err != nil {
-			return nil, err
-		}
-		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
-			return nil, err
-		}
-		return hits, nil
+		return goingNamedIssues(ctx, s.deps.Store.Pool, keys, project, viewer)
 	}
 }
 
@@ -310,19 +285,12 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 
 func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		ctx = withRequestViewer(ctx, caller)
-		viewer, err := s.requestViewer(ctx)
+		viewer, err := s.viewerOf(ctx, caller)
 		if err != nil {
 			return nil, err
 		}
-		texts, counted, protection, err := goingItemTextProtected(ctx, s.deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
+		texts, counted, err := goingItemText(ctx, s.deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
 		if err != nil {
-			return nil, err
-		}
-		if err := s.fillGoingSources(ctx, &protection); err != nil {
-			return nil, err
-		}
-		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 			return nil, err
 		}
 		if err := s.recordGoingSources(ctx, requestID, hits, texts, counted); err != nil {
@@ -343,7 +311,7 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		return goingRequest{}, model.Actor{}, false
 	}
 	request, err := s.readGoingRequest(r.Context(), id.String())
-	if goingRowMissing(err) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeGoingRequestNotFound(w, r)
 		return goingRequest{}, model.Actor{}, false
 	}
@@ -385,7 +353,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
-	reading, cancel := context.WithCancel(withoutReadAttempt(r.Context()))
+	reading, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stopShutdown := context.AfterFunc(s.lifetime, cancel)
 	defer stopShutdown()
@@ -393,9 +361,16 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readAdmittedShortCardStream(ctx, request, after, actor)
+		frames, state, err := s.readGoingStream(ctx, id, after)
 		if err != nil || ctx.Err() != nil {
 			return
+		}
+		if !state.Withdrawn && len(frames) != 0 {
+			visible, err := s.canReplayShortCard(ctx, id, actor)
+			if err != nil {
+				return
+			}
+			state.Withdrawn = !visible
 		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)

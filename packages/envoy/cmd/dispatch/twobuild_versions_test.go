@@ -574,11 +574,11 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	return reads
 }
 
-func recordManifest(t *testing.T, read func(versionRead) versionAnswer, reads []versionRead) versionManifest {
+func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versionManifest {
 	t.Helper()
 	var manifest versionManifest
 	testwait.Until(t, "two readings in a row of every read through the previous build to answer alike (the reads whose answers still changed)", func() (string, bool) {
-		reading := readEvery(reads, read)
+		reading := readEvery(reads, readThrough(t, p))
 		if manifest.answers == nil {
 			manifest = reading
 			return "the first reading", false
@@ -602,7 +602,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, 0)
 	reads := world.reads(t)
-	manifest := recordManifest(t, readThrough(t, previous), reads)
+	manifest := recordManifest(t, previous, reads)
 
 	type versionFact struct {
 		document *servedDocument

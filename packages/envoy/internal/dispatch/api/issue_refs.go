@@ -70,7 +70,10 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `select distinct i.key from `+githubLinkHolders+` order by i.key`, externalURLs(repo, number))
+	rows, err := q.Query(ctx, `
+		select distinct i.key from issue_external_links l join issues i on i.key=l.issue_key
+		where lower(l.url) = any($1) order by i.key
+	`, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
 	}
@@ -90,9 +93,6 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 	return keys, nil
 }
 
-const githubLinkHolders = `issue_external_links l join issues i on i.key = l.issue_key
-	where l.url = any(array(select found.url from public.dispatch_external_link_keys($1) found))`
-
 type importHolder struct {
 	key, project string
 	hidden       bool
@@ -101,7 +101,8 @@ type importHolder struct {
 func resolveImportHolder(ctx context.Context, q store.Queryer, external, repo, number string) (*importHolder, error) {
 	var holders []importHolder
 	read := func(q store.Queryer) error {
-		rows, err := q.Query(ctx, `select distinct i.key, i.project_key from `+githubLinkHolders+` order by i.key`, externalURLs(repo, number))
+		rows, err := q.Query(ctx, `select distinct i.key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+			where lower(l.url) = any($1) order by i.key`, externalURLs(repo, number))
 		if err != nil {
 			return err
 		}

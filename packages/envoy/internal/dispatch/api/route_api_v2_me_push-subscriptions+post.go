@@ -6,13 +6,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerManagesPushSubscriptions},
-		Method:     http.MethodPost, Pattern: "/me/push-subscriptions", Caller: callerRule{Kind: callerBrowserSignIn},
+		Method: http.MethodPost, Pattern: "/me/push-subscriptions", Caller: callerRule{Kind: callerBrowserSignIn},
 		Sight: sightOwn,
 		Description: "Turn on push for this browser's endpoint. The request's Origin names the address where the browser subscribed. " +
 			fmt.Sprintf("The endpoint must be on an allowed push service. The device label may have at most %d characters. ", contracts.PushDeviceLabelMaxRunes) +

@@ -186,7 +186,6 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	seedStoredSessions(t, database, "session-follower")
 	projects := 0
 	issue := func(t *testing.T) string {
 		t.Helper()

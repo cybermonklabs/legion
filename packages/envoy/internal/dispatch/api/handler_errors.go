@@ -92,9 +92,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	ctx := r.Context()
 	viewer, limited := restrictedPersonViewer(ctx)
 	if !limited {
-		named := *original
-		named.Participants = s.namedParticipants(ctx, original.Participants)
-		return &named
+		return original
 	}
 	filtered := *original
 	filtered.Participants = nil
@@ -125,29 +123,14 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		return &filtered
 	}
 	slices.Sort(names)
-	var visible []model.Actor
 	for _, participant := range original.Participants {
 		if login, ok := actorPerson(participant); ok {
-			if _, named := slices.BinarySearch(names, login); named {
-				visible = append(visible, participant)
+			if _, visible := slices.BinarySearch(names, login); visible {
+				filtered.Participants = append(filtered.Participants, participant)
 			}
 		}
 	}
-	filtered.Participants = s.namedParticipants(ctx, visible)
 	return &filtered
-}
-
-func (s *server) namedParticipants(ctx context.Context, participants []model.Actor) []model.Actor {
-	var named []model.Actor
-	for _, participant := range participants {
-		shown, err := s.namedActor(ctx, participant)
-		if err != nil {
-			slog.Warn("dispatch: read which participants of a concurrent edit the caller sees", "error", err)
-			return nil
-		}
-		named = append(named, shown)
-	}
-	return named
 }
 
 func deletedPostError(kind refs.ItemKind) *apiError {
@@ -194,7 +177,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, s.deletedArtifactBody(refusalContext(r), deleted, code))
+		WriteJSON(w, status, deleted.body(code))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).
@@ -409,7 +392,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	refused, policy := privilegeRefusal(err)
 	if policy {
 		code, noun := apicode.NotFound, "row"
-		if route, mounted := mountedRoute(refusalContext(r)); mounted {
+		if route, mounted := mountedRoute(r.Context()); mounted {
 			code, noun = sightNotFound(*route)
 		}
 		writeError(w, r, code, noun+" not found")
@@ -425,14 +408,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 }
 
-func refusalContext(r *http.Request) context.Context {
-	// Only the server's own work has a refusal and no request.
-	if r == nil {
-		return withHeldViewer(context.Background(), *model.ServerViewer)
-	}
-	return r.Context()
-}
-
 func privilegeRefusal(err error) (refused *pgconn.PgError, policy bool) {
 	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
 		return nil, false
@@ -443,11 +418,6 @@ func privilegeRefusal(err error) (refused *pgconn.PgError, policy bool) {
 func refusedTable(refused *pgconn.PgError) string {
 	if refused.TableName != "" {
 		return refused.TableName
-	}
-	if rest, ok := strings.CutPrefix(refused.Message, "permission denied for column "); ok {
-		if _, table, found := strings.Cut(rest, " of relation "); found {
-			return strings.Trim(table, `"`)
-		}
 	}
 	for _, prefix := range []string{
 		"permission denied for table ",

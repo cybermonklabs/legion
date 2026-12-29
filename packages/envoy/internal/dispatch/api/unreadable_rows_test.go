@@ -79,8 +79,8 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 
 // TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead: X has one open child in its own
 // project and one in HIDE. The model of a run is given the number of open children that the asking
-// reader may read, and a run that counted the child in HIDE is missing, for the person who asked it
-// too, once they have lost HIDE.
+// reader may read, and a run that counted the child in HIDE gives none of its stored frames once
+// its reader has lost HIDE.
 func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -113,14 +113,14 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 		}
 		return asked.ID, bodies[hit.Key()].Fields
 	}
-	answers := func(run, login string) (found, answered bool) {
+	answers := func(run, login string) bool {
 		t.Helper()
-		node, found, err := refs.Node(context.Background(), database.Pool, recordedReader(t, database.Pool, model.BrowserActor(login)),
+		node, found, err := refs.Node(context.Background(), database.Pool, recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: login}),
 			graphstore.KindInteraction, run, false)
-		if err != nil {
-			t.Fatalf("read %s's run: %v", login, err)
+		if err != nil || !found {
+			t.Fatalf("read %s's run: found %t, %v", login, found, err)
 		}
-		return found, slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return frame.Data["text"] == words })
+		return slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return frame.Data["text"] == words })
 	}
 	counts := func(who, given, want string) {
 		t.Helper()
@@ -132,16 +132,16 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	seedMember(t, database, deps, "bob", "full", "")
 	counted, given := ask("bob")
 	counts("bob", given, "2")
-	if _, answered := answers(counted, "bob"); !answered {
+	if !answers(counted, "bob") {
 		t.Fatal("bob's run answers none of its frames while he may read both children")
 	}
 	hideProject(t, database, deps, "HIDE")
-	if found, _ := answers(counted, "bob"); found {
-		t.Error("bob's run, which counted a child in HIDE, is still there once he has lost HIDE")
+	if answers(counted, "bob") {
+		t.Error("bob's run, which counted a child in HIDE, still answers its frames once he has lost HIDE")
 	}
 	apart, given := ask("bob")
 	counts("bob", given, "1")
-	if _, answered := answers(apart, "bob"); !answered {
+	if !answers(apart, "bob") {
 		t.Error("bob's run that counted no child in HIDE answers none of its frames")
 	}
 	_, given = ask("alice")

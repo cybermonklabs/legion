@@ -4,13 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerManagesPushSubscriptions},
-		Method:     http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: callerRule{Kind: callerBrowserSignIn},
+		Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: callerRule{Kind: callerBrowserSignIn},
 		Sight:       sightOwn,
 		Description: "Turn off push for this browser's subscription. The id is the endpoint's base64url SHA-256 digest. Another person's subscription is treated as not found.",
 		Handler:     s.deletePushSubscription,

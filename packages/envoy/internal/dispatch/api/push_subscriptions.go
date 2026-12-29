@@ -10,8 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
@@ -116,23 +114,11 @@ func (s *server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NoIdentity, "unauthorized")
 		return
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	err = pushstore.Put(ctx, pool, pushstore.Subscription{
+		Endpoint: body.Endpoint, Login: actor.ID, P256dh: body.Keys.P256dh, Auth: body.Keys.Auth,
+		Origin: origin, DeviceLabel: body.DeviceLabel, SessionGeneration: generation,
+	}, s.deps.pushCanonicalOrigin, s.deps.pushFormerOrigins, pushWaitingIDs)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	err = store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) error {
-		return pushstore.Put(ctx, tx, pushstore.Subscription{
-			Endpoint: body.Endpoint, Login: actor.ID, P256dh: body.Keys.P256dh, Auth: body.Keys.Auth,
-			Origin: origin, DeviceLabel: body.DeviceLabel, SessionGeneration: generation,
-		}, s.deps.pushCanonicalOrigin, s.deps.pushFormerOrigins, pushWaitingIDs)
-	})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -177,12 +163,7 @@ func (s *server) deletePushSubscription(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer tx.Rollback(ctx)
-	var removed bool
-	err = store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) error {
-		var err error
-		removed, err = pushstore.DeleteByID(ctx, tx, actor.ID, digest[:])
-		return err
-	})
+	removed, err := pushstore.DeleteByID(ctx, tx, actor.ID, digest[:])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -4,13 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerManagesProjectAccess},
-		Method:     http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Caller: callerRule{Kind: callerPersonApprove},
+		Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Caller: callerRule{Kind: callerPersonApprove},
 		Sight: sightPath, AdminsReach: true,
 		Description: "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
 			"each a full member; an administrator's agent credential writes only a project its own list names. " +

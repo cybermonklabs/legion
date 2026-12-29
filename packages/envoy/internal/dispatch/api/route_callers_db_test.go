@@ -48,174 +48,53 @@ const (
 		"the router's refusal of a keyed write names no key and stores nothing under it"
 	decisionHiddenIssue = "decided difference in R3 of dispatch://INFRA-10018/spec#b-r3: " +
 		"row security answers an issue that the caller does not see as a missing one"
-	decisionHiddenItem = "decided difference in R6 of dispatch://INFRA-10019/spec#b-r-answers-order: " +
-		"row security answers an item that the caller does not see as a missing one"
-	decisionHiddenSession = "decided difference in R6 (d) of dispatch://INFRA-10019/spec#b-r-answers-order: " +
-		"an upload to a session that the caller does not see is answered as one to an id that nobody has"
-	decisionUnknownFollower = "decided difference in R6 (i) of dispatch://INFRA-10019/spec#b-r-answers-order: " +
-		"once a project is private, nobody adds a follower that they see nowhere"
-	decisionSessionProject = "decided difference in R2 of dispatch://INFRA-10019/spec#b-r-session-writers: " +
-		"what a session writes or is sent follows the project that a token of its own gave the session, and has none before"
-	decisionLimitedMember = "decided difference in R1 of dispatch://INFRA-10018/spec#b-r1 and in R6 of dispatch://INFRA-10019/spec#b-r-answers-order: " +
-		"a limited member reads and writes what it sees, and anything else is missing for it"
+	decisionLimitedMember = "decided difference in R1 of dispatch://INFRA-10018/spec#b-r1: " +
+		"a limited member reads the issues of the projects it sees"
 )
 
 type callerOutcome struct {
 	status int
 	code   apicode.Code
-	keyed  bool
 }
 
 var callersOutsideTheProject = []string{"account-entry", "daemon-other", "outsider", "personal-noscope", "personal-person",
 	"personal-person-approve", "personal-person-login", "service-only", "service-only-login", "shared"}
 
-var callersUnderAToken = []string{"personal-noscope", "personal-person", "personal-person-approve", "personal-person-login", "shared"}
-
-var callerDeliveryAccepts = []string{"POST /api/v1/messages/{id}/deliveries/{attempt}/accept", "PUT /api/v2/messages/{id}/deliveries/{attempt}/state"}
-
-var refusedLimitedMember = []callerOutcome{{status: http.StatusForbidden, code: apicode.RestrictedMember}}
-
-var callerRowSecurityChanges = []struct {
-	decision        string
-	mounts, callers []string
-	whilePublic     bool
-	answered        []callerOutcome
-	answers         callerOutcome
+var callerIssueChanges = []struct {
+	decision          string
+	mounts, callers   []string
+	whilePublic       bool
+	answered, answers callerOutcome
 }{
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
 		mounts:   []string{"GET /api/v1/issues/resolve", "PUT /api/v1/me/issues/{key}/state"},
-		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
-	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
-		mounts:   []string{"PATCH /api/v2/me/marks/{kind}/{id}"},
-		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound}},
+		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
+	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"PATCH /api/v2/me/marks/{kind}/{id}"},
+		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.IssueNotFound}},
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"PATCH /api/v2/me/marks"},
-		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.AskNotFound}},
-		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound, keyed: true}},
-	{decision: decisionHiddenIssue, callers: slices.Concat(callersUnderAToken, []string{"account-entry", "outsider"}),
-		mounts: []string{"POST /api/v1/issues/{key}/comments"},
-		answered: []callerOutcome{{status: http.StatusBadRequest, code: apicode.ActorKind},
-			{status: http.StatusNotFound, code: apicode.NotFound}},
-		answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
-	{decision: decisionHiddenItem, callers: callersOutsideTheProject,
-		mounts: []string{"GET /api/v1/agents/{session_id}/artifacts/{slug}",
-			"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}"},
-		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.ArtifactNotFound}},
-	{decision: decisionHiddenItem, callers: callersOutsideTheProject, mounts: callerOnBothVersions(http.MethodGet, "/handoffs/{id}"),
-		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.HandoffNotFound}},
-	{decision: decisionHiddenItem, callers: callersOutsideTheProject, mounts: callerOnBothVersions(http.MethodGet, "/broadcasts/{id}"),
-		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.BroadcastNotFound}},
-	{decision: decisionHiddenItem, callers: callersOutsideTheProject, mounts: callerOnBothVersions(http.MethodGet, "/near-copy-checks/{id}"),
-		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NearCopyCheckNotFound}},
-	{decision: decisionHiddenItem, callers: callersUnderAToken,
-		mounts: []string{"PATCH /api/v1/asks/{id}", "POST /api/v1/asks/{id}/resolve",
-			"PUT /api/v1/asks/{id}/followers/{session_id}", "DELETE /api/v1/asks/{id}/followers/{session_id}"},
-		answered: []callerOutcome{{status: http.StatusBadRequest, code: apicode.ActorKind}},
-		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
-	{decision: decisionHiddenItem, callers: []string{"account-entry", "personal-noscope", "shared"},
-		mounts:   []string{"PATCH /api/v2/asks/{id}", "PUT /api/v2/asks/{id}/state"},
-		answered: []callerOutcome{{status: http.StatusForbidden, code: apicode.OAuthScopeRequired}},
-		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.AskNotFound}},
-	{decision: decisionSessionProject, callers: []string{"session-own", "session-other"}, mounts: callerOnBothVersions(http.MethodPost, "/broadcasts"),
-		answered: []callerOutcome{{status: http.StatusCreated}},
-		answers:  callerOutcome{status: http.StatusForbidden, code: apicode.SessionProjectHidden, keyed: true}},
-	{decision: decisionSessionProject, callers: []string{"session-other"}, mounts: callerOnBothVersions(http.MethodPost, "/agents/{session_id}/messages"),
-		answered: []callerOutcome{{status: http.StatusCreated}},
-		answers:  callerOutcome{status: http.StatusForbidden, code: apicode.SessionProjectHidden, keyed: true}},
-	{decision: decisionSessionProject, callers: callersUnderAToken, mounts: callerDeliveryAccepts,
-		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.MessageNotFound}},
-		answers:  callerOutcome{status: http.StatusOK, keyed: true}},
-	{decision: decisionSessionProject, callers: []string{"daemon", "job", "session-other"},
-		mounts:   callerDeliveryAccepts,
-		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.MessageNotFound}},
-		answers:  callerOutcome{status: http.StatusForbidden, code: apicode.ActorSessionMismatch, keyed: true}},
-	{decision: decisionHiddenSession, callers: []string{"cookie", "iap", "outsider"},
-		mounts:   callerOnBothVersions(http.MethodPost, "/agents/{session_id}/artifacts"),
-		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.NotFound}},
-		answers:  callerOutcome{status: http.StatusCreated, keyed: true}},
-	{decision: decisionHiddenSession, callers: callersUnderAToken,
-		mounts:   callerOnBothVersions(http.MethodPost, "/agents/{session_id}/artifacts"),
-		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.NotFound}},
-		answers:  callerOutcome{status: http.StatusBadRequest, code: apicode.ActorKind, keyed: true}},
-	{decision: decisionUnknownFollower, callers: []string{"cookie", "iap"}, mounts: []string{"PUT /api/v1/asks/{id}/followers/{session_id}"},
-		answered: []callerOutcome{{status: http.StatusNoContent}},
-		answers:  callerOutcome{status: http.StatusBadRequest, code: apicode.FollowerInput}},
+		answered: callerOutcome{http.StatusNotFound, apicode.AskNotFound}, answers: callerOutcome{http.StatusNotFound, apicode.IssueNotFound}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v1/issues"},
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusOK}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
-		mounts: slices.Concat([]string{"GET /api/v1/issues/resolve", "PUT /api/v1/me/asks/{id}/snooze"},
-			callerOnBothVersions(http.MethodGet, "/references")),
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"PUT /api/v1/asks/{id}/asked-of"},
-		answered: []callerOutcome{{status: http.StatusBadRequest, code: apicode.AssigneeNotAllowed}},
-		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: callerOnBothVersions(http.MethodPost, "/definitions"),
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound, keyed: true}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
-		mounts:   []string{"PUT /api/v1/me/issues/{key}/state"},
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
-		mounts:   []string{"PATCH /api/v2/me/marks/{kind}/{id}"},
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"PATCH /api/v2/me/marks"},
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound, keyed: true}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"POST /api/v1/issues/{key}/comments"},
-		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.NotFound}},
-		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
-		mounts: []string{"GET /api/v1/agents/{session_id}/artifacts/{slug}", "GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
-			"GET /api/v1/me/documents/{id}/read", "PUT /api/v1/me/documents/{id}/read", "GET /api/v2/me/marks/{kind}/{id}"},
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.ArtifactNotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: callerOnBothVersions(http.MethodGet, "/broadcasts/{id}"),
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.BroadcastNotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: callerOnBothVersions(http.MethodGet, "/handoffs/{id}"),
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.HandoffNotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
-		mounts:   callerOnBothVersions(http.MethodGet, "/near-copy-checks/{id}"),
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NearCopyCheckNotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: callerOnBothVersions(http.MethodPost, "/broadcasts"),
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusBadRequest, code: apicode.BroadcastEmpty, keyed: true}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
-		mounts:   callerOnBothVersions(http.MethodPost, "/search-records/{id}/opened-hits"),
-		answered: []callerOutcome{{status: http.StatusForbidden, code: apicode.SearchRecordNotYours}},
-		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.SearchRecordNotFound}},
+		answered: callerOutcome{http.StatusForbidden, apicode.RestrictedMember}, answers: callerOutcome{status: http.StatusOK}},
+	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v1/issues/resolve"},
+		answered: callerOutcome{http.StatusForbidden, apicode.RestrictedMember}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
 }
 
-func callerOnBothVersions(method, pattern string) []string {
-	return []string{method + " /api/v1" + pattern, method + " /api/v2" + pattern}
-}
-
-func (mount callerMount) answered(want callerAnswer, outcomes []callerOutcome) bool {
-	return slices.ContainsFunc(outcomes, func(outcome callerOutcome) bool {
-		return want.Status == outcome.status && want.Code == mount.outcomeCode(outcome)
-	})
-}
-
-func (mount callerMount) outcomeCode(outcome callerOutcome) string {
-	if outcome.code.IsZero() {
-		return ""
+func (mount callerMount) outcomeOf(reply callerReply, outcome callerOutcome) callerReply {
+	reply.status, reply.code = outcome.status, ""
+	if outcome.status >= http.StatusBadRequest {
+		reply.cacheControl = ""
 	}
-	return mount.codeName(outcome.code)
-}
-
-func (mount callerMount) changedTo(reply callerReply, outcome callerOutcome) callerReply {
-	changed := callerReply{status: outcome.status, code: mount.outcomeCode(outcome), connection: reply.connection,
-		namesKey: outcome.keyed, namesExpiry: reply.namesExpiry}
-	if outcome.status < http.StatusBadRequest {
-		changed.cacheControl = reply.cacheControl
+	if !outcome.code.IsZero() {
+		reply.code = mount.codeName(outcome.code)
 	}
-	return changed
+	return reply
 }
 
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(string) (callerAnswer, bool)) (string, callerReply, bool) {
-	for _, change := range callerRowSecurityChanges {
+	for _, change := range callerIssueChanges {
 		if slices.Contains(change.mounts, mount.name()) && slices.Contains(change.callers, kind.id) &&
-			(change.whilePublic || want.Projects == "") && mount.answered(want, change.answered) {
-			return change.decision, mount.changedTo(want.reply(), change.answers), true
-		}
-	}
-	if kind.id == "restricted" && mount.route.Sight == sightFiltered && mount.answered(want, refusedLimitedMember) {
-		if outsider, ok := base("outsider"); ok {
-			return decisionLimitedMember, outsider.reply(), true
+			(change.whilePublic || want.Projects == "") && mount.outcomeOf(want.reply(), change.answered) == want.reply() {
+			return change.decision, mount.outcomeOf(want.reply(), change.answers), true
 		}
 	}
 	rule := mount.rule()
@@ -330,25 +209,6 @@ func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capture
 	return credential
 }
 
-// hiddenMessage reads the message that an attempt's path names as the tables' owner, and names its project where the
-// caller does not see it. Which caller comes before in the walk decides whether the addressed session has a project.
-func (w *callerWorld) hiddenMessage(t *testing.T, mount callerMount, kind capturedCaller, built callerBuilt) (string, bool) {
-	t.Helper()
-	if !mount.acceptsAttempt() {
-		return "", false
-	}
-	call, resolves := w.callOf(t, mount, kind, built.send, built.target)
-	if !resolves {
-		return "", false
-	}
-	var project *string
-	if err := w.database.Pool.QueryRow(context.Background(), `select project_key from messages where id = $1::uuid`,
-		mount.pathValue(built.send.target, "{id}")).Scan(&project); err != nil {
-		t.Fatalf("read the project of the message that %s names: %v", built.send.target, err)
-	}
-	return deref(project), project != nil && !viewerReads(call.viewer, *project)
-}
-
 var limitedTokenRefusals = []apicode.Code{apicode.ReadOnlyToken, apicode.AsOfTokenNotServed, apicode.ResultsOnlyToken, apicode.ApproveOnlyToken, apicode.DeploysOnlyToken}
 
 func (mount callerMount) routerRefusal(reply callerReply, credential callerCredential) (string, bool) {
@@ -448,8 +308,6 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		}
 		return probed.reply, probed.ran, probed.key
 	}
-	credential := w.credentialOf(t, mount, kind, built)
-	unclaimed := false
 	if keyedMethod(mount.route) && want.status >= http.StatusBadRequest {
 		reply, ran, key := probe()
 		base, _ := run.baseOf(row)(kind.id)
@@ -462,14 +320,12 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			} else {
 				run.count(passGate, "a refusal of the router's of a keyed write, naming no key and leaving no row, "+rule.Kind.String())
 			}
-		case base.NamesKey && credential.hidden && w.keyless(t, want, built.sentKey):
-			unclaimed = true
-			run.count(passGate, "a hidden target's refusal, naming no key and leaving no row, "+rule.Kind.String())
 		case base.NamesKey && !want.namesKey:
-			run.fail(passGate, "%s: the base answered %s and the head %s, naming no key, which only a refusal of the router's or of a hidden target does; the route's own chain ran the handler %d times",
+			run.fail(passGate, "%s: the base answered %s and the head %s, naming no key, which only a refusal of the router's does; the route's own chain ran the handler %d times",
 				where, base.reply(), want, ran)
 		}
 	}
+	credential := w.credentialOf(t, mount, kind, built)
 	if credential.resolves {
 		switch _, inTable := callerRuleTable[rule.Kind]; {
 		case !inTable:
@@ -482,12 +338,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			run.count(passRuleTable, rule.Kind.String()+" "+credential.admission.String())
 		}
 	}
-	if kind.id != "session-own" && (want.succeeded() || want.code == mount.codeName(apicode.ActorSessionMismatch)) {
-		if project, hidden := w.hiddenMessage(t, mount, kind, built); hidden {
-			run.fail(passGate, "%s: it was answered %s for a message of the project %s, which the caller does not see", where, want, project)
-		}
-	}
-	if credential.hidden && (credential.admission != callerAdmits || unclaimed) && strings.Contains(mount.pattern, "{id}") {
+	if credential.hidden && credential.admission != callerAdmits && strings.Contains(mount.pattern, "{id}") {
 		id := mount.pathValue(built.send.target, "{id}")
 		missing := built.send.rekeyed()
 		missing.target = strings.Replace(missing.target, id, uuid.NewString(), 1)

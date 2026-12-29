@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func runWritesSeen(t *testing.T, database *store.Store) {
@@ -287,9 +286,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the token's run: %v", err)
 	}
-	requests := storetest.Request(t, rig.database)
-	readCtx, aliceToken := goingReplayReaderForTest(t, rig.database.Pool, aliceToken)
-	node, found, err := refs.Node(readCtx, requests.Pool, aliceToken, graphstore.KindInteraction, asked.ID, true)
+	node, found, err := refs.Node(ctx, pool, recordedReader(t, pool, aliceToken), graphstore.KindInteraction, asked.ID, true)
 	if err != nil || !found {
 		t.Fatalf("the token that asked reads its run: found %t, %v", found, err)
 	}
@@ -390,10 +387,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		t.Fatalf("the asker's person node: held %t, %v", held, err)
 	}
 	requireFramesHeldAsValues(t, rig.database, id, 2)
-	seedMember(t, rig.database, rig.server.deps, "older-pod-asker@example.com", "full", "")
-	requests := storetest.Request(t, rig.database)
-	readCtx, reader := goingReplayReaderForTest(t, pool, model.BrowserActor("older-pod-asker@example.com"))
-	if _, found, err := refs.Node(readCtx, requests.Pool, reader, graphstore.KindInteraction, id, true); err != nil || !found {
+	if _, found, err := refs.Node(ctx, pool, recordedReader(t, pool, model.Actor{Kind: "user", ID: "older-pod-asker@example.com"}), graphstore.KindInteraction, id, true); err != nil || !found {
 		t.Fatalf("the asker reads the run the older pod recorded: found %t, %v", found, err)
 	}
 }

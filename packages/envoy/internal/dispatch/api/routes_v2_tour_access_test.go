@@ -88,9 +88,7 @@ func accessTourSteps() []tourStep {
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				key := tour.project(t)
 				seedPrivacyPreparation(t, accessFixture{database: tour.database}, key, "preparing", 1)
-				if !tour.exported {
-					t.Cleanup(func() { seedPrivacyPreparation(t, accessFixture{database: tour.database}, key, "cancelled", 2) })
-				}
+				t.Cleanup(func() { seedPrivacyPreparation(t, accessFixture{database: tour.database}, key, "cancelled", 2) })
 				return tourRequest{
 					Path: map[string]string{"key": key, "store": "archive"},
 					Body: map[string]any{"revision": 1, "held": "held"},

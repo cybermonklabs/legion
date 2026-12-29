@@ -6,16 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -29,10 +26,6 @@ const goingEventColumns = `sequence, name, data`
 const goingTerminalWrites = 3
 
 var errGoingRunGone = fmt.Errorf("the record holds no such run: %w", pgx.ErrNoRows)
-
-func goingRowMissing(err error) bool {
-	return errors.Is(err, pgx.ErrNoRows) || goingrun.HiddenRow(err)
-}
 
 type goingRequest struct {
 	ID        string                   `json:"id"`
@@ -65,15 +58,6 @@ type goingRunState struct {
 
 func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, project, words string) (goingRequest, error) {
 	run := graphstore.Interaction{Author: author.Recorded(), Project: project, Words: words}
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
-		viewer, err := s.requestViewer(ctx)
-		if err != nil {
-			return goingRequest{}, err
-		}
-		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, project) {
-			run.Project = ""
-		}
-	}
 	stored, err := json.Marshal(run.Author)
 	if err != nil {
 		return goingRequest{}, err
@@ -128,12 +112,12 @@ func (s *server) readLiveGoingRun(ctx context.Context, id string) (model.Actor, 
 var goingNextFrame = `
 	select next.sequence,
 	       ` + graphstore.FrameValueSQL("next.sequence", "$2::text", "$3::jsonb") + `,
-	       coalesce(next.ending, 0),
+	       next.ended,
 	       now()
 	from going_requests r
 	cross join lateral (
 		select ` + graphstore.RunNextSequenceSQL("r.id") + ` as sequence,
-		       ` + graphstore.RunEndingSQL("r.id") + ` as ending
+		       ` + graphstore.RunEndingSQL("r.id") + ` is not null as ended
 	) next
 	where r.id = $1::uuid
 	for key share of r`
@@ -164,38 +148,34 @@ func appendGoingEvent(ctx context.Context, pool goingFrameStore, requestID strin
 	defer tx.Rollback(ctx)
 	var sequence int
 	var value string
-	var ending int
+	var ended bool
 	var at time.Time
-	err = store.AsOwnerIn(ctx, tx, store.OwnerStatesDerivedGraph, func(owner store.Queryer) error {
-		return owner.QueryRow(ctx, goingNextFrame, requestID, event.Name, data).Scan(&sequence, &value, &ending, &at)
-	})
+	err = tx.QueryRow(ctx, goingNextFrame, requestID, event.Name, data).Scan(&sequence, &value, &ended, &at)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errGoingRunGone
 	}
 	if err != nil {
 		return 0, fmt.Errorf("read the next frame of run %s: %w", requestID, err)
 	}
-	if ending != 0 {
-		return 0, goingFrameEnded{sequence: ending}
+	if ended {
+		return 0, pgx.ErrNoRows
 	}
 	batch := &pgx.Batch{}
 	if err := graphstore.QueueFrameTuple(batch, graphstore.FrameTuple(requestID, value, at)); err != nil {
 		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
 	}
 	batch.Queue(goingFrameRow, requestID, sequence, event.Name, data)
-	if err := store.AsOwner(ctx, tx, store.OwnerStatesDerivedGraph, func(owner pgx.Tx) error {
-		results := owner.SendBatch(ctx, batch)
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
-		}
-		rowErr := results.QueryRow().Scan(&sequence)
-		if err := results.Close(); rowErr == nil {
-			rowErr = err
-		}
-		return rowErr
-	}); err != nil {
-		return 0, err
+	results := tx.SendBatch(ctx, batch)
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
+	}
+	rowErr := results.QueryRow().Scan(&sequence)
+	if err := results.Close(); rowErr == nil {
+		rowErr = err
+	}
+	if rowErr != nil {
+		return 0, rowErr
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
@@ -208,9 +188,7 @@ func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string
 	if err != nil {
 		return nil, fmt.Errorf("begin a frame of run %s: %w", requestID, err)
 	}
-	if err := store.AsOwner(ctx, tx, store.OwnerStatesDerivedGraph, func(owner pgx.Tx) error {
-		return lockGoingRun(ctx, owner, requestID)
-	}); err != nil {
+	if err := lockGoingRun(ctx, tx, requestID); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -219,12 +197,6 @@ func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string
 
 var errGoingRunNodeHeld = errors.New("the run's interaction node is held by another transaction")
 
-type goingFrameEnded struct{ sequence int }
-
-func (goingFrameEnded) Error() string { return "the Going run already has a terminal frame" }
-
-func (goingFrameEnded) Unwrap() error { return pgx.ErrNoRows }
-
 const goingRunNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
 
 func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
@@ -232,12 +204,7 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	if err != nil || locked {
 		return err
 	}
-	var written graphstore.RunWritten
-	err = store.AsOwner(ctx, tx, store.OwnerStatesDerivedGraph, func(owner pgx.Tx) error {
-		var err error
-		written, err = graphstore.WriteRun(ctx, owner, requestID)
-		return err
-	})
+	written, err := graphstore.WriteRun(ctx, tx, requestID)
 	if err != nil {
 		return err
 	}
@@ -262,14 +229,6 @@ func endGoingRun(ctx context.Context, pool goingFrameStore, requestID string, ev
 		sequence, err := appendGoingEvent(ctx, pool, requestID, event)
 		if err == nil {
 			return goingEvent{Sequence: sequence, Event: event}, nil
-		}
-		var ended goingFrameEnded
-		if errors.As(err, &ended) {
-			stored, readErr := readGoingTerminalEvent(ctx, pool, requestID)
-			if errors.Is(readErr, pgx.ErrNoRows) {
-				return goingEvent{}, ended
-			}
-			return stored, readErr
 		}
 		if errors.Is(err, errGoingRunGone) || !errors.Is(err, pgx.ErrNoRows) {
 			return goingEvent{}, err
@@ -312,9 +271,11 @@ var goingRunStateOf = `
 	from going_requests r
 	where r.id = $1::uuid`
 
-func readGoingStreamIn(ctx context.Context, q interface {
-	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
-}, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {
+func (s *server) readGoingStream(ctx context.Context, requestID string, after int) ([]goingEvent, goingRunState, error) {
+	return s.readGoingStreamAt(ctx, requestID, after, nil)
+}
+
+func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {
 	var frames []goingEvent
 	var state goingRunState
 	batch := &pgx.Batch{}
@@ -328,7 +289,7 @@ func readGoingStreamIn(ctx context.Context, q interface {
 	batch.Queue(goingRunStateOf, requestID, cut).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&state.Terminal, &state.PastDeadline, &state.Withdrawn)
 	})
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, goingRunState{}, err
 	}
 	return frames, state, nil
@@ -338,14 +299,10 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	ending := state.Terminal
 	if ending == 0 {
 		stored, err := endGoingRun(ctx, s.deps.Store.Pool, requestID, graphstore.RunWithdrawal)
-		var ended goingFrameEnded
-		if errors.As(err, &ended) {
-			ending = ended.sequence
-		} else if err != nil {
+		if err != nil {
 			return goingEvent{}, err
-		} else {
-			ending = stored.Sequence
 		}
+		ending = stored.Sequence
 	}
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
@@ -371,22 +328,7 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 	for _, key := range counted {
 		kinds, ids = append(kinds, "issue"), append(ids, key)
 	}
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := store.ExecLockWait(ctx, tx, `
-		select public.dispatch_lock_going_inputs($1::uuid, $2::text[], $3::text[], $4::uuid[], $5::uuid[])
-	`, requestID, kinds, ids, comments, messages); err != nil {
-		return err
-	}
-	if err := store.ExecLockWait(ctx, tx, `
-		select 1 from going_requests where id = $1::uuid for no key update
-	`, requestID); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `
+	_, err := s.deps.Store.Pool.Exec(ctx, `
 		with sources as (
 			insert into going_request_sources (request_id, kind, item_id)
 			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
@@ -397,10 +339,7 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 		union all
 		select $1::uuid, null::uuid, post from unnest($5::uuid[]) as post
 	`, requestID, kinds, ids, comments, messages)
-	if err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return err
 }
 
 func scanGoingRequest(row pgx.Row) (goingRequest, error) {

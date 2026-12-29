@@ -110,7 +110,7 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 		select key from backlog_listed
 	), ` + issueAdvancesTerms + priorityReadSelect(
 	`(
-			select m.priority, i.status, i.project_key as project,
+			select m.priority, i.status,
 			       count(*) filter (where i.closed_at is null) as open,
 			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
 			       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
@@ -123,7 +123,7 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 				where a.state = 'open' and a.issue_key in (select key from member_issue)
 				group by a.issue_key
 			) open_asks on open_asks.issue_key = i.key
-			group by m.priority, i.status, i.project_key
+			group by m.priority, i.status
 		 ) counted`,
 	`
 			select m.priority, max(member_event.created_at) as newest_at
@@ -136,8 +136,7 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 			           limit `+strconv.Itoa(priorityFaultRows)+`
 			         ) i`,
 	`i`,
-	`backlog_listed i`,
-	`select distinct project_key as project from in_backlog`)
+	`backlog_listed i`)
 
 var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
 	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts

@@ -168,16 +168,12 @@ func orderedIssueListingQuery(filters, projectFilter string, parameters int, pin
 	if readAdvances {
 		terms = reads.advancesTerms + `, ` + terms
 	}
-	openAsks := issueOpenAsksJoin
-	if source == listingAtCut {
-		openAsks = issueOpenAsksJoinAtCut
-	}
 	return `with recursive ` + reads.filterTerms + `, ` + priorityTerms + `, ` + filteredTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances, values, openAsks, listingProgressJoin(source, paged), issueMovedJoin) + `
+	` + issueSummaryJoins(readAdvances, values, listingProgressJoin(source, paged), issueMovedJoin) + `
 	order by ` + order + `
 `
 }
@@ -674,9 +670,8 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 		where a.is_primary
 	) spec on spec.issue_key = i.key`
 
-func issueSummaryJoins(readAdvances bool, values listingValues, openAsks, progress, moved string) string {
+func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved string) string {
 	joins := issueSubjectsJoins + `
-	` + openAsks + `
 	` + progress + `
 	`
 	if readAdvances {
@@ -693,28 +688,11 @@ const issueSubjectsJoins = `left join (
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
-	` + issueSummaryPrimaryArtifactJoin
-
-const issueOpenAsksJoin = `left join (
+	` + issueSummaryPrimaryArtifactJoin + `
+	left join (
 		select a.issue_key, count(*) as total
 		from asks a
 		where a.state = 'open' and a.issue_key in (select key from subjects)
-		group by a.issue_key
-	) open_asks on open_asks.issue_key = i.key`
-
-var issueOpenAsksJoinAtCut = `left join (
-		select a.issue_key, count(*) as total
-		from (
-			select newest.id::uuid as id
-			from (
-				select distinct on (e.payload->>'id') e.payload->>'id' as id, e.payload->>'state' as state
-				from ` + asof.AskEventsAtCut(`array(select k.id::text from public.asks k where k.issue_key = any(array(select key from subjects)))`, asof.CutArgument) + `
-				order by e.payload->>'id', e.id desc
-			) newest
-			where coalesce(newest.state, 'open') = 'open'
-			offset 0
-		) open_ask
-		join public.asks a on a.id = open_ask.id
 		group by a.issue_key
 	) open_asks on open_asks.issue_key = i.key`
 
@@ -1139,9 +1117,9 @@ func (s *server) finishIssueListing(
 		if !ok {
 			return nil, false
 		}
-		if err := roster.judge(r.Context(), s.deps.Store.Pool, len(issues), func(index int) *displaymodel.IssueSummary { return &issues[index] }, s.clock().Now()); err != nil {
-			s.writeHandlerError(w, r, err)
-			return nil, false
+		now := s.clock().Now()
+		for index := range issues {
+			roster.judge(&issues[index], now)
 		}
 	}
 	if routeStatus != "" {
@@ -1718,11 +1696,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
-		roster, err := s.shownRosterOrUnknown(r.Context()).judging(r.Context(), s.deps.Store.Pool, read.Claim)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+		roster := s.routeRosterOrUnknown(r.Context())
 		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}
@@ -1937,9 +1911,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	projection.children = &read.children
 	if err := projection.apply(ctx, s.deps.Store.Pool, false); err != nil {
 		return issueRead{}, err
-	}
-	if copiesContent(ctx) {
-		collectIssueKeys(ctx, append(projection.keys(), read.issue.Key)...)
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]

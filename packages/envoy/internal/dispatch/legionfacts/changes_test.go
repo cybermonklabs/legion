@@ -20,21 +20,6 @@ func factsDatabase(t *testing.T) *store.Pool {
 	return storetest.Open(t).Pool
 }
 
-func seedFactsIssues(t *testing.T, pool *store.Pool, numbers ...int) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, factsProject); err != nil {
-		t.Fatalf("write the project the facts belong to: %v", err)
-	}
-	if _, err := pool.Exec(t.Context(), `
-		insert into issues (key, project_key, number, title, rank, created_by, created_at)
-		select $1 || '-' || n, $1, n, 'An issue with stored facts', lpad(n::text, 8, '0'),
-		       '{"kind":"user","id":"alice"}'::jsonb, $3
-		from unnest($2::int[]) as n
-	`, factsProject, numbers, factsOpened); err != nil {
-		t.Fatalf("write the issues the facts belong to: %v", err)
-	}
-}
-
 func workedAt(day, hour int) time.Time {
 	return time.Date(2026, 11, day, hour, 0, 0, 0, time.UTC)
 }
@@ -97,7 +82,6 @@ func closeMarkProblems(marked, closes []string) []string {
 
 func TestOneFactsWriteLogsOneIssueFactsChange(t *testing.T) {
 	pool := factsDatabase(t)
-	seedFactsIssues(t, pool, 1)
 	first, last, closed := workedAt(4, 9), workedAt(4, 17), workedAt(4, 18)
 	head := changeLogHead(t, pool)
 
@@ -125,7 +109,9 @@ func TestOneFactsWriteLogsOneIssueFactsChange(t *testing.T) {
 
 func TestOneFilingsWriteLogsOneIssueFilingsChange(t *testing.T) {
 	pool := factsDatabase(t)
-	seedFactsIssues(t, pool, 1, 2)
+	if _, err := pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, factsProject); err != nil {
+		t.Fatalf("write the project a filing belongs to: %v", err)
+	}
 	filed := workedAt(4, 10)
 	filing := Filing{Project: factsProject, IssueFiling: metrics.IssueFiling{FiledIssue: metrics.FiledIssue{
 		Key: "LEGION-2", At: filed, Filer: "architect", FilerIssue: "LEGION-1", FilerPhase: "design", Class: metrics.ClassInTreeAtDesign,
@@ -165,7 +151,6 @@ func TestOneFilingsWriteLogsOneIssueFilingsChange(t *testing.T) {
 
 func TestAFactsWriteThatMovesOnlyTheUpdatedTimeLogsNoChange(t *testing.T) {
 	pool := factsDatabase(t)
-	seedFactsIssues(t, pool, 2)
 	first, last := workedAt(4, 9), workedAt(4, 17)
 	row := workedRow("LEGION-2", &first, &last, nil)
 	if _, err := WriteProject(t.Context(), pool, ProjectWrite{Project: factsProject, Rows: []Row{row}, Whole: true}); err != nil {
@@ -199,7 +184,6 @@ func TestAFactsWriteThatMovesOnlyTheUpdatedTimeLogsNoChange(t *testing.T) {
 
 func TestAFactsChangeMarksTheIssuesCloseDaysAndNoWorkDay(t *testing.T) {
 	pool := factsDatabase(t)
-	seedFactsIssues(t, pool, 3, 4)
 	first, last := workedAt(4, 22), workedAt(5, 3)
 	movedFirst, movedLast := workedAt(4, 20), workedAt(5, 6)
 	closed, closedLater, closedAgain := workedAt(6, 10), workedAt(8, 9), workedAt(9, 15)

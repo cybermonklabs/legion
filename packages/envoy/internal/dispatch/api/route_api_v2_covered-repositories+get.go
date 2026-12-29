@@ -2,14 +2,11 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsProjectRepositories},
-		Method:     http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerServiceAlone},
+		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerServiceAlone},
 		Sight: sightOpenOnly,
 		Read:  readNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +

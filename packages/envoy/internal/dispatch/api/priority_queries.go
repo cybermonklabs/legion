@@ -44,7 +44,7 @@ const (
 
 var priorityStoredFieldTerms = `members as materialized (
 		select m.issue_key as key, m.priority_id as priority, m.own, m.inherited,
-		       m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.project_key
+		       m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq
 		from priority_members m
 		where m.priority_id = any($1::text[])
 			and ` + priorityProjectFilterOn("m") + `
@@ -75,7 +75,7 @@ func priorityReadQueryOf(advances string) string {
 	), unplaced as (
 		select i.key, i.project_key, i.updated_at` + priorityUnplacedFrom + `
 	), member_counts as materialized (
-		select m.priority, m.status, m.project_key as project,
+		select m.priority, m.status,
 		       count(*) filter (where m.closed_at is null) as open,
 		       count(*) filter (where m.closed_at is null and m.claimed) as claimed,
 		       coalesce(sum(open_asks.total) filter (where m.closed_at is null), 0)::bigint as asks,
@@ -93,7 +93,7 @@ func priorityReadQueryOf(advances string) string {
 			where a.state = 'open'
 			group by a.issue_key
 		) open_asks on open_asks.issue_key = m.key
-		group by m.priority, m.status, m.project_key
+		group by m.priority, m.status
 	), ` + priorityStoredOriginTerms + `, in_backlog as (
 		select distinct o.key from backlog_origins o
 	), ` + priorityBacklogListTerm + ` as (
@@ -119,8 +119,7 @@ func priorityReadQueryOf(advances string) string {
 			         join issues i on i.key = listed.key`,
 		`listed`,
 		`backlog_listed listed
-			         join issues i on i.key = listed.key`,
-		`select distinct m.project_key as project from members m join in_backlog b on b.key = m.key`)
+			         join issues i on i.key = listed.key`)
 }
 
 var priorityUnplacedFrom = `
@@ -130,12 +129,12 @@ var priorityUnplacedFrom = `
 			and ` + priorityProjectFilter + `
 			and not exists (select 1 from members m where m.key = i.key)`
 
-func priorityReadSelect(counts, newest, unplaced, moved, parked, parkedProjects string) string {
+func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 	return `
 	select
 		(select coalesce(jsonb_agg(jsonb_build_object(
 		        'priority', counted.priority, 'status', counted.status, 'open', counted.open,
-		        'claimed', counted.claimed, 'asks', counted.asks, 'closed', counted.closed, 'project', counted.project)), '[]'::jsonb)
+		        'claimed', counted.claimed, 'asks', counted.asks, 'closed', counted.closed)), '[]'::jsonb)
 		 from ` + counts + `) as counts,
 		(select coalesce(jsonb_agg(jsonb_build_object('priority', newest.priority, 'at', newest.newest_at)), '[]'::jsonb)
 		 from (` + newest + `
@@ -148,7 +147,6 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked, parkedProjects 
 			         from ` + unplaced + `)) as unplaced,
 		jsonb_build_object(
 			'total', (select count(*) from in_backlog),
-			'projects', (select coalesce(jsonb_agg(source.project), '[]'::jsonb) from (` + parkedProjects + `) source),
 			'counts', (select coalesce(jsonb_object_agg(counted.priority, counted.total), '{}'::jsonb)
 			           from (
 			             select o.priority, count(*) as total
@@ -222,15 +220,6 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	if err := s.deps.Store.Pool.SendBatch(ctx, priorityReadBatch(read, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
-	for _, counted := range answer.counts {
-		collectContentProtection(ctx, displaymodel.SearchProtection{Project: &counted.Project})
-	}
-	for project := range answer.unplaced.Counts {
-		collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
-	}
-	for _, project := range answer.parked.Projects {
-		collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
-	}
 	at := make(map[string]int, len(nodes))
 	for _, node := range nodes {
 		at[node.ID] = len(body.Priorities)
@@ -275,7 +264,6 @@ func (a *priorityReadAnswer) targets() []any {
 
 type priorityStatusCount struct {
 	Priority string `json:"priority"`
-	Project  string `json:"project"`
 	Status   string `json:"status"`
 	Open     int    `json:"open"`
 	Claimed  int    `json:"claimed"`
@@ -320,10 +308,9 @@ func inUTC(t *time.Time) *time.Time {
 }
 
 type priorityFault struct {
-	Total    int                `json:"total"`
-	Projects []string           `json:"projects"`
-	Counts   map[string]int     `json:"counts"`
-	Rows     []priorityFaultRow `json:"rows"`
+	Total  int                `json:"total"`
+	Counts map[string]int     `json:"counts"`
+	Rows   []priorityFaultRow `json:"rows"`
 }
 
 type priorityFaultRow struct {

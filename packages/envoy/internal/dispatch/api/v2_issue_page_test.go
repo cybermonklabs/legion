@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1327,7 +1326,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 	var routed []issueListItemV2
 	if status != "" {
 		routed, _ = v2GatheringRead(t, cmpr.corpus.database, unpaged, arguments, false)
-		v2AttachRosterJudgement(t, routed, cmpr.roster, cmpr.corpus.served)
+		v2AttachRosterJudgement(routed, cmpr.roster, cmpr.corpus.served.clock().Now())
 		routed = slices.DeleteFunc(routed, func(item issueListItemV2) bool {
 			return item.RouteStatus == nil || *item.RouteStatus != status
 		})
@@ -1339,7 +1338,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 		if len(whole) != total {
 			t.Fatalf("the gathering text answered %d issues of its total %d at limit %d", len(whole), total, cmpr.corpus.corpus.Issues)
 		}
-		v2AttachRosterJudgement(t, whole, cmpr.roster, cmpr.corpus.served)
+		v2AttachRosterJudgement(whole, cmpr.roster, cmpr.corpus.served.clock().Now())
 	}
 	for offset := 0; ; offset += cmpr.limit {
 		target := cmpr.route.target(cmpr.form, cmpr.limit, offset, 0)
@@ -1354,7 +1353,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 			want, total = whole[min(offset, len(whole)):min(offset+cmpr.limit, len(whole))], len(whole)
 		default:
 			want, total = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(arguments), cmpr.limit, offset), true)
-			v2AttachRosterJudgement(t, want, cmpr.roster, cmpr.corpus.served)
+			v2AttachRosterJudgement(want, cmpr.roster, cmpr.corpus.served.clock().Now())
 		}
 		if got.Total == nil || *got.Total != total {
 			t.Errorf("%s as %s: total %v, want the gathering text's %d", target, cmpr.reader, got.Total, total)
@@ -1388,7 +1387,7 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 		through, complete := horizon, true
 		if cursor < horizon {
 			want, _ = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(cmpr.arguments), cursor, horizon, cmpr.limit), false)
-			v2AttachRosterJudgement(t, want, cmpr.roster, cmpr.corpus.served)
+			v2AttachRosterJudgement(want, cmpr.roster, cmpr.corpus.served.clock().Now())
 			if len(want) == cmpr.limit {
 				through = *want[len(want)-1].LastEventID
 				complete = through >= horizon
@@ -1491,10 +1490,8 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 	return items, total
 }
 
-func v2AttachRosterJudgement(t *testing.T, items []issueListItemV2, roster routeRoster, served *server) {
-	t.Helper()
-	at := func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary }
-	if err := roster.judge(asRequest(served), served.deps.Store.Pool, len(items), at, served.clock().Now()); err != nil {
-		t.Fatalf("judge the routes of the expected items: %v", err)
+func v2AttachRosterJudgement(items []issueListItemV2, roster routeRoster, now time.Time) {
+	for index := range items {
+		roster.judge(&items[index].IssueSummary, now)
 	}
 }

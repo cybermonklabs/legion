@@ -53,26 +53,25 @@ func TestExpertPressStatementCounts(t *testing.T) {
 
 	const (
 		timeoutBookkeepingStatements = 3
-		snapshotViewerStatements     = 1
+		viewerStatement              = 1
+		snapshotViewerStatements     = 4
 		snapshotViewerRoundTrips     = 2
-		derivedGraphStatement        = 1
-		owedCompactionStatement      = 1
 	)
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
-		expertPressColdComments:      6,
-		expertPressKeptComments:      9 + snapshotViewerStatements,
-		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + derivedGraphStatement,
-		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements,
-		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements + derivedGraphStatement + owedCompactionStatement,
-		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + derivedGraphStatement + owedCompactionStatement,
-		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements,
-		meInboxCookieList:            9 + snapshotViewerStatements,
-		meInboxCookieListNoTrees:     9 + snapshotViewerStatements,
-		meInboxCookieCounts:          4,
-		meInboxCookieCountsNoTrees:   4,
+		"cookie-get-ask":             13 + timeoutBookkeepingStatements + 9*viewerStatement,
+		"bearer-get-ask":             11 + timeoutBookkeepingStatements + 8*viewerStatement,
+		expertPressColdComments:      6 + 4*viewerStatement,
+		expertPressKeptComments:      9 + 2*viewerStatement + snapshotViewerStatements,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + 3*viewerStatement,
+		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
+		expertPressSendName:          24 + 2*timeoutBookkeepingStatements + 3*viewerStatement,
+		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements + 3*viewerStatement,
+		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + 3*viewerStatement,
+		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
+		meInboxCookieList:            9 + 2*snapshotViewerStatements,
+		meInboxCookieListNoTrees:     9 + 2*snapshotViewerStatements,
+		meInboxCookieCounts:          4 + 2*viewerStatement,
+		meInboxCookieCountsNoTrees:   4 + 2*viewerStatement,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
@@ -85,8 +84,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          13,
-		meInboxCookieList:            9 + snapshotViewerRoundTrips,
-		meInboxCookieListNoTrees:     9 + snapshotViewerRoundTrips,
+		meInboxCookieList:            9 + 2*snapshotViewerRoundTrips,
+		meInboxCookieListNoTrees:     9 + 2*snapshotViewerRoundTrips,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -578,8 +577,7 @@ func (expertPressTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 func (expertPressTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if trace := expertPressTraceOf(ctx); trace != nil {
 		span := expertPressSpan{trace: trace, start: time.Now()}
-		callers, _ := store.CallersStatements(data.Batch)
-		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, pgx.TraceBatchStartData{Batch: &pgx.Batch{QueuedQueries: callers}})
+		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, data)
 		return context.WithValue(ctx, expertPressBatch, span)
 	}
 	return ctx

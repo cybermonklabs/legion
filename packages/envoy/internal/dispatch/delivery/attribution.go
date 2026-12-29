@@ -186,8 +186,6 @@ type attributionColumns struct {
 	TitleOnlyKeys                                                                           string
 
 	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
-
-	Links string
 }
 
 const attributionCandidateBound = 25
@@ -196,7 +194,7 @@ func attributionCandidates(c attributionColumns) string {
 	return `select s.key, s.source, s.rank, s.n from (
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
-			from ` + c.Links + ` l where lower(l.url) = any(array[lower(` + c.URL + `)])
+			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
 		union all
 		select k.key, '` + string(sourceGitHubIssueLink) + `', ` + strconv.Itoa(rankCitedIssue) + `, k.n
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
@@ -229,7 +227,7 @@ func attributionCitedHeld(c attributionColumns) string {
 			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, u.n, l.issue_key as key
 			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
 				cross join lateral unnest(array[lower(u.url)]) s(spelling)
-				join ` + c.Links + ` l on lower(l.url) = s.spelling
+				join issue_external_links l on lower(l.url) = s.spelling
 		), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
 		select c.pr_repo, c.pr_number,
 			pg_catalog.array_agg(c.key order by c.n, c.key collate "C") as keys,
@@ -270,9 +268,6 @@ var attributionOneColumns = attributionColumns{
 	Repo:          attributionOneRepo, Number: "0",
 	CitedKeys: "(select h.keys from cited_held h)", CitedNs: "(select h.ns from cited_held h)",
 	HeldKeys: "(select k.keys from keys_held k)::text[]",
-	Links: `(select link.issue_key, link.url from issue_external_links link
-				where link.url = any(array(select found.url from public.dispatch_external_link_keys(
-					array(select lower(named.url) from unnest(array_append($3::text[], $1::text)) named(url))) found)))`,
 }
 
 const attributionOneRepo = "$6"
@@ -297,7 +292,6 @@ var attributionRowColumns = attributionColumns{
 	TitleOnlyKeys: "src.attribution_title_only_keys",
 	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
-	Links: "issue_external_links",
 }
 
 func attributionRowTerms() string {

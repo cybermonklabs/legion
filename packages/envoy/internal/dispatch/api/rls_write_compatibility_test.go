@@ -3,18 +3,20 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"regexp"
-	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -38,10 +39,8 @@ type compatibilityWorld struct {
 	server    *rlsServer
 	callers   map[string]tourCaller
 	unrelated string
-	roles     storetest.RequestRoles
 }
 
-// newCompatibilityWorld makes a world in which nothing is hidden from anybody.
 func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 	t.Helper()
 	tour := newRouteTour(t)
@@ -64,6 +63,7 @@ func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 	const named, person = "a-compatibility-token-naming-a-project", "a-compatibility-token-of-a-person"
 	tour.brokerSays(named, liveNamedToken(broker.jkt))
 	tour.brokerSays(person, personScopedTokenAnswer(broker.jkt))
+	seedMember(t, tour.database, tour.served.deps, compatibilityRestricted, string(model.MemberRestricted), "")
 	for _, key := range []string{compatibilityUnrelated, compatibilityAdmitted} {
 		created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/projects",
 			map[string]string{"key": key, "name": key + " project"}, "alice")
@@ -81,17 +81,9 @@ func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 		"broker-named":       {Token: named, Broker: broker},
 		"broker-person":      {Token: person, Broker: broker},
 		"service-account":    tourBearer(tour.serviceTokens.mint(t, serviceTokenAudience)),
+		"restricted-member":  tourPerson(compatibilityRestricted),
 	}}
 	world.unrelated = world.unrelatedState(t, model.ProjectPublic)
-	return world
-}
-
-func newRestrictedCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
-	t.Helper()
-	world := newCompatibilityWorld(t, requestPool)
-	storetest.TurnRowSecurityOn(t, world.tour.database)
-	seedMember(t, world.tour.database, world.tour.served.deps, compatibilityRestricted, string(model.MemberRestricted), "")
-	world.callers["restricted-member"] = tourPerson(compatibilityRestricted)
 	return world
 }
 
@@ -104,7 +96,7 @@ func (world *compatibilityWorld) unrelatedState(t *testing.T, visibility string)
 			(select count(*) from issues where project_key = p.key) +
 			(select count(*) from artifacts where project_key = p.key) +
 			(select count(*) from project_access where project_key = p.key) +
-			(select count(*) from agent_sessions where project_key = p.key or p.key = any(target_project_keys))
+			(select count(*) from session_projects where project_key = p.key)
 		from projects p where p.key = $1`, compatibilityUnrelated).Scan(&state, &gotVisibility, &dependents)
 	if err != nil || gotVisibility != visibility || dependents != 0 {
 		t.Fatalf("unrelated project: visibility %q, %d dependents, error %v; want %q and no dependents",
@@ -124,6 +116,7 @@ func (world *compatibilityWorld) makeUnrelatedPrivate(t *testing.T) {
 			model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
+	seedExec(t, world.tour.database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	world.unrelated = ""
 	world.unrelated = world.unrelatedState(t, model.ProjectPrivate)
 }
@@ -131,13 +124,9 @@ func (world *compatibilityWorld) makeUnrelatedPrivate(t *testing.T) {
 func (world *compatibilityWorld) authorizeSession(t *testing.T, session string) {
 	t.Helper()
 	seedExec(t, world.tour.database, "place the addressed session in the admitted project",
-		`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
-		values ($1, $2, true, array[$2]::text[])
-		on conflict (id) do update set
-			project_key = coalesce(agent_sessions.project_key, excluded.project_key),
-			placed_by_broker = coalesce(agent_sessions.placed_by_broker, excluded.placed_by_broker),
-			target_project_keys = array(select distinct project from unnest(agent_sessions.target_project_keys || excluded.target_project_keys) project order by project)`,
-		session, compatibilityAdmitted)
+		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, compatibilityAdmitted)
+	seedExec(t, world.tour.database, "tie the addressed session to its person",
+		`insert into session_owners (session_id, login) values ($1, 'bob') on conflict do nothing`, session)
 }
 
 func (world *compatibilityWorld) projects(t *testing.T, private bool) []string {
@@ -252,8 +241,7 @@ func (world *compatibilityWorld) requireFixtureBehavior(t *testing.T, private, s
 		sent = compatibilitySessionRequest(t, route, sent, sent.As)
 	}
 	world.requireRestrictedViewer(t, route, sent, projects, private, sessions)
-	// Watched, since a family whose every route refuses a limited member runs no other statement for one.
-	response := world.serve(t, route, sent)
+	response := world.server.serve(t, world.tour.request(t, route, sent, ""))
 	if response.Code != http.StatusOK {
 		t.Fatalf("the admitted restricted write answers %d %s, want 200", response.Code, response.Body)
 	}
@@ -643,7 +631,6 @@ func compatibilityExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRe
 		}
 	case "/comments/{id}/followers/{session_id}":
 		return func(t *testing.T, tour *routeTour) tourRequest {
-			seedStoredSessions(t, tour.database, tourSession)
 			return tourRequest{Path: map[string]string{"id": tour.comment(t, tour.issue(t)), "session_id": tourSession}, As: tourPerson("alice")}
 		}
 	case "/me/asks/{id}/snooze":
@@ -772,7 +759,12 @@ func compatibilityPartitions(t *testing.T, families map[string][]compatibilityDr
 		t.Fatalf("write drive families %v differ from the partitioned families %v",
 			slices.Sorted(maps.Keys(families)), slices.Sorted(maps.Keys(compatibilityPartCounts)))
 	}
+	source, err := parser.ParseFile(token.NewFileSet(), "rls_write_compatibility_test.go", nil, 0)
+	if err != nil {
+		t.Fatalf("read the write matrix's entry functions: %v", err)
+	}
 	partitions := map[string][]compatibilityDrive{}
+	assigned := map[string]map[string]int{}
 	for family, drives := range families {
 		names := map[string]bool{}
 		for _, drive := range drives {
@@ -785,178 +777,89 @@ func compatibilityPartitions(t *testing.T, families map[string][]compatibilityDr
 			if parts < 1 || parts > len(drives) {
 				t.Fatalf("%s mode %d has %d drives for %d parts", family, mode, len(drives), parts)
 			}
-			for index, drive := range drives {
-				name := compatibilityPartName(mode, family, index%parts+1)
-				partitions[name] = append(partitions[name], drive)
+			assigned[fmt.Sprint(mode)+"/"+family] = map[string]int{}
+		}
+	}
+	for _, declaration := range source.Decls {
+		entry, ok := declaration.(*ast.FuncDecl)
+		if !ok || entry.Recv != nil {
+			continue
+		}
+		mode := -1
+		for candidate, prefix := range compatibilityPrefixes {
+			if strings.HasPrefix(entry.Name.Name, prefix) {
+				mode = candidate
+			}
+		}
+		if mode == -1 {
+			continue
+		}
+		if entry.Body == nil || len(entry.Body.List) != 1 {
+			t.Fatalf("%s must call compatibilityRun once with its literal mode, family and part", entry.Name.Name)
+		}
+		statement, ok := entry.Body.List[0].(*ast.ExprStmt)
+		if !ok {
+			t.Fatalf("%s has no partition call", entry.Name.Name)
+		}
+		call, ok := statement.X.(*ast.CallExpr)
+		if !ok || len(call.Args) != 4 {
+			t.Fatalf("%s has no four-argument partition call", entry.Name.Name)
+		}
+		run, runOK := call.Fun.(*ast.Ident)
+		caller, callerOK := call.Args[0].(*ast.Ident)
+		sessions, sessionsOK := call.Args[1].(*ast.Ident)
+		familyLiteral, familyOK := call.Args[2].(*ast.BasicLit)
+		partLiteral, partOK := call.Args[3].(*ast.BasicLit)
+		if !runOK || run.Name != "compatibilityRun" || !callerOK || caller.Name != "t" ||
+			!sessionsOK || sessions.Name != []string{"false", "true"}[mode] ||
+			!familyOK || familyLiteral.Kind != token.STRING || !partOK || partLiteral.Kind != token.INT {
+			t.Fatalf("%s must call compatibilityRun(t, sessions, family, part) with literal partition arguments", entry.Name.Name)
+		}
+		family, err := strconv.Unquote(familyLiteral.Value)
+		if err != nil {
+			t.Fatalf("%s names no family: %v", entry.Name.Name, err)
+		}
+		counts, exists := compatibilityPartCounts[family]
+		if !exists {
+			t.Fatalf("%s names unpartitioned family %q", entry.Name.Name, family)
+		}
+		part, err := strconv.Atoi(partLiteral.Value)
+		if err != nil || part < 1 || part > counts[mode] {
+			t.Fatalf("%s names invalid part %s of %s mode %d", entry.Name.Name, partLiteral.Value, family, mode)
+		}
+		if want := compatibilityPartName(mode, family, part); entry.Name.Name != want {
+			t.Fatalf("%s duplicates or misnames partition %s", entry.Name.Name, want)
+		}
+		for index, drive := range families[family] {
+			if index%counts[mode] == part-1 {
+				partitions[entry.Name.Name] = append(partitions[entry.Name.Name], drive)
+				assigned[fmt.Sprint(mode)+"/"+family][drive.name]++
+			}
+		}
+		if len(partitions[entry.Name.Name]) == 0 {
+			t.Fatalf("%s has no write drives", entry.Name.Name)
+		}
+	}
+	for family, drives := range families {
+		for mode, parts := range compatibilityPartCounts[family] {
+			for part := 1; part <= parts; part++ {
+				if name := compatibilityPartName(mode, family, part); len(partitions[name]) == 0 {
+					t.Fatalf("%s has no entry function or no write drives", name)
+				}
+			}
+			for _, drive := range drives {
+				if count := assigned[fmt.Sprint(mode)+"/"+family][drive.name]; count != 1 {
+					t.Fatalf("%s mode %d write drive %q belongs to %d entry functions, want exactly one", family, mode, drive.name, count)
+				}
 			}
 		}
 	}
 	return partitions
 }
 
-// A part without its test sends none of its writes, and no other test fails for it. So each such test has its row here.
-var compatibilityEntries = []func(*testing.T){
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAgents1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts2,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts3,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts4,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts5,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts6,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks2,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks3,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks4,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments2,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments3,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments4,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues2,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues3,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues4,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues5,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues6,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues7,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues8,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe2,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe3,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages2,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects2,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther2,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAgents1,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts1,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts2,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts3,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks1,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks2,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments1,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments2,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues1,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues2,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues3,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues4,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe1,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe2,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMessages1,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicProjects1,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther1,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts7,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts8,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts9,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts10,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts11,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts12,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts13,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts14,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts15,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts16,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts17,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts18,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks5,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks6,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks7,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks8,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments5,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments6,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments7,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments8,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues9,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues10,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues11,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues12,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues13,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues14,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues15,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues16,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues17,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues18,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues19,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues20,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues21,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues22,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues23,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues24,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe4,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe5,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe6,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages3,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages4,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects3,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects4,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther3,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther4,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts4,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts5,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts6,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts7,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts8,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts9,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks3,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks4,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments3,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments4,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues5,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues6,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues7,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues8,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues9,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues10,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues11,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues12,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe3,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe4,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMessages2,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicProjects2,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther2,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues25,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues26,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues27,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues28,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues29,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues30,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues31,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues32,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues33,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues34,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues35,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues36,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues13,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues14,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues15,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues16,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues17,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues18,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe7,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe8,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe9,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe10,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe5,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe6,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther5,
-	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther6,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther3,
-	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther4,
-}
-
-// TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode: each write is in one part of its family for each mode, and
-// each part has a test that runs it.
 func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	t.Parallel()
-	entries := map[string]bool{}
-	for _, entry := range compatibilityEntries {
-		name := runtime.FuncForPC(reflect.ValueOf(entry).Pointer()).Name()
-		entries[name[strings.LastIndex(name, ".")+1:]] = true
-	}
-	for name := range compatibilityPartitions(t, compatibilityDrives(t)) {
-		if !entries[name] {
-			t.Errorf("%s has no entry function, so nothing sends its write drives", name)
-		}
-	}
+	compatibilityPartitions(t, compatibilityDrives(t))
 }
 
 func (world *compatibilityWorld) serve(t *testing.T, route apiRoute, sent tourRequest) *httptest.ResponseRecorder {
@@ -965,33 +868,7 @@ func (world *compatibilityWorld) serve(t *testing.T, route apiRoute, sent tourRe
 		restore := compatibilityCommandSignIn(world.tour)
 		defer restore()
 	}
-	request := world.tour.request(t, route, sent, "")
-	if !strings.HasSuffix(route.Pattern, preparedProjectRoute) {
-		request = request.WithContext(world.roles.Watch(request.Context(), route.Method+" "+route.Pattern))
-	}
-	return world.server.serve(t, request)
-}
-
-// preparedProjectRoute has a drive that seeds a project which is being made private and cancels that at its end. So its
-// requests work as store.RequestRole in every phase, and say nothing about the phase's role.
-const preparedProjectRoute = "/projects/{key}/privacy-state/acks/{store}"
-
-// compatibilityPhases are two states of a release with every project public, and one with an unrelated private project.
-// Before each request of an oldRows phase the stored rows lose their keys, as those have that the release before wrote.
-// A limited member has worlds of their own, whose rows keep their keys: nobody can be limited before the key fill has
-// ended, and beside a limited member no request works as store.OpenRole.
-var compatibilityPhases = []struct {
-	name             string
-	enter            func(*testing.T, *compatibilityWorld)
-	oldRows, private bool
-	role             string
-}{
-	{name: "as-released", oldRows: true, role: store.OpenRole,
-		enter: func(t *testing.T, world *compatibilityWorld) { storetest.AsReleased(t, world.tour.database) }},
-	{name: "as-the-key-fill-begins", oldRows: true, role: store.RequestRole,
-		enter: func(t *testing.T, world *compatibilityWorld) { storetest.AsTheKeyFillBegins(t, world.tour.database) }},
-	{name: "unrelated-project-private", private: true, role: store.RequestRole,
-		enter: func(t *testing.T, world *compatibilityWorld) { world.makeUnrelatedPrivate(t) }},
+	return world.server.serve(t, world.tour.request(t, route, sent, ""))
 }
 
 func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
@@ -1021,23 +898,29 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 	if sessions {
 		callers = []string{"as-the-drive", "shared-agent", "personal-scopeless", "broker-named", "broker-person", "restricted-member"}
 	}
-	for _, phase := range compatibilityPhases {
-		private := phase.private
-		t.Run(phase.name, func(t *testing.T) {
+	for _, private := range []bool{false, true} {
+		phase := "all-public"
+		if private {
+			phase = "unrelated-project-private"
+		}
+		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
-			worlds := []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
+			baseline, request := newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)
+			worlds := []*compatibilityWorld{baseline, request}
 			for _, world := range worlds {
-				phase.enter(t, world)
+				if private {
+					world.makeUnrelatedPrivate(t)
+				}
+				world.requireFixtureBehavior(t, private, sessions)
 			}
 			var restrictedWorlds []*compatibilityWorld
 			restricted := func() []*compatibilityWorld {
 				if restrictedWorlds == nil {
-					restrictedWorlds = []*compatibilityWorld{newRestrictedCompatibilityWorld(t, false), newRestrictedCompatibilityWorld(t, true)}
+					restrictedWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
 					for _, world := range restrictedWorlds {
 						if private {
 							world.makeUnrelatedPrivate(t)
 						}
-						world.requireFixtureBehavior(t, private, sessions)
 					}
 				}
 				return restrictedWorlds
@@ -1046,19 +929,9 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 			for _, drive := range drives {
 				t.Run(drive.name, func(t *testing.T) {
 					for _, caller := range callers {
-						if caller == "restricted-member" && phase.role == store.OpenRole {
-							continue
-						}
 						t.Run(caller, func(t *testing.T) {
 							answers := [2]*httptest.ResponseRecorder{}
 							fixtureProjects := [2][]string{}
-							sentRequests := [2]tourRequest{}
-							hiddenCase, fixedHidden := compatibilityHiddenCaseFor(drive, caller, sessions, private)
-							missingAnswers := [2]*httptest.ResponseRecorder{}
-							missingID := ""
-							if fixedHidden {
-								missingID = uuid.NewString()
-							}
 							callerWorlds := worlds
 							if caller == "restricted-member" {
 								callerWorlds = restricted()
@@ -1106,35 +979,13 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								if caller == "restricted-member" {
 									world.requireRestrictedViewer(t, route, sent, fixtureProjects[index], private, sessions)
 								}
-								sentRequests[index] = sent
 								world.server.awaitWork(t)
-								beforeHidden := ""
-								if fixedHidden {
-									world.requireHiddenCompatibilityFixture(t, drive, sent, previousProjects, fixtureProjects[index])
-									beforeHidden = world.hiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"])
-									missing := sent
-									missing.Path = maps.Clone(sent.Path)
-									missing.Path["id"] = missingID
-									world.requireCompatibilityTargetAbsent(t, hiddenCase.relation, missingID)
-									missingAnswers[index] = world.serve(t, route, missing)
-									world.server.awaitWork(t)
-									world.requireHiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"], beforeHidden)
-								}
 								compatibilityRequirePremortemInputs(t, world.tour, route)
-								if phase.oldRows && caller != "restricted-member" {
-									storetest.TakeKeysAway(t, world.tour.database)
-									if fixture := world.tour.compatibilityPremortem; fixture != nil {
-										fixture.keep(t, world.tour)
-									}
-								}
 								answers[index] = world.serve(t, route, sent)
 								world.server.awaitWork(t)
 								compatibilityRequirePremortemInputs(t, world.tour, route)
 								if sessions {
 									world.requireSessionOutcome(t, drive, sessionExpected, answers[index])
-								}
-								if fixedHidden && index == 1 {
-									world.requireHiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"], beforeHidden)
 								}
 								world.projects(t, private)
 							}
@@ -1162,19 +1013,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								t.Fatalf("the restricted member's admitted issue edit answers %d %s, want %d",
 									answers[0].Code, answers[0].Body, drive.status)
 							}
-							if fixedHidden {
-								for index, answer := range missingAnswers {
-									if answer.Code < http.StatusBadRequest || answer.Code >= http.StatusInternalServerError {
-										t.Fatalf("pool %d missing target answers %d %s, want an actual missing refusal", index, answer.Code, answer.Body)
-									}
-								}
-								requireCompatibilityOwnerOutcome(t, answers[0], hiddenCase)
-								requireCompatibleAnswer(t, drive.route, missingAnswers[0], missingAnswers[1])
-								requireCompatibleAnswer(t, drive.route, missingAnswers[1], answers[1])
-								requireHiddenCompatibilityOrder(t, drive.route, callerWorlds, sentRequests, hiddenCase.relation, missingID)
-							} else {
-								requireCompatibleAnswer(t, drive.route, answers[0], answers[1])
-							}
+							requireCompatibleAnswer(t, drive.route, answers[0], answers[1])
 							if answers[0].Code >= 200 && answers[0].Code < 300 {
 								counted["successful pairs"]++
 							} else {
@@ -1184,15 +1023,8 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 					}
 				})
 			}
-			login := storetest.Login(t, worlds[0].tour.database)
-			worlds[0].roles.Require(t, phase.name+", on the owner's server", login)
-			worlds[1].roles.Require(t, phase.name, phase.role)
-			if restrictedWorlds != nil {
-				restrictedWorlds[0].roles.Require(t, phase.name+", on the owner's server beside a limited member", login)
-				restrictedWorlds[1].roles.Require(t, phase.name+", beside a limited member", store.RequestRole)
-			}
 			t.Logf("%s part %d/%d, %s: %d driven route cases, %d successful pairs, %d refused pairs",
-				family, part, counts[mode], phase.name, len(drives), counted["successful pairs"], counted["refused pairs"])
+				family, part, counts[mode], phase, len(drives), counted["successful pairs"], counted["refused pairs"])
 		})
 	}
 }

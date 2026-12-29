@@ -423,18 +423,24 @@ var (
 	// of its thread at /api/v2/me/marks/ask/{id} and /api/v2/me/marks/thread/{id}, and
 	// PUT /api/v1/me/threads/{id}/read), as is a comment's create on an issue (POST
 	// /api/v1/issues/{key}/comments and its /api/v2 path), a reply in an ask's thread among them.
-	// Who can see an ask or an issue is the rule of that row (the row policy of asks,
-	// access.IssueProjectClause): an ask by the project of its issue or its document. The check
-	// stands just inside the prefix layer: a write is answered there, before its body is decoded
-	// or its Idempotency-Key is claimed, and a read runs the route with the row marked, so each
-	// read of it by its id or key answers as one no row has. A short ask id is held to
+	// Who can see an ask or an issue is the access package's rule of that row
+	// (access.ItemOwnerClause, access.IssueProjectClause): an ask by the project of its issue or
+	// its document, and an ask on a file of an agent's conversation, which no project owns, by
+	// that conversation's session. The check marks the request just inside the prefix layer and
+	// runs the route as before; each read of the marked ask or issue by its id or key answers it
+	// as one no row has, so every refusal made before that read is the missing one's, and the
+	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
 	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one
 	// it shares with an ask the caller sees names that ask alone, never ID_AMBIGUOUS (refs'
 	// andReads). A body that names the ask answers alike: an ask or a thread item of PATCH
 	// /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the caller does not
 	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
 	// project-scoped broker token whose person cannot see the project gets [ProjectScope], the
-	// answer that token gets for an ask or an issue that does not exist.
+	// answer that token gets for an ask or an issue that does not exist. The lists are not held
+	// to this check yet: the Inbox lists (GET /api/v1/me/replies, GET /api/v2/me/threads) still
+	// show a person who once wrote in a private ask's thread that thread, with the ask's subject
+	// and the first line of each later reply, and GET /api/v2/me/marks still lists that person's
+	// marks on the ask and its thread, until row security covers those lists.
 	IssueNotFound = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
@@ -610,9 +616,6 @@ var (
 	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionIDInput           = both("SESSION_ID_INPUT", http.StatusBadRequest)
 	SessionRequired          = both("SESSION_REQUIRED", http.StatusBadRequest)
-	// SessionProjectHidden refuses a direct message or a broadcast of a session that has a project
-	// which its own credential does not see.
-	SessionProjectHidden = both("SESSION_PROJECT_HIDDEN", http.StatusForbidden)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)

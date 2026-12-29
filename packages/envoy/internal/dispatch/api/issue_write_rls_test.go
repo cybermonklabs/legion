@@ -819,34 +819,6 @@ func TestListedIssueCloseKeepsItsAdmittedPrechecks(t *testing.T) {
 	requireTaken(t, "listed close does not widen ordinary reads", read, http.StatusNotFound)
 }
 
-func TestAListedCloseReadsTheChecksThatItsWriteConfirms(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateProjectRig(t, resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }))
-	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
-	setDefaultRepository(t, rig.handler, privateTestProject, closeCheckRepo)
-	unpassed := rig.issue(t, privateTestProject, "A merged listed issue with no result", nil)
-	passed := rig.issue(t, privateTestProject, "A merged listed issue whose check passes", nil)
-	for _, key := range []string{unpassed, passed} {
-		closeCheckDocument(t, rig.handler, key, ciCheckBlock("k1", ciCheckOrdinary))
-	}
-	closeCheckStoredMerge(t, rig.database, unpassed)
-	writePullRequestHeads(t, rig.database, pullRequestHead{
-		repo: closeCheckRepo, number: 13, state: "merged", issue: passed, mergedAt: &mergedHeadsAt,
-	})
-	closeCheckResult(t, rig.handler, passed, "k1", "pass", fmt.Sprintf("%040d", 13))
-	rig.makePrivate(t)
-	token := rig.namingTokenOf(unlistedPerson)
-	closeIt := func(key string) *httptest.ResponseRecorder {
-		return rig.send(t, token, http.MethodPatch, "/api/v1/issues/"+key,
-			map[string]any{"status": "done", "actor": model.Actor{Kind: "session", ID: brokerTestSession}})
-	}
-	closeCheckRefusal(t, closeIt(unpassed), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
-	closeCheckStatus(t, rig.database, unpassed, "triage", false)
-	requireTaken(t, "close the issue whose check passes", closeIt(passed), http.StatusOK)
-	closeCheckStatus(t, rig.database, passed, "done", true)
-}
-
 func TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssueWriteProjects(t, database)

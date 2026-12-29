@@ -250,7 +250,6 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	drive.caller = newBrokerCaller(t)
 	seedPeople(t, raw, drivePerson)
 	drive.mintTokens(t)
-	placeCallerSessions(t, raw, driveProject, driveSession)
 	drive.seed(t)
 	drive.seedReportReads(t)
 	awaitSettledDocuments(t, raw)
@@ -301,7 +300,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL, listener)
+	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := callerWritesGitHub(t, github)
 	secrets := newTourSecretsBroker(t)
@@ -368,20 +367,8 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		server: server, handler: handler, database: traced, deps: deps, served: served,
 		broker: brokerTokens, key: newBrokerCaller(t), session: tourSession, tour: tour,
 	}
-	placeCallerSessions(t, traced, tour.project(t), tourSession, callerOtherSession)
-	// A request that names no project acts for the newest one, which may not be the sessions' own.
-	tour.project(t)
 	world.equip(t, service, iap)
 	return world
-}
-
-// placeCallerSessions gives sessions the project that a token of one project gives them at their first use. Without it
-// they have one or none by which mounts a part sends before, and what they write follows it.
-func placeCallerSessions(t *testing.T, database *store.Store, project string, sessions ...string) {
-	t.Helper()
-	seedExec(t, database, "place the callers' sessions in "+project, `insert into agent_sessions (id, project_key, placed_by_broker, person)
-		select session, $1, true, 'alice' from unnest($2::text[]) session
-		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = true, person = excluded.person`, project, sessions)
 }
 
 func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCaller) (*callerWorld, callerMount) {

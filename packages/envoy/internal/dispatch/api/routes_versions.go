@@ -173,8 +173,6 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
-	projectPathHandoff
-	projectPathBroadcast
 	projectPathSession
 	projectPathMarkedDocument
 )

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -150,7 +149,6 @@ type legionBoardPopulation struct {
 	cards     map[string][]legionBoardCard
 	telemetry legionBoardTelemetry
 	ranked    []string
-	p0Holders *int
 	times     legionBoardReadTimes
 }
 
@@ -203,9 +201,6 @@ func (s *server) readLegionBoard(ctx context.Context, project string, visible []
 	}
 	describing := time.Now()
 	if err := population.describe(ctx, pool); err != nil {
-		return nil, err
-	}
-	if err := population.countP0Holders(ctx, pool); err != nil {
 		return nil, err
 	}
 	population.times.priority = time.Since(describing)
@@ -297,13 +292,6 @@ func (p *legionBoardPopulation) readRecorded(ctx context.Context, pool *store.Po
 		return err
 	}
 	defer tx.Rollback(ctx)
-	ctx, viewer, err := snapshotViewerOf(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if !viewerReads(viewer, p.project) {
-		return errProjectNotFound()
-	}
 	read, err := readDaemonRead(ctx, tx, p.project)
 	if err != nil {
 		return err
@@ -364,7 +352,7 @@ func (p *legionBoardPopulation) readCurrent(ctx context.Context, tx pgx.Tx) erro
 		issue.state.Observe(one.Field, one.Value, one.ChangedAt)
 	}
 	p.reported = current.Reported
-	return p.holdToSight(ctx, tx)
+	return nil
 }
 
 func (p *legionBoardPopulation) observeProject(field string, value []byte) {
@@ -373,99 +361,6 @@ func (p *legionBoardPopulation) observeProject(field string, value []byte) {
 		p.admission = legion.AdmissionOf(value)
 	case legion.FieldSettings:
 		_ = json.Unmarshal(value, &p.settings)
-	}
-}
-
-func (p *legionBoardPopulation) holdToSight(ctx context.Context, q store.Queryer) error {
-	if !viewerHidesRows(ctx) {
-		return nil
-	}
-	keys := slices.Collect(maps.Keys(p.issues))
-	for key, tree := range p.reported {
-		keys = append(keys, key)
-		if tree != "" {
-			keys = append(keys, tree)
-		}
-	}
-	keys = append(keys, legionAdmissionIssueKeys(p.admission)...)
-	keys, err := seenIssueKeys(ctx, q, keys)
-	if err != nil {
-		return err
-	}
-	seen := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		seen[key] = true
-	}
-	for key, issue := range p.issues {
-		if !seen[key] {
-			delete(p.issues, key)
-			continue
-		}
-		if wait := legionIssueWaitOf(key, issue.state.WaitingOn); wait != nil && wait.Ask != "" {
-			visible, err := askSeen(ctx, q, wait.Ask)
-			if err != nil {
-				return err
-			}
-			if !visible {
-				issue.state.WaitingOn = nil
-			}
-		}
-	}
-	for key, tree := range p.reported {
-		if !seen[key] {
-			delete(p.reported, key)
-		} else if tree != "" && !seen[tree] {
-			p.reported[key] = ""
-		}
-	}
-	filterLegionAdmission(p.admission, seen)
-	return nil
-}
-
-func legionAdmissionIssueKeys(admission *legion.Admission) []string {
-	if admission == nil {
-		return nil
-	}
-	keys := slices.Concat(admission.Active, admission.Waiting, admission.Trees)
-	for _, blocked := range admission.Blocked {
-		keys = append(keys, blocked.Issue)
-		keys = append(keys, blocked.BlockedBy...)
-	}
-	for _, held := range admission.Held {
-		keys = append(keys, held.Issue)
-	}
-	if admission.Rank != nil {
-		keys = append(keys, admission.Rank.Order...)
-	}
-	return keys
-}
-
-const withheldRankReason = "The daemon has no current delivery rank."
-
-func filterLegionAdmission(admission *legion.Admission, seen map[string]bool) {
-	if admission == nil {
-		return
-	}
-	hidden := func(key string) bool { return !seen[key] }
-	admission.Active = slices.DeleteFunc(admission.Active, hidden)
-	admission.Waiting = slices.DeleteFunc(admission.Waiting, hidden)
-	admission.Trees = slices.DeleteFunc(admission.Trees, hidden)
-	admission.Blocked = slices.DeleteFunc(admission.Blocked, func(blocked legion.BlockedIssue) bool {
-		return hidden(blocked.Issue)
-	})
-	for index := range admission.Blocked {
-		blocked := &admission.Blocked[index]
-		blocked.Withheld = slices.ContainsFunc(blocked.BlockedBy, hidden)
-		blocked.BlockedBy = slices.DeleteFunc(blocked.BlockedBy, hidden)
-	}
-	admission.Held = slices.DeleteFunc(admission.Held, func(held legion.HeldIssue) bool {
-		return hidden(held.Issue)
-	})
-	if admission.Rank != nil {
-		admission.Rank.Order = slices.DeleteFunc(admission.Rank.Order, hidden)
-		if admission.Rank.Unread != nil {
-			admission.Rank.Unread.Reason = withheldRankReason
-		}
 	}
 }
 
@@ -519,61 +414,6 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 		}
 	}
 	return rows.Err()
-}
-
-func (p *legionBoardPopulation) countP0Holders(ctx context.Context, pool *store.Pool) error {
-	if p.admission == nil || p.admission.P0Holders == nil {
-		return nil
-	}
-	misses, err := callerMissesProject(ctx, pool)
-	if err != nil {
-		return err
-	}
-	if !misses {
-		p.p0Holders = p.admission.P0Holders
-		return nil
-	}
-	held, err := p0Among(ctx, pool, p.slotHolders())
-	if err != nil {
-		return err
-	}
-	p.p0Holders = new(len(held))
-	return nil
-}
-
-func p0Among(ctx context.Context, q queryer, keys []string) (map[string]bool, error) {
-	rows, err := q.Query(ctx, priorityStatement(ctx, `
-		with recursive subjects as (select unnest($1::text[]) as key), `+refs.IssuePriorityTerms+`
-		select i.key
-		from issues i
-		`+refs.IssuePriorityJoin+`
-		where i.key = any($1) and `+refs.IssuePriorityResolved+` = 0
-	`), keys)
-	if err != nil {
-		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
-	}
-	p0 := make(map[string]bool, len(found))
-	for _, key := range found {
-		p0[key] = true
-	}
-	return p0, nil
-}
-
-func (p *legionBoardPopulation) slotHolders() []string {
-	if p.admission != nil && len(p.admission.Active) > 0 {
-		return p.admission.Active
-	}
-	holders := []string{}
-	for key, issue := range p.issues {
-		if issue.state.Slot != nil {
-			holders = append(holders, key)
-		}
-	}
-	return holders
 }
 
 func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.Pool) error {
@@ -690,7 +530,7 @@ func (p *legionBoardPopulation) placeCards() map[string][]legionBoardCard {
 			if use := legion.SlotUse(card.Phase, card.Roles, card.Slot, childWorks[card.Key]); use != "" {
 				card.SlotUse = &use
 			}
-			card.Waiting = cardWaiting(card, column, line.BlockerWithheld(card.Key))
+			card.Waiting = cardWaiting(card, column)
 		}
 	}
 	return cards
@@ -707,9 +547,19 @@ func legionBoardCompute(p *legionBoardPopulation, now time.Time) legionBoardResp
 		columns = append(columns, legionBoardColumn{ID: column.ID, Label: legionBoardColumnLabels[column.ID], Cards: made})
 	}
 
-	header := legionBoardHeader{QueueLength: len(cards[legion.ColumnQueue]), SlotsInUse: len(p.slotHolders()), P0Holders: p.p0Holders}
+	header := legionBoardHeader{QueueLength: len(cards[legion.ColumnQueue])}
+	if p.admission != nil && len(p.admission.Active) > 0 {
+		header.SlotsInUse = len(p.admission.Active)
+	} else {
+		for _, issue := range p.issues {
+			if issue.state.Slot != nil {
+				header.SlotsInUse++
+			}
+		}
+	}
 	if p.admission != nil {
 		header.SlotCap = p.admission.Cap
+		header.P0Holders = p.admission.P0Holders
 		header.Trees = len(p.admission.Trees)
 	}
 	if read := p.read; read != nil {
@@ -744,11 +594,10 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	return card
 }
 
-func cardWaiting(card *legionBoardCard, column string, blockerWithheld bool) *legionBoardWaiting {
+func cardWaiting(card *legionBoardCard, column string) *legionBoardWaiting {
 	waiting := legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,
-		BlockedBy: card.BlockedBy, BlockerWithheld: blockerWithheld,
-		PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
+		BlockedBy: card.BlockedBy, PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
 	})
 	if waiting == nil {
 		return nil

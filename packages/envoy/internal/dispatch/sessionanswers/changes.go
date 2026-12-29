@@ -103,17 +103,16 @@ func fromMicroseconds(us int64) time.Time {
 	return time.UnixMicro(us).UTC()
 }
 
-// positionOf reads the position at the horizon $1 (Position): the newest event at or below it that holds seen,
+// positionQuery reads the position at the horizon $1 (Position): the newest event at or below it,
 // read backward along the primary key, and the oldest created_at of the destination arm's events
 // at or below it whose publication is not settled, read through the outbox's own indexes of the
 // events it has not published (events_outbox_owner, which holds every unpublished event that is no
 // pending subscription command, migration 20261101143203), a handful where the outbox keeps up.
-func positionOf(seen string) string {
-	return `
+const positionQuery = `
 	select coalesce(p.id, 0), p.created_at, u.unsettled
 	from (select 1) one
 	left join lateral (
-		select e.id, e.created_at from events e where e.id <= $1` + seen + ` order by e.id desc limit 1
+		select e.id, e.created_at from events e where e.id <= $1 order by e.id desc limit 1
 	) p on true
 	cross join lateral (
 		select min(e.created_at) as unsettled
@@ -122,25 +121,15 @@ func positionOf(seen string) string {
 		  and ` + personWords + `
 		  and e.id <= $1
 	) u`
-}
 
-var (
-	positionQuery        = positionOf("")
-	positionOnReadIssues = positionOf(` and ` + access.EventIssueClause("e", "$2"))
-)
-
-// PositionAt is viewer's position at horizon, an event id at or below which every event is final (api's
+// PositionAt is the position at horizon, an event id at or below which every event is final (api's
 // sinceHorizon), as a read of the present takes it before it reads the list: a publication the
 // outbox settles after this read reached the list's read, or is the position's Unsettled. An after
 // read takes its next position in its own snapshot (Changes).
-func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64) (Position, error) {
-	query, args := positionQuery, []any{horizon}
-	if !access.SeesEveryRow(viewer) {
-		query, args = positionOnReadIssues, append(args, access.VisibilityArgument(viewer))
-	}
+func PositionAt(ctx context.Context, db queryRower, horizon int64) (Position, error) {
 	var position Position
 	var createdAt, unsettled *time.Time
-	if err := db.QueryRow(ctx, query, args...).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+	if err := db.QueryRow(ctx, positionQuery, horizon).Scan(&position.ID, &createdAt, &unsettled); err != nil {
 		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
 	}
 	if createdAt != nil {
@@ -157,20 +146,13 @@ type queryRower interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// cursorCheckOf reads what the event log holds at the cursor's event $1: that event's created_at, and of
-// the events that hold seen the created_at of the first after it, and how many follow it up to the
+// cursorCheckQuery reads what the event log holds at the cursor's event $1: that event's
+// created_at, the created_at of the first event after it, and how many events follow it up to the
 // horizon $2, counted along the primary key to at most $3 (maxAfterEvents + 1).
-func cursorCheckOf(seen string) string {
-	return `
+const cursorCheckQuery = `
 	select (select e.created_at from events e where e.id = $1),
-	       (select e.created_at from events e where e.id > $1` + seen + ` order by e.id limit 1),
-	       (select count(*) from (select from events e where e.id > $1 and e.id <= $2` + seen + ` limit $3) walked)`
-}
-
-var (
-	cursorCheckQuery        = cursorCheckOf("")
-	cursorCheckOnReadIssues = cursorCheckOf(` and ` + access.EventIssueClause("e", "$4"))
-)
+	       (select e.created_at from events e where e.id > $1 order by e.id limit 1),
+	       (select count(*) from (select from events e where e.id > $1 and e.id <= $2 limit $3) walked)`
 
 // touchedQuery lists the items an after read touched, by kind and id: 'ask' for an ask's answer
 // and decline, 'comment' and 'message'. It reads two sources.
@@ -204,9 +186,9 @@ var (
 // The destination arm's events at or below the cursor's event whose publication was not settled
 // at the cursor's read, from their created_at $3 (Position.Unsettled, held to Window before the
 // cursor's event at the earliest, readTouched; null reads none), whose published_destinations
-// now hold the session's topic $4 (destinationPredicate): an event the outbox published to the
-// session after that read, found as the full read finds the session's window, from $3 rather than
-// from the window's start.
+// now hold the session's topic $4 (destinationTest): an event the outbox published to the session
+// after that read. They are read through events_person_words_destinations, as the full read reads
+// the session's window, from $3 rather than from the window's start.
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
@@ -239,7 +221,7 @@ var touchedQuery = `
 		where type in ('message.delivery', 'message.accepted', 'message.withdrawn')
 		union all
 		select 'message', p.in_reply_to::text
-		from own o` + itemJoin("messages", "p", "o.payload->>'in_reply_to'") + `
+		from own o join messages p on p.id::text = o.payload->>'in_reply_to'
 		where o.type in ('message.created', 'message.answered') and p.in_reply_to is not null
 		union all
 		select k.kind, o.payload->>'ask_id'
@@ -252,41 +234,43 @@ var touchedQuery = `
 		union all
 		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when e.type = 'comment.created' then 'comment' else 'message' end,
-		       e.payload->>'id'` + destinationPredicate("$3", "$4") + ` and e.id <= $1
+		       e.payload->>'id'
+		from events e
+		where ` + destinationTest("$3", "$4") + ` and e.id <= $1
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
 	select 'comment', c.id::text from comments c
-	where c.ask_id = any(array(select ` + store.CanonicalUUID("id") + ` from named where kind = 'thread' and id is not null))`
+	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
 
 var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", ` and f.id is not null and f.event <= $3`)
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
-// $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind by the event ids
-// that the function of its events' payload ids finds, by the types of that function's index:
-// events_ask_payload_id (migration 0030), events_comment_created_id, events_message_state. reached
-// says whether the event is one of query's S1 for the session (destinationTest, with the window's
-// start $2 and the session's topic $3), or one of the same events whose published_destinations hold
-// one of Dispatch's forms of its copy $10 (dispatchForms). The test sits in the select list, and
+// $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind through the
+// index of its events' payload ids, by the types of that index's predicate: events_ask_payload_id
+// (migration 0030), events_comment_created_id, events_message_state. reached says whether the
+// event is one of query's S1 for the session (destinationTest, with the window's start $2 and the
+// session's topic $3), or one of the same events whose published_destinations hold one of
+// Dispatch's forms of its copy $10 (dispatchForms). The test sits in the select list, and
 // touchedSources materializes these rows before it reads it, so none of it reaches the scan,
-// whose where clause then implies the predicate of no partial index of events that it could
+// whose where clause then implies the predicate of no other partial index of events that it could
 // AND in and read whole: a where clause that held the person's actor implies those of
 // events_person_words_destinations and events_person_words_with_declines, which hold the
 // session's whole window, and one that held the asks' types to ask.answered and ask.resolved
 // implies that of events_issue_ask_turns, which holds every ask turn of every issue.
-var touchedEvents = touchedEventsOf("dispatch_ask_event_keys", "$4") + `
-		union all` + touchedEventsOf("dispatch_comment_created_event_keys", "$5") + `
-		union all` + touchedEventsOf("dispatch_message_state_event_keys", "$6")
+var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$4") + `
+		union all` + touchedEventsOf(`('comment.created')`, "$5") + `
+		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$6")
 
-// touchedEventsOf is touchedEvents' read of the events that the function keys finds for ids.
-func touchedEventsOf(keys, ids string) string {
+// touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids.
+func touchedEventsOf(types, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       ((` + destinationTest("$2", "$3") + `)
 		        or (` + onForms("$10") + ` and e.created_at >= $2)) as reached
 		from events e
-		where e.id = any(array(select found.id from public.` + keys + `(` + ids + `::text[]) found))`
+		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }
 
 // touchedFilter holds the delivery arms of itemSources to the touched items: the mentions to the
@@ -294,9 +278,8 @@ func touchedEventsOf(keys, ids string) string {
 // touched messages $8, read by message_deliveries' primary key, and the failed receipts to the
 // touched messages $6.
 var touchedFilter = sourceFilter{
-	mentions: ` and cd.comment_id = any($7::uuid[])`,
-	deliveries: `(select message_id, session_id, state, created_at
-			from message_deliveries where message_id = any($8::uuid[]) offset 0)`,
+	mentions:       ` and cd.comment_id = any($7::uuid[])`,
+	deliveries:     ` and md.message_id = any($8::uuid[])`,
 	failedReceipts: ` and e.payload->>'message_id' = any($6::text[])`,
 }
 
@@ -316,13 +299,13 @@ func touchedSources(commandOutcomes bool) string {
 // renderStatement renders the touched items the session's list holds, as query renders its
 // window: every row query would read for a touched item, and no other.
 func renderStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + itemRows("$9") + itemOrder
+	return touchedSources(commandOutcomes) + itemRows("$9", false) + itemOrder
 }
 
 // reachStatement lists the touched items the session reached, by kind and id: each its sources
 // name that a person wrote, whatever the list renders of it, since the list renders a person's
 // words alone (itemRows). Answers and declines are a person's already (destinationTest); a comment
-// or a message is read by its id through its table's primary key for its author.
+// or a message is read by its id through comments_id_text or messages_id_text for its author.
 // A reached item the caller may read, but the list does not render, is one it no longer holds.
 func reachStatement(commandOutcomes bool) string {
 	return touchedSources(commandOutcomes) + `
@@ -331,19 +314,20 @@ func reachStatement(commandOutcomes bool) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x` + itemJoin("asks", "a", "x.id") + `
-	where ` + readablePost("$9") + `
+	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	where ` + readablePost("$9", false) + `
 	union all
-	select 'comment', x.id from comment_ids x` + itemJoin("comments", "c", "x.id") + `
-	where c.author->>'kind' = 'user' and ` + readableComment("$9") + `
+	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	where c.author->>'kind' = 'user' and ` + readablePost("$9", false) + `
 	union all
 	select 'message', x.id
 	from (
 		select id from message_ids
 		union all
 		select id from failed_receipt_ids
-	) x` + itemJoin("messages", "m", "x.id") + `
-	where m.author->>'kind' = 'user' and ` + readableMessage("$9")
+	) x join messages m on m.id::text = x.id
+	left join issues i on i.key = m.issue_key
+	where m.author->>'kind' = 'user' and ` + readableMessage("$9", false)
 }
 
 var (
@@ -353,18 +337,12 @@ var (
 	commandReachQuery  = reachStatement(true)
 )
 
-// Reader gives who makes an after read and the session that its statements read for them, both as tx has them, the
-// snapshot of the read. The next position is past every event of that snapshot, so a change that an older view of the
-// caller hid would never reach a caller who has just gained its project.
-type Reader func(ctx context.Context, tx pgx.Tx, session string) (viewer model.Viewer, judge Judge, read string, err error)
-
 // Changes is session's after read: what changed in its answers since the read that took the
 // position after, up to horizon upTo, an event id at or below which every event is final. Each item
 // an event after after.ID names (touchedQuery), and each item of an event at or below it that the
 // outbox published to the session after that read, is rendered as List renders it with since as
 // the window's start: rendered, it is Changed; not rendered but reached by the session through one
-// of List's sources, it is Removed. An item that nothing the caller sees explains (Tie) is neither,
-// since Removed would name it to them. An item a change reached through no event that names it - the
+// of List's sources, it is Removed. An item a change reached through no event that names it - the
 // title of its issue, the name of its document - keeps what the session last read until the
 // session reads its whole list again. A horizon below after.ID, a process whose horizon is behind
 // the one that answered the cursor, reads up to after.ID: every event at or below it was final
@@ -375,32 +353,29 @@ type Reader func(ctx context.Context, tx pgx.Tx, session string) (viewer model.V
 // read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
 // position's Unsettled names each publication this read did not see settled.
-func Changes(ctx context.Context, pool *store.Pool, reader Reader, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
+func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		viewer, judge, read, err := reader(ctx, tx, session)
+		var err error
+		if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
+			return err
+		}
+		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
+			return err
+		}
+		forms, err := readDispatchForms(ctx, tx, session)
 		if err != nil {
 			return err
 		}
-		if err = checkCursor(ctx, tx, viewer, after, upTo, since); err != nil {
-			return err
-		}
-		if change.Next, err = PositionAt(ctx, tx, viewer, upTo); err != nil {
-			return err
-		}
-		forms, err := readDispatchForms(ctx, tx, read)
-		if err != nil {
-			return err
-		}
-		touched, err := readTouched(ctx, tx, read, forms, after, upTo, since)
+		touched, err := readTouched(ctx, tx, session, forms, after, upTo, since)
 		if err != nil {
 			return err
 		}
 		if touched.empty() {
 			return nil
 		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, judge, read, forms, since, touched, commandOutcomes)
+		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, forms, since, touched, commandOutcomes)
 		return err
 	})
 	if err != nil {
@@ -429,22 +404,11 @@ const maxAfterEvents = 250
 
 // checkCursor refuses after where the log no longer holds it, or where more than maxAfterEvents
 // events follow it up to upTo (ErrCursorStale).
-func checkCursor(ctx context.Context, tx pgx.Tx, viewer model.Viewer, after Position, upTo int64, since time.Time) error {
+func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, since time.Time) error {
 	var createdAt, next *time.Time
 	var following int64
-	query, args := cursorCheckQuery, []any{after.ID, upTo, maxAfterEvents + 1}
-	if !access.SeesEveryRow(viewer) {
-		query, args = cursorCheckOnReadIssues, append(args, access.VisibilityArgument(viewer))
-	}
-	if err := tx.QueryRow(ctx, query, args...).Scan(&createdAt, &next, &following); err != nil {
+	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID, upTo, maxAfterEvents+1).Scan(&createdAt, &next, &following); err != nil {
 		return fmt.Errorf("read the cursor's event: %w", err)
-	}
-	if after.ID > 0 && createdAt == nil {
-		if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksAnswersCursor, func(owner store.Queryer) error {
-			return owner.QueryRow(ctx, `select (select e.created_at from events e where e.id = $1)`, after.ID).Scan(&createdAt)
-		}); err != nil {
-			return fmt.Errorf("read the cursor's event for the owner: %w", err)
-		}
 	}
 	switch {
 	case after.ID > 0 && createdAt == nil:
@@ -489,14 +453,13 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string,
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
 	}
 	var touched touchedItems
-	seen := map[model.SessionAnswerRef]bool{}
+	seen := map[itemKey]bool{}
 	var kind, id string
 	add := func() error {
-		ref := model.SessionAnswerRef{Kind: kind, ID: id}
-		if seen[ref] {
+		if seen[itemKey{kind, id}] {
 			return nil
 		}
-		seen[ref] = true
+		seen[itemKey{kind, id}] = true
 		switch kind {
 		case "ask":
 			touched.asks = append(touched.asks, id)
@@ -532,7 +495,7 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string,
 // runs, and for every run after them where it prices the generic plan dearer than the plans made
 // for the values. With the generic plan a connection plans each statement once. That plan reads
 // the touched items by their ids (TestAnAfterReadRendersTheTouchedItemsByTheirIDs).
-func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, judge Judge, session string, forms []string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
+func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, forms []string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
 	render, reach := renderQuery, reachQuery
 	if commandOutcomes {
 		render, reach = commandRenderQuery, commandReachQuery
@@ -544,10 +507,12 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, judge Ju
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(`select set_config('plan_cache_mode', 'force_generic_plan', true)`)
-	var rendered []listedRow
+	var items []model.SessionAnswer
 	batch.Queue(render, arguments...).Query(func(rows pgx.Rows) error {
 		var err error
-		rendered, err = pgx.CollectRows(rows, scan)
+		items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
+			return scan(row, session)
+		})
 		return err
 	})
 	var reachedRefs []model.SessionAnswerRef
@@ -559,10 +524,9 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, judge Ju
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, nil, fmt.Errorf("render the touched items: %w", err)
 	}
-	refs := refsOf(rendered)
-	named := make(map[model.SessionAnswerRef]bool, len(refs)+len(reachedRefs))
-	for _, ref := range refs {
-		named[ref] = true
+	named := make(map[model.SessionAnswerRef]bool, len(items)+len(reachedRefs))
+	for _, item := range items {
+		named[model.SessionAnswerRef{Kind: item.Kind, ID: item.ID}] = true
 	}
 	var removed []model.SessionAnswerRef
 	for _, ref := range reachedRefs {
@@ -571,15 +535,6 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, judge Ju
 			removed = append(removed, ref)
 		}
 	}
-	ties, err := judge.ties(ctx, tx, slices.Concat(refs, removed))
-	if err != nil {
-		return nil, nil, err
-	}
-	items, err := itemsOf(rendered, session, ties)
-	if err != nil {
-		return nil, nil, fmt.Errorf("render the touched items: %w", err)
-	}
-	removed = slices.DeleteFunc(removed, func(ref model.SessionAnswerRef) bool { return ties[ref].Unexplained })
 	slices.SortFunc(removed, compareRefs)
 	return items, removed, nil
 }

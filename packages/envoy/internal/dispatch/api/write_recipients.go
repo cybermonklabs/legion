@@ -215,24 +215,42 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 	return slices.Concat(answer.body[:len(answer.body)-1], []byte(key), encoded, []byte("}")), nil
 }
 
-func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	ctx, answer := s.visibleWriteRecipientEvents(ctx, ids)
-	answer.Items = []model.WriteRecipient{}
-	ids = answer.EventIDs
-	if answer.EventIDs == nil {
-		answer.EventIDs = []int64{}
+func (s *server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
+	viewer := viewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
+		return ids, nil
 	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select e.id
+		from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id
+		where e.issue_key is null and e.artifact_id is null or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
+		order by written.position`, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 	if len(ids) == 0 {
 		return answer
 	}
+	seen, err := s.seenWriteEvents(ctx, ids)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: name no recipient of a write whose events were not checked", "route", routeName(ctx), "error", err)
+		answer.Known = false
+		return answer
+	}
+	hidden := len(seen) < len(ids)
+	answer.EventIDs = seen
 	if s.deps.ResolveWriteDestinations == nil {
 		answer.Known = false
 		return answer
 	}
 	ctx = store.WithSystemWork(ctx)
-	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
+	selected, err := s.deps.ResolveWriteDestinations(ctx, seen)
 	viewer, limited := restrictedPersonViewer(ctx)
-	answer.Known = answer.Known && err == nil && !limited
+	answer.Known = err == nil && !limited && !hidden
 	added := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
@@ -332,49 +350,6 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return item.Kind == "session" && held
 	})
 	return answer
-}
-
-func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (context.Context, *model.WriteRecipients) {
-	if len(ids) == 0 {
-		return ctx, &model.WriteRecipients{Known: true}
-	}
-	unread := func(err error) (context.Context, *model.WriteRecipients) {
-		slog.WarnContext(ctx, "dispatch: name no recipient of a write whose events were not checked", "route", routeName(ctx), "error", err)
-		return ctx, &model.WriteRecipients{}
-	}
-	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried {
-		return unread(errNoRequestViewer)
-	}
-	if lazy.read.Load() && lazy.err != nil {
-		return unread(lazy.err)
-	}
-	if lazy.read.Load() && access.SeesEveryRow(lazy.viewer) {
-		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
-	}
-	var viewer model.Viewer
-	if lazy.held {
-		viewer = lazy.viewer
-	} else {
-		var err error
-		if viewer, err = s.viewerOf(ctx, lazy.caller); err != nil {
-			return unread(err)
-		}
-		ctx = withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: viewer})
-	}
-	if access.SeesEveryRow(viewer) {
-		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `select e.id from events e where e.id = any($1::bigint[])
-		and `+access.EventIssueClause("e", "$2")+` order by e.id`, ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return unread(err)
-	}
-	visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return unread(err)
-	}
-	return ctx, &model.WriteRecipients{Known: len(visible) == len(ids), EventIDs: visible}
 }
 
 var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
@@ -613,12 +588,12 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 }
 
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
-	var kind, keys string
+	kind := ""
 	switch fresh.(type) {
 	case shapedComment, model.Comment, replayedComment:
-		kind, keys = "comment.created", "dispatch_comment_created_event_keys"
+		kind = "comment.created"
 	case shapedMessage, model.Message:
-		kind, keys = "message.created", "dispatch_message_state_event_keys"
+		kind = "message.created"
 	default:
 		return nil
 	}
@@ -630,8 +605,7 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	var eventID int64
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select id from events where issue_key is not distinct from $2
-		  and artifact_id is not distinct from $3::uuid and type = $4
-		  and id = any(array(select found.id from public.`+keys+`(array[$1::text]) found))
+		  and artifact_id is not distinct from $3::uuid and type = $4 and payload->>'id' = $1
 		order by id desc limit 1
 	`, id, issue, artifact, kind).Scan(&eventID)
 	if err != nil {

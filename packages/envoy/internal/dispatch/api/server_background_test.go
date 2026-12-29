@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -91,11 +90,8 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedHubSettings(t, database)
-	seedPeople(t, database, "alice")
 	conn := newFakeLiveConn()
-	frame := subscribeFrame("p", presetView(deliveryLiveTimeline, 7, ""))
-	frame.Caller = model.BrowserActor("alice")
-	if !served.deliveryHub.Subscribe(conn, frame) {
+	if !served.deliveryHub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, ""))) {
 		t.Fatal("the hub refused the view")
 	}
 	testwait.Receive(t, "the hub's answer to the view", conn.frames)

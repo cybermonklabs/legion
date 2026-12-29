@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,7 +52,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
 		return
 	}
-	if answerNotModified(w, r, sightedTag(r.Context(), s.referencesETag(answer.Bytes(), latestOnly, trees))) {
+	if answerNotModified(w, r, s.referencesETag(answer.Bytes(), latestOnly, trees)) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -81,16 +80,6 @@ func (s *server) issueReferenceMembers(
 		return model.Issue{}, nil, refs.References{}, err
 	}
 	members := make([]model.ReferenceMember, 0, len(closure.Members))
-	if viewerHidesRows(ctx) {
-		closure.Links = slices.Clone(closure.Links)
-		closure.LinkedFrom = slices.Clone(closure.LinkedFrom)
-		if err := projectApprovalReferenceLinks(ctx, s.deps.Store.Pool, closure.Links); err != nil {
-			return model.Issue{}, nil, refs.References{}, err
-		}
-		if err := projectApprovalReferenceLinks(ctx, s.deps.Store.Pool, closure.LinkedFrom); err != nil {
-			return model.Issue{}, nil, refs.References{}, err
-		}
-	}
 	for _, closureMember := range closure.Members {
 		artifact, ok := artifacts[closureMember.RefKey]
 		if !ok {

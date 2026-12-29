@@ -84,11 +84,7 @@ func asksTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusOK,
-			Setup: follower(func(t *testing.T, tour *routeTour) string {
-				session := "session-tour-follower-" + uuid.NewString()[:8]
-				seedStoredSessions(t, tour.database, session)
-				return session
-			}),
+			Setup:   follower(func(*testing.T, *routeTour) string { return "session-tour-follower-" + uuid.NewString()[:8] }),
 			Missing: askMissing,
 		},
 		state("answered", map[string]any{"state": "answered", "text": "Yes.", "expected_edited_at": nil}),

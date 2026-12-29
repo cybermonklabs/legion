@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -20,39 +19,26 @@ type knownSessions struct {
 	Sessions []knownSession `json:"sessions"`
 }
 
-var knownSessionsEveryRow = `(` + access.ViewerFlag("$2", "all") + ` or (` + access.ViewerFlag("$2", "open") + ` and not ` + access.ViewerFlag("$2", "private") + `))`
-
-var knownSessionsStatement = `
+const knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
 		       entry->>'session_id' as id, nullif(entry->>'title', '') as title
 		from route_roster roster, jsonb_array_elements(roster.sessions) entry
 		order by entry->>'session_id'
 	)
-	select asked.id, case when ` + knownSessionsEveryRow + ` then listed.title
-		when asked.id = $2::jsonb->>'session' then coalesce(stored.title, listed.title)
-		when stored.present then stored.title
-		when ` + access.SessionContentClause("asked.id", "$2") + `
-			or not exists (select from public.agent_sessions kept where kept.id = asked.id) then listed.title end
+	select asked.id, listed.title
 	from unnest($1::text[]) with ordinality as asked (id, position)
-	cross join lateral (select 'session:' || asked.id as target offset 0) addressed
 	left join listed on listed.id = asked.id
-	left join lateral public.session_title_readable(asked.id, $2::jsonb) stored on true
-	where ` + access.SessionClause("asked.id", "$2") + `
-	  and (` + knownSessionsEveryRow + ` or listed.id is not null or asked.id = $2::jsonb->>'session'
-	   or exists (select from public.agent_sessions kept where kept.id = asked.id)
-	   or (select ` + access.EveryProjectClause("$2") + `))
-	  and (listed.id is not null
-	   or not ` + access.ViewerFlag("$2", "open") + ` and exists (select from public.agent_sessions kept where kept.id = asked.id)
-	   or asked.id in (select e.actor->>'id' from events e
-	                   where e.id = any(array(select found.id from public.dispatch_session_last_event_keys($1::text[]) found)))
+	where listed.id is not null
+	   or exists (select 1 from events e
+	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
 	   or exists (select 1 from messages m
-	              where m.in_reply_to is null and m.target = addressed.target)
+	              where m.in_reply_to is null and m.target = 'session:' || asked.id)
 	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
 	   or exists (select 1 from comment_deliveries c
-	              where c.session_id = asked.id or (c.state = 'pending' and c.target = addressed.target))
+	              where c.session_id = asked.id or (c.state = 'pending' and c.target = 'session:' || asked.id))
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
-	   or exists (select 1 from ask_followers f where f.session_id = asked.id))
+	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
 	order by asked.position`
 
 const knownSessionIDMax = text.MaxTargetBytes
@@ -92,16 +78,8 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 			ids = append(ids, id)
 		}
 	}
-	viewer, err := s.requestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
 
-	untitled, err := untitledAgents(ctx, s.deps.Store.Pool, viewer, ids)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids, access.VisibilityArgument(viewer))
+	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -111,9 +89,6 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 		var session knownSession
 		if err := rows.Scan(&session.SessionID, &session.Title); err != nil {
 			return nil, err
-		}
-		if untitled(session.SessionID) {
-			session.Title = nil
 		}
 		sessions = append(sessions, session)
 	}

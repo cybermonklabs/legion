@@ -8,9 +8,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance, store.OwnerRecordsAgentMarkEvent},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
 		Method:     http.MethodPatch, Pattern: "/me/marks", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightFiltered,
+		Sight: sightUntilPrivate,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
 			"issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each " +
 			"item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, every " +

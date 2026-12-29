@@ -58,7 +58,7 @@ func (routeViewerTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	}
 	begin, _, _ := strings.Cut(data.SQL, ";")
 	begin = strings.Join(strings.Fields(strings.ToLower(begin)), " ")
-	if strings.HasPrefix(begin, "begin ") && !strings.Contains(data.SQL, "set transaction snapshot") &&
+	if strings.HasPrefix(begin, "begin ") &&
 		(strings.Contains(begin, string(pgx.RepeatableRead)) || strings.Contains(begin, string(pgx.Serializable))) &&
 		conn.Config().RuntimeParams["role"] == store.RequestRole {
 		return context.WithValue(ctx, routeViewerBeginKey{}, true)
@@ -104,8 +104,7 @@ func (routeViewerTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatc
 func TestEveryRouteResolvesItsViewer(t *testing.T) {
 	t.Parallel()
 	const caller = "alice"
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: routeViewerTracer{}})
-	storetest.TurnRowSecurityOn(t, database)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: routeViewerTracer{}})
 	resolutions := func(handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, int, []int) {
 		census := &routeViewerCensus{}
 		ctx := context.WithValue(request.Context(), routeViewerCensusKey{}, census)

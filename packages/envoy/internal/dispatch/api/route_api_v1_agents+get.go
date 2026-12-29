@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/agents",
 	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightFiltered,
+	Sight:   sightUntilPrivate,
 	Description: fmt.Sprintf("Live sessions with roles, capabilities, open asks, and last activity, from "+
 		"Dispatch's shared copy of the Envoy listener's session list, at most %d s old. "+
 		"Includes only sessions the caller may read. "+agentRosterScope+" "+

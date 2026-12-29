@@ -210,9 +210,7 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	repeats, hides := unchanged != nil && !assignee, viewerHidesRows(r.Context())
-	shown := func(session string) bool { return !hides || write.Session != nil && *write.Session == session }
-	if repeats || hides {
+	if unchanged != nil && !assignee {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
 			if err != nil {
@@ -220,14 +218,8 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 				return
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
-			if index >= 0 && !shown(steps[index].Session) {
-				if shown, err = s.shownSessions(r.Context(), []string{steps[index].Session}); err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-			}
-			if index >= 0 && repeats && unchanged(steps[index]) {
-				WriteJSON(w, http.StatusOK, shownStep(steps[index].Record(), shown))
+			if index >= 0 && unchanged(steps[index]) {
+				WriteJSON(w, http.StatusOK, steps[index].Record())
 				return
 			}
 		}
@@ -253,7 +245,6 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		put = workflowstore.PutOwnAcceptance
 	}
 	written, set, err := put(r.Context(), tx, write, actor, time.Now())
-	var other *workflowstore.OtherIssueError
 	switch {
 	case errors.Is(err, workflowstore.ErrStepUnmade):
 		writeError(w, r, unmade, err.Error())
@@ -261,8 +252,8 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	case errors.Is(err, workflowstore.ErrStepInput):
 		writeError(w, r, apicode.StepInput, err.Error())
 		return
-	case errors.As(err, &other):
-		s.writeOtherIssueError(w, r, tx, apicode.StepOtherIssue, other)
+	case errors.Is(err, workflowstore.ErrStepOtherIssue):
+		writeError(w, r, apicode.StepOtherIssue, err.Error())
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
 		writeError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+issueDaemonText("a step record", key))
@@ -284,14 +275,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	record := steps[index].Record()
 	s.commitRecordWrite(w, r, tx, actor, set, model.StepRecordedEventType, func(changed []string) any {
 		return model.StepRecordedEventPayload{StepRecord: record, Changed: changed}
-	}, shownStep(record, shown))
-}
-
-func shownStep(record model.StepRecord, shown func(session string) bool) model.StepRecord {
-	if !shown(record.Session) {
-		record.Session = ""
-	}
-	return record
+	}, record)
 }
 
 func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, set []string, eventType string, payloadOf func(changed []string) any, record any) {
@@ -337,7 +321,7 @@ func (s *server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, ok := s.actingPerson(w, r)
 		if ok {
-			person, ok = s.actSessionFromBody(w, r, person, supplied)
+			person, ok = actSessionFromBody(w, r, person, supplied)
 		}
 		return person, true, ok
 	}
@@ -392,7 +376,7 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, pgx.ErrNoRows)
 		return
 	}
-	read, err := s.issuesStepTasks(r.Context(), []string{key})
+	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -400,23 +384,18 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read[key])
 }
 
-func (s *server) issuesStepTasks(ctx context.Context, keys []string) (map[string]model.IssueSteps, error) {
-	steps, err := workflowstore.IssuesStepReads(ctx, s.deps.Store.Pool, keys)
+func issuesStepTasks(ctx context.Context, q store.Queryer, keys []string) (map[string]model.IssueSteps, error) {
+	steps, err := workflowstore.IssuesStepReads(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
-	plans, err := workflowstore.IssuesPlans(ctx, s.deps.Store.Pool, keys)
+	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
 	read := make(map[string]model.IssueSteps, len(keys))
-	var tasks []model.StepTask
 	for _, key := range keys {
 		read[key] = issueStepTasks(key, plans[key].Versions, steps[key])
-		tasks = append(tasks, read[key].Tasks...)
-	}
-	if err := s.hideStepSessions(ctx, tasks); err != nil {
-		return nil, err
 	}
 	return read, nil
 }

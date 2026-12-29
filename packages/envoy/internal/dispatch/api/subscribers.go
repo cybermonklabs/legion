@@ -113,7 +113,7 @@ func (s *server) seenIssueProject(w http.ResponseWriter, r *http.Request, key st
 }
 
 func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
-	project, _, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
+	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the issue's project: %w", err))
 		return "", false
@@ -298,16 +298,16 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	if human {
 		return s.actingPerson(w, r)
 	}
-	asTheSession, sessionErr := s.bearerSessionActor(r, caller, named)
+	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, ok := s.actingPersonOf(w, r, caller)
+		acting, ok := actingPersonOf(w, r, caller)
 		if !ok {
 			return model.Actor{}, false
 		}
-		return s.actSessionFromBody(w, r, acting, named)
+		return actSessionFromBody(w, r, acting, named)
 	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
 		return model.Actor{}, false

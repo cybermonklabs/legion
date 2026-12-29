@@ -753,10 +753,9 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 // Then it writes in the database each stored state the listing refuses while it resolves a row,
 // a parent chain past refs.IssueDepthCap and a claim that does not decode as an actor, once with
 // the row in the first block of the unpaged listing and once after it (v1RefusedRows): in the
-// first block the head answers the base's 500 with the same bytes; after it, both builds have
-// written a block before they reach the row, so the 200 body of each ends early, its request line
-// reads aborted=true and stream_end=database, and what it holds is the start of the base's listing
-// once the row is repaired. Its negative control changes the
+// first block the head answers the base's 500 with the same bytes; after it, R3's one exception
+// and the one difference the run expects, the head's 200 body ends early, its request line reads
+// aborted=true and stream_end=database, and the base answers 500. Its negative control changes the
 // title of an issue a present case lists between the two reads, and requires the comparison to
 // name that case and the changed title. Where ISSUE_LIST_V1_SCALE=1, the Job's v1-same mode, it
 // reads the unpaged listings of Scale(7558) and Scale(75580) from two builds on a database of
@@ -802,12 +801,6 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	}
 	f := readV1Fixture(t, database, corpus)
 	roster := startV1Roster(t, f.sessionRoutes)
-	role := store.OpenRole
-	if corpus.PrivateProject != "" {
-		role = store.RequestRole
-	}
-	requests := storetest.RequestAsReleased(t, database)
-	storetest.RequireRoleOf(t, requests, profile.String()+", before the servers boot", role)
 	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
 	var tally v1Tally
 	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
@@ -852,7 +845,6 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	before := v1StreamedAnswers(pair.head)
 	pair.compareAllLists(t, down, &tally)
 	roster.down.Store(false)
-	storetest.RequireRoleOf(t, requests, profile.String()+", after the reads", role)
 	t.Logf("%s: the head streamed %d of its comparison answers (their request lines carry stream_fetches)", profile, streamed+v1StreamedAnswers(pair.head)-before)
 	tally.report(t, "c-v1-same over "+profile.String())
 }
@@ -1027,48 +1019,41 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 		return
 	}
 
-	type cutBody struct {
-		read  v1CompareRead
-		build string
-		body  []byte
-	}
-	var cuts []cutBody
+	var cuts []v1Comparison
 	for _, read := range reads {
 		c := pair.compareList(t, read, nil)
-		for _, side := range []struct {
-			build   string
-			process *dispatchProcess
-			answer  v1Answer
-		}{{"head", pair.head, c.head}, {"base", pair.base, c.base}} {
-			if side.answer.status != http.StatusOK || side.answer.cut == nil {
-				t.Errorf("%s: the %s answered %d with a body that ended %v, want a 200 whose body ends early at the row %s after its first write: %.200s",
-					read.name, side.build, side.answer.status, side.answer.cut, refused, side.answer.body)
-				continue
-			}
-			line := v1RequestLine(t, side.process, side.answer.agent)
-			if !strings.Contains(line, " aborted=true") || !strings.Contains(line, " stream_end=database") {
-				t.Errorf("%s: the %s's request line does not read aborted=true and stream_end=database: %s", read.name, side.build, line)
-			}
-			cuts = append(cuts, cutBody{read: read, build: side.build, body: side.answer.body})
+		if c.base.status != http.StatusInternalServerError || c.base.cut != nil {
+			t.Errorf("%s: the base answered %d (%v), want its 500 for the row %s", read.name, c.base.status, c.base.cut, refused)
 		}
-	}
-	repairOnce.Do(repair)
-	for _, cut := range cuts {
-		repaired := pair.reader.read(t, pair.base, cut.read)
-		repaired.requireGoneTakeable(t, cut.read.name+" (repaired base)", v1CompareNow)
-		rows := v1WholeIssues(cut.body)
-		if repaired.status != http.StatusOK || repaired.cut != nil || !bytes.HasPrefix(repaired.body, cut.body) || rows < v1CompareStreamBlock {
-			at := 0
-			for at < min(len(cut.body), len(repaired.body)) && cut.body[at] == repaired.body[at] {
-				at++
-			}
-			t.Errorf("%s: the %s's cut body of %d bytes and %d whole issues is no prefix of at least one block of the base's listing once %s is repaired (%d, %d bytes, %v): they first differ at byte %d: %s %q, base %q",
-				cut.read.name, cut.build, len(cut.body), rows, refused, repaired.status, len(repaired.body), repaired.cut,
-				at, cut.build, cut.body[max(at-60, 0):min(at+60, len(cut.body))], repaired.body[max(at-60, 0):min(at+60, len(repaired.body))])
+		if c.head.status != http.StatusOK || c.head.cut == nil {
+			t.Errorf("%s: the head answered %d with a body that ended %v, want a 200 whose body ends early at the row %s after its first write (R3's one exception): %.200s",
+				read.name, c.head.status, c.head.cut, refused, c.head.body)
 			continue
 		}
-		t.Logf("%s at %s after the first block: %s: the %s's 200 body ends after %d bytes and %d whole issues, and its request line reads aborted=true and stream_end=database",
-			row.name, refused, cut.read.name, cut.build, len(cut.body), rows)
+		line := v1RequestLine(t, pair.head, c.head.agent)
+		if !strings.Contains(line, " aborted=true") || !strings.Contains(line, " stream_end=database") {
+			t.Errorf("%s: the head's request line does not read aborted=true and stream_end=database: %s", read.name, line)
+		}
+		cuts = append(cuts, c)
+	}
+	repairOnce.Do(repair)
+	for _, c := range cuts {
+		repaired := pair.reader.read(t, pair.base, c.read)
+		rows := v1WholeIssues(c.head.body)
+		repaired.requireGoneTakeable(t, c.read.name+" (repaired base)", v1CompareNow)
+		head, base := c.head.body, repaired.body
+		if repaired.status != http.StatusOK || repaired.cut != nil || !bytes.HasPrefix(base, head) || rows < v1CompareStreamBlock {
+			at := 0
+			for at < min(len(head), len(base)) && head[at] == base[at] {
+				at++
+			}
+			t.Errorf("%s: the head's cut body of %d bytes and %d whole issues is no prefix of at least one block of the base's listing once %s is repaired (%d, %d bytes, %v): they first differ at byte %d: head %q, base %q",
+				c.read.name, len(c.head.body), rows, refused, repaired.status, len(repaired.body), repaired.cut,
+				at, head[max(at-60, 0):min(at+60, len(head))], base[max(at-60, 0):min(at+60, len(base))])
+			continue
+		}
+		t.Logf("R3's one exception, %s at %s after the first block: %s: the head's 200 body ends after %d bytes and %d whole issues (%v), its request line reads aborted=true and stream_end=database, and the base answers %d: %.200s",
+			row.name, refused, c.read.name, len(c.head.body), rows, c.head.cut, c.base.status, c.base.body)
 	}
 }
 
@@ -1110,8 +1095,6 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
-	requests := storetest.RequestAsReleased(t, database)
-	storetest.RequireRoleOf(t, requests, profile.String()+", before the servers boot", store.OpenRole)
 	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
 	var tally v1Tally
 	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
@@ -1121,7 +1104,6 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	}, &tally)
 	t.Logf("%s: %d corpus projects, %d seeded issues, 2 named cases and the cold-final-reason read, fixed Now %s",
 		profile, len(corpus.Projects), corpus.Issues, v1CompareNow)
-	storetest.RequireRoleOf(t, requests, profile.String()+", after the reads", store.OpenRole)
 	t.Logf("%s: the head streamed %d of its answers (their request lines carry stream_fetches)", profile, v1StreamedAnswers(pair.head))
 	tally.report(t, "c-v1-same over "+profile.String())
 }

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -27,7 +26,6 @@ type analyzedNode struct {
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
 	Filter           string         `json:"Filter,omitempty"`
-	OneTimeFilter    string         `json:"One-Time Filter,omitempty"`
 	SortKey          []string       `json:"Sort Key,omitempty"`
 	Rows             float64        `json:"Actual Rows"`
 	Loops            float64        `json:"Actual Loops"`
@@ -109,11 +107,7 @@ func analyzedPlanOf(t *testing.T, raw []byte) (analyzedNode, string) {
 	return plans[0].Plan, string(raw)
 }
 
-// asListProjectReader is a limited member of LIST. While one exists the policies judge each request, so it turns row
-// security on.
-func asListProjectReader(t *testing.T, database *store.Store) context.Context {
-	t.Helper()
-	storetest.TurnRowSecurityOn(t, database)
+func asListProjectReader() context.Context {
 	return store.WithViewer(context.Background(), store.Viewer{Sees: []string{"LIST"}})
 }
 
@@ -138,7 +132,7 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 		t.Run(listing.name, func(t *testing.T) {
 			viewer, wantWalks := asRequest(fixture.server), speedPageWalks
 			if listing.limited {
-				viewer, wantWalks = asListProjectReader(t, fixture.database), 2
+				viewer, wantWalks = asListProjectReader(), 2
 			}
 			plan, text := analyzePlanOn(t, viewer, fixture.server.deps.Store.Pool, listing.statement, listing.arguments...)
 			name, limit := listing.name, listing.limit
@@ -281,7 +275,7 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 		viewer, statement, reader := asRequest(fixture.server), listingTextsV1.walk.unpaged, ""
 		climb := "CTE priority_inherited_chain"
 		if limited {
-			viewer, statement, reader = asListProjectReader(t, fixture.database), listingTextsV1Limited.walk.unpaged, ", read by a limited viewer"
+			viewer, statement, reader = asListProjectReader(), listingTextsV1Limited.walk.unpaged, ", read by a limited viewer"
 			climb = "CTE priority_inherited_read_chain"
 		}
 		for _, listing := range []struct {

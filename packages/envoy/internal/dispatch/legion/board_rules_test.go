@@ -222,11 +222,6 @@ var cardWaitingRows = []waitingRow{
 		reason: WaitingBlocked, since: rulesEntered,
 	},
 	{
-		name:   "a blocker link holds it on an issue the reader may not see",
-		in:     WaitingInput{Phase: PhaseAdmitted, Column: ColumnQueue, BlockerWithheld: true, PhaseSince: &rulesEntered},
-		reason: WaitingBlocked, since: rulesEntered,
-	},
-	{
 		name: "a person has not answered it",
 		in: WaitingInput{
 			Phase: PhaseAwaitingPerson, Column: ColumnAwaiting, PhaseSince: &rulesEntered,

@@ -3,11 +3,9 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -17,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const snapshotReader = "bob@example.com"
@@ -30,59 +27,15 @@ type afterTheViewerRead struct {
 	act       func()
 	reads     atomic.Int64
 	snapshots atomic.Int64
-
-	mu       sync.Mutex
-	attempts map[*atomic.Pointer[model.Viewer]]*attemptResolutions
-}
-
-type attemptResolutions struct {
-	attempt          *readAttempt
-	reads, snapshots int
-}
-
-func (h *afterTheViewerRead) inAttempt(ctx context.Context, count func(*attemptResolutions)) {
-	var viewer *atomic.Pointer[model.Viewer]
-	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
-		viewer = lazy.latest
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.attempts == nil {
-		h.attempts = map[*atomic.Pointer[model.Viewer]]*attemptResolutions{}
-	}
-	held := h.attempts[viewer]
-	if held == nil {
-		held = &attemptResolutions{}
-		h.attempts[viewer] = held
-	}
-	if attempt := readAttemptOf(ctx); attempt != nil {
-		held.attempt = attempt
-	}
-	count(held)
-}
-
-func (h *afterTheViewerRead) takeAttempts() []attemptResolutions {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var taken []attemptResolutions
-	for _, held := range h.attempts {
-		taken = append(taken, *held)
-	}
-	h.attempts = nil
-	return taken
 }
 
 func (h *afterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried &&
 		(strings.HasPrefix(data.SQL, "begin isolation level repeatable read") || strings.HasPrefix(data.SQL, "begin isolation level serializable")) {
 		h.snapshots.Add(1)
-		if !strings.Contains(data.SQL, "set transaction snapshot") {
-			h.inAttempt(ctx, func(held *attemptResolutions) { held.snapshots++ })
-		}
 	}
 	if isViewerResolve(data.SQL) {
 		h.reads.Add(1)
-		h.inAttempt(ctx, func(held *attemptResolutions) { held.reads++ })
 		return context.WithValue(ctx, viewerReadKey{}, true)
 	}
 	return ctx
@@ -111,27 +64,13 @@ func (h *afterTheViewerRead) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, 
 func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRead, what string, send func() int) {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
-	hook.takeAttempts()
+	before := hook.reads.Load()
+	beforeSnapshots := hook.snapshots.Load()
 	code := send()
 	awaitBackgroundWrites(t, served)
-	requireOneResolutionPerSnapshot(t, hook, fmt.Sprintf("%s (status %d)", what, code))
-}
-
-func requireOneResolutionPerSnapshot(t *testing.T, hook *afterTheViewerRead, what string) {
-	t.Helper()
-	viewers := hook.takeAttempts()
-	attempts, snapshots := map[*readAttempt]bool{}, 0
-	for _, held := range viewers {
-		snapshots += held.snapshots
-		if held.attempt != nil {
-			attempts[held.attempt] = true
-		}
-		if held.reads != 1+held.snapshots {
-			t.Errorf("%s resolved %d times for %d independent snapshots in one attempt, want one ordinary resolution plus one per snapshot", what, held.reads, held.snapshots)
-		}
-	}
-	if snapshots == 0 || len(viewers) != max(1, len(attempts)) {
-		t.Errorf("%s opened %d snapshots and resolved %d viewers in %d attempts, want a snapshot and one viewer per attempt", what, snapshots, len(viewers), max(1, len(attempts)))
+	snapshots := hook.snapshots.Load() - beforeSnapshots
+	if reads := hook.reads.Load() - before; snapshots == 0 || reads != 1+snapshots {
+		t.Errorf("%s (status %d) resolved %d times for %d independent snapshots, want one ordinary resolution plus one per snapshot", what, code, reads, snapshots)
 	}
 }
 
@@ -143,19 +82,25 @@ func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *event
 func makeProjectPrivateTo(t *testing.T, database *store.Store, broker *events.Broker, project, owner string) {
 	t.Helper()
 	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the visibility write: %v", err)
+	}
+	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: owner}
-	accessWrite(t, database, "make "+project+" private to "+owner, func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(ctx, tx, broker, project, owner, by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by)
-		return err
-	})
+	if _, _, err := access.SetOwner(ctx, tx, broker, project, owner, by); err != nil {
+		t.Fatalf("give %s to %s: %v", project, owner, err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make %s private: %v", project, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the visibility write: %v", err)
+	}
 }
 
 func seedSnapshotReader(t *testing.T, database *store.Store) {
 	t.Helper()
-	storetest.TurnRowSecurityOn(t, database)
 	seedExec(t, database, "the snapshot reader, a full member", `
 		insert into people (email, member_kind) values ($1, 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind

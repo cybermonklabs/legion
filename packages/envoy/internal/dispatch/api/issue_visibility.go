@@ -21,7 +21,10 @@ func (p *issueKeyProjection) issue(issue *model.Issue) {
 	p.lists = append(p.lists, &issue.BlockedBy, &issue.Needs)
 }
 
-func (p issueKeyProjection) keys() []string {
+func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committed bool) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
 	var keys []string
 	for _, field := range p.fields {
 		if *field != nil {
@@ -40,14 +43,6 @@ func (p issueKeyProjection) keys() []string {
 			}
 		}
 	}
-	return keys
-}
-
-func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committed bool) error {
-	if !viewerHidesRows(ctx) {
-		return nil
-	}
-	keys := p.keys()
 	if len(keys) == 0 {
 		return nil
 	}
@@ -85,33 +80,17 @@ func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committe
 	return nil
 }
 
-func (p *issueKeyProjection) summary(issue *displaymodel.IssueSummary) {
-	p.fields = append(p.fields, &issue.Parent, &issue.PriorityFrom, &issue.Components.InheritedFrom)
-	p.lists = append(p.lists, &issue.BlockedBy, &issue.Needs)
-}
-
 func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
-	copying := copiesContent(ctx)
-	if !viewerHidesRows(ctx) && !copying {
+	if !viewerHidesRows(ctx) {
 		return nil
 	}
 	var projection issueKeyProjection
 	for i := range issues {
-		projection.summary(&issues[i])
+		issue := &issues[i]
+		projection.fields = append(projection.fields, &issue.Parent, &issue.PriorityFrom, &issue.Components.InheritedFrom)
+		projection.lists = append(projection.lists, &issue.BlockedBy, &issue.Needs)
 	}
-	if err := projection.apply(ctx, q, false); err != nil || !copying {
-		return err
-	}
-	for i := range issues {
-		collectIssueSummary(ctx, &issues[i])
-	}
-	return nil
-}
-
-func collectIssueSummary(ctx context.Context, issue *displaymodel.IssueSummary) {
-	var named issueKeyProjection
-	named.summary(issue)
-	collectIssueKeys(ctx, append(named.keys(), issue.Key)...)
+	return projection.apply(ctx, q, false)
 }
 
 func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {

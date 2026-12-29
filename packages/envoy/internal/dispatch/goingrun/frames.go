@@ -34,7 +34,7 @@ func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64
 		where `+visibleRun+` order by e.sequence
 	`, id, login, kept.Seconds(), after, FrameBatch)
 	if err != nil {
-		return "", nil, hiddenAsMissing(err)
+		return "", nil, err
 	}
 	defer rows.Close()
 	var state string
@@ -51,7 +51,7 @@ func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return "", nil, hiddenAsMissing(err)
+		return "", nil, err
 	}
 	if state == "" {
 		return "", nil, pgx.ErrNoRows

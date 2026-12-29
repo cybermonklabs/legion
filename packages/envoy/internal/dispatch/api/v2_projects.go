@@ -81,7 +81,7 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 	if err != nil {
 		return nil, err
 	}
-	projects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
@@ -94,27 +94,6 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 		}
 		return project, nil
 	})
-	if err != nil || !withDefault || len(projects) == 0 {
-		return projects, err
-	}
-	viewer, limited := restrictedPersonViewer(r.Context())
-	if !limited {
-		return projects, nil
-	}
-	filter := namedPeopleFilter{ctx: r.Context(), q: s.deps.Store.Pool, viewer: viewer}
-	for i := range projects {
-		if projects[i].DefaultAssignee == nil {
-			continue
-		}
-		names, err := filter.names(projects[i].Key)
-		if err != nil {
-			return nil, err
-		}
-		if _, known := slices.BinarySearch(names, *projects[i].DefaultAssignee); !known {
-			projects[i].DefaultAssignee = nil
-		}
-	}
-	return projects, nil
 }
 
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
@@ -388,7 +367,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	}
 	sources := make([]model.ArchitectureSource, 0, len(held))
 	for _, source := range held {
-		synced, err := s.syncVisibleArchitectureSource(r.Context(), key, source.Repo)
+		synced, err := s.deps.Architecture.Sync(r.Context(), key, source.Repo)
 		switch {
 		case errors.Is(err, architecture.ErrNoSource):
 			writeSourceNotFound(w, r, key, source.Repo)
@@ -475,7 +454,7 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.projectNearCopyChecks(r.Context(), pool, checks); err != nil {
+	if err := projectNearCopyParents(r.Context(), pool, checks); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -492,7 +471,7 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 	err = pgx.ErrNoRows
 	var check model.NearCopyCheck
 	if _, parsed := uuid.Parse(id); parsed == nil {
-		check, err = s.readNearCopyCheck(r.Context(), pool, id)
+		check, err = readNearCopyCheck(r.Context(), pool, id)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NearCopyCheckNotFound, "no near-copy check has the id "+id)

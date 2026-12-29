@@ -57,7 +57,7 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {
-	actor, err := s.bearerSessionActor(r, actor, input.Actor)
+	actor, err := bearerSessionActor(r, actor, input.Actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -171,14 +171,6 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	summaries := make([]*model.HandoffSummary, len(handoffs))
-	for index := range handoffs {
-		summaries[index] = &handoffs[index]
-	}
-	if err := s.hideHandoffSessions(r.Context(), summaries...); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	WriteJSON(w, http.StatusOK, handoffs)
 }
 
@@ -217,10 +209,6 @@ func (s *server) writeHandoff(w http.ResponseWriter, r *http.Request, missing, q
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := s.hideHandoffSessions(r.Context(), &summary); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -72,23 +72,34 @@ func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Reque
 const (
 	hiddenIssueHolder = "an issue of another project"
 	hiddenAncestor    = "an ancestor"
+
+	keptRefusalWithheld = "this saved refusal cannot be shown because an issue key in it is not readable now; " +
+		"send the request under a new Idempotency-Key"
 )
 
 var issueKeyShaped = regexp.MustCompile(text.IssueKeyShape)
 
-func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) (answer []byte, changed, withheld bool, err error) {
+type withheldRefusal struct {
+	Code    string          `json:"code"`
+	Error   string          `json:"error"`
+	Changed json.RawMessage `json:"changed,omitempty"`
+}
+
+func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !viewerHidesRows(ctx) {
-		return body, false, false, nil
+		return body, false, nil
 	}
 	projected, changed, err := projectKeptIssueMembers(ctx, q, route.Shape, status, body)
 	if err != nil || status < http.StatusBadRequest {
-		return projected, changed, false, err
+		return projected, changed, err
 	}
+	withheld := withheldRefusal{Code: keptRefusalCode(body), Error: keptRefusalWithheld}
 	judged := projected
 	if _, statusChange, _ := keptIssueAnswerShapes(route.Shape, status); statusChange {
 		if start, end, found := topLevelMember(projected, "changed"); found {
 			judged = slices.Concat(projected[:start], projected[end:])
+			withheld.Changed = projected[start:end]
 		}
 	}
 	viewer := viewerFrom(ctx)
@@ -96,10 +107,10 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: withhold an unverified kept refusal", "route", routeName(ctx), "error", err)
 	} else if readable {
-		return projected, changed, false, nil
+		return projected, changed, nil
 	}
-	answer, err = withholdRefusal(ctx, status, projected)
-	return answer, true, true, err
+	answer, err := json.Marshal(withheld)
+	return answer, true, err
 }
 
 func readsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (bool, error) {

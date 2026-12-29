@@ -286,7 +286,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				t.Fatalf("lapse the attempt's claim: %v", err)
 			}
 			for pass := range 2 {
-				if err := served.background().SettleDeliveries(context.Background()); err != nil {
+				if err := served.settleOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 					t.Fatalf("sweep pass %d: %v", pass+1, err)
 				}
 				if sent := listener.answered(key); sent != 0 {
@@ -479,7 +479,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		`, live, overtaken, unclaimed)
 		return tag.RowsAffected(), err
 	})
-	if err := served.background().SettleDeliveries(context.Background()); err != nil {
+	if err := served.settleOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatal(err)
 	}
 	relayBesideOnce(t, database)
@@ -512,7 +512,7 @@ func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runDeliveryResumeOn(ctx, ticks, MaintenanceSweepInterval, leases, served.background().SettleDeliveries)
+		runDeliveryResumeOn(ctx, ticks, MaintenanceSweepInterval, leases, asSystemWork(served.settleOwedDeliveries))
 	}()
 	first := start.Add(MaintenanceSweepInterval)
 	ticks.AwaitArmedAt(t, "the delivery resume loop's first tick", first)
@@ -767,7 +767,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		"attempts left pending":                    unsendable,
 	}
 	for pass := range 2 {
-		if err := served.background().SettleDeliveries(context.Background()); err != nil {
+		if err := served.settleOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 			t.Fatalf("sweep pass %d: %v", pass+1, err)
 		}
 		reading := testwait.Until(t, "the relay to send the attempts the dead process owed on the closed issue",
@@ -902,7 +902,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		t.Fatalf("the attempt the Retry overtook = %#v, want it still pending: the Retry settled nothing of it", sent[0])
 	}
 
-	if err := served.background().SettleDeliveries(context.Background()); err != nil {
+	if err := served.settleOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, comment, "both attempts settled",

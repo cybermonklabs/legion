@@ -574,11 +574,6 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 				t.Fatalf("create ask: %s (%v)", body, err)
 			}
 			in.ask = ask.ID
-			if newer {
-				if _, err := database.Pool.Exec(t.Context(), `insert into agent_sessions (id) values ('wire-session') on conflict (id) do nothing`); err != nil {
-					t.Fatal(err)
-				}
-			}
 			process.call(t, http.MethodPut, "/api/v1/asks/"+in.ask+"/followers/wire-session", "", http.StatusNoContent)
 			in.method, in.path, in.status = http.MethodDelete, "/api/v2/asks/"+in.ask+"/followers/wire-session", http.StatusNoContent
 			in.wire = []byte{}
@@ -653,11 +648,7 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	for _, in := range intents {
 		if in.legacy != "" {
 			var after string
-			if err := database.Pool.QueryRow(t.Context(), `
-				select jsonb_object_agg(stored.name, stored.value)::text
-				from request_keys k cross join jsonb_each(to_jsonb(k)) stored(name, value)
-				where k.idempotency_key = $1 and $2::jsonb ? stored.name
-			`, in.key, in.legacy).Scan(&after); err != nil || after != in.legacy {
+			if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(k)::text from request_keys k where idempotency_key = $1`, in.key).Scan(&after); err != nil || after != in.legacy {
 				t.Fatalf("%s legacy row changed during migration: %s -> %s (%v)", in.name, in.legacy, after, err)
 			}
 		}

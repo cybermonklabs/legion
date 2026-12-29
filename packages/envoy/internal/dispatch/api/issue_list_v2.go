@@ -64,11 +64,6 @@ func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 	if steps && len(page.Items) > 0 && !s.addListedIssueSteps(w, r, page.Items) {
 		return
 	}
-	if copiesContent(r.Context()) {
-		for index := range page.Items {
-			collectIssueSummary(r.Context(), &page.Items[index].IssueSummary)
-		}
-	}
 	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
 		for index := range page.Items {
 			componentsReasonOf(reader, &page.Items[index].IssueSummary)
@@ -83,7 +78,7 @@ func (s *server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, ite
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	read, err := s.issuesStepTasks(r.Context(), keys)
+	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, keys)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the steps of the listed issues: %w", err))
 		return false
@@ -1268,9 +1263,9 @@ func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request,
 
 func (s *server) readListingRoster(ctx context.Context, routeStatus string) (routeRoster, error) {
 	if routeStatus != "" && routeStatus != model.RouteUnknown {
-		return s.readShownRoster(ctx)
+		return s.readRouteRoster(ctx)
 	}
-	return s.shownRosterOrUnknown(ctx), nil
+	return s.routeRosterOrUnknown(ctx), nil
 }
 
 func listingRosterJudges(roster routeRoster, err error, routeStatus string) bool {
@@ -1294,11 +1289,6 @@ func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, rost
 	return false
 }
 
-func (s *server) judgeIssueItemsV2(ctx context.Context, roster routeRoster, items []issueListItemV2) error {
-	at := func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary }
-	return roster.judge(ctx, s.deps.Store.Pool, len(items), at, s.clock().Now())
-}
-
 func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, known *routeRoster) ([]issueListItemV2, bool) {
 	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
 		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
@@ -1314,9 +1304,9 @@ func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items
 			return nil, false
 		}
 	}
-	if err := s.judgeIssueItemsV2(r.Context(), roster, items); err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
+	now := s.clock().Now()
+	for i := range items {
+		roster.judge(&items[i].IssueSummary, now)
 	}
 	return items, true
 }
@@ -1476,9 +1466,9 @@ func (s *server) readRouteStatusPage(
 		s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
 		return nil, false
 	}
-	if err := s.judgeIssueItemsV2(r.Context(), roster, items); err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
+	now := s.clock().Now()
+	for i := range items {
+		roster.judge(&items[i].IssueSummary, now)
 	}
 	return items, true
 }
@@ -1657,9 +1647,9 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if read.listed != nil {
-		if err := s.judgeIssueItemsV2(ctx, *read.listed, items); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		now := s.clock().Now()
+		for i := range items {
+			read.listed.judge(&items[i].IssueSummary, now)
 		}
 	} else {
 		var ok bool

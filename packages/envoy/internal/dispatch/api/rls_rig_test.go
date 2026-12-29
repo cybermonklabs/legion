@@ -33,15 +33,11 @@ type rlsServer struct {
 	database *store.Store
 }
 
-// newRLSServer mounts a server on database: with request one whose requests the policies judge, else one whose requests
-// work as the tables' owner.
 func newRLSServer(t *testing.T, database *store.Store, request bool, options testServerOptions) *rlsServer {
 	t.Helper()
 	options.store = database
 	handler, _, deps, served := newRegisteredTestServer(t, options)
-	if request {
-		storetest.TurnRowSecurityOn(t, database)
-	} else {
+	if !request {
 		deps.Store, deps.System = storetest.RequestAsOwner(t, database), database
 		if deps.MergeBot != nil {
 			deps.MergeBot = mergebotstore.New(deps.Store.Pool)

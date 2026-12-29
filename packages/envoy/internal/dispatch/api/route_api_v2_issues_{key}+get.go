@@ -30,8 +30,6 @@ var _ = declareRow(func(s *server) routeRow {
 			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
-			"for a caller who may not see the session holding the claim, holder_state is unknown, last_seen is null " +
-			"and takeable_at is the time of this read once the claim can be taken, and null until then; " +
 			"referenced_by_count, how many references to it stand; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -27,20 +26,11 @@ func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *ht
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
-	found, _, err := seen(asof.WithoutCut(asked.Context()), w.database.Pool, asked, call.viewer)
-	if err != nil {
-		t.Fatalf("read whether %s's path names a row: %v", mount.name(), err)
-	}
-	if !found {
-		return false
-	}
-	// A row that a policy hides is hidden on the request's pool alone.
-	asked = requestWithViewer(asked.WithContext(w.served.requestContext(asked.Context())), call.actor)
-	reads, sees, err := seen(asof.WithoutCut(asked.Context()), w.served.deps.Store.Pool, asked, call.viewer)
+	found, sees, err := seen(asof.WithoutCut(presented.Context()), w.database.Pool, asked, call.viewer)
 	if err != nil {
 		t.Fatalf("read whether %s's caller sees what its path names: %v", mount.name(), err)
 	}
-	return !reads || !sees
+	return found && !sees
 }
 
 func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {
@@ -67,14 +57,6 @@ func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCalle
 	call := callerCall{actor: actor, human: human, viewer: viewer, path: mount.pathValues(send.target)}
 	_, call.dpop = ciphertoken.Presented(presented)
 	call.hidden = w.hidesTarget(t, mount, presented, call)
-	// No sight check resolves a document, so hidesTarget says nothing of it. The rule of an unsubscribe reads it itself.
-	if id, document := call.path["id"]; document && mount.rule().Kind == callerSubscriptionRemover {
-		if err := w.database.Pool.QueryRow(context.Background(),
-			`select not exists (select 1 from artifacts where id = $1::uuid and ($2 or project_key = any($3)))`,
-			id, viewer.All, viewer.Sees).Scan(&call.unseenDocument); err != nil {
-			t.Fatalf("read whether %s sees the document of %s: %v", kind.id, mount.name(), err)
-		}
-	}
 	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
 		var body struct {
 			Actor *model.Actor `json:"actor"`
@@ -120,8 +102,6 @@ type callerCall struct {
 	supplied *model.Actor
 	json     bool
 	path     map[string]string
-
-	unseenDocument bool
 }
 
 func (call callerCall) proves() string {
@@ -367,9 +347,6 @@ func callerPathSessionRule(_ *callerWorld, mount callerMount, call callerCall) c
 		if !viewerReads(call.viewer, project) {
 			return callerRefusesLate
 		}
-	}
-	if call.unseenDocument && !mount.route.decoded() {
-		return callerRefusesLate
 	}
 	writer, ok := call.proves(), true
 	if writer == "" {

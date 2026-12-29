@@ -28,7 +28,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	if err := served.deps.Store.Pool.QueryRow(t.Context(), `select current_user`).Scan(&user); !errors.Is(err, store.ErrNoViewer) {
 		t.Fatalf("a statement on the request store with neither a viewer nor the mark answered %q, %v; want store.ErrNoViewer", user, err)
 	}
-	if err := served.deps.Store.Pool.QueryRow(store.WithSystemWork(t.Context()), `select current_user`).Scan(&user); err != nil || store.IsRequestRole(user) {
+	if err := served.deps.Store.Pool.QueryRow(store.WithSystemWork(t.Context()), `select current_user`).Scan(&user); err != nil || user == store.RequestRole {
 		t.Fatalf("a statement on the request store under the mark ran as %q, %v; want the owner, on the system pool", user, err)
 	}
 	issue := createTestIssue(t, handler, "SYSW", "The server's own work")
@@ -111,7 +111,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 		}},
 		{"the comment lists' warm-up, on the server's lifetime (Background.WarmCommentLists)", func(t *testing.T) error {
 			served.warmCommentLists(served.lifetime, commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
-			if served.commentLists.get(commentListKey{owner: issue, trees: true, sight: commentListSight(t, served, "alice")}) == nil {
+			if served.commentLists.get(commentListKey{owner: issue, trees: true}) == nil {
 				return errors.New("the warm-up kept no comment list of " + issue + ": its read of the lists to warm failed")
 			}
 			return nil

@@ -47,8 +47,7 @@ func TestAPersonsTokenForcesAndReleasesAClaimAsThePersonDoes(t *testing.T) {
 
 func TestAPersonsTokenFollowsAnAskForAnotherSession(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedStoredSessions(t, database, "session-watching", "session-watching-too")
+	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "KND", "Following for a session", "A spec")
 	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
 	askID := openAskAs(t, handler, issue.Key, "session-asking", "Which option?")

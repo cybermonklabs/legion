@@ -11,11 +11,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -136,10 +134,6 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		return issueCollaborators{}, err
 	}
 	defer tx.Rollback(ctx)
-	ctx, viewer, err := snapshotViewerOf(ctx, tx)
-	if err != nil {
-		return issueCollaborators{}, err
-	}
 	var assignee *string
 	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
 		return issueCollaborators{}, err
@@ -163,10 +157,7 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	if err := tx.Commit(ctx); err != nil {
 		return issueCollaborators{}, err
 	}
-	if err := s.dropHiddenRoleHolders(ctx, viewer, held); err != nil {
-		return issueCollaborators{}, err
-	}
-	agents, err := s.collaboratorAgents(ctx, s.deps.Store.Pool, viewer, sessions, roleHolderAgentsOf(key, held))
+	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
 	if err != nil {
 		return issueCollaborators{}, err
 	}
@@ -178,72 +169,48 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	}, nil
 }
 
-func (s *server) dropHiddenRoleHolders(ctx context.Context, viewer model.Viewer, held collaboratorRoleHolders) error {
-	ids := make([]string, 0, len(held))
-	for pair := range held {
-		ids = append(ids, pair.Session)
-	}
-	sees, err := shownSessionsTo(ctx, s.deps.Store.Pool, viewer, ids)
-	if err != nil {
-		return fmt.Errorf("read which role holders the caller sees: %w", err)
-	}
-	maps.DeleteFunc(held, func(pair issueRoleHolder, _ collaboratorRoleHolderRecord) bool { return !sees(pair.Session) })
-	return nil
-}
-
 func tallyCollaboratorEvents(
-	ctx context.Context, q store.Queryer, key string, people, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
+	ctx context.Context, q queryer, key string, people, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
 ) error {
 	rows, err := q.Query(ctx, `
-		select actor, type, max(created_at), jsonb_agg(payload) filter (where type = 'issue.role_holders_changed')
+		select coalesce(actor->>'kind', ''), coalesce(actor->>'id', ''), type, max(created_at),
+			jsonb_agg(payload) filter (where type = 'issue.role_holders_changed')
 		from events
 		where issue_key = $1 and (type = any($2) or type = 'issue.role_holders_changed')
-		group by actor, type
+		group by 1, 2, 3
 	`, key, collaboratorEventTypes)
 	if err != nil {
 		return fmt.Errorf("query issue collaborators: %w", err)
 	}
-	type entries struct {
-		actor     model.Actor
-		eventType string
-		at        time.Time
-		changes   []issueRoleHoldersChange
-	}
-	written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (entries, error) {
-		var entry entries
-		err := row.Scan(&entry.actor, &entry.eventType, &entry.at, &entry.changes)
-		return entry, err
-	})
-	if err != nil {
-		return fmt.Errorf("read issue collaborators: %w", err)
-	}
-	actors := make([]model.Actor, len(written))
-	for index, entry := range written {
-		actors[index] = entry.actor
-	}
-	hides, err := hiddenActorsOf(ctx, q, actors...)
-	if err != nil {
-		return err
-	}
-	for _, entry := range written {
-		reason, collaborator := collaboratorEventReasons[entry.eventType]
+	defer rows.Close()
+	for rows.Next() {
+		var kind, id, eventType string
+		var at time.Time
+		var changes []issueRoleHoldersChange
+		if err := rows.Scan(&kind, &id, &eventType, &at, &changes); err != nil {
+			return fmt.Errorf("scan issue collaborator: %w", err)
+		}
+		reason, collaborator := collaboratorEventReasons[eventType]
 		if !collaborator {
-			for _, change := range entry.changes {
+			for _, change := range changes {
 				held.add(change.Holders...)
 				held.add(change.PreviousHolders...)
 			}
 			continue
 		}
-		switch entry.actor.Kind {
+		switch kind {
 		case "user":
-			if login := model.CanonicalLogin(entry.actor.ID); login != "" {
-				tallyOf(people, login).add(reason, &entry.at)
+			if login := model.CanonicalLogin(id); login != "" {
+				tallyOf(people, login).add(reason, &at)
 			}
 		case "session":
-			if id := entry.actor.ID; id != "" && !legion.DaemonSession(id) && !hides(entry.actor) {
-				tallyOf(sessions, id).add(reason, &entry.at)
+			if id != "" && !legion.DaemonSession(id) {
+				tallyOf(sessions, id).add(reason, &at)
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate issue collaborators: %w", err)
 	}
 	return nil
 }
@@ -339,8 +306,7 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 }
 
 func (s *server) collaboratorAgents(
-	ctx context.Context, q store.Queryer, viewer model.Viewer,
-	sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
+	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
 ) ([]collaboratorAgent, error) {
 	chosen := make(map[string]int, len(roleHolderAgents))
 	for index, entry := range roleHolderAgents {
@@ -379,23 +345,16 @@ func (s *server) collaboratorAgents(
 	for index, agent := range agents {
 		ids[index] = agent.SessionID
 	}
-	titles, err := s.collaboratorTitles(ctx, q, viewer, ids)
+	titles, err := delivery.ResolveSessionTitles(ctx, s.deps.Store.Pool, ids)
 	if err != nil {
 		return nil, fmt.Errorf("resolve collaborator titles: %w", err)
 	}
 	for index := range agents {
-		if title := titles[agents[index].SessionID]; title != "" {
+		if title, ok := titles[agents[index].SessionID]; ok {
 			agents[index].Title = &title
 		}
 	}
 	return agents, nil
-}
-
-func (s *server) collaboratorTitles(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []string) (map[string]string, error) {
-	if access.SeesEveryRow(viewer) || len(ids) == 0 {
-		return delivery.ResolveSessionTitles(ctx, q, ids)
-	}
-	return s.visibleSessionTitlesOn(ctx, q, ids)
 }
 
 func newCollaboratorAgent(id string, tally *collaboratorTally) collaboratorAgent {

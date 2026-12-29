@@ -27,29 +27,9 @@ const (
 
 const hiddenAncestors = 2
 
-var relatedCheckCounts = []string{
-	".total", ".completed", ".by_outcome.none", ".by_reason.no_embedder", ".by_search.keywords_only", ".by_source_kind.issue",
-	".keyword_ms.count", ".keyword_ms.over_300ms", ".total_ms.count", ".total_ms.over_300ms",
-}
-
-var relatedCheckPercentiles = []string{
-	".keyword_ms.p50", ".keyword_ms.p95", ".keyword_ms.max", ".total_ms.p50", ".total_ms.p95", ".total_ms.max",
-}
-
-// hiddenRowsCounted names the numbers that count hidden rows where the server reads as the
-// owner. As the request role each may be lower by no more than hiddenAncestors.
-var hiddenRowsCounted = map[string][]string{
-	"GET /api/v1/priorities":          {".priorities[].work.by_status.triage"},
-	"GET /api/v2/priorities":          {".items[].work.by_status.triage"},
-	"GET /api/v2/projects":            {".total"},
-	"GET /api/v1/related-checks":      relatedCheckCounts,
-	"GET /api/v2/related-check-stats": relatedCheckCounts,
-}
-
-var hiddenRowsMeasured = map[string][]string{
-	"GET /api/v1/agents/{session_id}/answers": {".cursor"},
-	"GET /api/v1/related-checks":              relatedCheckPercentiles,
-	"GET /api/v2/related-check-stats":         relatedCheckPercentiles,
+var hiddenRowsCounted = map[string]string{
+	"GET /api/v1/priorities": ".priorities[].work.by_status.triage",
+	"GET /api/v2/priorities": ".items[].work.by_status.triage",
 }
 
 func TestV1ReadsKeepValuesBelowAHiddenParent(t *testing.T) {
@@ -134,8 +114,7 @@ func compareReadsBelowAHiddenParent(t *testing.T, v2 bool, part int) {
 	seedExec(t, world.raw, "admit the hidden project's holder", `insert into people (email, member_kind) values ($1, 'full')`, everyProjectsHolder)
 	makeProjectPrivateTo(t, world.raw, world.rig.deps.Events, hiddenAncestorsProject, everyProjectsHolder)
 	answered, inherited := compare(func(route, path string, got, want any) {
-		if namesOnlyTheHidden(got, want) || slices.Contains(hiddenRowsMeasured[route], path) ||
-			slices.Contains(hiddenRowsCounted[route], path) && countsOnlyTheHidden(got, want) {
+		if namesOnlyTheHidden(got, want) || hiddenRowsCounted[route] == path && countsOnlyTheHidden(got, want) {
 			return
 		}
 		t.Errorf("%s answers %s = %s as the request role, and %s as the owner", route, path, cutBody(jsonOf(got)), cutBody(jsonOf(want)))
@@ -184,8 +163,6 @@ func newWorldBelowAnotherProject(t *testing.T) *driveWorld {
 	return world
 }
 
-// walkDifferences reports each place where two decoded answers differ, with array places left out. Where got's array is the
-// shorter one, it is compared with what want's holds beside the elements that name the hidden project.
 func walkDifferences(path string, got, want any, report func(path string, got, want any)) {
 	switch wanted := want.(type) {
 	case map[string]any:
@@ -198,11 +175,7 @@ func walkDifferences(path string, got, want any, report func(path string, got, w
 			return
 		}
 	case []any:
-		have, ok := got.([]any)
-		if ok && len(have) < len(wanted) {
-			wanted = slices.DeleteFunc(slices.Clone(wanted), namesTheHidden)
-		}
-		if ok && len(have) == len(wanted) {
+		if have, ok := got.([]any); ok && len(have) == len(wanted) {
 			for index := range wanted {
 				walkDifferences(path+"[]", have[index], wanted[index], report)
 			}
@@ -222,14 +195,7 @@ func jsonOf(value any) string {
 	return string(encoded)
 }
 
-func namesTheHidden(value any) bool {
-	return strings.Contains(jsonOf(value), `"`+hiddenAncestorsProject)
-}
-
 func namesOnlyTheHidden(got, want any) bool {
-	if node, isNode := want.(map[string]any); isNode && got == nil {
-		want = node["id"]
-	}
 	named, ok := want.(string)
 	return ok && strings.HasPrefix(named, hiddenAncestorsProject) && !strings.Contains(jsonOf(got), hiddenAncestorsProject)
 }
@@ -238,43 +204,6 @@ func countsOnlyTheHidden(got, want any) bool {
 	have, haveNumber := got.(float64)
 	wanted, wantedNumber := want.(float64)
 	return haveNumber && wantedNumber && have <= wanted && wanted-have <= hiddenAncestors
-}
-
-func seedLaunchPad(t *testing.T, database *store.Store, project string, snapshot int) {
-	t.Helper()
-	seedExec(t, database, "the architecture source of "+project, `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values ($1, 1, 'example/launch', 'main', 1, '{"kind":"system","id":"test"}')`, project)
-	seedExec(t, database, "the architecture snapshot of "+project, `insert into architecture_snapshots (id, project_key, commit, files) values ($2, $1, 'c1', '{}')`, project, snapshot)
-	seedExec(t, database, "the component of "+project, `insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values ($1, 'pad', 'The launch pad', '', null, $2, 1)`, project, snapshot)
-}
-
-// TestTheArchitectureTreeNamesNoHiddenParent looks for the hidden parent's key itself, since a comparison of two answers
-// (compareReadsBelowAHiddenParent) passes a key that both of them name.
-func TestTheArchitectureTreeNamesNoHiddenParent(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
-	seedMember(t, rig.database, rig.deps, "bob", "full", "")
-	parent := rig.issue(t, privateTestProject, "The hidden launch", map[string]any{"priority": 1})
-	child := rig.issue(t, brokerTestProject, "Below the launch", map[string]any{"parent": parent})
-	seedLaunchPad(t, rig.database, brokerTestProject, 904)
-	requireTaken(t, "attach the child", patchComponents(t, rig.handler, child, map[string]any{"mode": "explicit", "ids": []string{"pad"}}), http.StatusOK)
-	require := func(when, login string, named bool) {
-		t.Helper()
-		for _, version := range []string{"v1", "v2"} {
-			answer := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/projects/"+brokerTestProject+"/architecture", nil, login)
-			requireTaken(t, "read the tree", answer, http.StatusOK)
-			body := answer.Body.String()
-			if !strings.Contains(body, `"`+child+`"`) || !strings.Contains(body, `"resolved_priority":1`) {
-				t.Errorf("%s: %s of %s holds no %s with the priority it inherits: %s", when, version, login, child, body)
-			}
-			if strings.Contains(body, parent) != named {
-				t.Errorf("%s: %s of %s names the parent %s: %t, want %t: %s", when, version, login, parent, !named, named, body)
-			}
-		}
-	}
-	require("every project is public", "bob", true)
-	rig.makePrivate(t)
-	require("the parent is hidden", "bob", false)
-	require("the parent is hidden from others", brokerTestPerson, true)
 }
 
 func TestInboxMarksFollowAPriorityFromAHiddenParent(t *testing.T) {

@@ -458,11 +458,8 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	}
 	seedLegionRead(t, rig.database, "INFRA", now.Add(-time.Minute), "")
 	legionExec(t, rig.database, `alter table handoffs rename to handoffs_unreadable`)
-	reading := rig.hub.server.requestContext(withRequestViewer(t.Context(), model.BrowserActor("alice")))
-	if _, err := rig.hub.server.requestViewer(reading); err != nil {
-		t.Fatalf("read the board's reader: %v", err)
-	}
-	if _, err := rig.hub.server.readLegionBoard(reading, "INFRA", []string{"INFRA"}, now); !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+	reader := withRequestViewer(rig.hub.server.requestContext(t.Context()), model.BrowserActor("alice"))
+	if _, err := rig.hub.server.readLegionBoard(reader, "INFRA", []string{"INFRA"}, now); !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		t.Fatalf("the board's read with no handoffs table: %v, want the missing table, or nothing here fails a Legion read", err)
 	}
 
