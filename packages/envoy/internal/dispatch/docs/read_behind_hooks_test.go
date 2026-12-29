@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
@@ -276,6 +277,63 @@ func TestAReadBehindTheHeadThatFailsGivesItsTurnBack(t *testing.T) {
 	reader.beforeRowsBehindRead = nil
 	if text, err := reader.Text(testwait.Context(t), artifactID); err != nil || !strings.Contains(text, "Two.") {
 		t.Fatalf("a read after the failed ones = %q, %v; want the newest row", text, err)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable coldReadTimeout.
+func TestAWriteMayWaitForAReadBehindTheHeadUntilTheLimitOfALoad(t *testing.T) {
+	const bound = 400 * time.Millisecond
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "behind")
+	history := newProofHistory(t, 741)
+	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"))
+	reader := newBehindReaderOn(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
+	}))
+	reader.open(t, artifactID)
+	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
+	for range cap(reader.readsBehind) {
+		reader.readsBehind <- struct{}{}
+	}
+	release := sync.OnceFunc(func() {
+		for range cap(reader.readsBehind) {
+			<-reader.readsBehind
+		}
+	})
+	testcleanup.Add(t, release)
+
+	usual := coldReadTimeout
+	testcleanup.Add(t, func() { coldReadTimeout = usual })
+	coldReadTimeout = 2 * bound
+	if err := joinedWrite(reader.Service, func(ctx context.Context) error {
+		limited, stop := context.WithTimeout(ctx, 10*bound)
+		defer stop()
+		if _, err := reader.Text(limited, artifactID); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("a read behind the head past the limit of a load = %v, want ErrServiceUnavailable and not the deadline of the load", err)
+		}
+		return requireIdleBound(ctx, "400ms")
+	}); err != nil {
+		t.Errorf("the write after a read that passed its limit: %v", err)
+	}
+	if failures := requireRoomCounters(t, reader.Service, artifactID).RoomFailures; failures != 0 {
+		t.Error("a read that passed its limit failed the document's room")
+	}
+
+	coldReadTimeout = usual
+	wrote := make(chan error, 1)
+	go func() {
+		wrote <- joinedWrite(reader.Service, func(ctx context.Context) error {
+			text, err := reader.Text(ctx, artifactID)
+			if err == nil && !strings.Contains(text, "Two.") {
+				err = fmt.Errorf("the read = %q, want its newest row", text)
+			}
+			return errors.Join(err, requireIdleBound(ctx, "400ms"))
+		})
+	}()
+	testwait.Quiet(t, "the write's end", wrote, 3*bound, "the wait is the read behind the head that the write sits idle for")
+	release()
+	if err := testwait.Receive(t, "the write to end once its read has its turn", wrote); err != nil {
+		t.Fatalf("the write behind a read that waited %s for its turn: %v, want it to wait", 3*bound, err)
 	}
 }
 

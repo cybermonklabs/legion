@@ -35,7 +35,17 @@ func readBehind(ctx context.Context, q store.Queryer, room string, from int64) (
 	return queryCatchUp(ctx, q, rowsBehindStatement, room, from, func(row *storedRow) any { return &row.markers })
 }
 
-func (s *Service) treeBehindHead(ctx context.Context, room string, live *crdt.Doc) (*pmdoc.Node, error) {
+func (s *Service) treeBehindHead(ctx context.Context, room string, live *crdt.Doc) (tree *pmdoc.Node, err error) {
+	err = whileLoading(ctx, func() error {
+		return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the stored updates that a document's room lacks", func(ctx context.Context) (err error) {
+			tree, err = s.treeBehindHeadWithin(ctx, room, live)
+			return err
+		}))
+	})
+	return tree, err
+}
+
+func (s *Service) treeBehindHeadWithin(ctx context.Context, room string, live *crdt.Doc) (*pmdoc.Node, error) {
 	tree, whole, err := s.treeOfRoomAndRows(ctx, room, live)
 	if err != nil || !whole {
 		return tree, err
