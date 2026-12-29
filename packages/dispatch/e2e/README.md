@@ -39,7 +39,8 @@ If Playwright has not downloaded a browser the run needs, the hook names
 `bun run e2e:install` and the download size. For a normal local run this check
 precedes stack startup. The Bazel release launchers stop their private stacks
 if the browser check fails.
-`e2e/run-server.sh` builds the server
+`e2e/run-server.sh` builds the server, `dispatchd-test`
+(`go build -tags testhooks`, the build that serves the test hooks),
 with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it, so a
 SIGTERM to the pid it hands its caller stops the server. It pins every server
 setting: cookie identity, the production mode, with `alice` and `bob` signed in through the
@@ -69,6 +70,10 @@ Before starting Dispatch with a caller-supplied bus, provision its notification 
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
 Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
+The psql launcher removes URL passwords from its arguments and supplies them through its child environment.
+It refuses an extraction that changes the URL's authority or makes malformed password syntax valid, an unsupported TLS password, or a URL password combined with a `service` query parameter or any exported `PGSERVICE`, even an empty one.
+A service-file path alone selects no profile.
+The local-instance handover checks `PGSERVICE` again in the shell that executes its printed command.
 
 The Pi Legion scenario rig uses Dispatch and the fake broker through the HTTP API, not a browser.
 
@@ -594,8 +599,9 @@ The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`D
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
 Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
-`DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
-`scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
+`DISPATCH_E2E_SERVER_BIN` runs a prebuilt Dispatch server instead of the `dispatchd-test` that `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
+`boot_server` in `e2e/acceptance/lib-processes.sh` sets `DISPATCH_E2E_SERVER_BIN` to the binary an acceptance driver boots: this head's build or a base build.
+The cross-build spec below uses it to put two builds against one database.
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 `e2e/concurrent-witness.multiprocess.e2e.ts` runs only with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`; the Bazel witness target sets it.

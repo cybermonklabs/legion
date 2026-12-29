@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -22,7 +22,7 @@ var liveHeapServerEnv = []string{
 
 var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, \d+ MB goal`)
 
-var logLine = regexp.MustCompile(`time=\d{4}-\d\d-\d\dT[^\n]*\n`)
+var logLine = regexp.MustCompile(`(?:time=|\{"time":")\d{4}-\d\d-\d\dT[^\n]*\n`)
 
 func collections(output string) ([]collection, error) {
 	var found []collection
@@ -38,6 +38,31 @@ func collections(output string) ([]collection, error) {
 		found = append(found, collection{number: number, live: live << 20})
 	}
 	return found, nil
+}
+
+func TestCollectionsReadsAcrossEitherLogForm(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, line string
+	}{
+		{"text", "time=2026-12-04T09:00:00Z level=INFO msg=\"dispatch: request\"\n"},
+		{"JSON", "{\"time\":\"2026-12-04T09:00:00Z\",\"message\":\"dispatch: request\"}\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := collections("gc 2 @0.2s " + row.line + "10->12->3 MB, 4 MB goal\n")
+			if err != nil || len(got) != 1 || got[0].number != 2 || got[0].live != 3<<20 {
+				t.Fatalf("collections = %v (%v), want collection 2 with 3 MiB live", got, err)
+			}
+		})
+	}
+	t.Run("a trace quoted in an access line is no collection", func(t *testing.T) {
+		t.Parallel()
+		got, err := collections("{\"time\":\"2026-12-04T09:00:00Z\",\"message\":\"dispatch: request\",\"user_agent\":\"gc 99 @1s 10->12->3 MB, 4 MB goal\"}\n")
+		if err != nil || len(got) != 0 {
+			t.Fatalf("collections = %v (%v), want no collections", got, err)
+		}
+	})
 }
 
 func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) {

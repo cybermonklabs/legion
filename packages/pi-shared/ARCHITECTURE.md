@@ -21,11 +21,16 @@ This file owns the interface between those two plugins and the rules both follow
 
 - Each plugin bundles its own copy of `src/interface.ts`, so nothing in it is shared by import:
   the one object lives on `globalThis` under a `Symbol.for` key both copies compute.
+  Call `envoyPluginInterface()` at each use so the plugin reads the current process-wide object from its key.
 
 - pi-envoy publishes into it from its factory; pi-legion reads it at `session_start` and refuses to run when it is absent or at another version.
 
 - `ENVOY_PLUGIN_INTERFACE_VERSION` says which shape a copy expects.
   The two plugins install and release separately, so the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
+  Change the version when the shape of `EnvoyPluginInterface` or what either side reads from it changes.
+
+- The daemon's load probe (`packages/daemon/internal/daemon/probe.mjs`) uses the `Symbol.for` strings of `ENVOY_PLUGIN_INTERFACE_KEY`, `LEGION_PLUGIN_LOADED_KEY` and `LEGACY_LEGION_LOADED_KEY`.
+  Renaming any of those keys requires the probe to change with the plugins.
 
 - Store only process-wide state on the interface, never a function bound to one extension instance:
   Oh My Pi re-binds every extension factory for each in-process `task` subagent, so a stored callback would be a subagent's.
@@ -42,6 +47,7 @@ This file owns the interface between those two plugins and the rules both follow
 
 - A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
+  An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.

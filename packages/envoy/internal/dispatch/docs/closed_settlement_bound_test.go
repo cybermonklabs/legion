@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -263,15 +265,6 @@ func waitForSettlementsToEnd(t *testing.T, service *Service, rooms []string) {
 	waitFor(t, roomWait(t), fmt.Sprintf("the %d settlements the pass armed to end", len(rooms)), func() bool {
 		return !slices.ContainsFunc(rooms, func(room string) bool { return settlementUnderway(service, room) })
 	})
-}
-
-func settlementUnderway(service *Service, room string) bool {
-	state := service.lockExistingState(room)
-	if state == nil {
-		return false
-	}
-	defer service.unlockState(room, state)
-	return state.failed != nil || state.settling > 0 || service.isSettleTimerArmed(state.settle)
 }
 
 func closeIdleConnections(database *store.Store) {
