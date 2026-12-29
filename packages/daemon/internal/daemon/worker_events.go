@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -221,7 +220,7 @@ func (w *workflowRuntime) enqueueWorkerEvent(ctx context.Context, event workerev
 }
 
 func (w *workflowRuntime) writeWithWorkerEvents(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
-	return store.TransactScoped(ctx, w.pool, "write a claim and the worker events it owes", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := write(ctx); err != nil {
 			return err
 		}
