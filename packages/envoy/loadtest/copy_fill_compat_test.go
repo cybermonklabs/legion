@@ -60,7 +60,7 @@ func fillCompatibilityExpected(t *testing.T, commit, file string) []any {
 
 func TestOldSearchFillMatchesEachTargetWorker(t *testing.T) {
 	t.Parallel()
-	for _, commit := range []string{"0840161", "f860341"} {
+	for _, commit := range fillCompatibilityServers(t) {
 		t.Run(commit, func(t *testing.T) {
 			t.Parallel()
 			db := openFillCompatibilityDatabase(t, commit)
@@ -139,7 +139,7 @@ func TestOldSearchFillMatchesEachTargetWorker(t *testing.T) {
 
 func TestCopyTargetTriggersReplaceTheOtherSixFills(t *testing.T) {
 	t.Parallel()
-	for _, commit := range []string{"0840161", "f860341"} {
+	for _, commit := range fillCompatibilityServers(t) {
 		t.Run(commit, func(t *testing.T) {
 			t.Parallel()
 			db := openFillCompatibilityDatabase(t, commit)
@@ -172,7 +172,7 @@ func TestCopyTargetTriggersReplaceTheOtherSixFills(t *testing.T) {
 
 func TestOldFillSQLCompatibilityMatrix(t *testing.T) {
 	t.Parallel()
-	for _, commit := range []string{"0840161", "f860341"} {
+	for _, commit := range fillCompatibilityServers(t) {
 		t.Run(commit, func(t *testing.T) {
 			t.Parallel()
 			db := openFillCompatibilityDatabase(t, commit)
@@ -190,7 +190,7 @@ func TestOldFillSQLCompatibilityMatrix(t *testing.T) {
 			}
 			for _, fill := range fills {
 				t.Run(fill.name, func(t *testing.T) {
-					if commit == "f860341" {
+					if commit != "0840161" {
 						if _, err := fill.run(t.Context()); err == nil || !strings.Contains(err.Error(), "does not exist") {
 							t.Fatalf("old fill on dropped cursor: %v, want missing relation", err)
 						}

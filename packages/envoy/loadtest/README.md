@@ -320,8 +320,8 @@ On an unrestored database outside the pod, `--recovery-point` and `--build-start
 `start --reuse-copy` restarts a finished copy.
 When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
 It requires the complete version/name/checksum ledger of a supported server, a copy rule for every public table or its partitioned parent, and the triggers and functions that maintain the tables no longer filled by boot work.
-The recognized migration ledgers are `084016198` and `f860341665d982f7cabc517f5904162d4977b4d6`; recognizing a ledger does not bypass the table-rule or behavior checks.
-The `loadtest_copy_target_catalog_test` target checks table and column coverage against the latter server's own catalog and expects exactly the refusals that `testdata/fillcompat/f860341/refusals.txt` names.
+The recognized migration ledgers are `copy-ledger-*.json`; recognizing a ledger does not bypass the table-rule or behavior checks.
+The `loadtest_copy_target_catalog_test` target checks each server catalog under `testdata/fillcompat` and expects exactly its adjacent `refusals.txt`.
 A change that adds a rule for one of them removes its line there; the runtime guard refuses each table without a rule by name before copying.
 This mode records `image_migrated` in *copy.json* and leaves the search rebuild to `copy-fills`; copy ranking and `-mark-ready` recheck the ledger and require that copy's `search-fill` success record, even when a later invocation omits `-image-migrated`.
 Image-migrated copies leave `text_trees` and its fill cursor empty by default, for the server's native fill.
@@ -355,6 +355,8 @@ Start Dispatch only after both commands exit successfully, then let `seed-finish
 The fixtures under `testdata/fillcompat` contain the target's migrated schema and rows from its own compiled queue worker.
 On a heavy-run machine, `FILL_COMPAT_OUT=DIR bash packages/envoy/loadtest/testdata/fillcompat/regenerate.sh FULL_SERVER_COMMIT` regenerates them and checks that the compressed database reproduces byte for byte.
 The manual `loadtest_fill_fixture_generate` target is a fixture generator, not a test; its 1,800-second bound does not change the 60-second check deadlines.
+On a heavy machine, `bash packages/envoy/loadtest/testdata/fillcompat/server-step.sh SERVER_COMMIT --out DIR [--previous COMMIT]` writes the ledger, fixtures, registrations, checksums and decision report only to a new `DIR`; exit 3 means every file was written and decisions remain open, while exit 1 means no output was published.
+The manual `loadtest_server_step_generate` target reads `SERVER_COMMIT [--previous COMMIT]` from the repository-root `server-step.request` and writes to its test outputs; without `--previous`, both calls compare against the newest different server ledger held by the tree, ordered by newest migration version and then migration count.
 
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
 `cluster.sh probe-visibility --namespace <ns> private` makes both private for a replay with `--probe`, and `public` sets them back.
