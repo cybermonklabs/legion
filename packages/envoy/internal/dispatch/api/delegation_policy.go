@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -188,7 +189,7 @@ func (s *server) delegatedWriteRefusal(ctx context.Context, q queryer, covers, s
 
 func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, data []byte) error {
 	allowed := delegationMembers(route.Delegation)
-	for name := range members {
+	for _, name := range slices.Sorted(maps.Keys(members)) {
 		if route.DelegationState != "" && strings.EqualFold(name, "state") {
 			continue
 		}
