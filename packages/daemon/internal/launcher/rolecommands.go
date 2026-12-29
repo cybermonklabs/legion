@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
-	"golang.org/x/sys/unix"
 )
 
 type roleCommand struct {
@@ -158,9 +157,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		defer started()
 		group := cmd.Process.Pid
 		return awaitRoleCommand(ctx, command, func() error {
-			awaitLeader(group)
-			_ = syscall.Kill(-group, syscall.SIGKILL)
-			waitErr := cmd.Wait()
+			waitErr := waitForGroup(cmd)
 			if waitErr == nil {
 				return nil
 			}
@@ -287,15 +284,6 @@ type roleCommandHold struct {
 	generation uint64
 	cancel     context.CancelFunc
 	done       chan struct{}
-}
-
-func awaitLeader(pid int) {
-	for {
-		var info unix.Siginfo
-		if err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil); !errors.Is(err, unix.EINTR) {
-			return
-		}
-	}
 }
 
 func (m *manager) holdRoleCommand(generation uint64, cancel context.CancelFunc) (*roleCommandHold, error) {
