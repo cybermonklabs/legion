@@ -12,9 +12,14 @@ export interface DispatchFeedbackAct {
   run?: string;
 }
 
-interface ProxySender {
-  session: string;
-  tokenId: string;
+type ProxySender = { session: string; tokenId: string } & (
+  | { sourceId: string; eventId?: never }
+  | { eventId: number; sourceId?: never }
+);
+
+interface SourceReceipt {
+  readonly sourceId?: string;
+  readonly eventId?: number;
 }
 
 export interface DispatchFeedbackSources {
@@ -47,7 +52,8 @@ export function readAct(value: unknown): DispatchFeedbackAct | null {
 export function feedbackActor(
   user: unknown,
   act: DispatchFeedbackAct | null,
-  sources: DispatchFeedbackSources
+  sources: DispatchFeedbackSources,
+  receipt: SourceReceipt
 ): DispatchFeedbackActor {
   if (typeof user !== "string" || user.toLowerCase() !== sources.owner.toLowerCase()) {
     return "other";
@@ -60,7 +66,11 @@ export function feedbackActor(
   if (
     act.token_id &&
     sources.proxySenders?.some(
-      (sender) => sender.session === act.session && sender.tokenId === act.token_id
+      (sender) =>
+        sender.session === act.session &&
+        sender.tokenId === act.token_id &&
+        ((sender.sourceId !== undefined && sender.sourceId === receipt.sourceId) ||
+          (sender.eventId !== undefined && sender.eventId === receipt.eventId))
     )
   ) {
     return "proxy";
@@ -71,13 +81,14 @@ export function feedbackActor(
 export function actorStamp(
   at: string,
   value: unknown,
-  sources: DispatchFeedbackSources
+  sources: DispatchFeedbackSources,
+  receipt: SourceReceipt = {}
 ): DispatchFeedbackStamp {
   const actor = object(value, "actor");
   const act = readAct(actor.act);
   const who =
     actor.kind === "user" && actor.proven === true
-      ? feedbackActor(actor.id, act, sources)
+      ? feedbackActor(actor.id, act, sources, receipt)
       : "other";
   return { at, actor: who, act };
 }

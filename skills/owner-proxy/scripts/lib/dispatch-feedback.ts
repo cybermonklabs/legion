@@ -90,7 +90,9 @@ export async function readDispatchFeedback(
     if (row.kind !== "person" || row.ask_id !== null) continue;
     const reviewId = text(row.id, "review id");
     reviewFeedback.set(reviewId, {
-      ...actorStamp(text(row.created_at, "review time"), row.actor, sources),
+      ...actorStamp(text(row.created_at, "review time"), row.actor, sources, {
+        sourceId: reviewId,
+      }),
       kind: "direct_review",
       reviewId,
       artifactId: text(row.artifact_id, "review artifact_id"),
@@ -106,17 +108,18 @@ export async function readDispatchFeedback(
     const threadKind = text(row.kind, "dismissed thread kind");
     const dismissal = row.dismissal == null ? null : object(row.dismissal, "dismissal");
     const act = readAct(dismissal?.act);
+    const eventId =
+      dismissal === null ? undefined : integer(dismissal.event_id, "dismissal event ID");
     dismissals.set(`${threadKind}/${threadId}`, {
       kind: "dismissal",
       threadId,
       threadKind,
       ref: text(row.ref, "dismissed thread ref"),
       at: text(row.dismissed_at, "dismissal time"),
-      actor: dismissal === null ? "other" : feedbackActor(sources.owner, act, sources),
+      actor:
+        eventId === undefined ? "other" : feedbackActor(sources.owner, act, sources, { eventId }),
       act,
-      ...(dismissal === null
-        ? {}
-        : { dismissalEventId: integer(dismissal.event_id, "dismissal event ID") }),
+      ...(eventId === undefined ? {} : { dismissalEventId: eventId }),
     });
   }
   return newestFirst([...answerFeedback, ...reviewFeedback.values(), ...dismissals.values()]);

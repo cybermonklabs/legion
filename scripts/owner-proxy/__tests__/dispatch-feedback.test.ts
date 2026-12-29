@@ -97,6 +97,10 @@ function reader({
     switch (url.pathname) {
       case "/api/v1/me/answers":
         return offsetPage(url, answers);
+      case `/api/v2/asks/${askId}/my-answers`: {
+        const { rows, ...page } = offsetPage(url, answers);
+        return { ...page, items: rows };
+      }
       case "/api/v1/me/agreements":
         return offsetPage(url, agreements);
       case "/api/v1/me/reviews":
@@ -145,8 +149,13 @@ function reader({
 const sources = {
   owner: "alice",
   proxySenders: [
-    { tokenId: "proxy-token", session: "proxy-session" },
-    { tokenId: "other-proxy-token", session: "other-proxy-session" },
+    ...[11, 21, 24, 32, 81].map((eventId) => ({
+      eventId,
+      tokenId: "proxy-token",
+      session: "proxy-session",
+    })),
+    { eventId: 13, tokenId: "other-proxy-token", session: "other-proxy-session" },
+    { eventId: 14, tokenId: "other-proxy-token", session: "other-proxy-session" },
   ],
   coverSession: "cover-session",
 };
@@ -203,6 +212,38 @@ test("feedback attributes the owner, the cover and each paired proxy sender", as
   expect(labels).toContainEqual([19, "other", "owner"]);
   expect(labels).toContainEqual([20, "owner", "owner"]);
   expect(labels).toContainEqual([32, "other", "owner"]);
+});
+
+test("both feedback reads require the confirmed source receipt as well as the sender pair", async () => {
+  const confirmed = { ...answer(1, proxyAct), id: "confirmed-answer" };
+  const different = { ...answer(2, proxyAct), id: "different-answer" };
+  const legacy = answer(3, proxyAct);
+  const read = reader({
+    answers: [answerRow(41, confirmed), answerRow(42, different), answerRow(43, legacy)],
+    agreements: [41, 42, 43].map((id) => ({
+      ask_id: askId,
+      answer_event_id: id,
+      agreed_at: at(4),
+    })),
+  });
+  const receipt = {
+    owner: "alice",
+    proxySenders: [
+      { session: "proxy-session", tokenId: "proxy-token", sourceId: "confirmed-answer" },
+      { session: "proxy-session", tokenId: "proxy-token", eventId: 43 },
+    ],
+  };
+  const results = [
+    await readDispatchFeedback(read, receipt),
+    await readDispatchAskFeedback(read, receipt, [askId]),
+  ];
+  for (const rows of results) {
+    expect(rows).toMatchObject([
+      { kind: "agreement", originalAnswerEventId: 41, original: { actor: "proxy" } },
+      { kind: "agreement", originalAnswerEventId: 42, original: { actor: "other" } },
+      { kind: "agreement", originalAnswerEventId: 43, original: { actor: "proxy" } },
+    ]);
+  }
 });
 
 test("an owner correction supersedes only the agreement on the answer it replaced", async () => {

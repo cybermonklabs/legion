@@ -58,8 +58,10 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
   const act = readAct(answer.act);
   const legacyToken = act === null ? readAct(row.through_token) : null;
   const user = text(answer.user, "answer user");
+  const eventId = integer(row.event_id, "answer event_id");
+  const sourceId = answer.id == null ? undefined : text(answer.id, "answer id");
   return {
-    eventId: integer(row.event_id, "answer event_id"),
+    eventId,
     askId: text(row.ask_id, "answer ask_id"),
     askKind: text(row.ask_kind, "answer ask_kind"),
     ref: text(row.ref, "answer ref"),
@@ -75,7 +77,8 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
     },
     stamp: {
       at: text(row.at, "answer event time"),
-      actor: legacyToken === null ? feedbackActor(user, act, sources) : "other",
+      actor:
+        legacyToken === null ? feedbackActor(user, act, sources, { eventId, sourceId }) : "other",
       act: act ?? legacyToken,
     },
   };
