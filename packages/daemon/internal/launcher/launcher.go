@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -39,6 +40,7 @@ const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
+	StreamCAFile                                      string
 	RolesDir                                          string
 	Roles                                             []string
 	TestPostgres                                      bool
@@ -123,9 +125,22 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
-	address, err := tcpAddress(cfg.Connect)
+	var address string
+	network := "tcp"
+	var err error
+	if strings.HasPrefix(cfg.Connect, "wss://") {
+		address = cfg.Connect
+		network = "wss"
+		err = transport.ValidateAddress(address)
+	} else {
+		address, err = tcpAddress(cfg.Connect)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("launcher: %w", err)
+	}
+	dial, err := transport.NewDial(network, cfg.StreamCAFile)
+	if err != nil {
+		return fmt.Errorf("launcher: %w", err)
 	}
 	pids := &pidGuard{}
 	if err := prepareRoleFiles(cfg, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
@@ -138,7 +153,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// refreshes; it is stopped and waited for when Run returns.
 	if cfg.Pool {
 		poolCtx, stopPool := context.WithCancel(ctx)
-		workspace, served, err := servePool(poolCtx, cfg, address, pids)
+		workspace, served, err := servePool(poolCtx, cfg, address, dial, pids)
 		defer func() {
 			stopPool()
 			if served != nil {
@@ -168,7 +183,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if err != nil {
 			return err
 		}
-		err = managers[0].serveUntil(ctx, address)
+		err = managers[0].serveUntil(ctx, address, dial)
 		if metadata != nil {
 			<-metadata
 		}
@@ -196,7 +211,7 @@ func Run(ctx context.Context, cfg Config) error {
 		running.Add(1)
 		go func() {
 			defer running.Done()
-			_ = m.serveUntil(ctx, address)
+			_ = m.serveUntil(ctx, address, dial)
 		}()
 	}
 	running.Wait()
@@ -294,14 +309,14 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	return managers, nil
 }
 
-func (m *manager) serveUntil(ctx context.Context, address string) error {
+func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
 	}
 	var failed redial.Log
 	for {
-		acknowledged, err := m.serve(ctx, address)
+		acknowledged, err := m.serve(ctx, address, dial)
 		if ctx.Err() != nil {
 			m.stopActive()
 			return ctx.Err()
@@ -332,8 +347,8 @@ func (m *manager) logf(format string, args ...any) {
 	fmt.Fprintf(m.stderr, format+"\n", args...)
 }
 
-func (m *manager) serve(ctx context.Context, address string) (acknowledged bool, err error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+func (m *manager) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
+	conn, err := dial(ctx, address)
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
 	}
@@ -641,10 +656,10 @@ func namedInPart(what string, flags ...namedFlag) error {
 func tcpAddress(addr string) (string, error) {
 	address, ok := strings.CutPrefix(addr, "tcp://")
 	if !ok || address == "" {
-		return "", fmt.Errorf("launcher: connect %q is not tcp://host:port", addr)
+		return "", fmt.Errorf("connect %q is not tcp://host:port or wss://host:port"+transport.Path, addr)
 	}
 	if _, _, err := net.SplitHostPort(address); err != nil {
-		return "", fmt.Errorf("launcher: connect %q is not tcp://host:port: %w", addr, err)
+		return "", fmt.Errorf("connect %q is not tcp://host:port: %w", addr, err)
 	}
 	return address, nil
 }
@@ -883,7 +898,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(err)
 	}
 	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
+		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup, m.stderr)
 		if err != nil {
 			return abandon(err)
 		}
@@ -1468,15 +1483,15 @@ func sessionWritten(parent context.Context, sessions sessionDial, file string) (
 	return written, conn, nil
 }
 
-func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup) (string, error) {
+func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup, log io.Writer) (string, error) {
 	sessions, err := newSessionDial(env, clientURL, lookup)
 	if err != nil {
 		return "", fmt.Errorf("resume session %s: %w: %v", id, shimwire.SessionStoreUnreachable, err)
 	}
 	var file string
-	var found bool
+	var found, unlisted bool
 	conn, err := sessions.dial(ctx, func(ctx context.Context, conn *ompsessions.Conn) (err error) {
-		file, found, err = ompsessions.FindByID(ctx, conn, id)
+		file, found, unlisted, err = ompsessions.FindByID(ctx, conn, id)
 		return err
 	})
 	if err != nil {
@@ -1485,6 +1500,9 @@ func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup
 	closeSessions(conn)
 	if !found {
 		return "", fmt.Errorf("resume session %s: %w", id, shimwire.SessionGone)
+	}
+	if unlisted && log != nil {
+		fmt.Fprintf(log, "legion launcher: warning: resume session %s: the id table leads to no file of the session, which was found by its name: %s\n", id, file)
 	}
 	return file, nil
 }

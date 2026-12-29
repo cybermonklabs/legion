@@ -151,6 +151,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "docker_linux_amd64",
+    build_file_content = 'exports_files(["docker"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "docker",
+    row = "docker",
+)
+
+ci_tools_archive(
+    name = "docker_linux_arm64",
+    build_file_content = 'exports_files(["docker"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "docker",
+    row = "docker-aarch64",
+)
+
+ci_tools_archive(
     name = "duckdb_linux_amd64",
     build_file_content = 'exports_files(["duckdb"])',
     ci_tools = "//bazel/tools:pins.yaml",
@@ -279,22 +295,6 @@ ci_tools_archive(
     build_file_content = 'exports_files(["nats-server"])',
     ci_tools = "//:.github/ci-tools.yaml",
     row = "nats-server-2.10.29-aarch64",
-    strip_prefix = "nats-server-v{version}-linux-arm64",
-)
-
-ci_tools_archive(
-    name = "nats_server_linux_amd64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server",
-    strip_prefix = "nats-server-v{version}-linux-amd64",
-)
-
-ci_tools_archive(
-    name = "nats_server_linux_arm64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server-aarch64",
     strip_prefix = "nats-server-v{version}-linux-arm64",
 )
 
