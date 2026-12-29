@@ -93,6 +93,7 @@ for binary in "${binaries[@]}"; do sha256sum "$work/bin/$binary"; go version -m 
 cp "$work/generated/"* "$evidence/"
 printf '%s\n' 'binding=production'
 if [ "$compile_only" = 1 ]; then printf '%s\n' 'Compiled both auth services and the driver; no load result.'; exit 0; fi
+"$work/bin/driver.test" -test.run '^TestFollowerTCPStat$' -test.count=1
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || refuse 'LEGION_TEST_PG_DSN must name an isolated PostgreSQL server'
 host=''
 require_loopback_env host LEGION_TEST_PG_DSN 'the proof creates and drops its own databases' || refuse "$host"
