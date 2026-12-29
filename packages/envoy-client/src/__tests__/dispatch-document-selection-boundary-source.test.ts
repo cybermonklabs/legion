@@ -19,7 +19,13 @@ const verifiedId = "VerifiedDocumentId";
 const verifiedIdTypes = [verifiedId, "ResolvedIssueDocument"];
 const contents = (path: string) => readFileSync(join(packages, path), "utf8");
 
-type Allowance = readonly [scope: string, access: string, ...destination: string[]];
+const endOfArguments = Symbol("end of arguments");
+
+type Allowance = readonly [
+  scope: string,
+  access: string,
+  ...destination: (string | typeof endOfArguments)[],
+];
 
 // These calls use the identity returned by the resolver or by another Dispatch read.
 const continuations: Readonly<Record<string, readonly Allowance[]>> = {
@@ -49,6 +55,7 @@ const continuations: Readonly<Record<string, readonly Allowance[]>> = {
       deletedInventory,
       "client",
       'owner.kind === "project" ? owner : { kind: "issue", issue: resolved.issue?.key ?? owner.issue }',
+      endOfArguments,
     ],
     ["artifactDeleteCommand", "client.getArtifact", "artifact.id"],
     ["artifactRestoreCommand", "client.restoreArtifact", "named.artifact.id"],
@@ -97,7 +104,7 @@ const continuations: Readonly<Record<string, readonly Allowance[]>> = {
 // An owner's inventory can be rendered without resolving a user-supplied document name.
 const inventories: Readonly<Record<string, readonly Allowance[]>> = {
   [readCommand]: [
-    ["readCommand", "client.listProjectDocuments", "projectOwner.project"],
+    ["readCommand", "client.listProjectDocuments", "projectOwner.project", endOfArguments],
     ["readCommand", "client.listProjectArtifacts", "projectOwner.project", "true", "cut"],
   ],
   [command("render-issue")]: [
@@ -447,7 +454,8 @@ function selectorBypasses(
       scope,
       access,
       spell: tokens(access),
-      destination: destination.map(tokens),
+      destination: destination.filter((argument) => argument !== endOfArguments).map(tokens),
+      exactArguments: destination.at(-1) === endOfArguments,
     }))
   );
   const bad: string[] = [];
@@ -563,8 +571,7 @@ function selectorBypasses(
         held.scope === scope &&
         held.spell === access &&
         (call === undefined) === (held.destination.length === 0) &&
-        ((name !== "listProjectDocuments" && name !== deletedInventory) ||
-          call?.arguments.length === held.destination.length) &&
+        (!held.exactArguments || call?.arguments.length === held.destination.length) &&
         held.destination.every((argument, i) => {
           const actual = call?.arguments[i];
           return (

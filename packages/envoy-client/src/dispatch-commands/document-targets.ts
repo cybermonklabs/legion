@@ -244,12 +244,13 @@ async function resolveDocumentSelection(
       ? await client.getIssue(owner.issue, read)
       : undefined;
   const listed = issue?.artifacts ?? [];
+  const liveProject = owner.kind === "project" && read.asOf === undefined;
   let inventory: Promise<readonly DocumentArtifact[]> | undefined;
   let ordinary: Promise<readonly DocumentArtifact[]> | undefined;
   const filtered = new Map<string, Promise<readonly DocumentArtifact[]>>();
   let afterInventory: Promise<void> = Promise.resolve();
   const all = (reference: string) => {
-    if (owner.kind === "issue" || read.asOf !== undefined) {
+    if (!liveProject) {
       return (inventory ??= listWithDeleted(client, owner, read));
     }
     const known = filtered.get(reference);
@@ -338,10 +339,9 @@ async function resolveDocumentSelection(
     if (uploadName !== undefined) {
       throw new DocumentNotFoundError(`No document matches "${reference}".`);
     }
-    const hints =
-      owner.kind === "project" && read.asOf === undefined
-        ? await (ordinary ??= client.listProjectDocuments(owner.project))
-        : candidates.filter((row) => row.deleted_at === undefined);
+    const hints = liveProject
+      ? await (ordinary ??= client.listProjectDocuments(owner.project))
+      : candidates.filter((row) => row.deleted_at === undefined);
     throw new DocumentNotFoundError(documentReferenceProblem(reference, hints, owner));
   };
 
