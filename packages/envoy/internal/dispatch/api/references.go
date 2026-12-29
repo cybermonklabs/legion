@@ -667,9 +667,9 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 }
 
 func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	asked := s.clock().Now()
 	bound, cancel := s.clock().WithTimeout(ctx, wait)
 	defer cancel()
-	asked := s.clock().Now()
 	defer func() { accesslog.TimingOf(ctx).AddHorizonWait(s.clock().Now().Sub(asked)) }()
 	return s.horizon().AwaitWithin(ctx, bound)
 }

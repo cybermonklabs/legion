@@ -17,7 +17,9 @@ Match the message whole, because the previous-shared-token warning starts with t
 `commit` names the build that served the request, so the lines of two builds that serve at one time can be told apart.
 It is empty for a build with no commit stamp.
 
-`horizon_wait_ms` is how long the request waited for a safe horizon of the event log, and `0` for a request that asks for none.
+`horizon_wait_ms` is how long a read waited for a safe horizon of the event log.
+It counts the reads of the event log and of a session's answers, the references read `since` an event, and the issue lists read `changed_after` one.
+Every other request writes `0`, also a live socket, whose first subscription after a start can wait for the horizon too.
 It overlaps `db_ms` and `db_wait_ms`, so do not add the three: a request that starts an observation of the horizon counts that observation's statements and its wait for a connection there too, and a request that joins one does not.
 
 To see what made that wait long, read the `dispatch: event horizon lag behind the head` lines of the same process and the same seconds, with `horizon=events`:
@@ -32,7 +34,7 @@ To see what made that wait long, read the `dispatch: event horizon lag behind th
   It does not show why, and names no write that held them back.
 
 Each maximum covers the calls that ended since that horizon's previous line, the failed ones too, and is `0` where none ended or each took less than a millisecond.
-A line comes before the write that its own observation starts, so the next line carries that write.
+A line comes before the write that its own observation starts, and other lines can come while that write runs: the first line after the write ends carries it.
 The maxima cover every caller of the process, so they do not prove which observation one request waited for.
 
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.

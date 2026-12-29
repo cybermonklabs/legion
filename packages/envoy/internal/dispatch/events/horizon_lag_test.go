@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -99,10 +100,8 @@ var (
 func newestLag(t *testing.T, logged *storetest.LockedLog) (ids, ms int64) {
 	t.Helper()
 	var last string
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if strings.Contains(line, LagMeasurement) {
-			last = line
-		}
+	if lines := lagLines(logged, "events"); len(lines) > 0 {
+		last = lines[len(lines)-1]
 	}
 	idsMatch, msMatch := lagIDsField.FindStringSubmatch(last), lagMsField.FindStringSubmatch(last)
 	if idsMatch == nil || msMatch == nil {
@@ -114,13 +113,9 @@ func newestLag(t *testing.T, logged *storetest.LockedLog) (ids, ms int64) {
 }
 
 func lagLines(logged *storetest.LockedLog, horizon string) []string {
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, LagMeasurement) && strings.Contains(line+" ", " horizon="+horizon+" ") {
-			lines = append(lines, line)
-		}
-	}
-	return lines
+	return slices.DeleteFunc(strings.Split(logged.Lines(LagMeasurement), "\n"), func(line string) bool {
+		return !strings.Contains(line+" ", " horizon="+horizon+" ")
+	})
 }
 
 func wantLongest(t *testing.T, line string, acquire, observe, persist time.Duration) {
@@ -149,8 +144,8 @@ func TestHorizonLagLineNamesTheLongestCallOfEachStageSinceTheLineBefore(t *testi
 	logged := &storetest.LockedLog{}
 	rig.horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
 	acquiring := takes(rig.fake, acquire)
-	rig.scripted.acquiring = func(context.Context) error { acquiring(); return nil }
-	rig.scripted.observed = takes(rig.fake, observe)
+	rig.db.acquiring = func(context.Context) error { acquiring(); return nil }
+	rig.db.observed = takes(rig.fake, observe)
 	blocks := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{seen}}).Named("block_index")
 	blocks.clock, blocks.logger = rig.fake, rig.horizon.logger
 
@@ -161,14 +156,14 @@ func TestHorizonLagLineNamesTheLongestCallOfEachStageSinceTheLineBefore(t *testi
 	if got := testwait.Receive(t, "the caller that started observation 1 to return", first); got.err != nil {
 		t.Fatalf("observation 1: %v", got.err)
 	}
+	if _, err := blocks.Safe(ctx); err != nil {
+		t.Fatalf("the observation of the other horizon: %v", err)
+	}
 	for number := 2; number <= 3; number++ {
 		if _, err := rig.horizon.Safe(ctx); err != nil {
 			t.Fatalf("observation %d: %v", number, err)
 		}
 		rig.fake.Advance(horizonLagEvery)
-	}
-	if _, err := blocks.Safe(ctx); err != nil {
-		t.Fatalf("the observation of the other horizon: %v", err)
 	}
 
 	lines := lagLines(logged, "events")
@@ -183,6 +178,35 @@ func TestHorizonLagLineNamesTheLongestCallOfEachStageSinceTheLineBefore(t *testi
 		t.Fatalf("the other horizon's observation logged %d lag lines, want 1:\n%s", len(others), logged.String())
 	}
 	wantLongest(t, others[0], 0, 0, 0)
+}
+
+func TestHorizonLagLineCountsAWriteOfTheHorizonThatFailed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const persist = 5 * time.Second
+	seen := scriptedObservation{newest: 8, newestAt: horizonTestStart, xid: 101, selfProves: true}
+	rig := newPersistHeldHorizon(t, nil, seen, seen)
+	rig.db.persistErr = errors.New("connection refused")
+	logged := &storetest.LockedLog{}
+	rig.horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
+	first := safeInBackground(ctx, rig.horizon)
+	testwait.Receive(t, "observation 1's persist write to start", rig.persistEntered)
+	rig.fake.Advance(persist)
+	rig.releasePersist()
+	if got := testwait.Receive(t, "the caller that started observation 1 to return", first); got.err != nil {
+		t.Fatalf("observation 1: %v", got.err)
+	}
+	if !strings.Contains(logged.String(), "could not persist the event horizon") {
+		t.Fatalf("the write of the horizon did not fail:\n%s", logged.String())
+	}
+	if _, err := rig.horizon.Safe(ctx); err != nil {
+		t.Fatalf("observation 2: %v", err)
+	}
+	lines := lagLines(logged, "events")
+	if len(lines) != 2 {
+		t.Fatalf("two observations %s apart logged %d lag lines, want 2:\n%s", persist, len(lines), logged.String())
+	}
+	wantLongest(t, lines[1], 0, 0, persist)
 }
 
 func TestHorizonLagLineCountsTheCallsOfObservationsThatFailed(t *testing.T) {

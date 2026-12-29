@@ -374,8 +374,11 @@ const (
 	// LagMeasurement is the message an observation logs with the horizon's lag. A dashboard reads
 	// its lag_ms field; rewording it is a contract change. A caller that passes over an observation
 	// (observe) logs it for that one too, with passed_over=true, so the gauge keeps reporting while
-	// observations stop answering. Each line also carries acquire_max_ms, observe_max_ms and
-	// persist_max_ms (longestStages).
+	// observations stop answering. Each line also carries, and clears, the longest call of each stage
+	// that has ended since the line before: acquire_max_ms, the wait for a connection; observe_max_ms,
+	// the statements with the release of that connection; and persist_max_ms, the write of H to
+	// event_horizon. They count the calls that failed, that their caller left and that were passed
+	// over, since a caller waited on those too, and a Reset clears none.
 	LagMeasurement = "dispatch: event horizon lag behind the head"
 )
 
@@ -569,21 +572,12 @@ type Horizon struct {
 	persistedAt     time.Time
 	persisting      bool
 	persistWarnedAt time.Time
-	// longest is what the next lag line (LagMeasurement) carries and clears. A Reset leaves it: how
-	// long a call took does not depend on the log it read.
-	longest longestStages
+	longest         longestStages
 }
 
-// longestStages is the longest completed call of each stage of a Horizon's observations since its
-// last lag line, zero for a stage with none: the wait for a connection (acquire), the observation's
-// statements with the release of that connection (take), and the write of H to event_horizon
-// (writePersisted). It counts the calls that failed, that their caller left and that were passed
-// over, since a caller waited on those too. A line is logged before its own observation's persist
-// write, so the line after it carries that one.
 type longestStages struct{ acquire, observe, persist time.Duration }
 
-// takeLongest reads h.longest for a lag line and clears it, under h.mu.
-func (h *Horizon) takeLongest() longestStages {
+func (h *Horizon) takeLongestLocked() longestStages {
 	longest := h.longest
 	h.longest = longestStages{}
 	return longest
@@ -1211,9 +1205,9 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var took time.Duration
 	asked := h.clock.Now()
 	conn, err := h.acquire(ctx)
-	acquired := h.clock.Now()
 	abandoned := err != nil && ctx.Err() != nil
 	h.mu.Lock()
+	acquired := h.clock.Now()
 	h.longest.acquire = max(h.longest.acquire, acquired.Sub(asked))
 	if err == nil {
 		flight.sentAt = acquired
@@ -1260,7 +1254,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 			// id stands above H. It is not the age of the event at H: with no write to hold it back
 			// that age grows while the lag is zero.
 			logLag, lagIDs, lagNewest, lagSafe = true, h.newest-h.safe, h.newest, h.safe
-			longest = h.takeLongest()
+			longest = h.takeLongestLocked()
 			if lagIDs > 0 && len(h.pending) > 0 {
 				lagMs = observation.at.Sub(h.pending[0].at).Milliseconds()
 			}

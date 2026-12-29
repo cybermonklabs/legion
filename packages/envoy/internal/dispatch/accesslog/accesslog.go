@@ -219,9 +219,10 @@ func (rec *recorder) log() *slog.Logger {
 // operator can split its elapsed_ms: its database statements, as db_ms and db_calls (the store's
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
 // waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
-// session list, as roster_wait_ms (api's readRouteRoster), its waits for a safe horizon of the
-// event log, as horizon_wait_ms (api's sinceHorizon), and its requests to GitHub, as github_calls
-// (GitHubTransport). horizon_wait_ms overlaps db_ms and db_wait_ms: a request that starts an
+// session list, as roster_wait_ms (api's readRouteRoster), the waits of its since reads for a
+// safe horizon of the event log, as horizon_wait_ms (api's sinceHorizon, so not the wait of a live
+// socket's first subscription), and its requests to GitHub, as github_calls (GitHubTransport).
+// horizon_wait_ms overlaps db_ms and db_wait_ms: a request that starts an
 // observation of the horizon is charged that observation's statements and its wait for a connection
 // there too. They add through the request's context (TimingOf), so work run
 // on another context - the server's lifetime, a background worker's, a context Detached masks -
@@ -279,7 +280,7 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 	}
 }
 
-// AddHorizonWait adds one wait for a safe horizon of the event log.
+// AddHorizonWait adds one wait of a since read for a safe horizon of the event log.
 func (t *Timing) AddHorizonWait(waited time.Duration) {
 	if t != nil {
 		t.horizonWait.Add(int64(waited))
