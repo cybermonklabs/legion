@@ -153,7 +153,7 @@ test("the guidance is separated from a cause that has no trailing punctuation", 
   );
 });
 
-test("the mode-change clause is offered only for a send that may have landed, and never on a mention", () => {
+test("the mode-change clause is offered only for a send that may have landed", () => {
   const modeChange = "sending in a different mode delivers it again";
   const forwardUnconfirmed = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
   const earlierReleaseForwardUnconfirmed =
@@ -172,6 +172,21 @@ test("the mode-change clause is offered only for a send that may have landed, an
   expect(safeRetryGuidance("mention", forwardUnconfirmed)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", earlierReleaseForwardUnconfirmed)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", hourEnded)).not.toContain(modeChange);
+});
+
+test("a mention's Retry promises no single delivery, and warns of a second where one may have landed", () => {
+  const second = "the session can get it twice";
+  for (const cause of [
+    RECEIPT_TIMEOUT_CAUSE,
+    STORE_UNCONFIRMED_CAUSE,
+    KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  ]) {
+    expect(safeRetryGuidance("mention", cause)).toContain(second);
+  }
+  for (const cause of [`${NO_LIVE_SESSION} s1`, null, RECEIPT_TIMEOUT_CAUSE]) {
+    expect(safeRetryGuidance("mention", cause)).not.toContain("won't deliver it twice");
+  }
+  expect(safeRetryGuidance("mention", null)).not.toContain(second);
 });
 
 test("a plain message is a Send unless every addressed session takes Aside and one refuses Send", () => {

@@ -192,10 +192,14 @@ function isPossiblyDeliveredCause(cause: string): boolean {
 }
 
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
-  const safe = `Retry won't deliver it twice ${unlessRestarted}`;
-  if (surface === "mention" || cause == null || !isPossiblyDeliveredCause(cause)) {
-    return `${safe}.`;
+  const possiblyDelivered = cause != null && isPossiblyDeliveredCause(cause);
+  if (surface === "mention") {
+    return possiblyDelivered
+      ? "Retry sends it again, so the session can get it twice."
+      : "Retry sends it again.";
   }
+  const safe = `Retry won't deliver it twice ${unlessRestarted}`;
+  if (!possiblyDelivered) return `${safe}.`;
   return `${safe}; sending in a different mode delivers it again.`;
 }
 

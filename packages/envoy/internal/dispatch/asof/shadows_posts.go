@@ -312,13 +312,15 @@ func messagesShadow(cut string) string {
 // answered it at the cut (state sent, as the callback writes it, api/comment_delivery.go). The
 // receipt of a mention kept for a role with no holder names no session, and the reply that answers
 // it writes its author's on the row with no receipt, so from the reply on, the session is the
-// row's where the receipt names none. The columns its send wrote (envelope_id, resolve_error) and
-// requested_by, which its Retry wrote, are the row's, save one case: an unanswered attempt whose
-// receipt failed with no session, on a row a later forward named, has no envelope_id, as its expiry
-// left it. An attempt no event at the cut dates holds a state the records cannot give (reason E):
-// its state is the empty string and every column a send or a Retry writes is its default (delivery
-// the empty string; session_id, envelope_id, error, resolve_error, reply_id and requested_by null;
-// duplicate false). claimed_at is a sender's lease, which no record dates; it is null.
+// row's where the receipt names none. The columns its send wrote with that state (envelope_id,
+// resolve_error) are the row's, which nothing writes again once the attempt is settled, as is
+// requested_by, which the Retry that opened it wrote, save one case: an unanswered attempt whose
+// receipt failed with no session, on a row a later forward named, has no envelope_id, as its
+// expiry left it. An attempt no event at the cut dates holds a state the records cannot give
+// (reason E): its state is the empty string and every column a send or a Retry writes is its
+// default (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id and
+// requested_by null; duplicate false). claimed_at is a sender's lease, which no record dates; it
+// is null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
