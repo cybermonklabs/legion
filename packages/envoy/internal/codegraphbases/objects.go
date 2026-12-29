@@ -47,6 +47,7 @@ type indexReadMode uint8
 const (
 	indexAdministrative indexReadMode = iota
 	indexConsumer
+	indexReporting
 )
 
 // ReadIndex returns the complete chain index and its Cloud Storage generation.
@@ -92,7 +93,7 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 	for i, raw := range stored.Entries {
 		var entry indexedEntry
 		if err := decodeStoreRecord(raw, &entry); err != nil {
-			if mode != indexAdministrative {
+			if mode == indexConsumer {
 				continue
 			}
 			return Index{}, 0, false, fmt.Errorf("decode gs://%s/%s entry %d: %w", bucket, name, i, err)
@@ -105,14 +106,14 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: entry %d has an invalid generation", bucket, name, ErrObjectIntegrity, i)
 		}
 		if entry.Withdrawn == nil {
-			if mode != indexAdministrative {
+			if mode == indexConsumer {
 				continue
 			}
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: generation %s requires withdrawn", bucket, name, ErrObjectIntegrity, entry.Entry.Generation)
 		}
 		entry.Entry.Withdrawn = *entry.Withdrawn
 		if err := validateIndexEntry(entry.Entry, repositoryID); err != nil {
-			if mode != indexAdministrative {
+			if mode == indexConsumer {
 				continue
 			}
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)

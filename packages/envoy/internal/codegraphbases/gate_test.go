@@ -401,6 +401,64 @@ func TestReadyFallsBackWithinOneIndex(t *testing.T) {
 	}
 }
 
+func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
+	gateTestRegistration(t)
+	for _, tc := range []struct {
+		name, reason string
+	}{
+		{name: "both entries valid"},
+		{name: "wrong repository ID", reason: "repository ID"},
+		{name: "missing publication timestamp", reason: "publishedAt"},
+		{name: "mis-cased withdrawal", reason: "Withdrawn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
+			for _, bucket := range gateBuckets {
+				fixture.sources(t, bucket, 1, gateRepo)
+				older := fixture.entry(t, bucket, gateRepo, gateGeneration, gateHead, 1)
+				newer := fixture.entry(t, bucket, gateRepo, gateNewer, gateHead, 2)
+				newer.Created = older.Created.Add(time.Second)
+				newer.PublishedAt = older.PublishedAt.Add(time.Second)
+				switch tc.name {
+				case "wrong repository ID":
+					newer.RepositoryID = gateRepositoryIDs[gateNewRepo]
+				case "missing publication timestamp":
+					newer.PublishedAt = time.Time{}
+				}
+				fixture.index(t, bucket, gateRepo, gateTestIndex(older, newer))
+				if tc.name == "mis-cased withdrawal" {
+					key := gateObjectKey{bucket, gateIndexName(gateRepo), ""}
+					member := []byte(`"withdrawn":false`)
+					body := fixture.objects[key]
+					if bytes.Count(body, member) != 2 {
+						t.Fatalf("expected one canonical withdrawal field per entry: %s", body)
+					}
+					start := bytes.LastIndex(body, member)
+					copy(body[start:], []byte(`"Withdrawn":false`))
+				}
+			}
+			store, lagClient := gateTestClients(t, fixture, true, time.Now().Add(-2*time.Hour))
+			var out bytes.Buffer
+			err := Ready(t.Context(), store, gateBuckets, gateHash, lagClient, &out)
+			if (err != nil) != (tc.reason != "") {
+				t.Fatalf("Ready = %v, want reason %q for both buckets\n%s", err, tc.reason, &out)
+			}
+			lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+			if len(lines) != len(gateBuckets) {
+				t.Fatalf("Ready returned %d lines for %d buckets:\n%s", len(lines), len(gateBuckets), &out)
+			}
+			for _, bucket := range gateBuckets {
+				prefix := "repo=" + gateRepo + " bucket=" + bucket + " status="
+				if tc.reason == "" {
+					checkGateLine(t, lines, prefix+"ready", "generation="+gateNewer)
+				} else {
+					checkGateLine(t, lines, prefix+"not-ready", tc.reason)
+				}
+			}
+		})
+	}
+}
+
 func TestReadyFailsAtExactCutoff(t *testing.T) {
 	fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
 	bucket := gateBuckets["west"]
