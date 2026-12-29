@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -36,6 +37,26 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	clients := ownerStepsClients(t)
 	r, client := newTypedPlanRigOn(t, natsURL)
 	architect := r.worker(claim.RoleArchitect)
+	readWorkflow := func() dispatch.WorkflowSnapshot {
+		t.Helper()
+		return readTypedPlan(t, client, r.key)
+	}
+	requireUnchanged := func(operation string, before dispatch.WorkflowSnapshot) {
+		t.Helper()
+		after := readWorkflow()
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s changed the Dispatch workflow of %s (revision %d to %d, plan changed %t, custody changed %t, slots changed %t, attempts or launches changed %t)",
+				operation, r.key, before.Revision, after.Revision, !reflect.DeepEqual(after.Plan, before.Plan),
+				!reflect.DeepEqual(after.PlanTask, before.PlanTask), !reflect.DeepEqual(after.Tasks, before.Tasks),
+				!reflect.DeepEqual(after.Attempts, before.Attempts))
+		}
+	}
+	refuseWrite := func(operation, tree string, caller *stepClaimant, method string, input map[string]any, status int, code, explanation string) {
+		t.Helper()
+		before := readWorkflow()
+		clients.call(r.d.base, tree, caller, method, input, nil).requireRefusal(t, status, code, explanation)
+		requireUnchanged(operation, before)
+	}
 
 	const plan = `:::plan_task{#control role="implementer" merges="false"}
 Complete this work while its sibling is open.
@@ -47,11 +68,8 @@ Hold this work until its owner stops it.
 `
 	artifact := r.document("plan.md", plan)
 	args := map[string]any{"issue": r.key, "artifactId": artifact, "version": 1}
-	missing := map[string]any{"issue": r.key, "artifactId": artifact, "version": 2}
 	previous := clients.previous
 	current := clients.root
-	clients.call(r.d.base, previous, architect, "register_plan", missing, nil).
-		requireRefusal(t, http.StatusConflict, "VERSION_NOT_IN_DISPATCH", "give register_plan a version that Dispatch has")
 	registered := clients.call(r.d.base, previous, architect, "register_plan", args, nil)
 	var selected api.PlanRegisterResponse
 	if !registered.OK || json.Unmarshal(registered.Answer, &selected) != nil || selected.Plan.Version != 1 ||
@@ -73,42 +91,64 @@ Hold this work until its owner stops it.
 	control.worker.endTurn()
 
 	readArgs := map[string]any{"issue": r.key}
-	for _, method := range []string{"state", "record"} {
-		bare := clients.call(r.d.base, previous, work.worker, method, map[string]any{"issue": r.key, "bare": true}, nil)
-		bare.requireRefusal(t, http.StatusForbidden, "", "Invalid state read credential")
-	}
+	clients.checkRefusedReads(r.d.base, work.worker, architect)
 	clients.checkReads(r.d.base, work.worker, readArgs)
 
 	legacy := r.document("positional-plan.md", planOf("implementer", "tester"))
-	before := readTypedPlan(t, client, r.key)
+	revised := r.upload("plan.md", strings.Replace(plan, "Hold this work", "Keep this work open", 1), r.live(artifact).Token)
+	if revised.id != artifact || revised.version != 2 {
+		t.Fatalf("publish plan version 2 on %s: got artifact %s, version %d", artifact, revised.id, revised.version)
+	}
+	newVersion := map[string]any{"issue": r.key, "artifactId": artifact, "version": revised.version}
+	stop := map[string]any{"issue": r.key, "task": "build"}
+	refuseWrite("worker registration of the newer plan", current, work.worker, "register_plan", newVersion,
+		http.StatusForbidden, "ARCHITECT_REQUIRED", "architect grant required")
+	refuseWrite("worker stop", previous, work.worker, "stop_task", stop,
+		http.StatusForbidden, "ARCHITECT_REQUIRED", "architect grant required")
+	refuseWrite("new positional plan", previous, architect, "register_plan", map[string]any{"issue": r.key, "artifactId": legacy, "version": 1},
+		http.StatusConflict, "PLAN_REFUSED", "Give each runnable task one role and name its prerequisites in needs")
+	refuseWrite("retired child rerun", previous, architect, "rerun_child", readArgs, http.StatusGone, "ROUTE_REMOVED", "escalate")
+	refuseWrite("stop of an unknown task", current, architect, "stop_task", map[string]any{"issue": r.key, "task": "absent"},
+		http.StatusNotFound, "TASK_NOT_FOUND", "absent")
+
+	before := readWorkflow()
 	beforeSlot := typedPlanSlot(t, before, "build")
 	if before.Plan == nil || before.Plan.ArtifactID == nil || *before.Plan.ArtifactID != artifact ||
-		beforeSlot.ClosedAt != nil || beforeSlot.Attempt != work.saved.Attempt || beforeSlot.TeamRun != work.saved.TeamRun {
+		before.Plan.Version == nil || *before.Plan.Version != 1 ||
+		beforeSlot.ClosedAt != nil || beforeSlot.Attempt != work.saved.Attempt || beforeSlot.TeamRun != work.saved.TeamRun ||
+		attestationAttempt(t, before, work.saved.Attempt).Report != nil {
 		t.Fatalf("the older architect's plan did not launch the intended current work: plan %+v, task %+v", before.Plan, beforeSlot)
 	}
-	stop := map[string]any{"issue": r.key, "task": "build"}
-	clients.call(r.d.base, current, work.worker, "register_plan", args, nil).
-		requireRefusal(t, http.StatusForbidden, "ARCHITECT_REQUIRED", "")
-	clients.call(r.d.base, previous, work.worker, "stop_task", stop, nil).
-		requireRefusal(t, http.StatusForbidden, "ARCHITECT_REQUIRED", "")
-	clients.call(r.d.base, previous, architect, "register_plan", map[string]any{"issue": r.key, "artifactId": legacy, "version": 1}, nil).
-		requireRefusal(t, http.StatusConflict, "PLAN_REFUSED", "Give each runnable task one role and name its prerequisites in needs")
-	clients.call(r.d.base, previous, architect, "rerun_child", readArgs, nil).
-		requireRefusal(t, http.StatusGone, "ROUTE_REMOVED", "escalate")
-	clients.call(r.d.base, current, architect, "stop_task", map[string]any{"issue": r.key, "task": "absent"}, nil).
-		requireRefusal(t, http.StatusNotFound, "TASK_NOT_FOUND", "absent")
-	after := readTypedPlan(t, client, r.key)
-	if !reflect.DeepEqual(after.Plan, before.Plan) || !reflect.DeepEqual(after.PlanTask, before.PlanTask) ||
-		!reflect.DeepEqual(typedPlanSlot(t, after, "build"), beforeSlot) || attestationAttempt(t, after, work.saved.Attempt).Report != nil {
-		t.Fatalf("the refused writes changed selected work: plan %+v, custody %+v, task %+v", after.Plan, after.PlanTask, typedPlanSlot(t, after, "build"))
+	controlSlot := typedPlanSlot(t, before, "control")
+	controlReport := attestationAttempt(t, before, accepted.Run).Report
+	requireSiblingStanding := func(stage string, view dispatch.WorkflowSnapshot) {
+		t.Helper()
+		slot := typedPlanSlot(t, view, "control")
+		if slot.Attempt != accepted.Run || !reflect.DeepEqual(slot, controlSlot) {
+			t.Fatalf("%s: the sibling's current slot changed (attempt %s → %s)", stage, accepted.Run, slot.Attempt)
+		}
+		attempt := attestationAttempt(t, view, slot.Attempt)
+		if !attempt.Current || !attempt.PassStands || attempt.Report == nil ||
+			attempt.Report.Status != report.Accepted ||
+			!attempt.Report.ForLaunch(r.key, accepted.Run, control.saved.Launch, control.saved.Session) ||
+			attempt.Report.ID != accepted.ID || !attempt.Report.Facts.SameAs(accepted.Facts) ||
+			!reflect.DeepEqual(attempt.Report, controlReport) {
+			t.Fatalf("%s: the sibling lost its current standing result %s (current %t, stands %t, original receipt %t)",
+				stage, accepted.ID, attempt.Current, attempt.PassStands, reflect.DeepEqual(attempt.Report, controlReport))
+		}
 	}
+	requireSiblingStanding("before stopping build", before)
+
+	missing := map[string]any{"issue": r.key, "artifactId": artifact, "version": revised.version + 1}
+	refuseWrite("missing plan version", previous, architect, "register_plan", missing, http.StatusConflict,
+		"VERSION_NOT_IN_DISPATCH", "give register_plan a version that Dispatch has")
 
 	grant := work.worker.grant()
 	stopped := clients.call(r.d.base, current, architect, "stop_task", stop, nil)
 	if !stopped.OK || string(stopped.Answer) != "{}" {
 		t.Fatalf("the current architect's task stop: %s", stopped)
 	}
-	afterStop := readTypedPlan(t, client, r.key)
+	afterStop := readWorkflow()
 	stoppedSlot := typedPlanSlot(t, afterStop, "build")
 	if !reflect.DeepEqual(afterStop.Plan, before.Plan) || stoppedSlot.ClosedAt == nil || stoppedSlot.ReleaseID == "" ||
 		stoppedSlot.Key != beforeSlot.Key || stoppedSlot.Attempt != beforeSlot.Attempt || stoppedSlot.TeamRun != beforeSlot.TeamRun ||
@@ -116,7 +156,9 @@ Hold this work until its owner stops it.
 		t.Fatalf("stop did not close the running task %s without changing its plan or attempt: %+v", beforeSlot.Key, stoppedSlot)
 	}
 	t.Logf("Dispatch closed task %s attempt %s release %s", stoppedSlot.Key, stoppedSlot.Attempt, stoppedSlot.ReleaseID)
+	requireSiblingStanding("after stopping build", afterStop)
 
+	beforeLegacy := readWorkflow()
 	late := clients.call(r.d.base, previous, work.worker, "complete", map[string]any{"summary": facts.Summary, "grantId": grant},
 		map[string]any{"commit": facts.Commit, "report": facts.Body})
 	if late.Code == "GRANT_REVOKED" {
@@ -124,13 +166,13 @@ Hold this work until its owner stops it.
 	} else {
 		late.requireRefusal(t, http.StatusConflict, "HANDOFF_NO_RUN", "does not serve an imported launch")
 	}
-	if attempt := attestationAttempt(t, readTypedPlan(t, client, r.key), work.saved.Attempt); attempt.Report != nil {
-		t.Fatalf("the refused legacy report changed the stopped attempt: %+v", attempt.Report)
-	}
+	requireUnchanged("refused legacy completion", beforeLegacy)
 
 	wrong := report.Submission{Launch: work.saved.Launch, BindingID: work.saved.BindingID, Session: control.saved.Session, Facts: facts}
+	beforeWrongSession := readWorkflow()
 	_, err := client.SubmitRunReport(t.Context(), r.key, work.saved.Attempt, wrong)
 	requireAttestationRefusal(t, err, http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "exact worker session")
+	requireUnchanged("refused native report from a different worker session", beforeWrongSession)
 	receipt, err := work.send(t, client, facts)
 	if err != nil || receipt.ID == "" || receipt.Status != report.Historical ||
 		!receipt.ForLaunch(r.key, work.saved.Attempt, work.saved.Launch, work.saved.Session) || !receipt.Facts.SameAs(facts) {
@@ -140,7 +182,7 @@ Hold this work until its owner stops it.
 	if err != nil || !reflect.DeepEqual(kept, receipt) {
 		t.Fatalf("read-back of the stopped attempt's historical receipt = %+v, %v, want %+v", kept, err, receipt)
 	}
-	final := readTypedPlan(t, client, r.key)
+	final := readWorkflow()
 	if !reflect.DeepEqual(final.Plan, afterStop.Plan) {
 		t.Fatalf("the late reports changed the selected plan: before %+v, after %+v", afterStop.Plan, final.Plan)
 	}
@@ -153,9 +195,7 @@ Hold this work until its owner stops it.
 	if standing := attestationAttempt(t, final, work.saved.Attempt); standing.Report != nil {
 		t.Fatalf("the late reports became standing work on %s: %+v", work.saved.Attempt, standing.Report)
 	}
-	if standing := attestationAttempt(t, final, control.saved.Attempt).Report; standing == nil || standing.ID != accepted.ID {
-		t.Fatalf("the stop or late report lost the unrelated accepted work %s: %+v", accepted.ID, standing)
-	}
+	requireSiblingStanding("after the late reports", final)
 	clients.checkReads(r.d.base, architect, readArgs)
 	t.Logf("kept accepted receipt %s and historical receipt %s for distinct signed launches", accepted.ID, receipt.ID)
 }
@@ -185,7 +225,7 @@ func ownerStepsClients(t *testing.T) ownerStepsClient {
 		t.Fatal("LEGION_E2E_PREVIOUS_CLIENT must name the installed plugin's checkout")
 	}
 	environment := fixtureenv.Isolated(t.TempDir())
-	printed := ownerClientCommand(t, tree, environment, "bash", "scripts/daemon-contract.sh")
+	printed := ownerClientCommand(t, tree, environment, nil, "bash", "scripts/daemon-contract.sh")
 	contract, err := strconv.Atoi(strings.TrimSpace(string(printed)))
 	if err != nil || contract != pinnedContract || contract < floor || contract >= current {
 		t.Fatalf("pinned client reported %q, want contract %d at or above floor %d and below current %d", printed, pinnedContract, floor, current)
@@ -198,7 +238,7 @@ func ownerStepsClients(t *testing.T) ownerStepsClient {
 	return ownerStepsClient{t: t, root: liveCLICheckout(t), previous: tree, bun: bun, contract: contract, fixtureEnv: environment}
 }
 
-func ownerClientCommand(t *testing.T, dir string, env []string, name string, args ...string) []byte {
+func ownerClientCommand(t *testing.T, dir string, env []string, scrub *strings.Replacer, name string, args ...string) []byte {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), name, args...)
 	cmd.WaitDelay = time.Second
@@ -206,8 +246,15 @@ func ownerClientCommand(t *testing.T, dir string, env []string, name string, arg
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	if scrub != nil {
+		out = []byte(scrub.Replace(string(out)))
+	}
 	if err != nil {
-		t.Fatalf("%s %v in %s: %v; stdout %q; stderr %q", name, args, dir, err, out, stderr.String())
+		message := stderr.String()
+		if scrub != nil {
+			message = scrub.Replace(message)
+		}
+		t.Fatalf("%s %v in %s: %v; stdout %q; stderr %q", name, args, dir, err, out, message)
 	}
 	return out
 }
@@ -252,7 +299,19 @@ func (l ownerStepsClient) call(daemon, tree string, c *stepClaimant, call string
 	}
 	env := append([]string{}, l.fixtureEnv...)
 	env = append(env, "OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
-	out := ownerClientCommand(t, l.root, env, l.bun, filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	credentials := []string{c.secret, string(c.token)}
+	for _, key := range []string{"readSecret", "readClaimToken", "grantId"} {
+		if value, ok := args[key].(string); ok {
+			credentials = append(credentials, value)
+		}
+	}
+	var replacements []string
+	for _, credential := range credentials {
+		if credential != "" {
+			replacements = append(replacements, credential, "[redacted]")
+		}
+	}
+	out := ownerClientCommand(t, l.root, env, strings.NewReplacer(replacements...), l.bun, filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
 	var outcome clientOutcome
 	if err := json.Unmarshal(out, &outcome); err != nil {
 		t.Fatalf("decode %s from the client at %s: %v (%q)", call, tree, err, out)
@@ -275,6 +334,33 @@ func (l ownerStepsClient) call(daemon, tree string, c *stepClaimant, call string
 		t.Fatalf("%s used contract %d and paths %v, want contract %d and paths %v: %s", call, outcome.Contract, outcome.Paths, want, wantPaths, outcome)
 	}
 	return outcome
+}
+
+func (l ownerStepsClient) checkRefusedReads(daemon string, worker, architect *stepClaimant) {
+	t := l.t
+	t.Helper()
+	if worker.token == "" || worker.secret == "" || architect.token == "" || architect.secret == "" ||
+		worker.token == architect.token || worker.secret == architect.secret {
+		t.Fatal("the worker and architect must have distinct registered read credentials")
+	}
+	reads := []struct {
+		name string
+		args map[string]any
+	}{
+		{"missing credential", map[string]any{"issue": worker.issue, "bare": true}},
+		{"invalid secret", map[string]any{"issue": worker.issue, "readSecret": "unissued-" + randomSuffix(t)}},
+		{"unknown claim", map[string]any{"issue": worker.issue, "readClaimToken": string(worker.token) + "-unissued"}},
+		{"mismatched claim and secret", map[string]any{"issue": worker.issue, "readSecret": architect.secret}},
+	}
+	for _, tree := range []string{l.previous, l.root} {
+		for _, method := range []string{"state", "record"} {
+			for _, read := range reads {
+				outcome := l.call(daemon, tree, worker, method, read.args, nil)
+				t.Logf("contract %d: %s with %s", outcome.Contract, method, read.name)
+				outcome.requireRefusal(t, http.StatusForbidden, "", "Invalid state read credential")
+			}
+		}
+	}
 }
 
 func (l ownerStepsClient) checkReads(daemon string, reader *stepClaimant, args map[string]any) {

@@ -28,7 +28,10 @@ const manifest = await import(resolve(root, "packages/pi-legion/package.json"), 
 });
 const claim = request.claim;
 const args = request.args;
-const reader = { claimToken: String(claim.claimToken), secret: String(claim.secret) };
+const reader = {
+  claimToken: String(args.readClaimToken ?? claim.claimToken),
+  secret: String(args.readSecret ?? claim.secret),
+};
 let contract = 0;
 const paths: string[] = [];
 const observing: typeof fetch = Object.assign(
@@ -39,9 +42,19 @@ const observing: typeof fetch = Object.assign(
       path === "/legion/v1/state" || /^\/legion\/v1\/issues\/[^/]+\/record$/.test(path);
     contract = Number(headers.get("Legion-Plugin-Contract"));
     paths.push(path);
-    if (stateRead && args.bare === true) {
-      headers.delete("Authorization");
-      headers.delete("Legion-Claim");
+    if (stateRead) {
+      if (
+        reader.claimToken === "" ||
+        reader.secret === "" ||
+        headers.get("Legion-Claim") !== reader.claimToken ||
+        headers.get("Authorization") !== `Bearer ${reader.secret}`
+      ) {
+        throw new Error("the daemon client did not send both expected state read headers");
+      }
+      if (args.bare === true) {
+        headers.delete("Authorization");
+        headers.delete("Legion-Claim");
+      }
     }
     return fetch(input, { ...init, headers });
   },
