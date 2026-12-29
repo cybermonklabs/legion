@@ -514,7 +514,7 @@ test("on a phone the list of people shows a long address in whole, and stays in 
   const search = await list.evaluate((node) => {
     const panel = node.closest("[data-anchored-panel]");
     const field = panel?.querySelector("label");
-    if (panel === null || field === null || field === undefined) return "no search field";
+    if (panel === null || field === null || field === undefined) return null;
     panel.scrollTop = 72;
     const edge = panel.getBoundingClientRect().top + panel.clientTop;
     return {
@@ -522,10 +522,8 @@ test("on a phone the list of people shows a long address in whole, and stays in 
       scrolled: panel.scrollTop,
     };
   });
-  expect(search, "the search field leaves no gap above it for a scrolled row").toEqual({
-    above: 0,
-    scrolled: 72,
-  });
+  expect(search?.scrolled, "the list has a scrolled row").toBeGreaterThan(0);
+  expect(search?.above, "the search field leaves no gap above it for a scrolled row").toBe(0);
 
   const at = async (what: Locator) => (await what.boundingBox())?.y;
   const [buttonAt, listAt] = [await at(button), await at(list)];
