@@ -151,6 +151,10 @@ func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, s TaskScope, 
 }
 
 func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) error {
+	// SCRATCH MUTATION, never for main: the child's phase start no longer revives its failed architect.
+	if true {
+		return nil
+	}
 	run, child, err := e.ownArchitectRun(ctx, tx, issue)
 	if err != nil || !child {
 		return err
