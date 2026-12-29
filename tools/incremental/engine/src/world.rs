@@ -905,12 +905,13 @@ fn open(path: &Path) -> io::Result<(File, bool)> {
     }
     let of = file.metadata().map(|of| (of.dev(), of.ino(), of.created().ok()))?;
     let held = || HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    let (is_known, count) = (held().contains(&of), held().len());
-    let pauses: &[u64] = match count {
-        _ if is_known => &[],
+    let known = held();
+    let pauses: &[u64] = match known.len() {
+        _ if known.contains(&of) => &[],
         HELD_AT_LENGTH.. => &[1, 2, 4, 8],
         _ => &[1, 2, 4, 8, 16, 32, 64, 128],
     };
+    drop(known);
     for pause in pauses {
         std::thread::sleep(Duration::from_millis(*pause));
         if !is_written_to() {

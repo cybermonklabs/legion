@@ -587,6 +587,31 @@ fn packed<'py>(
     Ok(Some(said))
 }
 
+/// The output with this name of each good run that has a record in the store: its unit, and the file of the store that has its
+/// content ([`Store::outputs_named`]). Empty where there is no store.
+#[pyfunction]
+fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(String, PathBuf)>> {
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(store) => Ok(store.outputs_named(&name)?.into_iter().collect()),
+        None => Ok(Vec::new()),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Removes the records that are not among the newest of their unit, or that nobody wrote or used for so many seconds, and the
+/// objects that nothing names any more ([`Store::collect`]). How many of each it removed.
+#[pyfunction]
+fn collect(py: Python, store: PathBuf, age_s: u64) -> PyResult<(usize, usize)> {
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(mut store) => {
+            let gone = store.collect(Duration::from_secs(age_s))?;
+            Ok((gone.records, gone.objects))
+        }
+        None => Ok((0, 0)),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
 /// What the newest record of each of these units asked of the world, as a list in JSON of its questions without their answers.
 /// Those of the host's own are left out, and so is a unit without a record.
 #[pyfunction]
@@ -822,6 +847,8 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(noted, module)?)?;
     module.add_function(wrap_pyfunction!(asked, module)?)?;
     module.add_function(wrap_pyfunction!(packed, module)?)?;
+    module.add_function(wrap_pyfunction!(outputs_named, module)?)?;
+    module.add_function(wrap_pyfunction!(collect, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;

@@ -510,6 +510,22 @@ impl Store {
         Some(object)
     }
 
+    /// The output with this name of each good run that has a record here, with its unit and the file of the store that has its
+    /// content. A host whose outputs name things that the store does not know, in a cache of its own say, keeps them by this.
+    /// Fails where a file of records was refused, because nobody knows what it names. An output whose content is lost is left
+    /// out: no run can be given back with it.
+    pub fn outputs_named(&self, name: &str) -> Result<BTreeSet<(String, PathBuf)>> {
+        if let Some(refused) = self.refused.first() {
+            return Err(Error::new(format!("a file cannot be read and may name what is in use: {refused}")));
+        }
+        let good = self.records.values().flatten().filter(|record| record.ended == Ended::Done);
+        let of = |record: &Rc<Record>| match record.outputs.get(name)? {
+            Kept::Path(_, content) => Some((record.unit.clone(), self.file(content)?)),
+            Kept::Text(_) => None,
+        };
+        Ok(good.filter_map(of).collect())
+    }
+
     /// The record with this name, or one that states it anew.
     pub fn record(&self, id: &str) -> Option<&Record> {
         self.records.values().flatten().find(|record| record.id == id || record.first() == id).map(|record| &**record)
