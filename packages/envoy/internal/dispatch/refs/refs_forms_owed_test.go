@@ -113,6 +113,29 @@ func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	}
 }
 
+func (step indexStep) runIn(ctx context.Context, tx pgx.Tx) (bool, error) {
+	if err := step.lock(ctx, tx); err != nil {
+		return false, err
+	}
+	return step.index(ctx, tx)
+}
+
+func reindexOwedIn(ctx context.Context, tx pgx.Tx, source Owed) (bool, error) {
+	step, err := reindexOwedStep(source, testOrigins)
+	if err != nil {
+		return false, err
+	}
+	return step.runIn(ctx, tx)
+}
+
+func indexItemBlocksIn(ctx context.Context, tx pgx.Tx, item OwedItemBlock) (bool, error) {
+	step, err := indexItemBlocksStep(item, testOrigins)
+	if err != nil {
+		return false, err
+	}
+	return step.runIn(ctx, tx)
+}
+
 func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 	t.Helper()
 	ctx := context.Background()
@@ -120,7 +143,7 @@ func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 	if err != nil || len(listed) != 1 || listed[0].Kind != kind || listed[0].ID != id || listed[0].Queue != queue {
 		t.Fatalf("list what %s owes = %#v (%v), want the %s alone, of that queue", queue.Table(), listed, err, kind)
 	}
-	if indexed, err := ReindexOwed(ctx, tx, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := reindexOwedIn(ctx, tx, listed[0]); err != nil || !indexed {
 		t.Fatalf("re-index the %s = %v (%v), want it indexed", kind, indexed, err)
 	}
 }
@@ -377,7 +400,7 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].ID != ask.ID {
 		t.Fatalf("list what the forms queue owes = %#v (%v), want the ask", listed, err)
 	}
-	if indexed, err := ReindexOwed(ctx, tx, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := reindexOwedIn(ctx, tx, listed[0]); err != nil || !indexed {
 		t.Fatalf("drain the ask = %v (%v), want it indexed", indexed, err)
 	}
 	if got := askPartTargets(t, tx, ask.ID); !slices.Equal(got, []Target{cite, cite}) {
@@ -536,7 +559,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 			t.Fatalf("leave the ask as an older build's re-index does: %v", err)
 		}
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, tx, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
+	if indexed, err := indexItemBlocksIn(ctx, tx, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}); err != nil || !indexed {
 		t.Fatalf("block-index the owed ask = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := edgesFrom(t, tx, "ask", ask.ID); !slices.Equal(edges, []string{"issue CORE-2"}) {
