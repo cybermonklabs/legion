@@ -81,9 +81,9 @@ type launcherSession struct {
 }
 
 func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
-	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, log *slog.Logger) *launchers {
+	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, agentRuns AgentRuns, log *slog.Logger) *launchers {
 	return &launchers{sessions: map[claim.Token]*launcherSession{}, leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
-		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
+		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, agentRuns: agentRuns, log: log}
 }
 
 func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *launcherSession {

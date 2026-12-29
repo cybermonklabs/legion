@@ -153,6 +153,10 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
+	if len(cfg.ACPRoles) > 0 {
+		p.agentRuns = newTaskwayRuns()
+		opts.AgentRuns = p.agentRuns
+	}
 	if o.editSandboxOptions != nil {
 		o.editSandboxOptions(&opts)
 	}

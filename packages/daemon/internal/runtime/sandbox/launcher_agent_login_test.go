@@ -159,6 +159,56 @@ func TestOnlyTheLauncherThatRunsTheRecordedRunAnswersForItsAgent(t *testing.T) {
 	}
 }
 
+func TestALoginRequestGoesOnlyToTheLauncherThatRunsTheRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		programs   []string
+		pod        string
+		generation uint64
+	}{
+		{name: "a launcher that runs no agent program", pod: loginPod, generation: 7},
+		{name: "a request of an older generation", programs: []string{"claude-code"}, pod: loginPod, generation: 6},
+		{name: "another pod of the claim", programs: []string{"claude-code"}, pod: "pod-other", generation: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, peer := serveAgentLogin(t, shimwire.LauncherHello{AgentPrograms: tc.programs}, agentLoginState(7, nil))
+			lines := make(chan string, 2)
+			go func() {
+				for {
+					line, err := peer.read.ReadLine()
+					if err != nil {
+						return
+					}
+					lines <- string(line)
+				}
+			}()
+			for what, ask := range map[string]func(context.Context) error{
+				"the enrolment": func(ctx context.Context) error {
+					return r.AgentEnrollment(ctx, workerToken, tc.pod, tc.generation, "enrolment-1")
+				},
+				"the token": func(ctx context.Context) error {
+					_, err := r.AgentPodToken(ctx, workerToken, tc.pod, tc.generation)
+					return err
+				},
+			} {
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				err := ask(ctx)
+				cancel()
+				if err == nil || errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("%s = %v, want a refusal at once: that launcher does not run the run", what, err)
+				}
+			}
+			select {
+			case line := <-lines:
+				t.Errorf("the launcher was sent %s, want no line: one that it does not know ends its connection", line)
+			default:
+			}
+		})
+	}
+}
+
 func errorHolds(err error, words string) bool {
 	return err != nil && words != "" && strings.Contains(err.Error(), words)
 }
@@ -176,7 +226,7 @@ func (a *tellingAgentRuns) TurnEnded(context.Context, claim.Token, shimwire.Laun
 	return nil
 }
 
-func (a *tellingAgentRuns) AgentStateTold(_ claim.Token, _ string, child shimwire.LauncherChild) {
+func (a *tellingAgentRuns) AgentStateTold(_ claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.states = append(a.states, child)

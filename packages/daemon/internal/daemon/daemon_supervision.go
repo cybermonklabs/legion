@@ -113,19 +113,28 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 }
 
 // agentRunsOf holds the runs the launcher speaks to, and nothing while the deployment names no such
-// role. A deployment that names one and runs a runtime without an agent program of its own gets no
-// silent old way: it is told what to change.
-func agentRunsOf(cfg config.Config, rt runtime.Runtime, log *slog.Logger) (*taskway.Registry, error) {
+// role. It is made before the runtime, so that no launcher can connect before the daemon can answer it.
+func agentRunsOf(cfg config.Config, log *slog.Logger) *taskway.Registry {
 	if len(cfg.ACPRoles) == 0 {
-		return nil, nil
+		return nil
+	}
+	log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
+	return taskway.NewRegistry()
+}
+
+// checkAgentLauncher refuses the start of a deployment whose runtime runs no agent program of its
+// own while its setting names roles that need one. Such a deployment gets no silent old way: it is
+// told what to change.
+func checkAgentLauncher(cfg config.Config, rt runtime.Runtime) error {
+	if len(cfg.ACPRoles) == 0 {
+		return nil
 	}
 	if _, ok := rt.(taskway.Launcher); !ok {
-		return nil, fmt.Errorf("acp_roles names %s, and the %s runtime runs no agent program of its own: "+
+		return fmt.Errorf("acp_roles names %s, and the %s runtime runs no agent program of its own: "+
 			"run this project under runtime.kubernetes, or take those roles out of acp_roles",
 			runtime.JoinRoles(cfg.ACPRoles), cfg.Runtime.Name)
 	}
-	log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
-	return taskway.NewRegistry(), nil
+	return nil
 }
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
@@ -183,6 +192,17 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if cached == nil {
 		cached = func() []ghrepo.Repository { return nil }
 	}
+	agentRuns := agentRunsOf(cfg, log)
+	if agentRuns != nil {
+		if err := restoreAgentRuns(boot, st, claims, cfg, agentRuns); err != nil {
+			cancel()
+			endDrain()
+			return nil, err
+		}
+		if p.agentRuns != nil {
+			p.agentRuns.serve(taskway.NewAgents(), agentRuns, sup.post, log)
+		}
+	}
 	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached, p.release.held)
 	if err != nil {
 		cancel()
@@ -193,8 +213,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
-	agentRuns, err := agentRunsOf(cfg, rt, log)
-	if err != nil {
+	if err := checkAgentLauncher(cfg, rt); err != nil {
 		cancel()
 		endDrain()
 		return nil, err
@@ -490,6 +509,9 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		}
 	}()
 	s.supervisor.pumping.Store(true)
+	if s.plan.agentRuns != nil {
+		s.plan.agentRuns.pumping()
+	}
 	go func() {
 		defer s.wg.Done()
 		s.pump()

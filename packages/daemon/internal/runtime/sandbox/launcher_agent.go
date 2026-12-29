@@ -24,7 +24,7 @@ var errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
 type AgentRuns interface {
 	StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
 	TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error
-	AgentStateTold(token claim.Token, podUID string, child shimwire.LauncherChild)
+	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
 }
 
 // agentStateTold passes the child of a launcher that runs an agent program to the daemon, which
@@ -34,7 +34,7 @@ func (s *launcherSession) agentStateTold(state shimwire.LauncherState) {
 	if len(s.agentPrograms) == 0 || s.owner.agentRuns == nil || state.Child == nil {
 		return
 	}
-	s.owner.agentRuns.AgentStateTold(s.token, s.podUID, *state.Child)
+	s.owner.agentRuns.AgentStateTold(s.token, s.podUID, s.sequence, *state.Child)
 }
 
 func (s *launcherSession) startTask(ctx context.Context, ask shimwire.LauncherStartTask) {

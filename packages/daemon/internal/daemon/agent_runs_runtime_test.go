@@ -42,20 +42,20 @@ func TestTheSettingOfAgentRolesRefusesARuntimeThatRunsNoAgentProgram(t *testing.
 		{name: "a runtime that runs an agent program holds the runs", roles: []claim.Role{claim.RoleImplementer},
 			runtime: agentProgramRuntime{Runtime: fake.NewRuntime()}, holds: true},
 		{name: "a runtime that runs none refuses the start", roles: []claim.Role{claim.RoleImplementer},
-			runtime: fake.NewRuntime(), refuses: "acp_roles"},
+			runtime: fake.NewRuntime(), refuses: "acp_roles", holds: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := config.Config{ACPRoles: tc.roles}
 			cfg.Runtime.Name = "tmux"
-			runs, err := agentRunsOf(cfg, tc.runtime, quietLogger())
+			runs, err := agentRunsOf(cfg, quietLogger()), checkAgentLauncher(cfg, tc.runtime)
 			switch {
 			case tc.refuses != "":
-				if err == nil || !strings.Contains(err.Error(), tc.refuses) || runs != nil {
-					t.Fatalf("agentRunsOf = %v, %v; want a refusal that names %q", runs, err, tc.refuses)
+				if err == nil || !strings.Contains(err.Error(), tc.refuses) {
+					t.Fatalf("checkAgentLauncher = %v, want a refusal that names %q", err, tc.refuses)
 				}
 			case err != nil:
-				t.Fatalf("agentRunsOf = %v, want no refusal", err)
+				t.Fatalf("checkAgentLauncher = %v, want no refusal", err)
 			case tc.holds != (runs != nil):
 				t.Fatalf("agentRunsOf held %v, want a registry %v", runs, tc.holds)
 			}

@@ -155,6 +155,7 @@ type plan struct {
 	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
+	agentRuns               *taskwayRuns
 	volumeReports           *volumeTrimReports
 	launchRounds            *launchRounds
 	launchMarks             *launchMarks

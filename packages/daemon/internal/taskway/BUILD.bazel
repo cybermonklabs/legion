@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "taskway",
     srcs = [
+        "agents.go",
         "conns.go",
         "registry.go",
     ],
@@ -12,6 +13,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/supervise",
     ],
 )
 
@@ -19,12 +21,16 @@ go_test(
     name = "taskway_test",
     size = "small",
     timeout = "short",
-    srcs = ["conns_test.go"],
+    srcs = [
+        "agents_test.go",
+        "conns_test.go",
+    ],
     embed = [":taskway"],
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/supervise",
     ],
 )

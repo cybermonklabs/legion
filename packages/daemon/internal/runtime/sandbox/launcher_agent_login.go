@@ -29,13 +29,13 @@ func (r *Runtime) AgentTurn(token claim.Token, podUID string, generation uint64)
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	agent := session.state.Child.Agent
-	return agent != nil && agent.Turn != "", true
+	child := session.state.Child
+	return child != nil && child.Agent != nil && child.Agent.Turn != "", true
 }
 
 func (r *Runtime) AgentEnrollment(ctx context.Context, token claim.Token, podUID string, generation uint64, enrollmentID string) error {
 	frame := shimwire.AgentSecretsEnrollment{ID: rand.Text(), EnrollmentID: enrollmentID, Generation: generation}
-	answer, _, err := r.launchers.request(ctx, token, podUID, frame, frame.ID)
+	answer, err := r.agentRequest(ctx, token, podUID, generation, frame, frame.ID)
 	if err != nil {
 		return fmt.Errorf("hand the enrollment of %s to its launcher: %w", token, err)
 	}
@@ -51,7 +51,7 @@ func (r *Runtime) AgentEnrollment(ctx context.Context, token claim.Token, podUID
 
 func (r *Runtime) AgentPodToken(ctx context.Context, token claim.Token, podUID string, generation uint64) (string, error) {
 	frame := shimwire.AgentSecretsToken{ID: rand.Text(), Generation: generation}
-	answer, _, err := r.launchers.request(ctx, token, podUID, frame, frame.ID)
+	answer, err := r.agentRequest(ctx, token, podUID, generation, frame, frame.ID)
 	if err != nil {
 		return "", fmt.Errorf("read the projected token of %s from its launcher: %w", token, err)
 	}
@@ -63,6 +63,20 @@ func (r *Runtime) AgentPodToken(ctx context.Context, token claim.Token, podUID s
 		return "", fmt.Errorf("read the projected token of %s from its launcher: %w: %s", token, runtime.ErrTokenRefused, result.Error)
 	}
 	return result.PodToken, nil
+}
+
+// agentRequest sends a line of an agent run to the launcher that runs it, and to no other. A
+// launcher that runs another generation, another pod or no agent program at all never gets it: it
+// does not know the line, and an unknown line ends its connection.
+func (r *Runtime) agentRequest(ctx context.Context, token claim.Token, podUID string, generation uint64,
+	frame shimwire.Frame, id string,
+) (shimwire.Frame, error) {
+	session := r.launchers.agentSession(token, podUID, generation)
+	if session == nil {
+		return nil, fmt.Errorf("no launcher of %s runs generation %d in pod %s with an agent program", token, generation, podUID)
+	}
+	answer, _, err := r.launchers.requestSession(ctx, session, frame, id)
+	return answer, err
 }
 
 func (d *launchers) agentSession(token claim.Token, podUID string, generation uint64) *launcherSession {
