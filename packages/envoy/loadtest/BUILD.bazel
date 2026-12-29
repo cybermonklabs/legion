@@ -1194,6 +1194,22 @@ go_test(
     ],
 )
 
+# keep
+go_test_part(
+    name = "loadtest_copy_unreadable_test",
+    size = "small",
+    of = "loadtest_copy_private_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestPrivateUnreadableVersionClearsUnrecoverableDigests",
+            "TestUnreadableDeltaSearchClearsPrivateWordsAndCountsBothCauses",
+        ]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
 # gazelle:exclude copy_census_test.go
 # gazelle:exclude copy_checkpoint_test.go
 # gazelle:exclude copy_kept_test.go
