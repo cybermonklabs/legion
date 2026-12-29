@@ -103,6 +103,7 @@ export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "fin
     className?: string;
     container?: PortalContainer | null;
     keepFocus?: boolean;
+    lettersReachPage?: boolean;
     staysInWindow?: boolean;
   };
 
@@ -110,6 +111,7 @@ export function PopoverPopup({
   className,
   container,
   keepFocus = false,
+  lettersReachPage = false,
   initialFocus,
   side,
   align,
@@ -157,7 +159,7 @@ export function PopoverPopup({
           {...usePaletteMark()}
           onKeyDown={(event) => {
             onKeyDown?.(event);
-            stopPopupKey(event);
+            if (!lettersReachPage) stopPopupKey(event);
           }}
           initialFocus={keepFocus ? false : initialFocus}
           finalFocus={finalFocus}
