@@ -295,6 +295,8 @@ function describe(
       return "took a post as its own turn";
     case "comment.withdrawn":
       return "withdrew a queued post";
+    case "comment.written":
+      return "saved a post in its conversation";
     case "message.answered":
       return "answered a message";
     case "message.edited":

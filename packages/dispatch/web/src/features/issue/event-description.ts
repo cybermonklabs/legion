@@ -258,6 +258,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Post taken as the session's own turn";
     case "comment.withdrawn":
       return "Post withdrawn from the session's queue";
+    case "comment.written":
+      return "Post saved in the session's conversation";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
