@@ -74,32 +74,44 @@ The intake creates `dispatch-ci-notifications` to deliver every repair answer th
 If it is missing after Dispatch has recorded its position on the same stream epoch, and that position is not past the stream's last sequence, it is recreated from the next fetched sequence, or the stream's first sequence when that is later; otherwise it starts with every repair answer the stream holds.
 A changed creation time of `dispatch-ci` records a gap because copies could have left while it was absent; a re-created `dispatch-ci-notifications` records none, though answers that were fetched and not yet applied are skipped.
 
-The intake checks for gaps at each bind and after each fetch.
-It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
+The intake checks the copy lane for gaps at each bind and after each fetch, before it applies the batch it fetched.
+It judges loss from what `dispatch-ci` delivers ([CI repair](/legion/dispatch/server/ci-repair/), "What proves a loss"), and records no lost prefix from the stream's first sequence and no age finding.
+It keeps the publish time of the first copy the durable has not acknowledged, where it knows it, or the server's time when the consumer is quiet (`behind_since`).
 A gap is a row of `ci_event_gaps`, one row for each observation:
 a writer inserts a row and never changes the evidence of a stored row, and each decision is a read over the rows.
-A row keeps the reason it was recorded for (`reason`: `metadata_prefix`, `consumer_recreated`, `consumer_recreated_unguarded`, `stream_recreated`, `oldest_uncommitted` or `operator_purge`), and a row written before this release has none.
-A lost prefix, the copies between the applied position and the stream's first sequence, is a row of those copies, also when the check finds `dispatch-ci` replaced.
+A row keeps the reason it was recorded for (`reason`: `retention_prefix`, `retention_tail_unproved`, `unattributed_delivery_jump`, `consumer_filter_not_the_whole_stream`, `metadata_prefix`, `consumer_recreated`, `consumer_recreated_unguarded`, `stream_recreated`, `oldest_uncommitted` or `operator_purge`), and a row written before migration `20261228190500` has none.
+The copy lane writes the first four from what its durable delivers, and each names its copies exactly:
+a loss its deliveries prove (`retention_prefix`, the only row this release writes with `durable_proved`), a quiet tail the stream's first sequence passed (`retention_tail_unproved`), and the span of a jump this process cannot attribute (`unattributed_delivery_jump`) or of a durable whose filters or delivery policy pass over stored copies (`consumer_filter_not_the_whole_stream`).
+This release writes no `metadata_prefix` or `oldest_uncommitted` row: those come from an earlier release.
 A replaced `dispatch-ci` that delivers from the stream's first copy delivers every copy stored after it was created, so its row names the copies after the fetched position up to the stream's last sequence as the check read it (`consumer_recreated`), and that span holds the lane until covered loss ranges hold it.
 A replacement with no copy in that span names an empty span, which holds nothing.
 A replacement that does not deliver from the stream's first copy names only the first copy after the fetched position (`consumer_recreated_unguarded`), and its extent is unknown.
 A check writes no row for an observation that a stored row of the same kind and extent records with bounds at least as tight, and none for an age finding of a stored episode: the same oldest-pending time and the same first unacknowledged copy.
 Every writer of a row, the intake's watch and `envoy-dispatch ci-purge`, takes the CI lane's lock first (`cievents.LockCILane`), and the intake counts after it, so no two counts name the same copy.
-The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix, or that the stream was re-created.
+The intake's watch then locks the copy position, reads the hub, and only after that read locks the intake's duty hold (`duty_holds`), and it writes nothing unless the hold is still this process's and live by the database's clock.
+The role's default `statement_timeout` bounds the wait for that lock; a watch that times out or finds the hold lost writes nothing, and the intake hands its batch back, releases the hold and tries to bind again.
+At a quiet check, the intake closes the rows of the stream epoch it reads once the lane has applied every copy its durable delivered, and the rows of a stream epoch that a re-created stream replaced.
 Each lane counts and closes only the rows of its own stream epochs.
 The first check of the copy stream also counts the uncounted rows of an operator purge of any stream epoch, so a purge run before the intake stored its position is counted once.
 `envoy_dispatch_ci_intake_gap_copies_total` counts copies of possible loss:
 at the first check after rows are written, whoever wrote them (the intake, `envoy-dispatch ci-purge`, or an operator), it adds the copies a row names that no row of the same stream epoch counted before named.
-It counts possible loss, not proved loss: a row of a lost prefix says the copies left the stream before Dispatch committed them, not that no consumer applied them.
+It counts possible loss, not proved loss: a delivery proof says that the stream no longer holds the copies, not that no consumer applied them, and a quiet tail or a jump's span says only that the copies may have left.
 `envoy_dispatch_ci_intake_gap_unknown_extent_total` adds 1 for each counted row whose copies are unknown: an age finding, a replaced consumer, an empty replacement span, and a re-created stream.
 The two replace `envoy_dispatch_ci_intake_gap_messages_total`, which counted rows; a dashboard or monitor that read it reads the two instead.
 Each counted row that adds a copy or has an unknown extent logs one ERROR line, `dispatch ci intake: messages left the stream before Dispatch read them`, with `durable`, `stream_epoch`, `reason`, `first_seq`, `last_seq`, `copies` (the copies the row added), `unknown_extent`, `proved` (whether a durable proof of the copy durable names its copies), `gap_from` and `gap_to`.
-Its `reason` keeps the values of the release before: `retention_prefix` for a lost prefix, `consumer_recreated` for either kind of replacement, `stream_recreated`, `oldest_uncommitted`, and `recorded_outside_the_intake` for a row another writer wrote, as an operator purge's.
+Its `reason` is `retention_prefix` for a loss the copy durable's deliveries proved, `retention_tail_unproved` for a quiet tail, `unattributed_delivery_jump` or `consumer_filter_not_the_whole_stream` for a jump's span, `consumer_recreated` for either kind of replacement, `stream_recreated`, and `recorded_outside_the_intake` for a row another writer wrote, as an operator purge's.
 A row whose copies a counted row named before logs no line.
+`envoy_dispatch_ci_intake_gap_unproved_total{durable, reason}` adds each jump in `dispatch-ci`'s deliveries that this process cannot attribute, at the watch that sees it, by its reason (`unattributed_delivery_jump` or `consumer_filter_not_the_whole_stream`).
+`envoy_dispatch_ci_intake_gap_unproved_open{durable, reason}` is 1 from that watch until the process gives up the intake's hold, and 0 after; a series once written stays.
+Each such watch logs one ERROR line, `dispatch ci intake: a jump in the durable's deliveries this process cannot attribute`, with `durable`, `stream_epoch`, `reason`, `jumps` (the jumps that watch saw), `delivered_seq` and `delivered_consumer_seq` (the last delivery it judged).
+A jump may hide copies that left the stream, so an alert on jumps reads `envoy_dispatch_ci_intake_gap_unproved_total`: the `dispatch-ci-intake-gap` alarm matches the line of lost copies above, not this one.
+The span a jump passed over is recorded later, once no reader can be handed its copies, as a row that the copies counter and the line of lost copies count like any other ([CI repair](/legion/dispatch/server/ci-repair/), "What proves a loss").
 The copy position records the stream epoch and the time of the last publish time an apply wrote (`last_applied_published_epoch`, `last_applied_published_bound`).
 The stored publish time bounds the copies after the position only while both still match the position:
 a bind, a re-created stream, a write by a Dispatch of an earlier release, and every position stored before this release leave the bound unknown until the next apply.
 A row observed while the bound is unknown keeps its extent and stores the stream's creation time as its `gap_from`, and its loss range starts unknown (`publish_bound_unknown`) until an observation of the same extent gives a sound bound ([CI repair](/legion/dispatch/server/ci-repair/)).
+The copy position also keeps the last delivery the lane judged (`delivered_seq`, `delivered_consumer_seq`, `delivered_at`, `delivered_epoch`, `delivered_consumer_created`) and the spans of jumps it still holds (`held_jumps`).
+A writer that takes the lane after a writer of an earlier generation replaces that saved delivery with a fence start, after which the first delivery proves nothing ([CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane").
 The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
 `envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`.
 A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.

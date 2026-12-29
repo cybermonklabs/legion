@@ -180,8 +180,10 @@ type lossCursor struct {
 	receiptEpoch                       int64
 	phase                              string
 	after                              lossPosition
-	// proved is a red-commit stub, replaced by the implementation: PR-α's code never sets or reads it.
-	proved bool
+	// proved says the union of the durable's proofs contains the range (ci_loss_proved), and
+	// provedAfter is the stage-1 scan's position in the range's own receipts.
+	proved      bool
+	provedAfter lossPosition
 }
 
 type lossPosition struct {
@@ -196,8 +198,17 @@ type lossReceipt struct {
 
 const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
 	earliest_at, observed_at, phase, after_raw, after_receipt, after_guid,
-	coalesce(receipt_covered_at, earliest_at), receipt_covered_epoch from ci_loss_recovery
+	coalesce(receipt_covered_at, earliest_at), receipt_covered_epoch,
+	ci_loss_proved(stream_epoch, first_seq, last_seq), proved_after_raw, proved_after_receipt, proved_after_guid
+	from ci_loss_recovery
 	where phase in ('waiting', 'ready') order by checked_at, id limit $1`
+
+// lossCursorRow is where a row of pendingLossRanges scans into.
+func lossCursorRow(c *lossCursor) []any {
+	return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase,
+		&c.after.raw, &c.after.receipt, &c.after.guid, &c.receiptThrough, &c.receiptEpoch,
+		&c.proved, &c.provedAfter.raw, &c.provedAfter.receipt, &c.provedAfter.guid}
+}
 
 type interiorCursor struct {
 	epoch, through int64
@@ -304,10 +315,7 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 	if err := s.rearmLossBounds(ctx); err != nil {
 		return err
 	}
-	cursors, err := collect(ctx, s.Pool, pendingLossRanges, func(c *lossCursor) []any {
-		return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase,
-			&c.after.raw, &c.after.receipt, &c.after.guid, &c.receiptThrough, &c.receiptEpoch}
-	}, lossRangesPerPass)
+	cursors, err := collect(ctx, s.Pool, pendingLossRanges, lossCursorRow, lossRangesPerPass)
 	if err != nil {
 		return err
 	}
@@ -448,7 +456,9 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 		}
 		first := c.first
 		if !legacy {
-			if stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark) {
+			// A range the durable's proofs contain names copies no consumer will apply, so it does
+			// not wait for the stream's first copy to pass it.
+			if !c.proved && (stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark)) {
 				continue
 			}
 			if !readCoverage {
@@ -482,6 +492,14 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 						return err
 					}
 				}
+			}
+			if !applied && c.proved {
+				scanned, started, err := s.scanProvedRange(ctx, c, scanLeft, requestsLeft, seen)
+				if err != nil {
+					return err
+				}
+				scanLeft, requestsLeft = scanLeft-scanned, requestsLeft-started
+				continue
 			}
 			if !applied {
 				continue
@@ -533,6 +551,44 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			"scanned", len(page), "processed", processed, "finished", finished)
 	}
 	return ctx.Err()
+}
+
+// scanProvedRange is stage 1 of a proved range whose applied gate fails (the copy durable's
+// configuration, its MaxDeliver or the persisted position does not show every copy through the
+// range's watermark applied). It reads only the receipts of the range's own copies, c.first..c.last,
+// which the durable's proofs show no consumer will apply, under the range's authority, from the
+// range's stage-1 position (proved_after_*). The position persists per range, so receipts declined
+// early in the range never keep a later one from its read; at the range's end it returns to the
+// start, so a later pass reads again what stayed open. Stage 1 never finishes a range and never
+// moves the gated scan's position (after_*): only the gated scan from the stream's first copy
+// finishes it. The update judges the row the pass paged: still ready, at the same stage-1
+// position, under the same bound.
+func (s *RepairStep) scanProvedRange(ctx context.Context, c lossCursor, scanLeft, requestsLeft int,
+	seen map[lanerepair.Object]bool) (scanned, started int, err error) {
+	page, err := s.receiptPage(ctx, c.epoch, c.first, c.last, c.provedAfter, scanLeft)
+	if err != nil {
+		return 0, 0, err
+	}
+	processed, started, err := s.processLossReceipts(ctx, page, requestsLeft, seen, 0, lossAuthority{id: c.id, earliest: c.earliest})
+	if err != nil {
+		return len(page), started, err
+	}
+	next := c.provedAfter
+	if len(page) < scanLeft && processed == len(page) {
+		next = lossPosition{}
+	} else if processed != 0 {
+		r := page[processed-1]
+		next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
+	}
+	if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set proved_after_raw=$2, proved_after_receipt=$3, proved_after_guid=$4,
+		checked_at=now()
+		where id=$1 and phase='ready' and (proved_after_raw,proved_after_receipt,proved_after_guid)=($5,$6,$7) and earliest_at=$8`,
+		c.id, next.raw, next.receipt, next.guid, c.provedAfter.raw, c.provedAfter.receipt, c.provedAfter.guid, c.earliest); err != nil {
+		return len(page), started, err
+	}
+	s.log().Info("dispatch ci loss recovery: proved range scan", "first_seq", c.first, "last_seq", c.last,
+		"scanned", len(page), "processed", processed)
+	return len(page), started, nil
 }
 
 func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stream bus.NotificationStreamState,

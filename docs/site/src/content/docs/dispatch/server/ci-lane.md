@@ -332,30 +332,41 @@ After that test passes, ask the deployment's owner whether it meets proof 2.
 Three writers change the copy lane's evidence: the [CI intake](/legion/dispatch/server/ci-intake/)'s gap checks, `envoy-dispatch ci-purge`, and the [CI repair](/legion/dispatch/server/ci-repair/) of each delivery reconcile pass.
 Each takes the lane's lock and records its writer generation in `ci_lane_writers` before it reads a copy or writes the lane.
 The table holds one row for the copy lane, `lane` `dispatch-ci-copies`, with the `generation`, the `writer` (`intake`, `purge` or `repair`), the time it took the lane (`taken_at`), and for the intake the hold it runs under (`hold_name` `delivery-intake-dispatch-ci-copies`, `holder`).
-This release is generation 1, and each later release that changes what a writer of the lane means writes a higher one.
+This release is generation 2, the first that writes durable proofs of loss (the copy durable's delivery proofs, [CI repair](/legion/dispatch/server/ci-repair/), "What proves a loss"), and each later release that changes what a writer of the lane means writes a higher one.
 A writer refuses to write while the row names a later generation whose intake hold is still live:
 the intake gives up its bind and tries again, the repair pass ends with an error, and `ci-purge` exits 1 before it inspects, naming the later release.
 Otherwise a writer records its own generation, a lower one included, so a writer of a later release that finds a lower generation knows that an earlier release wrote the lane since its own last write.
 A writer that finds a lower generation than its own treats the copy position's stored publish time as unknown until its next apply.
-A release before this one records no generation, and a write of its own to the copy position's publish time leaves that time unknown to this release until its next apply.
+It also puts a fence start in place of the position's saved delivery: the position's fetched copy (its applied copy, where that is later), at consumer sequence -1 and with no publish time.
+No delivery follows a fence start, so the first delivery after it proves nothing.
+Where that delivery jumps past the fence start, the copies between, which the earlier release may have lost, are held as an unattributed jump and then recorded unproved ([CI repair](/legion/dispatch/server/ci-repair/), "What proves a loss").
+Their publish bound is unknown: the row's `gap_from` is the stream epoch's creation time, and its loss range starts unknown (`publish_bound_unknown`).
+Like any unattributed jump, it adds to `envoy_dispatch_ci_intake_gap_unproved_total` and logs the jump's ERROR line ([CI intake](/legion/dispatch/server/ci-intake/)).
+The deliveries after that first one prove loss as before.
+An image from before migration `20261228190500` records no generation, and a write of its own to the copy position's publish time leaves that time unknown until the next apply.
 
 Hand the lane from one release to the next with no writer of the earlier release running, in both directions:
 stop the earlier image's CI intake, its delivery reconcile, and every `ci-purge` run from it, before the first process of the new image takes the CI duty.
 This needs writer quiescence, not a Dispatch outage: processes that do not run the CI intake or the delivery reconcile can stay up.
 Before you start the new writers, check that no process of the earlier image holds the intake's hold (`duty_holds` row `delivery-intake-dispatch-ci-copies`) or runs the delivery reconcile, and that no `ci-purge` of it runs.
 At each forward handoff the gap rows already counted are the baseline of the copies counter: this release counts only the copies no counted row named before.
+At the handoff to this release, the first of its writers to take the lane finds an earlier generation, or none, and puts the fence start in place, so the copy durable's deliveries prove loss from the second delivery after the handoff on.
 
 ### Rolling back a writer
 
 An image from before migration `20261228190500` writes no generation, merges and extends gap rows in place, and counts rows under the removed metric `envoy_dispatch_ci_intake_gap_messages_total`.
-It is a supported writing rollback target only before any release of generation 2 or later has run on the database:
-those releases write durable proofs of loss (`ci_event_gaps.durable_proved`), and the earlier image can extend a proved row with copies no proof names.
-After such a release has run, roll the writers back only to an image of generation 1 or later, which reads those rows.
-No down migration clears `durable_proved`.
-While an earlier image writes, the rows it changes read conservatively: a merged row keeps the earlier `gap_from` and the later `gap_to`, an age finding it promoted reads as the copy at its anchor, and a position it binds or moves reads its publish time as unknown.
-An earlier image can also merge one of its own unmeasured findings into an open `consumer_recreated` row of this release, and this release then releases that row once its widened span is covered, so the finding no longer holds the lane.
+It is no writing rollback target once this release, generation 2, has run on the database:
+this release writes durable proofs of loss (`ci_event_gaps.durable_proved`), and the earlier image can extend a proved row with copies no proof names.
+After this release has run, roll the writers back only to an image of generation 1 or later, which reads those rows.
+No down migration clears `durable_proved` or drops the columns of migration `20261228190600`.
+While an image from before migration `20261228190500` writes, the rows it changes read conservatively: a merged row keeps the earlier `gap_from` and the later `gap_to`, an age finding it promoted reads as the copy at its anchor, and a position it binds or moves reads its publish time as unknown.
+Such an image can also merge one of its own unmeasured findings into an open `consumer_recreated` row of a later release, and the later release then releases that row once its widened span is covered, so the finding no longer holds the lane.
+
+An image of generation 1 ignores the saved delivery and the held spans of jumps, and records a lost prefix from the stream's first sequence and an age finding on the copy lane again.
+Its repair has no stage 1, and reads a range that the durable's proofs contain only once the stream's first copy has passed it ([CI repair](/legion/dispatch/server/ci-repair/), "How it reads"), so the recovery of copies lost inside the stream, and the hold of their gap, can last until the stream's age limit expires the copies before them.
+It and this release read the hold from the same rows with the same functions: migration `20261228190600` changes no gap-table column and no function of the lane.
 After a writing rollback, run a full `ci-backfill` (not `--statuses-only`) of the open heads once this release writes the lane again.
-Hand the lane back with the same writer quiescence before the roll forward.
+Hand the lane back with the same writer quiescence before the roll forward; the first writer of this release to take the lane again puts the fence start in place.
 
 ## An outage nobody planned
 

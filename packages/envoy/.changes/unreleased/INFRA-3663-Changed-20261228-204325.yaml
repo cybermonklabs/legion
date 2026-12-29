@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   Dispatch's CI lane records each gap observation as its own row of `ci_event_gaps` and never
   changes a stored row's evidence: a row keeps its reason (`reason`) and whether a durable proof
-  names its copies lost (`durable_proved`, which no writer of this release sets), and the lane's
+  names its copies lost (`durable_proved`, set only on a copy durable's delivery proof), and the lane's
   hold, its counts and its loss ranges are reads over the rows. The metric
   `envoy_dispatch_ci_intake_gap_messages_total` is removed: `envoy_dispatch_ci_intake_gap_copies_total`
   counts copies of possible loss, each copy once per stream epoch, and

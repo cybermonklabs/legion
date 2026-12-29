@@ -18,7 +18,6 @@ go_library(
         "ci_event_intake_open.go",
         "ci_event_intake_tuning.go",
         "ci_event_intake_window.go",
-        "ci_lane_delivery_red_stubs.go",
         "ci_merged_heads.go",
         "ci_read_whole.go",
         "ci_record_marks.go",
