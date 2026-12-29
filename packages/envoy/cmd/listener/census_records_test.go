@@ -330,6 +330,7 @@ func TestAnAnswerThatTellsOfALossArrivesBeforeItIsNoted(t *testing.T) {
 	c := newTestCensusRecords(t, logs)
 	arrived, noted := make(chan struct{}), make(chan struct{})
 	chain := startRegistrationChain(t, c, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		writeToldAnswer(w, r, listenerwire.SubscribeResponse{}, func() {
 			select {
 			case <-arrived:

@@ -1432,7 +1432,7 @@ The listener counts the pair once, through a mark it keeps by session, set befor
 | none | a frame with `Envoy-Gap`, or the edge's repository mark | +1 | none |
 
 The listener pairs the answer and the next frame once, whatever their order.
-This count writes no log line; a new notice has the one line that "Gap notices" names.
+Each count writes one `envoy.delivery` line with the outcome `gap` ("Event lines", below), and a new notice of a recorded loss has the one log line that "Gap notices" names beside it.
 An answered mark records the revision returned by the registration's own entry write.
 A pass that finds the session not this listener's to relay retires that mark only for `relayCancelNotOurs` or `relayCancelSessionGone`, and only where the revision the pass read is at least the answer's revision.
 For a missing entry, the pass compares the cache's retained fence revision: the delete or purge marker's, or the lapsed entry's own; a cache with no retained revision supplies 0, which cannot retire a mark of a later write.
