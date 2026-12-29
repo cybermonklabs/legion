@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/githubrate"
 )
 
 var errGitHubRedirectOrigin = errors.New("refusing GitHub's redirect to another origin")
@@ -194,18 +193,14 @@ func goalWait(ctx context.Context, c clock.Clock, reset time.Time) error {
 // headers say, and a 403 or a 422 by its message and its rate headers. It holds every request
 // after it until that hold ends (pace), and respond sends the request again.
 func (b *goalBudget) refused(status int, headers http.Header, body []byte, whole bool) bool {
-	if b == nil {
+	if b == nil || (status != http.StatusForbidden && status != http.StatusTooManyRequests) || headers.Get("X-RateLimit-Remaining") != "0" {
 		return false
 	}
-	now := cmp.Or(b.clock, clock.Real()).Now()
-	kind, wait := githubrate.HoldOf(status, headers, body, whole, now)
-	if kind == githubrate.NoLimit {
-		return false
+	switch headers.Get("X-RateLimit-Resource") {
+	case "", "core", "search":
+		return true
 	}
-	if until := now.Add(wait); until.After(b.held) {
-		b.held = until
-	}
-	return true
+	return false
 }
 
 const goalTokenRenewal = 50 * time.Minute
