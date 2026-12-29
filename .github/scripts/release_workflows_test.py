@@ -2086,6 +2086,10 @@ esac
         bin_dir.mkdir()
         (bin_dir / "gh").write_text("#!/usr/bin/env bash\nexit 1\n")
         (bin_dir / "gh").chmod(0o755)
+        # Stub npm so the version check sees a package-not-found (E404) instead
+        # of hitting the network (the target runs with block-network).
+        (bin_dir / "npm").write_text('#!/usr/bin/env bash\nprintf \'{"error":{"code":"E404"}}\\n\'\nexit 1\n')
+        (bin_dir / "npm").chmod(0o755)
         for decision in ("unchanged", "changed"):
             with self.subTest(decision=decision):
                 notes.unlink(missing_ok=True)

@@ -700,6 +700,7 @@ _RELEASE_WORKFLOW_DATA = [
         tools = [
             "git",
             "jq",
+            "npm",
             "pyyaml",
             "tar",
         ],
