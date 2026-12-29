@@ -20,17 +20,17 @@ func goodRun() verifyCase {
 	const epoch = 1_766_088_000_000_000
 	return verifyCase{
 		sent: []sentLine{
-			{GUID: "run-1", Event: "check_run", SHA256: "sum-run-1", Status: 202, Time: at},
-			{GUID: "job-1", Event: "workflow_job", SHA256: "sum-job-1", Status: 202, Time: at},
-			{GUID: "wfr-1", Event: "workflow_run", SHA256: "sum-wfr-1", Status: 200, Time: at},
+			{GUID: "run-1", Event: "check_run", SHA256: "sum-run-1", CopySHA256: "copy-run-1", Status: 202, Time: at},
+			{GUID: "job-1", Event: "workflow_job", SHA256: "sum-job-1", CopySHA256: "copy-job-1", Status: 202, Time: at},
+			{GUID: "wfr-1", Event: "workflow_run", SHA256: "sum-wfr-1", CopySHA256: "copy-wfr-1", Status: 200, Time: at},
 			{GUID: "push-1", Event: "push", SHA256: "sum-push-1", Status: 202, Time: at},
-			{GUID: "st-1", Event: "status", SHA256: "sum-st-1", Status: 200, Time: at},
+			{GUID: "st-1", Event: "status", SHA256: "sum-st-1", CopySHA256: "copy-st-1", Status: 200, Time: at},
 		},
 		copies: []copyLine{
-			{GUID: "run-1", Kind: "check_run", SHA256: "sum-run-1", Epoch: epoch, Sequence: 10, RunID: 90_000_000_000},
-			{GUID: "job-1", Kind: "workflow_job", SHA256: "sum-job-1", Epoch: epoch, Sequence: 11},
-			{GUID: "wfr-1", Kind: "workflow_run", SHA256: "sum-wfr-1", Epoch: epoch, Sequence: 12},
-			{GUID: "st-1", Kind: "status", SHA256: "sum-st-1", Epoch: epoch, Sequence: 14},
+			{GUID: "run-1", Kind: "check_run", SHA256: "copy-run-1", Epoch: epoch, Sequence: 10, RunID: 90_000_000_000},
+			{GUID: "job-1", Kind: "workflow_job", SHA256: "copy-job-1", Epoch: epoch, Sequence: 11},
+			{GUID: "wfr-1", Kind: "workflow_run", SHA256: "copy-wfr-1", Epoch: epoch, Sequence: 12},
+			{GUID: "st-1", Kind: "status", SHA256: "copy-st-1", Epoch: epoch, Sequence: 14},
 		},
 		facts: map[string]dbFacts{
 			"run-1": {Effects: map[string]int{"ci_check_run": 1}},
@@ -64,6 +64,7 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 		{"a copy under another kind", "job-1", func(c *verifyCase) { c.copies[1].Kind = "workflow_run" }},
 		{"an invalid copy", "job-1", func(c *verifyCase) { c.copies[1].Invalid = "the envelope's dedupe key is github.job-1" }},
 		{"a copy of other bytes", "wfr-1", func(c *verifyCase) { c.copies[2].SHA256 = "other" }},
+		{"a copy of the whole body", "wfr-1", func(c *verifyCase) { c.copies[2].SHA256 = "sum-wfr-1" }},
 		{"an answer that is not 2xx", "job-1", func(c *verifyCase) { c.sent[1].Status = 503 }},
 		{"a request with no answer", "job-1", func(c *verifyCase) { c.sent[1].Status, c.sent[1].Error = 0, "connection refused" }},
 		{"no claim", "run-1", func(c *verifyCase) { delete(c.facts, "run-1") }},
@@ -101,12 +102,12 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 
 func TestTheSignatureControlIsItsRunsOnlyMismatch(t *testing.T) {
 	c := goodRun()
-	c.sent = append(c.sent, sentLine{GUID: "bad-1", Event: "check_run", SHA256: "sum-bad-1", Status: 401, BadSignature: true})
+	c.sent = append(c.sent, sentLine{GUID: "bad-1", Event: "check_run", SHA256: "sum-bad-1", CopySHA256: "copy-bad-1", Status: 401, BadSignature: true})
 	problems := judge(c.sent, c.copies, c.facts, c.runs)
 	if len(problems) != 1 || !strings.Contains(problems[0], "delivery bad-1 (check_run): answered status 401") {
 		t.Errorf("mismatches %v, want one naming bad-1 and its 401", problems)
 	}
-	c.copies = append(c.copies, copyLine{GUID: "bad-1", Kind: "check_run", SHA256: "sum-bad-1", Sequence: 20})
+	c.copies = append(c.copies, copyLine{GUID: "bad-1", Kind: "check_run", SHA256: "copy-bad-1", Sequence: 20})
 	if problems := judge(c.sent, c.copies, c.facts, c.runs); len(problems) != 2 {
 		t.Errorf("a refused delivery with a copy gives mismatches %v, want two", problems)
 	}
