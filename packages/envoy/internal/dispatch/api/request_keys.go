@@ -1408,6 +1408,8 @@ func storedAnswer(status int, body []byte) bool {
 	switch status {
 	case http.StatusForbidden:
 		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
+	case http.StatusTooManyRequests:
+		return true
 	case http.StatusServiceUnavailable:
 		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
 	case http.StatusConflict:

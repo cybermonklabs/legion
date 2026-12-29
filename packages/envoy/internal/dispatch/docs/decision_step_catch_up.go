@@ -121,6 +121,11 @@ func (s *DecisionStep) catchUp(ctx context.Context) (bool, error) {
 			last++
 		}
 		askID := unstated[first].ask
+		one, err := s.database.Pool.Begin(context.Background())
+		if err != nil {
+			return false, err
+		}
+		defer one.Rollback(context.Background())
 		applied, later, err := s.catchUpAsk(ctx, askID, unstated[first:last])
 		first = last
 		if err != nil {

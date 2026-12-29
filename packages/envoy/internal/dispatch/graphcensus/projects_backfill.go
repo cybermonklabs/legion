@@ -615,6 +615,13 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 	var askIDs []string
 	var xid string
 	var pid uint32
+	for range ids {
+		one, err := database.Pool.Begin(context.Background())
+		if err != nil {
+			return written, err
+		}
+		defer one.Rollback(context.Background())
+	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if kind.owners != "" {
 			if err := lockObjectOwners(ctx, tx, kind, ids); err != nil {
