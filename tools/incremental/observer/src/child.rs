@@ -3,8 +3,7 @@
 //! With seccomp user notification a thread of the recorder has the filter, and the work is a fork of that thread. So
 //! the listener is the recorder's own from the begin: the usual ways to hand one over do not serve here, since
 //! `pidfd_getfd` is refused by the default profile of a container, and to send it over a socket is a call that the new
-//! filter already stops. The thread lives until the work has ended, and then it makes one last call that stops
-//! ([`Keeper::end`]).
+//! filter already stops. The thread lives until the work has ended ([`Keeper::end`]).
 
 use crate::filter::Filter;
 use libc::*;
@@ -183,15 +182,11 @@ unsafe fn be_the_child(plan: &Plan, arguments: &[*const c_char], given: &[*const
     }
 }
 
-/// What a keeper is to do. It ends where no more orders can come.
-enum Order {
-    Fork(Box<Plan>, Sender<Result<i32>>),
-    Look,
-}
+/// Fork this thread, and say the number of the child there.
+type Order = (Box<Plan>, Sender<Result<i32>>);
 
 /// A thread of this process that has a filter with a listener. The work is a fork of it.
 pub struct Keeper {
-    pub tid: i32,
     pub listener: OwnedFd,
     orders: Option<Sender<Order>>,
     thread: Option<JoinHandle<()>>,
@@ -199,28 +194,25 @@ pub struct Keeper {
 
 impl Keeper {
     pub fn new(filter: Filter) -> Result<Self> {
-        let ((say, said), (orders, ordered)) = (channel(), channel());
+        let ((say, said), (orders, ordered)) = (channel(), channel::<Order>());
         let thread = std::thread::spawn(move || {
             // No signal may end one of its calls. None stops but those that an order names.
             block(&all_signals());
             let listener = unsafe { install(&filter, true) };
-            if say.send((unsafe { gettid() }, listener)).is_err() || listener < 0 {
+            if say.send(listener).is_err() || listener < 0 {
                 return;
             }
-            for order in ordered {
-                match order {
-                    Order::Fork(plan, say) => drop(say.send(fork(*plan))),
-                    Order::Look => drop(unsafe { syscall(SYS_faccessat, AT_FDCWD, CANARY.as_ptr(), F_OK) }),
-                }
+            for (plan, say) in ordered {
+                let _ = say.send(fork(*plan));
             }
         });
         match said.recv() {
-            Ok((tid, listener)) if listener >= 0 => {
+            Ok(listener) if listener >= 0 => {
                 // SAFETY: the filter made it in the table that all threads share, and nothing else has it.
                 let listener = unsafe { OwnedFd::from_raw_fd(listener) };
-                Ok(Self { tid, listener, orders: Some(orders), thread: Some(thread) })
+                Ok(Self { listener, orders: Some(orders), thread: Some(thread) })
             }
-            Ok((_, error)) => Err(Error::from_raw_os_error(-error)),
+            Ok(error) => Err(Error::from_raw_os_error(-error)),
             Err(_) => Err(Self::is_gone()),
         }
     }
@@ -232,18 +224,13 @@ impl Keeper {
     fn fork(&self, plan: Plan) -> Result<i32> {
         let (say, said) = channel();
         let orders = self.orders.as_ref().ok_or_else(Self::is_gone)?;
-        orders.send(Order::Fork(Box::new(plan), say)).map_err(|_| Self::is_gone())?;
+        orders.send((Box::new(plan), say)).map_err(|_| Self::is_gone())?;
         said.recv().map_err(|_| Self::is_gone())?
     }
 
-    /// Ends it. With `looks` it makes one more call first. The kernel numbers the calls that it holds, so when that one
-    /// has come, it is known whether a signal ended one before it.
-    pub fn end(&mut self, looks: bool) {
-        if let Some(orders) = self.orders.take()
-            && looks
-        {
-            let _ = orders.send(Order::Look);
-        }
+    /// Ends it.
+    pub fn end(&mut self) {
+        self.orders = None;
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -348,18 +335,34 @@ impl Drop for Child {
 
 /// Waits for this very process. Another recorder in the same program waits for its own.
 pub fn wait(pid: i32) -> i32 {
-    loop {
+    // A wait also shows each stop of a process that the guard traces, and would take it from the guard. So this one comes only
+    // once the process has ended. There is no such descriptor where the guard has heard of the end already, nor before Linux
+    // 5.3, where there is no guard.
+    let end = unsafe { syscall(SYS_pidfd_open, pid, 0) } as c_int;
+    if end >= 0 {
+        let mut poll = pollfd { fd: end, events: POLLIN, revents: 0 };
+        while unsafe { libc::poll(&raw mut poll, 1, -1) } < 0 && Error::last_os_error().raw_os_error() == Some(EINTR) {}
+        unsafe { close(end) };
+    }
+    let mut tries = 0;
+    let status = loop {
         let mut status = 0;
         let ended = unsafe { waitpid(pid, &raw mut status, 0) };
-        if ended == pid {
-            crate::mem::disown(pid);
-            return code(status);
+        let error = Error::last_os_error().raw_os_error();
+        match crate::mem::ended(pid) {
+            _ if ended == pid => break Some(status),
+            Some(status) => break Some(status),
+            None if error == Some(EINTR) => {}
+            // The guard has it, and says it in a moment. Where somebody has heard of the end before, it is owned no more.
+            None if error == Some(ECHILD) && crate::mem::is_owned(pid) && tries < 10_000 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_micros(100));
+            }
+            None => break None,
         }
-        if ended < 0 && Error::last_os_error().raw_os_error() != Some(EINTR) {
-            crate::mem::disown(pid);
-            return 125;
-        }
-    }
+    };
+    crate::mem::disown(pid);
+    status.map_or(125, code)
 }
 
 /// How a process ended, as a shell says it.
