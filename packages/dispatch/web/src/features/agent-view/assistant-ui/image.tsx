@@ -31,13 +31,17 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { textMutedOnCanvas } from "../../../theme/classes";
-import { borderDefault, surfaceMutedBg } from "../../../theme/shell-classes";
+import {
+  borderDefault,
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+} from "../../../theme/shell-classes";
 
 export function ImageMark({ crossed = false }: { crossed?: boolean }): ReactNode {
   return (
     <svg
       aria-hidden="true"
-      className={`size-8 ${textMutedOnCanvas}`}
+      className={`size-8 ${textMutedOnSurfaceMuted}`}
       fill="none"
       stroke="currentColor"
       strokeLinecap="round"
@@ -95,7 +99,7 @@ export function ImagePreview({ alt, src }: { alt: string; src: string }): ReactN
           data-slot="image-preview-error"
         >
           <ImageMark crossed />
-          <span className={`text-xs ${textMutedOnCanvas}`}>Could not load the image.</span>
+          <span className={`text-xs ${textMutedOnSurfaceMuted}`}>Could not load the image.</span>
         </div>
       ) : (
         <img
