@@ -18,6 +18,10 @@ The test runs in the `ci` job of `ci.yaml`, which selects it from the graph like
   A patch that names a file the package does not hold, or that adds or removes a file, fails.
   The copy compiles against the archives of the package's dependencies that the graph already holds, so a run compiles the mutated package alone, not the binary the driver links.
 
+- A patch of a TypeScript plugin: `//scripts:bun_test_host_records_controls` finds each change of the patches under `controls/host-records/` exactly once in the product, and parses the result.
+  A patch whose place has moved fails.
+  It builds no plugin; [`host-records-relay.sh`](host-records-relay.md) does that.
+
 A failure names the control: `control <driver>-<control>: ... does not apply`, or the compiler's error in the build of `control_<driver>_<control>`.
 
 ## Run tests
@@ -47,6 +51,7 @@ A control that reaches its library through that module fails: with `the test pas
 | | `pod-name` | The receiver's `pod-name` target above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
+| [`host-records-relay.sh`](host-records-relay.md#a-plugin-whose-steps-can-be-held) | `pi`, which lets a schedule hold, refuse and read the steps of Oh My Pi's plugin | `//scripts:bun_test_host_records_controls` |
 
 ## The controls without a test
 

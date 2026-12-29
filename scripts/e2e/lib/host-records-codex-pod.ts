@@ -310,16 +310,18 @@ async function newThreadBehindAQueue(
   return sent;
 }
 
-async function takenAfterThePrompt(host: CodexHost, words: string): Promise<void> {
-  await someRow(host, words);
+async function takenAfterThePrompt(host: CodexHost, sent: readonly string[]): Promise<void> {
+  for (const words of sent) await someRow(host, words);
   await Bun.sleep(2 * QUEUE_LOOK_MS);
   const [prompt] = host.shown("");
-  const [first] = shownRows(host.allRollouts(), words);
-  assert(prompt && first, "The new thread shows no first prompt");
-  assert(
-    first.row.timestamp > prompt.row.timestamp,
-    "The older thread took the message before the new thread's first prompt"
-  );
+  assert(prompt, "The new thread shows no first prompt");
+  for (const words of sent) {
+    const [first] = shownRows(host.allRollouts(), words);
+    assert(
+      first && first.row.timestamp > prompt.row.timestamp,
+      `The older thread took a message before the new thread's first prompt: ${words}`
+    );
+  }
 }
 
 async function queuedInTheOlderThread(session: PodSession): Promise<void> {
@@ -333,7 +335,7 @@ async function queuedInTheOlderThread(session: PodSession): Promise<void> {
     await scenarios.relay.publish(host.id, words);
     return [words];
   });
-  await takenAfterThePrompt(host, words);
+  await takenAfterThePrompt(host, [words]);
   mail.push(await shownOnce(session, words, older));
   await bringAgain(session, mail, "after the older thread took its own queue");
   await goesOn(session, "after-the-queued-message");
@@ -364,22 +366,22 @@ async function waitsForThePrompt(running: Running): Promise<void> {
   await bringAgain(running, mail, "after the prompt that followed the interrupt");
 }
 
-async function queuedBehindAnInterrupt(running: Running): Promise<string> {
-  const { scenarios, host } = running;
-  await interruptATurn(running);
+async function waitingInTheQueue({ scenarios, host }: Running): Promise<string> {
   const words = marker("in-the-interrupted-threads-queue");
-  await newThreadBehindAQueue(running, async () => {
-    await scenarios.relay.publish(host.id, words);
-    return [words];
-  });
+  await scenarios.relay.publish(host.id, words);
   return words;
 }
 
 async function interruptedThread(session: PodSession): Promise<void> {
-  const words = await queuedBehindAnInterrupt(session);
-  await takenAfterThePrompt(session.host, words);
-  const mail = await shownOnce(session, words);
-  await bringAgain(session, [mail], "after the older thread was interrupted");
+  await interruptATurn(session);
+  const sent = await newThreadBehindAQueue(session, async () => [
+    await waitingInTheQueue(session),
+    ...(await sentToEach(session, "after-the-interrupt")),
+  ]);
+  await takenAfterThePrompt(session.host, sent);
+  const mail: Mail[] = [];
+  for (const words of sent) mail.push(await shownOnce(session, words));
+  await bringAgain(session, mail, "after the older thread was interrupted");
   await goesOn(session, "after-the-interrupted-thread");
 }
 
@@ -404,17 +406,16 @@ async function staysUntilTheResume(
 async function interruptedOutsideAPod(scenarios: CodexScenarios, dir: string): Promise<void> {
   const host = scenarios.host(dir);
   await host.start();
+  const running = { scenarios, host };
   const older = host.thread;
-  const words = await queuedBehindAnInterrupt({ scenarios, host });
-  await staysUntilTheResume({ scenarios, host }, older, words);
-}
-
-async function untilUnloaded(host: CodexHost, thread: string): Promise<void> {
-  await until(
-    "Codex to unload the older thread",
-    () => (isUnloaded(host, thread) ? true : undefined),
-    60_000
-  );
+  await interruptATurn(running);
+  const [words] = await newThreadBehindAQueue(running, async () => [
+    await waitingInTheQueue(running),
+  ]);
+  const own = marker("to-the-new-session");
+  await scenarios.relay.publish(host.id, own);
+  await bringAgain(running, [await shownOnce(running, own)], "in the new session");
+  await staysUntilTheResume(running, older, words!);
 }
 
 async function unloadedWithAQueue(session: PodSession): Promise<void> {
@@ -424,9 +425,10 @@ async function unloadedWithAQueue(session: PodSession): Promise<void> {
   const sent = await newThreadBehindAQueue(session, () =>
     sentToEach(session, "in-the-unloaded-threads-queue")
   );
-  await untilUnloaded(host, older);
+  const before = await mailUntilTheUnload(session, older);
+  const after = await sentToEach(session, "after-the-unload");
   const mail: Mail[] = [];
-  for (const words of sent) mail.push(await shownOnce(session, words));
+  for (const words of [...sent, ...before, ...after]) mail.push(await shownOnce(session, words));
   assert.deepEqual(
     sent.filter((words) => isQueued(host, older, words)),
     [],
@@ -450,8 +452,13 @@ async function unloadedWithAQueueOutsideAPod(
     await scenarios.relay.publish(host.id, words);
     return [words];
   });
-  await untilUnloaded(host, older);
-  await staysUntilTheResume({ scenarios, host }, older, words);
+  const running = { scenarios, host };
+  const own = [...(await mailUntilTheUnload(running, older)), marker("after-the-unload")];
+  await scenarios.relay.publish(host.id, own.at(-1)!);
+  const mail: Mail[] = [];
+  for (const each of own) mail.push(await shownOnce(running, each));
+  await bringAgain(running, mail, "in the new session after the unload");
+  await staysUntilTheResume(running, older, words);
 }
 
 async function unloadedOutsideAPod(scenarios: CodexScenarios, dir: string): Promise<void> {
@@ -592,6 +599,10 @@ const runs: Readonly<Record<string, Run>> = {
   "pod-thread-unloaded": inPod(unloadedThread, { mode: "shared", unloadsSoon: true }),
   "pod-thread-unloaded-own-process": inPod(unloadedThread, { unloadsSoon: true }),
   "pod-thread-unloaded-queued": inPod(unloadedWithAQueue, { unloadsSoon: true }),
+  "pod-thread-unloaded-queued-shared": inPod(unloadedWithAQueue, {
+    mode: "shared",
+    unloadsSoon: true,
+  }),
   "pod-thread-deleted": inPod(deletedThread),
   "pod-thread-archived": inPod(archivedThread),
   "pod-turn-interrupted": inPod(async (session) => {

@@ -123,6 +123,8 @@ export class Host {
   server?: Server;
   rpc?: Rpc;
   private launcherExit?: Json;
+  /** The `legion` that runs the bridge and the local launcher, where it is not the head's. */
+  legion?: string;
   private recordsEnding?: "ndjson" | "jsonl";
   readonly launcherSockets = new Set<Socket>();
   active = false;
@@ -300,7 +302,8 @@ export class Host {
           ? "/proof/claude/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
           : this.rig.claude,
       claudeVersion: this.rig.claudeVersion,
-      legion: this.placement === "pod" ? "/opt/legion/bin/legion" : this.rig.legion,
+      legion:
+        this.placement === "pod" ? "/opt/legion/bin/legion" : (this.legion ?? this.rig.legion),
       bind: "127.0.0.1",
       controlPort: this.placement === "pod" ? 8787 : 0,
       environment: this.environment,
@@ -499,7 +502,7 @@ export class Host {
     const { port, connected } = await this.openLauncher();
     const launcher = new Process(
       [
-        this.rig.legion,
+        this.legion ?? this.rig.legion,
         "launcher",
         "--connect",
         `tcp://127.0.0.1:${port}`,
@@ -829,7 +832,7 @@ export class Host {
       !readFileSync(this.bundle(), "utf8").includes("LEGION_HOST_RECORDS_PROOF_DIR")
     )
       throw new Refusal(
-        "The packed plugin holds and refuses no step; build it with the control patch that lets a schedule do so"
+        "The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
       );
   }
   async control(operation: string, action = "hold", eventId?: string): Promise<void> {
@@ -1211,6 +1214,11 @@ export class Host {
     await step(() => this.closeServer());
     this.active = false;
     this.raise("Cleanup", failures);
+  }
+  /** Empties the disk of a stopped session, as a new pod finds it. */
+  emptyRoot(): void {
+    for (const name of readdirSync(this.root))
+      rmSync(join(this.root, name), { recursive: true, force: true });
   }
   removeRoot(): void {
     if (this.placement === "local") rmSync(this.root, { recursive: true, force: true });
