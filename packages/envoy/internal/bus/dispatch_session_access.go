@@ -150,8 +150,9 @@ func dispatchSessionAccessAsker(msg *nats.Msg) (atEdge, own bool) {
 
 type sessionAccessPool struct{ atEdge, item bool }
 
-// ServeDispatchSessionAccess answers requests with handle until the returned stop is called. It
-// takes client's one core subscription. A request whose subject is no asker's, or whose reply
+// ServeDispatchSessionAccess answers requests with handle until ctx ends or the returned stop is
+// called. A service that has ended or could not start leaves every request to the others. It takes
+// client's one core subscription. A request whose subject is no asker's, or whose reply
 // address is not that asker's own, is neither judged nor answered. Both are read from the message:
 // a push consumer has the server deliver a stored message on any subject, under its stream subject
 // and with an acknowledgement for a reply. The edges have slots of their own, so a broken-in one
@@ -217,16 +218,22 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		}
 	}, DispatchSessionAccessQueue)
 	if err != nil {
+		client.releaseFailed(coreSubscription, DispatchSessionAccessSubjects)
 		cancel()
 		return nil, err
 	}
-	return func() {
+	end := sync.OnceFunc(func() {
 		mu.Lock()
 		stopped = true
 		mu.Unlock()
 		cancel()
 		_ = client.UnsubscribeCore(sub)
 		running.Wait()
+	})
+	detach := context.AfterFunc(ctx, end)
+	return func() {
+		detach()
+		end()
 	}, nil
 }
 
