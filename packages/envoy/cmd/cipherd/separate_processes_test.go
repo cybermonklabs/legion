@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -29,11 +31,17 @@ import (
 )
 
 const (
-	separateApp  = "SEPARATE_APP"
-	separateOpen = "SEPARATE_OPEN"
-	separateNew  = "SEPARATE_NEW"
-	separateKept = "SEPARATE_KEPT"
+	separateApp          = "SEPARATE_APP"
+	separateOpen         = "SEPARATE_OPEN"
+	separateOpenAtSecond = "SEPARATE_OPEN_AT_SECOND"
+	separateNew          = "SEPARATE_NEW"
+	separateNewAtFirst   = "SEPARATE_NEW_AT_FIRST"
+	separateKept         = "SEPARATE_KEPT"
 )
+
+// admissionRead begins the read that admits a proxied call (requests.Machine.airlockConnection). A broker
+// takes the policies that it decides the call under before it sends this read (requests.admitted).
+const admissionRead = "select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),"
 
 // TestAWithdrawalAtOneBrokerEndsTheUseAtAnother: two processes of the compiled broker serve one
 // database at one address. The first start converts the deployment's GitHub App. The App's owner
@@ -46,11 +54,18 @@ const (
 // of each refused grant; a record of each request that such a grant was allowed holds the policies that
 // allowed it.
 //
-// There are two changes, each followed by one kind of connection:
-//  1. a change at the first broker, then a request on the connection that each grant has open: at the
-//     first broker, and then at the second, which is behind the change;
-//  2. a change at the second broker, then a request on a new connection of each grant: at the first
-//     broker, which is behind the change, and then at the second.
+// There are eight combinations, each a subtest: the change at the first broker or at the second, the next
+// use on the connection that the grant has open or on a new one, and that use at the first broker or at the
+// second. A use can bring a broker that is behind up to the change, so each kind of connection has a change
+// of its own. That makes four changes, each of a profile of its own with two fresh grants, one for the use
+// at each broker, and each grant has carried a call before its change. A combination that fails leaves the
+// other use of its change to run, and the test ends after that change.
+//
+// The use at the broker that is behind comes first, and its subtest is named stale. Its call is held in the
+// read that admits it (holdAdmission), and while it waits there the grant is live, that broker still serves
+// the revision before the change, and the other serves the change. Once the call is refused, the broker
+// serves the change before anything else is asked of it. After both uses, each ended grant is refused at
+// the other broker too.
 //
 // Afterwards the second broker stops and starts again, and on a new connection to it the grant it refused
 // last is still refused and the one it served is still served.
@@ -60,6 +75,9 @@ const (
 // broker is a process, so one learns of the other's change from the database alone.
 func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 	t.Parallel()
+	// The first cleanup registered is the last to run, so a cleanup that never ends keeps this line out of
+	// the log.
+	t.Cleanup(func() { t.Log("every other cleanup of this test has run") })
 	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{decisionAPIHost}})
 	if err != nil {
 		t.Fatalf("start the service the proxy forwards to: %v", err)
@@ -87,7 +105,8 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 		name: separateApp, owner: ada, tier: policy.TierAgent, value: appValue,
 		tags: map[string]string{policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: decisionAccount, policy.TagProxy: rereadKind},
 	}}, append(airlockEnv(t),
-		"BROKER_PROFILES_FILE="+profilesFile(t, policytest.PolicyStore(policytest.KindsFileOf(kinds, profile(separateOpen), profile(separateNew), profile(separateKept)), separateApp)),
+		"BROKER_PROFILES_FILE="+profilesFile(t, policytest.PolicyStore(policytest.KindsFileOf(kinds,
+			profile(separateOpen), profile(separateOpenAtSecond), profile(separateNew), profile(separateNewAtFirst), profile(separateKept)), separateApp)),
 		gateOwnerTableEnv(t, map[string]string{separateApp: ada}),
 		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE="+github.URL(),
 		"BROKER_AIRLOCK_TEST_GITHUB_API_HOST="+decisionAPIHost,
@@ -121,40 +140,58 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 		password string
 	}
 	// call sends one request under g to a broker, on the connection that g has open there or on a new
-	// one, and answers how many requests reached the service.
-	call := func(what string, at int, g *held, open bool, path string) (answer *http.Response, body string, reached int) {
+	// one, and answers how many requests reached the service. A new connection closes when t ends. during,
+	// where it is not nil, runs while the request is out (seenTransport).
+	call := func(t *testing.T, what string, at int, g *held, open bool, path string, during func(answered <-chan struct{})) (answer *http.Response, body string, reached int) {
 		t.Helper()
 		if !open {
 			g.client = clientAt(t, f, brokers[at].fleetProcess, g.password)
 		}
+		transport := g.client.Transport.(*seenTransport)
+		transport.during = during
 		sent := len(upstream.Requests())
 		answer, body = namedCall(t, g.proxied, decisionAPIHost, path)
-		if reused := g.client.Transport.(*seenTransport).reused; reused != open {
-			t.Fatalf("%s at %s went on a connection that was open before it: %t; want %t", what, brokers[at].name, reused, open)
+		if transport.during != nil {
+			t.Fatalf("%s at %s did not go through the transport that was to watch it", what, brokers[at].name)
+		}
+		if transport.reused != open {
+			t.Fatalf("%s at %s went on a connection that was open before it: %t; want %t", what, brokers[at].name, transport.reused, open)
 		}
 		return answer, body, len(upstream.Requests()) - sent
 	}
-	carried := func(what string, at int, g *held, open bool, path string) {
+	carried := func(t *testing.T, what string, at int, g *held, open bool, path string) {
 		t.Helper()
-		answer, body, reached := call(what, at, g, open, path)
+		answer, body, reached := call(t, what, at, g, open, path, nil)
 		if answer.StatusCode != http.StatusOK || answer.Header.Get("Cipher-Proxy-Forwarded") != "true" || reached != 1 {
 			t.Fatalf("%s at %s = %d, Cipher-Proxy-Forwarded %q (%s), and reached the service %d times; want 200, true and once",
 				what, brokers[at].name, answer.StatusCode, answer.Header.Get("Cipher-Proxy-Forwarded"), body, reached)
 		}
 	}
-	refused := func(what string, at int, answer *http.Response, reached int) {
+	refused := func(t *testing.T, what string, at int, answer *http.Response, reached int) {
 		t.Helper()
 		code, forwarded := answer.Header.Get("Cipher-Proxy-Code"), answer.Header.Get("Cipher-Proxy-Forwarded")
-		if answer.StatusCode != http.StatusProxyAuthRequired || code != "GRANT_NOT_LIVE" || forwarded != "false" || reached != 0 {
-			t.Fatalf("%s at %s = %d, Cipher-Proxy-Code %q, Cipher-Proxy-Forwarded %q, and reached the service %d times; want 407, GRANT_NOT_LIVE, false and never",
+		if answer.StatusCode == http.StatusOK || reached != 0 {
+			t.Fatalf("the withdrawn grant is still permitted: %s at %s = %d, Cipher-Proxy-Code %q, Cipher-Proxy-Forwarded %q, and reached the service %d times; want 407, GRANT_NOT_LIVE, false and never",
 				what, brokers[at].name, answer.StatusCode, code, forwarded, reached)
 		}
+		if answer.StatusCode != http.StatusProxyAuthRequired || code != "GRANT_NOT_LIVE" || forwarded != "false" {
+			t.Fatalf("%s at %s = %d, Cipher-Proxy-Code %q, Cipher-Proxy-Forwarded %q; want 407, GRANT_NOT_LIVE and false",
+				what, brokers[at].name, answer.StatusCode, code, forwarded)
+		}
 	}
-	refusedAnew := func(what string, at int, g *held) {
+	refusedAnew := func(t *testing.T, what string, at int, g *held) {
 		t.Helper()
 		sent := len(upstream.Requests())
 		answer := refusedConnect(t, airlockProxyAddr(t, brokers[at].brokerProcess), decisionAPIHost, g.password)
-		refused(what, at, answer, len(upstream.Requests())-sent)
+		refused(t, what, at, answer, len(upstream.Requests())-sent)
+	}
+	const servedRevision = "broker_policy_revision"
+	serves := func(t *testing.T, at int, revision int64) {
+		t.Helper()
+		testwait.Until(t, brokers[at].name+" to serve revision "+strconv.FormatInt(revision, 10), func() (float64, bool) {
+			served := gauge(t, brokers[at].fleetProcess, servedRevision)
+			return served, served == float64(revision)
+		})
 	}
 	login, sessions := f.login(t, second, ada), 0
 	hold := func(at int, name string) *held {
@@ -172,7 +209,7 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 		if g.placeholder == "" || g.password == "" {
 			t.Fatalf("the release of %s carries no proxy password or no slot for %s", name, decisionAccount)
 		}
-		carried("the first call of a grant of "+name, at, g, false, "/v1/before")
+		carried(t, "the first call of a grant of "+name, at, g, false, "/v1/before")
 		return g
 	}
 
@@ -184,8 +221,12 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 		open    bool // the calls after it go on the connection that the grant has open
 		on      string
 	}{
-		{separateOpen, 0, true, "on the connection the grant has open"},
-		{separateNew, 1, false, "on a new connection"},
+		// The changes followed by a call on an open connection come first: a new connection that a subtest
+		// makes for a kept grant closes with that subtest.
+		{separateOpen, 0, true, "a reused connection"},
+		{separateOpenAtSecond, 1, true, "a reused connection"},
+		{separateNewAtFirst, 0, false, "a new connection"},
+		{separateNew, 1, false, "a new connection"},
 	} {
 		measured, before := []*held{hold(0, change.profile), hold(1, change.profile)}, f.head(t).revision
 		removePolicies(t, f, brokers[change.at].fleetProcess, "converted/"+separateApp+"/use/"+change.profile+"/")
@@ -193,23 +234,58 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 		if head <= before {
 			t.Fatalf("the owner's change at %s left the head at revision %d; want one past %d", brokers[change.at].name, head, before)
 		}
-		for at, broker := range brokers {
-			grant := measured[at]
-			if served := gauge(t, broker.fleetProcess, "broker_policy_revision"); at != change.at && served != float64(before) {
-				t.Fatalf("%s serves revision %v before the call; this test rests on it being behind the change, at %d", broker.name, served, before)
+		passed := true
+		for _, at := range []int{1 - change.at, change.at} {
+			broker, grant, state := brokers[at], measured[at], "current"
+			if at != change.at {
+				state = "stale"
 			}
-			if live := f.count(t, `select count(*) from grants where id=$1 and revoked_at is null`, grant.grantID); live != 1 {
-				t.Fatal("the change itself ended the grant; this test rests on the grant being live when the call comes")
-			}
-			first := "the first call after the change at " + brokers[change.at].name + ", " + change.on + ","
-			answer, _, reached := call(first, at, grant, change.open, "/v1/after")
-			refused(first, at, answer, reached)
-			if by := f.count(t, `select count(*) from grants where id=$1 and revoked_at is not null and revoked_by=$2`, grant.grantID, requests.GrantEndedActor); by != 1 {
-				t.Fatalf("the refused call at %s did not end the grant as %s", broker.name, requests.GrantEndedActor)
-			}
-			refusedAnew("a further CONNECT with the ended grant", at, grant)
-			carried("the call of the grant the change leaves alone", at, kept[at], change.open, "/v1/after")
-			t.Logf("%s, at %s: 407 GRANT_NOT_LIVE, and the other grant is served", first, broker.name)
+			passed = t.Run(state+", change at "+brokers[change.at].name+", next use at "+broker.name+" on "+change.on, func(t *testing.T) {
+				requireLive := func() {
+					t.Helper()
+					if live := f.count(t, `select count(*) from grants where id=$1 and revoked_at is null`, grant.grantID); live != 1 {
+						t.Fatal("the grant ended before its call was decided; this test rests on the call being what ends it")
+					}
+				}
+				what := "the first call after the change at " + brokers[change.at].name + ", on " + change.on + ","
+				serves(t, change.at, head)
+				var during func(answered <-chan struct{})
+				if at == change.at {
+					requireLive()
+				} else {
+					during = holdAdmission(t, f, what+" at "+broker.name, func() {
+						t.Helper()
+						requireLive()
+						if served := gauge(t, broker.fleetProcess, servedRevision); served != float64(before) {
+							t.Fatalf("%s serves revision %v while its call waits; this test rests on it being behind the change, at %d", broker.name, served, before)
+						}
+						if served := gauge(t, brokers[change.at].fleetProcess, servedRevision); served != float64(head) {
+							t.Fatalf("%s serves revision %v while the call at %s waits; want the change it took, %d", brokers[change.at].name, served, broker.name, head)
+						}
+					})
+				}
+				answer, _, reached := call(t, what, at, grant, change.open, "/v1/after", during)
+				refused(t, what, at, answer, reached)
+				serves(t, at, head)
+				if by := f.count(t, `select count(*) from grants where id=$1 and revoked_at is not null and revoked_by=$2`, grant.grantID, requests.GrantEndedActor); by != 1 {
+					t.Fatalf("the refused call at %s did not end the grant as %s", broker.name, requests.GrantEndedActor)
+				}
+				refusedAnew(t, "a further CONNECT with the ended grant", at, grant)
+				carried(t, "the call of the grant the change leaves alone", at, kept[at], change.open, "/v1/after")
+				t.Logf("%s at %s: 407 GRANT_NOT_LIVE, and the other grant is served", what, broker.name)
+			}) && passed
+		}
+		if passed {
+			passed = t.Run("change at "+brokers[change.at].name+", each grant ended on "+change.on+" at the other broker", func(t *testing.T) {
+				for at, grant := range measured {
+					refusedAnew(t, "a CONNECT with the grant that "+brokers[at].name+" ended", 1-at, grant)
+				}
+			})
+		}
+		if !passed {
+			// A broker that permitted the call need not have taken the change, so nothing waits for it to.
+			t.Logf("the test ends here, since a use after the change at %s on %s failed", brokers[change.at].name, change.on)
+			return
 		}
 		adopted(t, first, head)
 		adopted(t, second, head)
@@ -242,8 +318,8 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 	brokers[1].fleetProcess = f.start(t)
 	adopted(t, brokers[1].fleetProcess, f.head(t).revision)
 	t.Logf("the second broker started again as process %d", brokers[1].Cmd.Process.Pid)
-	refusedAnew("a new connection of the ended grant after the restart", 1, ended)
-	carried("a call of the grant the changes leave alone, after the restart,", 1, kept[1], false, "/v1/restarted")
+	refusedAnew(t, "a new connection of the ended grant after the restart", 1, ended)
+	carried(t, "a call of the grant the changes leave alone, after the restart,", 1, kept[1], false, "/v1/restarted")
 }
 
 // clientAt is a client of p's proxy under the grant whose proxy password is password.
@@ -257,16 +333,118 @@ func clientAt(t *testing.T, f *fleet, p *fleetProcess, password string) *http.Cl
 	return client
 }
 
-// seenTransport says whether its last request went on a connection that was open before it.
+// holdAdmission makes the next call that a broker is to admit wait in the read that admits it. It returns what
+// the test runs while that call, named what, is out: it waits for the read, runs check while the read waits,
+// and lets it go on. The call took its policies before that read, and a broker serves no earlier revision
+// after a later one, so where check finds the revision before a change served, the call took no later one.
+//
+// A lock on a table that the read joins is what holds it. The lock has a connection of its own, so f.conn
+// looks at the waiting read from outside the lock's transaction: inside one, pg_stat_activity keeps what it
+// said first. The database lets the lock go once it has stood for 30 seconds, and the end of t does too.
+func holdAdmission(t *testing.T, f *fleet, what string, check func()) (during func(answered <-chan struct{})) {
+	t.Helper()
+	conn := connectToBroker(t, f.databaseURL)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = conn.Close(ctx)
+	})
+	lock, err := conn.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the admission: %v", err)
+	}
+	for _, statement := range []string{
+		`set local lock_timeout = '10s'`,
+		`set local idle_in_transaction_session_timeout = '30s'`,
+		`lock table airlock_placeholders in access exclusive mode`,
+	} {
+		if _, err := lock.Exec(testwait.Context(t), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var holder int
+	if err := lock.QueryRow(testwait.Context(t), `select pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatalf("read which process of the database holds the lock: %v", err)
+	}
+	// waiting is how many admission reads wait for this lock and for nothing else, which they are, and the
+	// start of each statement that waits so, for a failure to show.
+	waiting := func() (reads int, which, all string) {
+		t.Helper()
+		if err := f.conn.QueryRow(testwait.Context(t), `select
+				count(*) filter (where left(a.query, length($2::text)) = $2::text),
+				coalesce(string_agg(format('%s since %s', a.pid, a.query_start), ', ') filter (where left(a.query, length($2::text)) = $2::text), ''),
+				coalesce(string_agg(left(a.query, 120), '; '), '')
+			from pg_stat_activity a join pg_locks l on l.pid = a.pid
+			where a.datname = current_database() and a.backend_type = 'client backend' and a.state = 'active'
+				and a.wait_event_type = 'Lock' and a.wait_event = 'relation'
+				and not l.granted and l.locktype = 'relation' and l.mode = 'AccessShareLock'
+				and l.database = (select oid from pg_database where datname = current_database())
+				and l.relation = 'airlock_placeholders'::regclass
+				and pg_blocking_pids(a.pid) = array[$1::int]`, holder, admissionRead).Scan(&reads, &which, &all); err != nil {
+			t.Fatalf("read what waits for the lock: %v", err)
+		}
+		return reads, which, all
+	}
+	return func(answered <-chan struct{}) {
+		t.Helper()
+		var held string
+		testwait.Until(t, what+" to wait in the read that admits it", func() (string, bool) {
+			select {
+			case <-answered:
+				t.Fatalf("%s was over before it was seen to wait in the read that admits it", what)
+			default:
+			}
+			reads, which, all := waiting()
+			held = which
+			return "waiting for the lock: " + all, reads == 1
+		})
+		check()
+		if reads, which, _ := waiting(); reads != 1 || which != held {
+			t.Fatalf("%s did not wait in one read through the checks: first %q, then %q", what, held, which)
+		}
+		if err := lock.Rollback(testwait.Context(t)); err != nil {
+			t.Fatalf("let %s go on: %v; the lock was to stand until now", what, err)
+		}
+	}
+}
+
+// seenTransport says whether its last request went on a connection that was open before it. during, where a
+// test sets it, runs once, while the next request is out, on the goroutine that sent the request, so that it
+// may end the test. answered closes when the request is over.
 type seenTransport struct {
 	*http.Transport
 	reused bool
+	during func(answered <-chan struct{})
 }
 
 func (s *seenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return s.Transport.RoundTrip(r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+	r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
 		GotConn: func(got httptrace.GotConnInfo) { s.reused = got.Reused },
-	})))
+	}))
+	during := s.during
+	if during == nil {
+		return s.Transport.RoundTrip(r)
+	}
+	s.during = nil
+	// The request ends here only where during ends the test: its answer's body is still to be read.
+	ctx, cancel := context.WithCancel(r.Context())
+	returned := false
+	defer func() {
+		if !returned {
+			cancel()
+		}
+	}()
+	var answer *http.Response
+	var err error
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		answer, err = s.Transport.RoundTrip(r.WithContext(ctx))
+	}()
+	during(answered)
+	returned = true
+	<-answered
+	return answer, err
 }
 
 // removePolicies has ada remove each policy in force whose id begins with prefix, on p's own page:
