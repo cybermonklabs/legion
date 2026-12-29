@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -236,6 +238,7 @@ func theStartKeepsEachEpoch(t *testing.T) {
 	t.Cleanup(s.stop)
 	w := &workflowRuntime{pool: st.Pool(), records: record.NewStore(), projectID: string(project), dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: quietLogger()}
 	w.attach(s)
+	asked := plan{project: "legion", roleService: service.Client()}
 	for asker, ask := range map[string]func(role string) error{
 		"the clear of a session": func(role string) error { _, err := s.supervisor.deps.RoleHolder(t.Context(), role); return err },
 		"the outbox's question":  func(role string) error { _, err := w.outbox.notices.RoleHolder(t.Context(), role); return err },
@@ -247,8 +250,17 @@ func theStartKeepsEachEpoch(t *testing.T) {
 			_, err := w.outbox.notices.PublishKept(t.Context(), notify.RoleTopicPrefix+role, "words", "words", "kept send")
 			return err
 		},
+		"the controller's check": func(string) error {
+			if got := controllerProber(cfg, asked, st.Pool(), quietLogger()).Probe(t.Context(), "ses_live"); got != controller.Live {
+				return fmt.Errorf("the controller is %s", got)
+			}
+			return nil
+		},
+		"the start's question": func(string) error {
+			return asked.askRoleService(t.Context(), "", st.Pool(), quietLogger())
+		},
 	} {
-		role := claim.Token("legion-legion-legion-1-tester")
+		role := claim.ControllerToken("legion")
 		seenEpoch(t, w.outbox, string(role), 5)
 		service.Holds(string(role), "ses_live", notify.StateLive, 9)
 		if err := ask(string(role)); err != nil {

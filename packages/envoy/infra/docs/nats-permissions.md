@@ -1134,7 +1134,7 @@ It publishes `envoy.roles.v1.pass.send`, by which it hands a send to a listener,
 It publishes on no other inbox of a caller, because Dispatch's outbox takes a message on its inbox for the stream's confirmation.
 It holds no JetStream request and no notification topic.
 
-Three other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
+Four other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
 A deployment can write the rules of a static user itself.
 One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
 The four grants:

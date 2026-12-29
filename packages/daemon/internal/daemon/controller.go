@@ -272,10 +272,10 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 
 const controllerNotRegistered = "controller not registered; run legion controller start"
 
-func controllerProber(cfg config.Config, p plan, log *slog.Logger) *controller.Prober {
+func controllerProber(cfg config.Config, p plan, pool *store.Pool, log *slog.Logger) *controller.Prober {
 	options := controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log}
 	if p.roleService != nil {
-		options.RoleHolder = p.roleService.RoleHolder
+		options.RoleHolder = p.roleHolder(cfg.EnvoyURL, pool, log)
 	}
 	return controller.NewProber(options)
 }
@@ -283,7 +283,7 @@ func controllerProber(cfg config.Config, p plan, log *slog.Logger) *controller.P
 func watchController(ctx context.Context, st *store.Store, cfg config.Config, p plan, log *slog.Logger) {
 	launched := cfg.ControllerLaunch == config.ControllerLaunchDaemon
 	log = log.With("mode", string(cfg.ControllerLaunch))
-	prober := controllerProber(cfg, p, log)
+	prober := controllerProber(cfg, p, st.Pool(), log)
 	ticker := time.NewTicker(p.orphanSweep)
 	defer ticker.Stop()
 	var logged time.Time

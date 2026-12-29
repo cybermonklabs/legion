@@ -166,19 +166,22 @@ func (c *RoleServiceClient) ask(ctx context.Context, subject string, header nats
 	silent := func(why error) error {
 		return fmt.Errorf("%w on %s (%w): no role service answers there, or the auth service gives this daemon no right to it", ErrNoAnswer, subject, why)
 	}
+	cut := func(why error) error {
+		return fmt.Errorf("%w on %s: the fault is in the daemon's own NATS connection: %w", ErrNoAnswer, subject, why)
+	}
 	conn := c.connection()
 	if conn == nil || !conn.IsConnected() {
-		return nil, silent(errors.New("the daemon's NATS connection is down"))
+		return nil, cut(nats.ErrDisconnected)
 	}
 	reply, answer := c.replies+"."+nuid.Next(), make(chan *nats.Msg, 1)
 	if err := c.expect(conn, reply, answer); err != nil {
-		return nil, silent(err)
+		return nil, cut(err)
 	}
 	defer c.forget(reply)
 	if err := conn.PublishMsg(&nats.Msg{Subject: subject, Reply: reply, Header: header, Data: data}); errors.Is(err, nats.ErrMaxPayload) {
 		return nil, err
 	} else if err != nil {
-		return nil, silent(err)
+		return nil, cut(err)
 	}
 	select {
 	case msg := <-answer:
@@ -187,6 +190,9 @@ func (c *RoleServiceClient) ask(ctx context.Context, subject string, header nats
 		}
 		return msg, nil
 	case <-ctx.Done():
+		if !conn.IsConnected() {
+			return nil, cut(nats.ErrDisconnected)
+		}
 		return nil, silent(ctx.Err())
 	}
 }
@@ -245,11 +251,4 @@ func (s sides) Publish(ctx context.Context, topic, message string, payload any, 
 		return s.RoleServiceClient.Publish(ctx, topic, message, payload, dedupeKey)
 	}
 	return s.listener.Publish(ctx, topic, message, payload, dedupeKey)
-}
-
-func (s sides) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
-	if strings.HasPrefix(topic, RoleTopicPrefix) {
-		return s.RoleServiceClient.PublishKept(ctx, topic, message, payload, dedupeKey)
-	}
-	return s.listener.PublishKept(ctx, topic, message, payload, dedupeKey)
 }
