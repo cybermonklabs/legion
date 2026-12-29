@@ -310,8 +310,8 @@ func (m *projectMove) unheldProcesses(t *testing.T, tokens []claim.Token) string
 		}
 		var held int
 		if err := m.rig.pool.QueryRow(t.Context(), `select count(*) from task_agent_launches
-			where claim_token = $1 and session = $2 and process_generation = $3 and ended_at is null`,
-			string(token), c.session, int64(c.generation)).Scan(&held); err != nil {
+			where claim_token = $1 and process_generation = $2 and ended_at is null and session in ('', $3)`,
+			string(token), int64(c.generation), c.session).Scan(&held); err != nil {
 			t.Fatalf("read the task launch holding the process of %s: %v", token, err)
 		}
 		if held == 0 {
