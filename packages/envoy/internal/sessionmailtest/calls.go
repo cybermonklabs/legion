@@ -183,6 +183,9 @@ func (s *Service) list(from caller, request native.SessionListRequest) (*native.
 		return nil, &native.SessionCallRefusal{Code: native.SessionCallRefusalListTooLarge}, nil
 	}
 	if decision.Write {
+		if s.logIsBehind(now.lists, s.rows.Lists[from.session], now.lists.lostNumber()) {
+			return nil, tryAgain(), nil
+		}
 		if decision.List, ok = s.storeProgramList(from, request, now, decision); !ok {
 			return nil, tryAgain(), nil
 		}

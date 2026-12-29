@@ -94,11 +94,131 @@ func TestOrders(t *testing.T) {
 			b.confirm(lost(1800000000030, 0, "mailbox-1", false))
 			equal(t, len(b.gaps()), 31)
 		}},
-		{"a base that names a lost list holds every repair write until the log has reached it", "Under the same log_id no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a base names for this session.", func(t *testing.T) {
-			b := lostThird(t)
-			must(t, b.s.GrowLog(2))
-			expectUnavailable(t, b.list(native.SessionListRequest{Base: &native.SessionListBase{LogID: "log-1", ListSeq: 3}}))
-			equal(t, b.s.LogLast(), uint64(2))
+		{"a base above a short log answers no_list before any list repair", "no_list at once. The gap is noted, the older list stays in force, and mail goes on giving pages by it. Only the whole list hears unavailable until the log has grown. If the log has lost that older list too, no_list still comes at once, and mail waits until the list is written back.", func(t *testing.T) {
+			t.Run("older list retained", func(t *testing.T) {
+				b := setup(t)
+				one := b.signIn()
+				b.copy(1)
+				older := b.s.Snapshot()
+				b.stored(native.SessionListRequest{Base: &one, Add: []string{topicB}})
+				b.restore(older, Log, "log-1")
+				b.restore(older, Records, "records-1")
+				base := native.SessionListBase{LogID: "log-1", ListSeq: 3}
+				expectList(t, b.list(native.SessionListRequest{Start: true, Base: &base}), "no_list", "", 0)
+				equal(t, b.s.LogLast(), uint64(2))
+				page := b.page(native.SessionMailRequest{})
+				equal(t, page.Gaps, []native.SessionMailPageGap{lost(unknownSince, 0, "mailbox-1", true)})
+				equal(t, len(page.Copies), 1)
+				equal(t, page.Copies[0].ListSeq, uint64(1))
+				equal(t, page.Copies[0].Body, `{"text":"m1"}`)
+				mail := b.beat(true).Mail
+				equal(t, mail.State, "known")
+				equal(t, *mail.ListSeq, uint64(1))
+				whole := native.SessionListRequest{Start: true, Whole: true, Base: &base, Add: []string{topicA, topicB}}
+				expectUnavailable(t, b.list(whole))
+				equal(t, b.s.LogLast(), uint64(2))
+				equal(t, b.page(native.SessionMailRequest{}).Copies, page.Copies)
+				must(t, b.s.GrowLog(3))
+				expectList(t, b.list(whole), "stored", "log-1", 4, topicA, topicB)
+			})
+			t.Run("older list lost", func(t *testing.T) {
+				b := lostThird(t)
+				must(t, b.s.GrowLog(2))
+				must(t, b.s.Fanout())
+				base := native.SessionListBase{LogID: "log-1", ListSeq: 3}
+				expectList(t, b.list(native.SessionListRequest{Start: true, Base: &base}), "no_list", "", 0)
+				gaps := b.s.records.Sessions[session].Gaps
+				equal(t, len(gaps), 1)
+				equal(t, pageGap(gaps[0]), lost(unknownSince, 0, "mailbox-1", true))
+				whole := native.SessionListRequest{Start: true, Whole: true, Base: &base, Add: []string{topicA, topicB, topicC}}
+				expectUnavailable(t, b.list(whole))
+				request := native.SessionMailRequest{RequestID: b.id()}
+				raw, err := native.EncodeSessionMailRequest(request)
+				answer, err := native.DecodeSessionMailAnswer(b.ask("mail", raw, err))
+				must(t, err)
+				equal(t, answer.Refusal, &native.SessionCallRefusal{Code: "unavailable", RetryAfterMs: 1000})
+				equal(t, b.s.LogLast(), uint64(2))
+				equal(t, b.beat(true).Mail, &native.HeartbeatMail{State: "unknown", RetryAfterMs: 1000})
+				equal(t, b.s.records.Sessions[session].Gaps, gaps)
+				must(t, b.s.GrowLog(3))
+				equal(t, len(b.page(native.SessionMailRequest{}).Copies), 0)
+				equal(t, b.s.LogLast(), uint64(4))
+				expectList(t, b.list(whole), "changed", "log-1", 4, topicA, topicB)
+			})
+			t.Run("only the base still has its number", func(t *testing.T) {
+				b := setup(t)
+				empty := b.s.Snapshot()
+				b.signIn()
+				b.restore(b.s.Snapshot(), Log, "log-2")
+				b.restore(empty, Records, "records-2")
+				base := native.SessionListBase{LogID: "log-2", ListSeq: 3}
+				expectList(t, b.list(native.SessionListRequest{Start: true, Base: &base}), "no_list", "", 0)
+				whole := native.SessionListRequest{Start: true, Whole: true, Base: &base, Add: []string{topicA, topicB}}
+				expectUnavailable(t, b.list(whole))
+				gaps := b.gaps()
+				equal(t, len(gaps), 1)
+				expectUnavailable(t, b.list(whole))
+				equal(t, b.gaps(), gaps)
+				equal(t, b.s.LogLast(), uint64(1))
+				must(t, b.s.GrowLog(3))
+				expectList(t, b.list(whole), "stored", "log-2", 4, topicA, topicB)
+			})
+			t.Run("fanout has not reached the missing older list", func(t *testing.T) {
+				b := lostThird(t)
+				must(t, b.s.GrowLog(2))
+				page := b.page(native.SessionMailRequest{})
+				equal(t, len(page.Copies), 0)
+				equal(t, len(page.Gaps), 0)
+				equal(t, b.s.LogLast(), uint64(2))
+				equal(t, *b.beat(true).Mail.ListSeq, uint64(2))
+				must(t, b.s.Fanout())
+				page = b.page(native.SessionMailRequest{})
+				equal(t, page.Gaps, []native.SessionMailPageGap{lost(unknownSince, 0, "mailbox-1", true)})
+				equal(t, b.s.LogLast(), uint64(3))
+				equal(t, *b.beat(true).Mail.ListSeq, uint64(3))
+				equal(t, b.page(native.SessionMailRequest{}).Gaps, page.Gaps)
+				equal(t, b.s.LogLast(), uint64(3))
+			})
+		}},
+		{"copies after records alone go back use the newer log list before any call", "after a loss of the records alone fan-out copies by the newer list of the log before any call", func(t *testing.T) {
+			for _, producer := range []string{"Copy", "Fanout"} {
+				t.Run(producer, func(t *testing.T) {
+					for _, placed := range []bool{false, true} {
+						t.Run(fmt.Sprintf("newer list read=%t", placed), func(t *testing.T) {
+							b := setup(t)
+							base := b.signIn()
+							must(t, b.s.Fanout())
+							older := b.s.Snapshot()
+							b.stored(native.SessionListRequest{Base: &base, Remove: []string{topicA}, Add: []string{topicB}})
+							if placed {
+								must(t, b.s.Fanout())
+							}
+							b.restore(older, Records, "records-2")
+							restored := b.s.Snapshot()
+							switch producer {
+							case "Copy":
+								equal(t, b.copy(2), uint64(1))
+							case "Fanout":
+								b.s.Publish("notifications.dispatch.ACME-1.changed", message(1))
+								b.s.Publish("notifications.dispatch.ACME-2.changed", message(2))
+								must(t, b.s.Fanout())
+							}
+							frames := b.s.Live()
+							equal(t, len(frames), 1)
+							live, err := native.DecodeSessionLiveCopy(session, frames[0].Headers, frames[0].Body)
+							must(t, err)
+							equal(t, live.ListSeq, uint64(2))
+							equal(t, live.Body, `{"text":"m2"}`)
+							equal(t, live.Seq, uint64(1))
+							equal(t, b.s.Snapshot().stores[Records], restored.stores[Records])
+							page := b.page(native.SessionMailRequest{})
+							equal(t, len(page.Copies), 1)
+							equal(t, page.Copies[0].ListSeq, uint64(2))
+							equal(t, page.Copies[0].Body, `{"text":"m2"}`)
+						})
+					}
+				})
+			}
 		}},
 		{"a recovery that cannot write its gap keeps the proof that the record is missing", "A new one goes in with the gap that it causes, in one write.", func(t *testing.T) {
 			b := setup(t)
@@ -231,16 +351,16 @@ func TestOrders(t *testing.T) {
 		{"a base that met a short log holds a heartbeat repair until the log reaches it", "Under the same log_id no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a base names for this session.", func(t *testing.T) {
 			b := lostThird(t)
 			must(t, b.s.GrowLog(2))
+			must(t, b.s.Fanout())
 			base := native.SessionListBase{LogID: "log-1", ListSeq: 3}
-			expectUnavailable(t, b.list(native.SessionListRequest{Start: true, Base: &base}))
+			expectList(t, b.list(native.SessionListRequest{Start: true, Base: &base}), "no_list", "", 0)
 			b.now += 1000
 			equal(t, b.beat(true).Mail, &native.HeartbeatMail{State: "unknown", RetryAfterMs: 1000})
 			equal(t, b.s.LogLast(), uint64(2))
 			must(t, b.s.GrowLog(3))
 			equal(t, b.beat(true).Mail.State, "known")
-			expectList(t, b.list(native.SessionListRequest{Start: true, Base: &base}), "no_list", "", 0)
+			expectList(t, b.list(native.SessionListRequest{Start: true, Base: &base}), "changed", "log-1", 4, topicA, topicB)
 			whole := native.SessionListRequest{Start: true, Whole: true, Base: &base, Add: []string{topicA, topicB, topicC}}
-			expectUnavailable(t, b.list(whole))
 			expectList(t, b.list(whole), "changed", "log-1", 4, topicA, topicB)
 		}},
 		{"a retained list adopts the new log identity after its record gap", "It changes alone where the log has a new identity and the entry still stands at its number, by its id: first the gap goes into the session's record, then the copy takes the new identity.", func(t *testing.T) {
@@ -346,4 +466,52 @@ func TestJoinedGapKeepsKnownLastLost(t *testing.T) {
 			equal(t, gaps[31].LastLost, uint64(9))
 		})
 	}
+}
+
+func TestASessionWithoutAListInFanoutGetsNoCopy(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name  string
+		begin func(b *bench)
+	}{
+		{"it never had one", func(*bench) {}},
+		{"the log has lost it", func(b *bench) {
+			empty := b.s.Snapshot()
+			b.signIn()
+			b.restore(empty, Log, "log-1")
+		}},
+		{"it has ended", func(b *bench) {
+			base := b.signIn()
+			list := b.stored(native.SessionListRequest{Start: true, Base: &base})
+			equal(b.t, b.list(native.SessionListRequest{End: list.ListID}).Result.Status, "ended")
+		}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			b := setup(t)
+			run.begin(b)
+			last := b.s.LogLast()
+			if seq, err := b.s.Copy(session, message(1)); err == nil {
+				t.Fatalf("the copy got the number %d", seq)
+			}
+			equal(t, b.s.LogLast(), last)
+			equal(t, len(b.s.Live()), 0)
+		})
+	}
+}
+
+func TestCopyAfterRecordsLoseTheSessionList(t *testing.T) {
+	t.Parallel()
+	b := setup(t)
+	empty := b.s.Snapshot()
+	b.signIn()
+	b.restore(empty, Records, "records-2")
+	restored := b.s.Snapshot()
+	equal(t, b.copy(1), uint64(1))
+	frames := b.s.Live()
+	equal(t, len(frames), 1)
+	live, err := native.DecodeSessionLiveCopy(session, frames[0].Headers, frames[0].Body)
+	must(t, err)
+	equal(t, live.ListSeq, uint64(1))
+	equal(t, live.Body, `{"text":"m1"}`)
+	equal(t, b.s.Snapshot().stores[Records], restored.stores[Records])
 }

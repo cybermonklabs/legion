@@ -24,21 +24,24 @@ func (s *Service) publish(topic string, message native.SessionMailCopy) uint64 {
 	return s.log.Last
 }
 
-// Copy stores a message in the log and at once in a session's mailbox, whatever the session follows, and gives its
-// number there. A Fault of message stands for a damaged body. With the Kind native.SessionLiveGap it is fan-out's
-// entry that mail may be missing: message.LogSeq is then the number in the log of the last message that is missing, or
-// 0 where the entry names none.
+// Copy lets fan-out reach the log's end, then stores a message in the log and at once in a session's mailbox,
+// whatever the session follows, and gives its number there. A Fault of message stands for a damaged body. With the
+// Kind native.SessionLiveGap it is fan-out's entry that mail may be missing: message.LogSeq is then the number in the
+// log of the last message that is missing, or 0 where the entry names none.
 func (s *Service) Copy(session string, message native.SessionMailCopy) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	lists, ok := s.records.Lists[session]
-	if !ok || lists.Newest == nil {
+	if err := s.fanout(); err != nil {
+		return 0, err
+	}
+	list := s.rows.Lists[session]
+	if list == nil || list.List.Kind != "list" {
 		return 0, errors.New("sessionmailtest: a session without a list has no copies")
 	}
 	if message.Kind == native.SessionLiveGap {
-		return s.storeCopy(session, lists.Newest, message, message.LogSeq)
+		return s.storeCopy(session, list, message, message.LogSeq)
 	}
-	return s.storeCopy(session, lists.Newest, message, s.publish("", message))
+	return s.storeCopy(session, list, message, s.publish("", message))
 }
 
 // Fanout lets fan-out read the log up to its end: it takes each list into its row, and copies each message by the
@@ -46,6 +49,10 @@ func (s *Service) Copy(session string, message native.SessionMailCopy) (uint64, 
 func (s *Service) Fanout() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.fanout()
+}
+
+func (s *Service) fanout() error {
 	if s.rows.Place.LogID != s.log.ID {
 		s.followNewLog()
 	}

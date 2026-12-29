@@ -6,6 +6,8 @@
 // The copies whose loss was told are remembered by their numbers, so a copy that is found and lost again is a new loss.
 // A base names a list by its log and its number alone, so one from another log counts as none.
 // The limit on the topics of a request is checked here, since mailrules measures only the list that would be stored.
+// A short log holds list writes, not no_list answers or reads by the list still in force.
+// Fan-out keeps its lists and place apart from the records, so restoring records cannot set delivery back.
 //
 // It has no replaced sessions, no moves between the paths, no mail that an operator gives again, and no list that expires.
 package sessionmailtest
@@ -104,7 +106,6 @@ type listCopy struct {
 	Before      *storedList
 	WholeWanted *mailrules.WholeWanted
 	LastCount   uint64
-	NamedByBase *mailrules.LogPosition
 }
 
 type recordStore struct {

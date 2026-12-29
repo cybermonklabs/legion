@@ -49,11 +49,7 @@ func (s *Service) settle(session string, base *native.SessionListBase, start, wh
 	if decision.Status != "take" && decision.Status != "no_list" && decision.Status != "repair" {
 		return settled{}, false
 	}
-	if s.logIsBehind(lists, row, decision.Above) {
-		if named := decision.Base; named != nil && (lists.NamedByBase == nil || lists.NamedByBase.LogID != named.LogID || lists.NamedByBase.LogSeq < named.LogSeq) {
-			lists.NamedByBase = named
-			s.records.Lists[session] = lists
-		}
+	if decision.Status == "repair" && s.logIsBehind(lists, row, &decision.Above) {
 		return settled{}, false
 	}
 	if !s.noteLosses(session, &noted, decision.Gap) {
@@ -94,11 +90,11 @@ func (s *Service) baseFacts(base *native.SessionListBase, lists ...*storedList) 
 		&mailrules.ListBaseRead{LogID: s.log.ID, Number: base.ListSeq, First: base.ListSeq + 1, Leader: true}
 }
 
-func (s *Service) logIsBehind(lists listCopy, row *storedList, above mailrules.LogPosition) bool {
+func (s *Service) logIsBehind(lists listCopy, row *storedList, above *mailrules.LogPosition) bool {
 	return mailrules.BeforeListSend(mailrules.ListSendFacts{
 		Write: mailrules.ListWrite{LogID: s.log.ID}, LogID: s.log.ID, LogLast: s.log.Last,
 		Finished: entryOf(lists.Newest), Before: entryOf(lists.Before), Fanout: s.rows.Place, Row: positionOf(row),
-		Base: lists.NamedByBase, Above: &above, Lost: true, GapNoted: true,
+		Above: above, Lost: true, GapNoted: true,
 	}).LogBehind != 0
 }
 
@@ -179,13 +175,10 @@ func (s *Service) beginWrite(session string, now settled, kind string) mailrules
 	facts := mailrules.NewListWriteFacts{
 		LogID: s.log.ID, LogLast: s.log.Last, WriteID: s.randomID(), Kind: kind, Before: entryOf(now.lists.Before),
 		Landing: entryOf(s.latestList(session)), LastCount: now.lists.LastCount, Fanout: s.rows.Place,
-		Row: positionOf(s.rows.Lists[session]), Base: now.base,
+		Row: positionOf(s.rows.Lists[session]), Base: now.base, Above: now.lists.lostNumber(),
 	}
 	if now.lists.Newest != nil {
 		facts.Finished = now.lists.Newest.Entry
-	}
-	if now.lists.WholeWanted != nil {
-		facts.Above = &now.lists.WholeWanted.Above
 	}
 	return mailrules.BeginListWrite(facts)
 }
@@ -196,11 +189,7 @@ func (s *Service) writeWasRefused(session string, now settled) {
 		return
 	}
 	s.records.Sessions[session] = noted
-	var above *mailrules.LogPosition
-	if now.lists.WholeWanted != nil {
-		above = &now.lists.WholeWanted.Above
-	}
-	if lists, ok := s.writeBack(session, now.lists, nil, above); ok {
+	if lists, ok := s.writeBack(session, now.lists, nil, now.lists.lostNumber()); ok {
 		s.save(session, noted, lists)
 	}
 }
@@ -228,6 +217,13 @@ func (lists *listCopy) finish(next *storedList) {
 		lists.Before = lists.Newest
 	}
 	lists.Newest, lists.LastCount = next, max(lists.LastCount, next.Entry.Count)
+}
+
+func (lists listCopy) lostNumber() *mailrules.LogPosition {
+	if lists.WholeWanted == nil {
+		return nil
+	}
+	return &lists.WholeWanted.Above
 }
 
 func (lists listCopy) inForce() *mailrules.List {
