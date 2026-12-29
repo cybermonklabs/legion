@@ -12,6 +12,9 @@ var (
 	// UnderNamesNoNode is an ask's or a comment's under that names no node of its issue's
 	// conversation tree the writer may write under, and a comment's under that names a message.
 	UnderNamesNoNode = Condition{"under names no node"}
+	// AfterNamesNoSibling is an after that names neither the node the write's under names nor a
+	// node that stands right under it that the writer can read.
+	AfterNamesNoSibling = Condition{"after names no node under under"}
 )
 
 var (
