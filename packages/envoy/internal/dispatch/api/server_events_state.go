@@ -27,7 +27,7 @@ func newEventStreamRelay(s *server, lifetime context.Context) *events.EventStrea
 		Marks:    &s.eventMarks,
 		BootMark: s.bootMark,
 		ReadLog: func(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-			return s.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, limit)
+			return s.readEventsAfterID(ctx, model.Actor{}, after, through, limit)
 		},
 		Encode:       encodeLiveEvent,
 		PageLimit:    maxEventReplay,
