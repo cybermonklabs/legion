@@ -704,7 +704,7 @@ It reads public Dispatch issue and rank events and public GitHub events across p
 Each intake consumer has one filter.
 The scoped grant cannot delete either project wake consumer name, `legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
-The private wake consumer starts at the old shared wake consumer's floor plus one.
+The reader of the shared wakes' private subject, `legion-go-<KEY>-private-wake`, starts at the floor of `legion-go-<KEY>-wake` plus one.
 A daemon that has no old consumer starts them at the next message.
 Boot then updates the Dispatch and GitHub filters without changing their positions.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
