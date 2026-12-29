@@ -64,3 +64,6 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# INFRA-9586 scratch: repeats of one target
+test --runs_per_test=20
