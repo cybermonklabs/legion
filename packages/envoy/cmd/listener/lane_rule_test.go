@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -111,6 +112,10 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		return bus.StoredMessage{Sequence: seq, Subject: subject, Data: data, HeaderBlock: writersBlock(msgID)}, nil
 	}
 	frame := bus.SessionMessage{Subject: wake, StreamSeq: 7, Data: data}
+	read, err := roleframe.Read(data)
+	if err != nil {
+		t.Fatalf("read the lane message's frame: %v", err)
+	}
 
 	for name, answer := range answers {
 		t.Run("the relay gives back "+name, func(t *testing.T) {
@@ -119,7 +124,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 			met := metrics.New()
 			m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader, laneRefused: newLaneRefusedCounter(met)}, logger: logging.New("test")}
 			ctx := testwait.Context(t)
-			verdict, taken := m.judgeFrame(ctx, session, frame, m.laneVerdict(ctx, session, frame), nil)
+			verdict, taken := m.judgeFrame(ctx, session, frame, read, m.laneVerdict(ctx, session, frame), nil)
 			if taken.handled || verdict.action != frameGiveBack {
 				t.Fatalf("the relay's verdict on a frame whose re-read failed = {action %d, reason %q}, handled %t; want it given back (frameGivesBack)", verdict.action, verdict.reason, taken.handled)
 			}
@@ -157,7 +162,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		reader := &laneReReadStandIn{answer: writers}
 		m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader}, logger: logging.New("test")}
 		ctx := testwait.Context(t)
-		if verdict, taken := m.judgeFrame(ctx, session, frame, m.laneVerdict(ctx, session, frame), nil); taken.handled || verdict.action != framePass {
+		if verdict, taken := m.judgeFrame(ctx, session, frame, read, m.laneVerdict(ctx, session, frame), nil); taken.handled || verdict.action != framePass {
 			t.Fatalf("the relay's verdict on the writer's message = {action %d, reason %q}, handled %t; want it passed", verdict.action, verdict.reason, taken.handled)
 		}
 	})

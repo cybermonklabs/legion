@@ -146,7 +146,7 @@ func requireStepExited(t *testing.T, got startOutcome, server *testnats.Server, 
 	awaitClosedTries(t, server, tries)
 	line := got.exited.atExit
 	if strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") {
-		t.Fatalf("main's step had written %q when it called its exit, want one line, the process's last", line)
+		t.Fatalf("main's step had written %q when it called its exit, want one line, the last the start writes", line)
 	}
 	for _, want := range wants {
 		if !strings.Contains(line, want) {
