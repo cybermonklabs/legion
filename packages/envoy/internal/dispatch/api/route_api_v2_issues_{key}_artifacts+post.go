@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		RefusesClosedOwner: true,
 		Refusals: documentUploadRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal,
-			documentDeletedRefusal, earlierPageRefusedRefusal, deletedSinceReadRefusal,
+			documentDeletedRefusal, earlierPageRefusedRefusal, deletedSinceReadRefusal, answeredAskKeptRefusal,
 			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}, retiredDecisionsWrittenRefusal,
 			apicode.Refusal{Condition: apicode.UploadedIssueMissing, Code: apicode.NotFound}),
 		RefusalForm: RefusalProblem,

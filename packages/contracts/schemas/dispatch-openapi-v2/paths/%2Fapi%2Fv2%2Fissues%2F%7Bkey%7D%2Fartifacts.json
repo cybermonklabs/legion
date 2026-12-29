@@ -305,6 +305,7 @@
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWERED_ASK_KEPT": 409,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_DELETED": 410,

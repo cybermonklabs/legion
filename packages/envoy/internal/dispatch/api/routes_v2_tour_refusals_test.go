@@ -182,6 +182,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a quote the spec does not hold", Change: refusalBody("ops", []map[string]any{{"op": "replace", "find": "words the tour never wrote", "with": "new words"}}), Code: apicode.TargetNotFound},
 		{Name: "a quote the spec holds in several places", Change: refusalBody("ops", []map[string]any{{"op": "replace", "find": "a", "with": "the"}}), Code: apicode.TargetAmbiguous},
 		{Name: "a check block that breaks a rule of a check CI proves", Change: refusalBody("ops", []map[string]any{{"op": "insert", "after": "end", "markdown": tourCICheckBroken}}), Code: apicode.InvalidCICheck},
+		{Name: "an agent's edit dropping an answered ask's block", Change: refusalEditDropsAnsweredAsk, Code: apicode.AnsweredAskKept},
 		{Name: "an edit of a retired document", Change: refusalOnRetiredDocument, Code: apicode.DocumentRetired},
 		{Name: "an edit of a retired decisions document", Change: refusalOnRetiredDecisions, Code: apicode.DecisionsAreNodes},
 	},
@@ -232,6 +233,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
 		{Name: "an ask that breaks its content rule", Change: refusalBody("content", tourAskBlockBroken), Code: apicode.InvalidAskBlock},
 		{Name: "a check that breaks a rule of a check CI proves", Change: refusalBody("content", tourCICheckBroken), Code: apicode.InvalidCICheck},
+		{Name: "an agent's upload dropping an answered ask's block", Change: refusalUploadDropsAnsweredAsk(false), Code: apicode.AnsweredAskKept},
 		{Name: "a precondition behind the document it replaces", Change: refusalStaleIssueUpload, Code: apicode.PreconditionFailed},
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/issues/{key}/artifacts"), Code: apicode.PreconditionFailed},
 		{Name: "a document named decisions.md", Change: refusalBody("name", "decisions.md"), Code: apicode.DecisionsAreNodes},
@@ -242,6 +244,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"POST /api/v2/projects/{key}/artifacts": {
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
+		{Name: "an agent's upload dropping an answered ask's block", Change: refusalUploadDropsAnsweredAsk(true), Code: apicode.AnsweredAskKept},
 		{Name: "a precondition behind the document it replaces", Change: refusalStaleProjectUpload, Code: apicode.PreconditionFailed},
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/projects/{key}/artifacts"), Code: apicode.PreconditionFailed},
 	},
@@ -609,6 +612,46 @@ func eventIDsPastCap() string {
 		ids[i] = strconv.Itoa(i + 1)
 	}
 	return strings.Join(ids, ",")
+}
+
+func refusalEditDropsAnsweredAsk(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	issue := tour.issue(t)
+	tour.answer(t, tour.questionBlock(t, issue), "Left.")
+	awaitSettled(t, tour.database, issue.Document)
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = issue.Document
+	request.As = tourBearer("agent-token")
+	request.Body = map[string]any{
+		"actor":        map[string]any{"kind": "session", "id": tourSession},
+		"ops":          []map[string]any{{"op": "delete", "block": "tour-way"}},
+		"precondition": uploadBase(t, tour.handler, issue.Document),
+	}
+	return request
+}
+
+func refusalUploadDropsAnsweredAsk(project bool) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		name := request.Body.(map[string]any)["name"].(string)
+		var document model.Artifact
+		if project {
+			document = createProjectDocument(t, tour.handler, request.Path["key"], name, tourQuestionBlock)
+			awaitSettled(t, tour.database, document.ID)
+		} else {
+			document = tour.issueDocument(t, request.Path["key"], name, tourQuestionBlock)
+		}
+		tour.answer(t, blockAskOf(t, tour.handler, document.ID, "tour-way"), "Left.")
+		awaitSettled(t, tour.database, document.ID)
+		request.As = tourBearer("agent-token")
+		request.Body = map[string]any{
+			"actor":        map[string]any{"kind": "session", "id": tourSession},
+			"name":         name,
+			"content":      "The replacement leaves out the answered ask.\n",
+			"precondition": uploadBase(t, tour.handler, document.ID),
+		}
+		return request
+	}
 }
 
 func refusalOnRetiredDocument(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
