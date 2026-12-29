@@ -304,7 +304,7 @@ func (s *curveStep) judge() {
 	v[critFailed] = check(s.sampledDispatch())
 }
 
-func (s *curveStep) sampledDispatch() bool { return s.role(dispatchRoleName) != nil }
+func (s *curveStep) sampledDispatch() bool { return len(s.dispatchRoles()) > 0 }
 
 func (s *curveStep) markVoid() error {
 	if !s.se.voidsStarved || s.failed {
@@ -445,12 +445,46 @@ func (s *curveStep) natsRoles() []cgroupRole {
 	if s.cgroup == nil {
 		return nil
 	}
-	names := s.cgroup.natsRoleNames()
-	out := make([]cgroupRole, len(names))
-	for i, name := range names {
-		out[i] = s.cgroup.Roles[name]
+	return s.cgroup.rolesNamed(s.cgroup.natsRoleNames())
+}
+
+func (s *curveStep) dispatchRoles() []cgroupRole {
+	if r := s.role(dispatchRoleName); r != nil {
+		return []cgroupRole{*r}
 	}
-	return out
+	if s.cgroup == nil {
+		return nil
+	}
+	return s.cgroup.rolesNamed(s.cgroup.podRoleNames(dispatchRoleName))
+}
+
+func coresSum(of func(*curveStep) []cgroupRole) func(*curveStep) (float64, bool) {
+	return func(s *curveStep) (float64, bool) {
+		roles := of(s)
+		sum := 0.0
+		for _, r := range roles {
+			if r.CoresMean == nil {
+				return 0, false
+			}
+			sum += *r.CoresMean
+		}
+		return sum, len(roles) > 0
+	}
+}
+
+func highestShare(of func(*curveStep) []cgroupRole) func(*curveStep) (float64, bool) {
+	return func(s *curveStep) (float64, bool) {
+		roles := of(s)
+		top := 0.0
+		for i := range roles {
+			v, ok := limitShare(&roles[i])
+			if !ok {
+				return 0, false
+			}
+			top = max(top, v)
+		}
+		return top, len(roles) > 0
+	}
 }
 
 func coresMean(name string) func(*curveStep) (float64, bool) {
@@ -529,7 +563,7 @@ var (
 		fromCommits(func(e eventsSummary) (float64, bool) { return statOf(e.DeliveryMsFromArrival, p99) })}
 	colPoolP50 = curveCol{"pool_acquire_waiters_p50", "pool acquire waiters p50", 0, false,
 		resStat(func(r *resourcesSummary) stat { return r.PoolAcquireGoroutines }, p50)}
-	colDispatchCores = curveCol{"dispatch_cores_mean", "Dispatch cores mean", 2, false, coresMean("dispatch")}
+	colDispatchCores = curveCol{"dispatch_cores_mean", "Dispatch cores mean", 2, false, coresSum((*curveStep).dispatchRoles)}
 	colPGCores       = curveCol{"postgres_cores_mean", "Postgres cores mean", 2, false, coresMean("postgres")}
 	colPGPeak        = curveCol{"postgres_cores_peak_5s", "Postgres cores peak 5 s", 2, false, coresPeak("postgres")}
 )
@@ -577,46 +611,25 @@ var curveTables = []curveTable{
 	},
 	{
 		title:  "CPU",
-		about:  "Cores (CPU-seconds per second) over the window from cgroup.json, and each container's mean as a share of its CPU limit. NATS is the sum of the three pods, and its share the highest pod's.",
+		about:  "Cores (CPU-seconds per second) over the window from cgroup.json, and each container's mean as a share of its CPU limit. NATS is the sum of the three pods, and its share the highest pod's; so is Dispatch where several of its pods ran at once, with no peak.",
 		cgroup: true,
 		cols: []curveCol{
 			colDispatchCores,
 			{"dispatch_cores_peak_5s", "Dispatch cores peak 5 s", 2, false, coresPeak("dispatch")},
-			{"dispatch_limit_share", "Dispatch % of limit", 0, true, roleShare("dispatch")},
+			{"dispatch_limit_share", "Dispatch % of limit", 0, true, highestShare((*curveStep).dispatchRoles)},
 			colPGCores,
 			{"postgres_limit_share", "Postgres % of limit", 0, true, roleShare("postgres")},
 			{"listener_cores_mean", "listener cores mean", 3, false, coresMean("listener")},
 			{"listener_limit_share", "listener % of limit", 0, true, roleShare("listener")},
-			{"nats_cores_mean", "NATS cores mean (sum)", 3, false, func(s *curveStep) (float64, bool) {
-				roles := s.natsRoles()
-				sum := 0.0
-				for _, r := range roles {
-					if r.CoresMean == nil {
-						return 0, false
-					}
-					sum += *r.CoresMean
-				}
-				return sum, len(roles) > 0
-			}},
-			{"nats_limit_share_max", "NATS highest pod % of limit", 0, true, func(s *curveStep) (float64, bool) {
-				roles := s.natsRoles()
-				top := 0.0
-				for i := range roles {
-					v, ok := limitShare(&roles[i])
-					if !ok {
-						return 0, false
-					}
-					top = max(top, v)
-				}
-				return top, len(roles) > 0
-			}},
+			{"nats_cores_mean", "NATS cores mean (sum)", 3, false, coresSum((*curveStep).natsRoles)},
+			{"nats_limit_share_max", "NATS highest pod % of limit", 0, true, highestShare((*curveStep).natsRoles)},
 			{"runner_cores_mean", "runner cores mean", 2, false, coresMean("runner")},
 			{"runner_limit_share", "runner % of limit", 0, true, roleShare("runner")},
 		},
 	},
 	{
 		title:   "Memory",
-		about:   fmt.Sprintf("Dispatch's working set (memory.current less inactive_file) over the window's cgroup samples, and its Go heap over the heap reads (every %s). Heap live is the in-use bytes of the heap profile (`/debug/pprof/heap`), a sampled estimate of the live heap. MemStats HeapInuse is an older run's heap read, runtime.MemStats HeapInuse from `/debug/pprof/heap?debug=1`: a different metric, in its own columns, so a step shows one pair or the other and the two are never one series.", heapReadEvery),
+		about:   fmt.Sprintf("Dispatch's working set (memory.current less inactive_file) over the window's cgroup samples (blank where several of its pods ran at once, whose own figures cgroup.json holds), and its Go heap over the heap reads (every %s). Heap live is the in-use bytes of the heap profile (`/debug/pprof/heap`), a sampled estimate of the live heap. MemStats HeapInuse is an older run's heap read, runtime.MemStats HeapInuse from `/debug/pprof/heap?debug=1`: a different metric, in its own columns, so a step shows one pair or the other and the two are never one series.", heapReadEvery),
 		cgroup:  true,
 		sampler: true,
 		cols: []curveCol{

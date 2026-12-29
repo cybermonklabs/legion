@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -55,6 +56,7 @@ var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 type metricsPage struct {
 	series   map[string]float64
 	declared []string
+	process  string
 }
 
 func parseMetrics(r io.Reader, prefixes ...string) (map[string]float64, error) {
@@ -181,18 +183,19 @@ func scrapeMetricsPrefix(base string, prefixes ...string) (map[string]float64, e
 
 func scrapeMetricsPage(base string, prefixes ...string) (metricsPage, error) {
 	url := base + "/metrics"
-	body, err := getOK(context.Background(), shortClient, url)
+	resp, err := getResponse(context.Background(), shortClient, url)
 	if err != nil {
 		return metricsPage{}, err
 	}
-	defer body.Close()
-	page, err := parseMetricsPage(body, prefixes...)
+	defer resp.Body.Close()
+	page, err := parseMetricsPage(resp.Body, prefixes...)
 	if err != nil {
 		return metricsPage{}, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(page.series) == 0 {
 		return metricsPage{}, fmt.Errorf("GET %s: no %s* series", redactURL(url), strings.Join(prefixes, "* or "))
 	}
+	page.process = resp.Header.Get(docs.ProcessHeader)
 	return page, nil
 }
 
@@ -227,6 +230,7 @@ func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 type metricsSummary struct {
 	Scraped               int                    `json:"scraped"`
 	Skipped               int                    `json:"skipped"`
+	Note                  string                 `json:"note,omitempty"`
 	Pools                 map[string]poolMetrics `json:"pools,omitempty"`
 	CheckoutsPerRequest   *float64               `json:"checkouts_per_request"`
 	HTTPQueuedMax         map[string]float64     `json:"http_queued_max,omitempty"`
@@ -244,6 +248,30 @@ type poolMetrics struct {
 	AcquireP99Ms      *float64 `json:"acquire_p99_ms"`
 	AcquireP99AboveMs *float64 `json:"acquire_p99_above_ms,omitempty"`
 	Checkouts         *float64 `json:"checkouts"`
+}
+
+func severalPodsNote(ss []sample) string {
+	pods, read := map[string]bool{}, map[string]bool{}
+	for _, s := range ss {
+		if !s.InWindow {
+			continue
+		}
+		for name := range s.Pods {
+			pods[name] = true
+		}
+		if s.MetricsProcess != "" {
+			pods[s.MetricsProcess], read[s.MetricsProcess] = true, true
+		}
+	}
+	if len(pods) < 2 {
+		return ""
+	}
+	reached := "one of them, unnamed"
+	if len(read) > 0 {
+		reached = "one of " + strings.Join(sortedKeys(read), ", ")
+	}
+	return fmt.Sprintf("%d Dispatch pods ran (%s) and each read of /metrics reached %s, so a maximum is one pod's, and the acquire p99, the checkouts, the refusals and the dropped log lines, which are deltas of one process's counters, are left out",
+		len(pods), strings.Join(sortedKeys(pods), ", "), reached)
 }
 
 func summarizeMetrics(ss []sample, answered int) metricsSummary {
@@ -289,7 +317,8 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 		return normalized
 	}
 	first, last := canonical(ok[0].Metrics), canonical(ok[len(ok)-1].Metrics)
-	deltas := len(ok) >= 2
+	out.Note = severalPodsNote(ss)
+	deltas := len(ok) >= 2 && out.Note == ""
 	maxOf := func(keep func(name string, labels map[string]string) (string, bool)) map[string]float64 {
 		m := map[string]float64{}
 		for _, s := range ok {

@@ -196,6 +196,103 @@ type cgroupMinute struct {
 	WorkingSetBytesMean float64 `json:"working_set_bytes_mean"`
 }
 
+func podKey(s *cgroupSample) string {
+	return strings.Join([]string{s.Role, s.Deployment, s.Pod}, "\x00")
+}
+
+// splitConcurrentPods gives pods that run at once a series each, and keeps a pod and its replacement
+// in one, which restartCuts splits where the second takes over.
+func splitConcurrentPods(pods map[string]*roleSamples, ws, we time.Time) map[string]*roleSamples {
+	type series struct {
+		deployment, pod string
+		ended           time.Time
+		samples         *roleSamples
+	}
+	type podSpan struct {
+		role, deployment, pod string
+		from, to              time.Time
+		samples               *roleSamples
+	}
+	var spans []podSpan
+	for _, key := range sortedKeys(pods) {
+		part := strings.SplitN(key, "\x00", 3)
+		span := podSpan{role: part[0], deployment: part[1], pod: part[2], samples: pods[key]}
+		for _, s := range span.samples.in {
+			if s.At.Before(ws) || s.At.After(we) {
+				continue
+			}
+			if span.from.IsZero() || s.At.Before(span.from) {
+				span.from = s.At
+			}
+			if s.At.After(span.to) {
+				span.to = s.At
+			}
+		}
+		spans = append(spans, span)
+	}
+	slices.SortStableFunc(spans, func(a, b podSpan) int { return a.from.Compare(b.from) })
+	byRole := map[string][]*series{}
+	for _, span := range spans {
+		i := slices.IndexFunc(byRole[span.role], func(s *series) bool {
+			return s.deployment == span.deployment && (span.from.IsZero() || !span.from.Before(s.ended))
+		})
+		if i < 0 {
+			byRole[span.role] = append(byRole[span.role], &series{deployment: span.deployment, pod: span.pod, ended: span.to, samples: span.samples})
+			continue
+		}
+		s := byRole[span.role][i]
+		s.samples = s.samples.joined(span.samples)
+		if !span.from.IsZero() {
+			s.pod, s.ended = span.pod, span.to
+		}
+	}
+	out := map[string]*roleSamples{}
+	for role, all := range byRole {
+		ran := slices.DeleteFunc(slices.Clone(all), func(s *series) bool { return s.ended.IsZero() })
+		if len(ran) < 2 {
+			one := &roleSamples{}
+			for _, s := range all {
+				one = one.joined(s.samples)
+			}
+			out[role] = one
+			continue
+		}
+		for _, s := range ran {
+			out[podRoleName(role, s.deployment, s.pod)] = s.samples
+		}
+	}
+	return out
+}
+
+func podRoleName(role, deployment, pod string) string {
+	if deployment == "" {
+		return role + "/" + pod
+	}
+	return role + "/" + deployment + "/" + pod
+}
+
+func (cf *cgroupFile) podRoleNames(role string) []string {
+	var names []string
+	for name := range cf.Roles {
+		if strings.HasPrefix(name, role+"/") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (rs *roleSamples) joined(other *roleSamples) *roleSamples {
+	out := &roleSamples{seen: rs.seen || other.seen, before: rs.before, after: rs.after, in: slices.Concat(rs.in, other.in)}
+	if out.before == nil || (other.before != nil && other.before.At.After(out.before.At)) {
+		out.before = other.before
+	}
+	if out.after == nil || (other.after != nil && other.after.At.Before(out.after.At)) {
+		out.after = other.after
+	}
+	return out
+}
+
 func mergeCgroup(roles map[string]*roleSamples, ws, we time.Time) (cf cgroupFile, dispatch *roleSeries) {
 	cf = cgroupFile{WindowStart: ws, WindowEnd: we, WindowS: we.Sub(ws).Seconds(), Roles: map[string]cgroupRole{}}
 	names := make([]string, 0, len(roles))
@@ -425,6 +522,8 @@ func runCgroupMerge(args []string) error {
 cgroup.json fields:
   window_start, window_end, window_s, failed, failures and roles.
   Each failures entry has role and reason. The list is omitted when empty.
+  A role whose pods ran at once has no entry of its own: each of them has one, named
+  <role>/<deployment>/<pod>, with its own limits.
   Each entry under roles has pods, container, samples, failed_reads, restarts,
   cpu_max, limit_cores, cores_mean, cores_peak_5s, cpu_s, throttled_s,
   working_set_bytes_mean, working_set_bytes_max, max_gap_s and minutes.
@@ -452,11 +551,11 @@ cgroup.json fields:
 		}
 		to = drainEnd
 	}
-	roles, err := readCgroupSamples(samplesPath, ws.Add(-cgroupIdleBefore), we, to)
+	pods, err := readCgroupSamplesBy(samplesPath, ws.Add(-cgroupIdleBefore), we, to, podKey)
 	if err != nil {
 		return err
 	}
-	cf, dispatch := mergeCgroup(roles, ws, we)
+	cf, dispatch := mergeCgroup(splitConcurrentPods(pods, ws, we), ws, we)
 	b, err := json.MarshalIndent(cf, "", "  ")
 	if err != nil {
 		return err

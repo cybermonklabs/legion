@@ -540,3 +540,25 @@ func TestStepCheckSetsAsideAStepWhoseGeneratorBrokeItsSchedule(t *testing.T) {
 	out, _ = newStepFixture().check(t, "2x-on-schedule")
 	wantClause(t, out, rule, "ok", "requests most over schedule 1.03x (s 1802)")
 }
+
+// TestStepCheckReadsEachPodOfASplitStep: the clause of Dispatch's CPU and memory gives each of two
+// pods that ran at once by name, and fails when one of them has no reading.
+func TestStepCheckReadsEachPodOfASplitStep(t *testing.T) {
+	const clause = "R6 Dispatch CPU and memory"
+	const api, worker = "dispatch/dispatch/api-a", "dispatch/dispatch-worker/worker-a"
+	f := newStepFixture()
+	pod := f.cgroup.Roles[dispatchRoleName]
+	delete(f.cgroup.Roles, dispatchRoleName)
+	f.cgroup.Roles[api], f.cgroup.Roles[worker] = pod, pod
+	got := findStepCheckClause(t, f.readCheck(t, "2x-split").clauses(), clause)
+	if got.verdict != clauseOK || !strings.Contains(got.reading, api+": cores mean 7.4") || !strings.Contains(got.reading, worker+": cores mean 7.4") {
+		t.Errorf("%s: %s %q, want ok with a reading of each pod", clause, got.verdict, got.reading)
+	}
+
+	unread := pod
+	unread.CoresMean = nil
+	f.cgroup.Roles[worker] = unread
+	if got := findStepCheckClause(t, f.readCheck(t, "2x-split-unread").clauses(), clause); got.verdict != clauseFail {
+		t.Errorf("%s with no cores of %s: %s %q, want FAIL", clause, worker, got.verdict, got.reading)
+	}
+}

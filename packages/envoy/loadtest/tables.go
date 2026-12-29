@@ -206,7 +206,7 @@ var tableDefinitions = []tableDefinition{
 			{"Dispatch RSS max MiB", "Highest Dispatch resident memory (VmRSS) in MiB (resources.rss_mib_max.dispatch)."},
 			{cgroupWorkingSetH, "Highest Dispatch memory.current minus inactive_file, in MiB (cgroup.json: roles.dispatch.working_set_bytes_max). This column needs cgroup.json in at least one step."},
 			{"heap live MiB p50 / max", fmt.Sprintf("MiB of in-use space from /debug/pprof/heap, read every %s with -heap-samples (resources.heap_live_mib). Off by default. Older runs show resources.heap_inuse_mib from MemStats with a mark, not as live heap.", seconds(heapReadEvery))},
-			{"goroutines p50 / max", "Dispatch goroutine counts from /debug/pprof/goroutine?debug=1 (resources.goroutines)."},
+			{"goroutines p50 / max", "Dispatch goroutine counts from /debug/pprof/goroutine?debug=1 (resources.goroutines), summed over the pods when -dispatch-pods names several (each pod's in resources.pods)."},
 			{"goroutines waiting for a pool connection p50 / max", "Counts of Dispatch goroutines with a pgx pool acquire frame in the stack (resources.pool_acquire_goroutines)."},
 			{"Postgres connections max", "Highest count of pg_stat_activity rows for database dispatch (resources.pg_conns_total.max).\n" +
 				"    This includes up to 5 loadgen connections for the resource sampler, commit-order lock probe, ungranted-lock sampler, transaction-ID hold sampler and transaction-ID rate probe.\n" +
@@ -1492,6 +1492,11 @@ func poolsTable(md *markdown, steps []stepData, table tableDefinition) {
 		md.row(s.label(), scraped, list(waiting), list(inUse), list(acquire), optNum(m.CheckoutsPerRequest, 2),
 			keyedPair(m.HTTPQueuedMax, "read", "write", 0), keyedPair(m.HTTPInFlightMax, "read", "write", 0),
 			keyedPair(m.HTTPRefused, "queue_full", "wait_exceeded", 0), optNum(m.DocWriterQueuedMax, 0), settlements, optNum(m.LogDropped, 0))
+	}
+	for _, s := range steps {
+		if note := s.sum.Metrics.Note; note != "" {
+			md.line("\n%s: %s.", s.label(), note)
+		}
 	}
 }
 
