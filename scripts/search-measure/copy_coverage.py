@@ -6,7 +6,7 @@ from contextlib import closing
 from http.client import HTTPConnection, RemoteDisconnected
 from urllib.parse import urlsplit
 
-COUNT_SECONDS = 1
+COUNT_SECONDS = 0.05
 RETRY_SECONDS = 30
 RETRY_CODES = frozenset({"SEARCH_COVERAGE_FOLD_BEHIND", "SEARCH_COVERAGE_TIMEOUT"})
 COUNT_FIELDS = ("items", "current", "lacking", "failed", "oldest_lacking_seconds")
