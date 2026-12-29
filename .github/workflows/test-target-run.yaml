@@ -90,6 +90,26 @@ jobs:
           python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" check \
             --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
 
+      # Tests that compare the tree with its change base, such as the store's migration order
+      # tests, read @dispatch_migrations_base and the other change_base repositories. Give them
+      # the base the tested commit lands onto, as ci.yaml gives a pull request's merge its base.
+      - name: Stage the change base
+        run: |
+          set -euo pipefail
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin \
+            "$TESTED_SHA" '+refs/heads/main:refs/remotes/origin/main'
+          base=$(git merge-base "$TESTED_SHA" refs/remotes/origin/main)
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$base" "$snapshots" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+
+          stage = runpy.run_path(sys.argv[1])["stage"]
+          stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          PY
+          printf 'LEGION_BASE_SHA=%s\nLEGION_BASE_SNAPSHOTS=%s\n' "$base" "$snapshots" >> "$GITHUB_ENV"
+
       - name: Set up tested tools and configuration
         uses: ./.github/actions/setup-bazel
         with:

@@ -89,6 +89,7 @@ def check_checkout(checkout, output, request):
     write_json(output / "commits.json", {
         "workflow_sha": request["workflow_sha"], "tested_sha": actual,
         "requested_tested_sha": request["tested_sha"],
+        "change_base_sha": os.environ.get("LEGION_BASE_SHA", ""),
     })
     if actual != request["tested_sha"]:
         raise ValueError(f"tested HEAD {actual} does not match tested_sha {request['tested_sha']}")
@@ -129,6 +130,15 @@ def cache(args):
     print(f"shared build cache for {sha}: " + (
         "used" if use else f"not used, since the commit is neither the head of a branch of {repository} nor on main"
     ))
+
+
+def change_base_flags():
+    base = os.environ.get("LEGION_BASE_SHA", "")
+    if not base:
+        return []
+    if len(base) != 40 or base.strip("0123456789abcdef"):
+        raise ValueError(f"LEGION_BASE_SHA={base!r} is not a full commit id")
+    return [f"--repo_env=LEGION_BASE_SHA={base}", f"--build_metadata=CHANGE_BASE_SHA={base}"]
 
 
 def run(args):
@@ -189,6 +199,7 @@ def run(args):
         "bazel", "test", "--config=ci", "--nocache_test_results",
         f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
         f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
+        *change_base_flags(),
         "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
         f"--build_event_json_file={args.output / 'bep.json'}",
         "--build_event_json_file_path_conversion=false",
