@@ -252,12 +252,14 @@ type closeCheckRead struct {
 }
 
 type closeRun struct {
-	live      *liveFacts
-	blocks    []displaymodel.CheckBlock
-	words     checkWordsMemo
-	discovers bool
-	keys      closeKeySet
-	commits   []string
+	live          *liveFacts
+	blocks        []displaymodel.CheckBlock
+	answers       map[string]string
+	storedAnswers map[string]string
+	words         checkWordsMemo
+	discovers     bool
+	keys          closeKeySet
+	commits       []string
 }
 
 func (run *closeRun) queries(edit *delivery.CloseBasisEdit, copies closeCopies) delivery.CloseFactQueries {
@@ -321,17 +323,21 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 		return read, nil
 	}
 	read.copies = closeCopiesOf(reader)
-	if read.refusal != nil {
-		return read, nil
-	}
 	if read.run, err = s.closeRunOf(ctx, reader); err != nil {
 		return nil, err
 	}
-	if err := s.prepareCloseRun(ctx, pool, key, read); err != nil {
-		return nil, err
+	read.run.answers = make(map[string]string, len(results.Checks))
+	for _, check := range results.Checks {
+		read.run.answers[check.BlockID] = check.PassStands.Answer
 	}
-	if flushErr := read.run.live.requestOf(ctx).flushWholeReads(ctx, pool); flushErr != nil {
-		read.refusal, read.run = flushErr, nil
+	prepared := s.prepareCloseRun(ctx, pool, key, read)
+	flushed := read.run.live.requestOf(ctx).flushWholeReads(ctx, pool)
+	read.storedShared = read.run.live.storedShared
+	if prepared != nil {
+		return nil, prepared
+	}
+	if flushed != nil {
+		read.refusal, read.run = flushed, nil
 	}
 	return read, nil
 }
@@ -417,10 +423,13 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 		asked := run.keys.clone()
 		for {
 			var misses closeMisses
-			for _, view := range views {
+			for index, view := range views {
 				decided, err := s.decideFromStorage(ctx, q, key, read, view, asked)
 				if err != nil {
 					return err
+				}
+				if index == 0 {
+					run.storedAnswers = decided.answers
 				}
 				run.keys.add(decided.wanted)
 				misses.add(decided.misses)
@@ -475,13 +484,8 @@ type storedDecision struct {
 	misses  closeMisses
 }
 
-func (d storedDecision) passes() bool {
-	for _, answer := range d.answers {
-		if answer != model.PassStandsYes {
-			return false
-		}
-	}
-	return true
+func (d storedDecision) agrees(answers map[string]string) bool {
+	return maps.Equal(d.answers, answers)
 }
 
 func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, read *closeCheckRead, view delivery.CloseFacts, asked closeKeySet) (storedDecision, error) {
@@ -510,23 +514,27 @@ func (s *server) decideCloseAgain(ctx context.Context, q queryer, key string, re
 	if err != nil {
 		return err
 	}
-	if !stored.passes() {
+	want := read.run.answers
+	if read.refusal != nil {
+		want = read.run.storedAnswers
+	}
+	if !stored.agrees(want) {
 		return errStaleCloseChecks
 	}
-	if snapshot.Proposed == nil || !hasMergedCloseHead(snapshot.Proposed.Heads) {
+	if read.refusal != nil || snapshot.Proposed == nil || !hasMergedCloseHead(snapshot.Proposed.Heads) {
 		return nil
 	}
 	proposed, err := s.decideFromStorage(ctx, q, key, read, *snapshot.Proposed, read.run.keys)
 	if err != nil {
 		return err
 	}
-	if proposed.misses.any() {
+	switch {
+	case proposed.agrees(stored.answers):
+		return nil
+	case proposed.misses.any():
 		return errStaleCloseChecks
 	}
-	if !maps.Equal(proposed.answers, stored.answers) {
-		return closeBasisChanged(key)
-	}
-	return nil
+	return closeBasisChanged(key)
 }
 
 func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key string, read *closeCheckRead) (recheck bool, err error) {
@@ -689,14 +697,34 @@ func (run *statusChangeRun) closeEdit(key string) *delivery.CloseBasisEdit {
 }
 
 func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []statusChangeStep) error {
-	var keys []string
 	for _, step := range steps {
 		if run.closeReads[step.key] != nil {
 			run.server.settleIssueBeforeClose(run.outliving, step.key)
-			keys = append(keys, step.key)
+			run.closing = append(run.closing, step.key)
 		}
 	}
-	return run.confirmClosingChecks(ctx, keys)
+	return run.confirmClosingChecks(ctx, run.closing)
+}
+
+func (run *statusChangeRun) readAgainInGroup(key string) func(ctx context.Context) (*closeCheckRead, error) {
+	return func(ctx context.Context) (*closeCheckRead, error) {
+		s := run.server
+		read, err := s.readCloseChecks(ctx, key, run.closeEdit(key), false)
+		if err != nil || read == nil {
+			return read, err
+		}
+		if read.refusal == nil {
+			s.settleIssueBeforeClose(run.outliving, key)
+		}
+		if !read.storedShared {
+			return read, nil
+		}
+		run.closeReads[key] = read
+		if err := run.confirmClosingChecks(ctx, run.closing); err != nil {
+			return nil, err
+		}
+		return run.closeReads[key], nil
+	}
 }
 
 const statusChangeCloseConfirmations = 1 + closeCheckAttempts
@@ -723,13 +751,16 @@ func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []str
 
 func (s *server) closeWindows(ctx context.Context, keys []string, reads map[string]*closeCheckRead, windows int,
 	attempt func(ctx context.Context, key string, read *closeCheckRead) error) error {
-	confirmed := make([]int, len(keys))
+	confirmed, stale := make([]int, len(keys)), make([]int, len(keys))
 	tried, shared := 0, 0
 	due := func(at int) bool { return at == 0 || at < shared }
-	for range windows {
+	for slices.ContainsFunc(confirmed, due) {
 		for index, key := range keys {
 			if !due(confirmed[index]) {
 				continue
+			}
+			if stale[index] == windows {
+				return closeCheckInputsChanged(key)
 			}
 			tried++
 			given := reads[key]
@@ -740,15 +771,13 @@ func (s *server) closeWindows(ctx context.Context, keys []string, reads map[stri
 			switch {
 			case errors.Is(err, errStaleCloseChecks):
 				reads[key], confirmed[index] = nil, 0
+				stale[index]++
 			case err != nil:
 				return err
 			default:
 				confirmed[index] = tried
 			}
 		}
-		if !slices.ContainsFunc(confirmed, due) {
-			return nil
-		}
 	}
-	return closeCheckInputsChanged(keys[slices.IndexFunc(confirmed, due)])
+	return nil
 }

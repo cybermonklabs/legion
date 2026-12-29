@@ -1114,11 +1114,12 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 	t.Run("a decision whose answers all pass", func(t *testing.T) {
 		t.Parallel()
 		decided := storedDecision{answers: map[string]string{"k1": model.PassStandsYes}, misses: closeMisses{other: true}}
-		if !decided.passes() {
+		live := map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes}
+		if !decided.agrees(map[string]string{"k1": model.PassStandsYes}) {
 			t.Error("a decision whose every answer is yes refused for a miss its answers do not use")
 		}
 		decided.answers["k2"] = model.PassStandsUnknown
-		if decided.passes() {
+		if decided.agrees(live) {
 			t.Error("a decision with a check not known passed")
 		}
 	})

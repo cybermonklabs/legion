@@ -159,7 +159,7 @@ func runCloseCase(t *testing.T, c closeCase, path closePath, want closeWant) {
 	}
 	status := closeMatrixStatus(t, rig.database, rig.issue)
 	answer := rig.close(t, path)
-	if want.thenRetry && answer.Code == http.StatusServiceUnavailable {
+	if want.thenRetry && path == closeByPatch && answer.Code == http.StatusServiceUnavailable {
 		closeCheckRefusal(t, answer, closeChanged.status, closeChanged.code, closeChanged.names...)
 		closeCheckStatus(t, rig.database, rig.issue, status, false)
 		answer = rig.close(t, path)
@@ -257,7 +257,7 @@ func closeMatrixRows() []closeRow {
 		{"V17-c", closeLandingCases(closeLandings{landings: 2, cached: 2}, onEveryPath(closeTaken))},
 		{"V17-d", closeLandingCases(closeLandings{landings: 3, preSeed: true}, onEveryPath(closeTaken.atOnce()))},
 		{"V17-e", closeLandingCases(closeLandings{landings: 3, older: true, noAncestry: true}, onEveryPath(closeTaken.atOnce()))},
-		{"V17-f", closeLandingCases(closeLandings{landings: 3}, onEveryPath(closeWant{status: http.StatusOK, thenRetry: true}))},
+		{"V17-f", closeLandingCases(closeLandings{landings: 3}, byPath(closeWant{status: http.StatusOK, thenRetry: true}, closeTaken.confirmedIn(5), closeTaken))},
 		{"V17-g", []closeCase{closeHeadExclusionCase("unrelated_held_claim", onEveryPath(closeTaken.atOnce()))}},
 		{"OB-1", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeOptionBRig(closeHeld, closeHoldsYes)}}},
 		{"OB-2", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeOptionBRig(closeHeld, closeHoldsNo)}}},
@@ -277,7 +277,7 @@ func closeMatrixRows() []closeRow {
 		}},
 		{"O2-d", []closeCase{
 			{name: "parent_readable", want: onEveryPath(closeTaken.atOnce()), build: closeStoredOnlyRepositoryRig(true)},
-			{name: "parent_unseen", want: byPath(closeChanged, closeChanged, closeTaken), build: closeStoredOnlyRepositoryRig(false)},
+			{name: "parent_unseen", want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken), build: closeStoredOnlyRepositoryRig(false)},
 		}},
 		{"O1-c", []closeCase{closeRequiredHeadsCase("stored_move", false, false, true, onEveryPath(closeTaken))}},
 		{"O1-d", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeColdDefaultBranchRig}}},
@@ -289,6 +289,14 @@ func closeMatrixRows() []closeRow {
 		{"LR-C'", []closeCase{
 			{name: "a_linked_open_pull_request_adds_a_head", want: byPath(closeNotPassing("k1 (no"), closeNotPassing("k1 (no"), closeTaken), build: closeLinkAddedRig},
 			{name: "a_linked_merge_read_through_another_repository_adds_no_head", want: byPath(closeNotPassing("k1 (no"), closeNotPassing("k1 (no"), closeTaken), build: closeLinkedMergeWithoutHeadRig},
+		}},
+		{"PB-1", []closeCase{
+			{name: "a_hold_no_answer_uses", want: byPath(closeTaken.atOnce(), closeEditRefused, closeTaken), build: closeProposedHoldMissRig},
+			{name: "a_linked_merge_no_answer_uses", want: byPath(closeTaken.atOnce(), closeEditRefused, closeTaken), build: closeProposedLinkedMissRig},
+		}},
+		{"RF-1", []closeCase{
+			{name: "turns_before_the_write", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(4), closeNotPassing("k9 (no, no_result)")), build: closeRefusedBranchRig(true)},
+			{name: "stays", want: onEveryPath(closeNotPassing("k9 (no, no_result)").confirmedIn(1)), build: closeRefusedBranchRig(false)},
 		}},
 		{"LR-A", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeAbsentLinkRig}}},
 		{"P-LOOP", []closeCase{{want: byPath(closeParentLoop, closeEditRefused, closeTaken), build: closeOwnChildParentRig}}},

@@ -257,10 +257,13 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 	f.keys().branch(repo, branch, sha)
 	s := f.server
 	fetched := [3]string{strings.ToLower(repo), branch, sha}
-	answer := s.branches.ApplyCommitOnBranch(
+	answer, _, stored := s.branches.ApplyCommitOnBranch(
 		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), f.answers,
 		f.branchCarry(), repo, branch, sha, s.resultsNow(), f.branchFetches[fetched])
 	delete(f.branchFetches, fetched)
+	if stored {
+		f.storedShared = true
+	}
 	return answer
 }
 

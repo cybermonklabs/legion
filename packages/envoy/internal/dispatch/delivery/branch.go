@@ -126,17 +126,22 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // in carry rather than updating the process cache. It also passes answers (HeadAnswers),
 // where a merge it learned supplies the same membership answer as the row a writer would
 // have stored (UpsertPullRequestHead).
+//
+// It also returns the comparison it asked GitHub for, or nil when it asked none, which a later
+// call can pass as fetched in place of asking again, and whether it stored the answer.
 func (c *Branches) ApplyCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
-) BranchAnswer {
+) (answer BranchAnswer, asked *BranchComparison, stored bool) {
 	read := c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
 	if carry == nil && read.asked {
 		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
+		} else {
+			stored = true
 		}
 	}
-	return read.answer
+	return read.answer, read.compared, stored
 }
 
 func effectiveStoredBranchAnswer(row BranchCommit, found bool, now time.Time) BranchAnswer {
@@ -177,6 +182,7 @@ type branchRead struct {
 	asked    bool
 	branch   string
 	onBranch bool
+	compared *BranchComparison
 }
 
 func (c *Branches) readCommitOnBranch(
@@ -210,19 +216,21 @@ func (c *Branches) readCommitOnBranch(
 		return branchRead{answer: BranchUnknown}
 	}
 	var answer bool
+	var compared *BranchComparison
 	if fetched != nil && ctx.Err() == nil {
 		answer, err = fetched.onBranch, fetched.err
 	} else {
 		answer, err = askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
+		compared = &BranchComparison{onBranch: answer, err: err}
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
-			return branchRead{answer: BranchUnknown}
+			return branchRead{answer: BranchUnknown, compared: compared}
 		}
-		return branchRead{answer: BranchUnseen}
+		return branchRead{answer: BranchUnseen, compared: compared}
 	}
-	return branchRead{answer: branchAnswerOf(answer), asked: true, branch: branch, onBranch: answer}
+	return branchRead{answer: branchAnswerOf(answer), asked: true, branch: branch, onBranch: answer, compared: compared}
 }
 
 func branchAnswerOf(onBranch bool) BranchAnswer {
