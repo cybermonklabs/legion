@@ -216,7 +216,8 @@ func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 			map[string]any{"visibility": "private"}, accessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 	}
 	seen := 0
-	for _, route := range (&server{deps: f.deps}).routes() {
+	visits := visitsOf(t, true, everyRoute)
+	for _, route := range composedTable(true) {
 		path := readOnlyProbePath(route.Pattern)
 		if strings.HasSuffix(path, "/privacy-state/acks/x") {
 			path = strings.TrimSuffix(path, "/x") + "/archive"
@@ -225,6 +226,7 @@ func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 		ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
 		f.handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(ctx))
 		cancel()
+		visits.add(route)
 		seen++
 		var count int
 		if err := f.database.Pool.QueryRow(context.Background(), `SELECT count(*) FROM project_privacy_preparations`).Scan(&count); err != nil || count != 0 {

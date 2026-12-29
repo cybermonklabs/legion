@@ -24,7 +24,7 @@ type contentWriteProbe struct {
 
 func undeclaredDocumentRoutes() map[string]bool {
 	routes := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}
@@ -345,13 +345,14 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	}
 
 	table := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range composedTable(true) {
 		table[route.Method+" "+route.Pattern] = true
 	}
 	declared, undeclared := declaredContentWriteRoutes(), undeclaredDocumentRoutes()
 	if len(undeclared) == 0 {
 		t.Fatal("UNKNOWN: the route table holds no undeclared mutating route of a document, an ask or a comment, so no route was held to writing none")
 	}
+	visits := visitsOf(t, true, func(route apiRoute) bool { return declared[composedName(route)] || undeclared[composedName(route)] })
 	probed := map[string]bool{}
 	reached := 0
 	for _, probe := range probes {
@@ -368,6 +369,9 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}
 		if tour.routeRequests.requestsTo(probe.route) == requests {
 			t.Errorf("%s answered %d and the tour server's count of requests by route (routeCounting) stayed at %d", probe.route, answered.Code, requests)
+		}
+		if declared[probe.route] || undeclared[probe.route] {
+			visits.addNamed(probe.route)
 		}
 		wrote := contentWritesUnder(probe.route, probe.document) - before
 		switch {

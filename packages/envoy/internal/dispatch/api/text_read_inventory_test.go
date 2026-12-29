@@ -819,7 +819,7 @@ func reachesScopedText(typ reflect.Type, seen map[reflect.Type]bool) bool {
 func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
 	mounted := map[string]apiRoute{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method == http.MethodGet {
 			mounted[route.Method+" "+route.Pattern] = route
 		}
@@ -876,7 +876,9 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 			t.Errorf("%s is both in the inventory and excluded from it", key)
 		}
 	}
+	visits := visitsOf(t, false, func(route apiRoute) bool { return route.Method == http.MethodGet })
 	for _, key := range slices.Sorted(maps.Keys(mounted)) {
+		visits.addNamed(key)
 		shape := mounted[key].shape()
 		answers := []any{shape.Response}
 		for _, also := range shape.Also {

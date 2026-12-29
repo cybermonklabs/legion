@@ -89,6 +89,7 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 	const presented = "a-limited-token-walking-every-chain"
 	rig.broker.Says(presented, token.answer(caller.jkt))
 
+	visits := visitsOf(t, true, everyRoute)
 	walked, listed, refusedV2, listedV2 := 0, 0, 0, 0
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
@@ -124,6 +125,7 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 				refusedV2++
 			}
 		}
+		visits.add(route)
 		walked++
 	}
 
@@ -171,6 +173,7 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 	const presented = "a-limited-token-walking-the-mounted-server"
 	rig.broker.Says(presented, token.answer(caller.jkt))
 
+	visits := visitsOf(t, true, everyRoute)
 	walked := 0
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
@@ -184,6 +187,7 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 		} else if response.Code != want.status || (want.code != "" && gateRefusalOf(response).Code != want.code) {
 			t.Errorf("%s answered %s %d %s, want its handler's %d %s", name, token.kind, response.Code, response.Body.String(), want.status, want.code)
 		}
+		visits.add(route)
 		walked++
 	}
 

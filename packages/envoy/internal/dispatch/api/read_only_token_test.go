@@ -307,6 +307,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
 
 	for _, token := range tokens {
+		visits := visitsOf(t, true, everyRoute)
 		var tally readOnlyTally
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
@@ -350,6 +351,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
 				}
 			}
+			visits.add(route)
 			tally.count(want)
 		}
 

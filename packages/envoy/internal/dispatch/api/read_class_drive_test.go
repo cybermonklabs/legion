@@ -444,7 +444,7 @@ func sendsItsRow(rows *http.ServeMux, pattern, target string) bool {
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
-func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) {
+func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive, *visits) {
 	t.Helper()
 	only := map[string]bool{}
 	if class == readWritesNothing {
@@ -454,14 +454,14 @@ func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) 
 			}
 		}
 	}
+	inClass := func(route apiRoute) bool {
+		return route.Method == http.MethodGet && route.Read.Writes == class && (len(only) == 0 || only[composedName(route)])
+	}
 	var rows, missing []string
 	drives := map[string]rowDrive{}
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet || route.Read.Writes != class {
-			continue
-		}
-		if len(only) > 0 && !only[name] {
+		if !inClass(route) {
 			continue
 		}
 		drive, ok := readRowDrives[name]
@@ -492,7 +492,7 @@ func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) 
 	if len(rows) == 0 {
 		t.Fatal("no row to drive")
 	}
-	return rows, drives
+	return rows, drives, visitsOf(t, true, inClass)
 }
 
 type driveSend struct {
@@ -611,7 +611,7 @@ var (
 // If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, readWritesNothing)
+	rows, drives, visits := drivenRows(t, readWritesNothing)
 	worlds := max(1, min(len(rows), driveWorlds))
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
@@ -626,6 +626,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 						name := rows[at]
 						t.Run(name, func(t *testing.T) {
 							world.driveRead(t, name, drives[name], &tally)
+							visits.addNamed(name)
 						})
 					}
 					tail := world.tracer.window(t, "after the world's last row", driveCalibrationWindow, func() {})
@@ -896,7 +897,7 @@ func statementList(statements []drivenStatement) string {
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, readWritesState)
+	rows, drives, visits := drivenRows(t, readWritesState)
 	worlds := map[string]*driveWorld{}
 	stored := func(t *testing.T, world *driveWorld, drive rowDrive) int {
 		t.Helper()
@@ -931,6 +932,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			if after := stored(t, world, drive); after != 1 {
 				t.Errorf("GET %s: the store holds %d of what it writes (%s), want one", target, after, drive.stored)
 			}
+			visits.addNamed(name)
 		})
 	}
 }

@@ -151,7 +151,8 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	rig := newApproveOnlyRig(t, testServerOptions{testHooks: true})
 	walked, listed, introspection := 0, 0, 0
 	walking := readOnlyWalkToken{name: "the approve-only token", token: rig.approveOnly}
-	for _, route := range rig.served.routes() {
+	visits := visitsOf(t, true, everyRoute)
+	for _, route := range composedOf(rig.served) {
 		name := route.Method + " " + route.Pattern
 		response := rig.serve(walking.probe(t, rig.caller, route))
 		refused := refusedAsApproveOnly(response)
@@ -171,6 +172,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 		} else if route.CallerIntrospection {
 			introspection++
 		}
+		visits.add(route)
 		walked++
 	}
 	live := rig.send(t, rig.approveOnly, http.MethodGet, liveSocketPattern, nil)
@@ -199,7 +201,7 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 	deps := rig.deps
 	deps.ProcessRoles = roles.Of(roles.Rooms)
 	mux := http.NewServeMux()
-	register(mux, t.Context(), deps)
+	mountComposed(composedByApp, mux, t.Context(), deps)
 	answer := httptest.NewRecorder()
 	mux.ServeHTTP(answer, rig.caller.presenting(t, http.MethodGet, room, rig.approveOnly, nil))
 	if !refusedAsApproveOnly(answer) || gateRefusalOf(answer) != gateRefusalOf(api) {
@@ -220,7 +222,8 @@ func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 	rig := newApproveOnlyRig(t, testServerOptions{})
 	const keys = "approve-only-state-"
 	sent, left := 0, 0
-	for _, route := range rig.served.routes() {
+	visits := visitsOf(t, false, func(route apiRoute) bool { return route.ApproveStates != nil })
+	for _, route := range composedOf(rig.served) {
 		if route.ApproveStates == nil {
 			continue
 		}
@@ -242,6 +245,7 @@ func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 				left++
 			}
 		}
+		visits.add(route)
 	}
 	if sent == 0 || left == 0 {
 		t.Fatalf("the walk sent %d states the token may send and %d it may not; want both above zero", sent, left)

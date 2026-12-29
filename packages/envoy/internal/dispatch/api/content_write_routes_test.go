@@ -69,7 +69,7 @@ func (recorder contentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 
 func declaredContentWriteRoutes() map[string]bool {
 	declared := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range composedTable(true) {
 		if route.WritesContent {
 			declared[route.Method+" "+route.Pattern] = true
 		}
@@ -199,11 +199,12 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 		}
 		documents[version] = document
 	}
-	served := &server{deps: Deps{TestHooksEnabled: true}}
 	declared, bodies := 0, 0
-	for _, route := range served.routes() {
+	visits := visitsOf(t, true, everyRoute)
+	for _, route := range composedTable(true) {
 		name := route.Method + " " + route.Pattern
 		operation, held := documents[route.Version].Paths[route.Pattern][strings.ToLower(route.Method)]
+		visits.add(route)
 		if !route.WritesContent {
 			for media, body := range operation.RequestBody.Content {
 				bodies++
@@ -331,7 +332,7 @@ func (s *statusSeen) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 func unreachedUndeclaredWrites() (unreached []string, undeclared, reached int) {
 	reachedRoutes.Lock()
 	defer reachedRoutes.Unlock()
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}
