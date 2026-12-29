@@ -64,8 +64,22 @@ func openRepositories(t *testing.T) *Store {
 	return database
 }
 
+func readWords(t *testing.T, database *Store, repo string, number int, issue string) {
+	t.Helper()
+	settleItems(t, database)
+	tag, err := database.Pool.Exec(t.Context(), `update pull_request_items i set own_inputs = jsonb_build_object('version', 1, 'url', 'x',
+			'head_sha', h.head_sha, 'base_ref', h.base_ref, 'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest,
+			'inputs', '{"CitedIssues":[],"BranchKeys":[],"CommitKeys":[],"BodyTrailerKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[]}'::jsonb
+				|| jsonb_build_object('HeadRepo', h.repo, 'TitleKeys', array_remove(array[nullif($3::text, '')], null)))
+		from pull_request_heads h where h.repo = $1 and h.number = $2 and i.repo = lower(h.repo) and i.number = h.number`, repo, number, issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the words of %s#%d in %d items: %v", repo, number, tag.RowsAffected(), err)
+	}
+	changeRow(t, database, `select public.refresh_pull_request_item_claims(lower($1), $2)`, repo, number)
+}
+
 // storePullRequest stores a pull request whose own words name issue, or no issue where it is empty. unread leaves out the
-// record that holds those words.
+// delivery row that holds those words, and the whole read that proves them.
 func storePullRequest(t *testing.T, database *Store, repo string, number int, issue string, unread bool) {
 	t.Helper()
 	changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, head_ref, state) values ($1, $2, $3, 'work', 'open')`,
@@ -75,6 +89,7 @@ func storePullRequest(t *testing.T, database *Store, repo string, number int, is
 			values ($1::text, $2::int, 'Work', 'https://github.com/' || $1::text || '/pull/' || $2::int, 'carol')`, repo, number)
 		changeRow(t, database, `update delivery_pull_requests set `+wordsNamingNothing+` where repo = $1 and number = $2`, repo, number)
 		changeRow(t, database, `update delivery_pull_requests set attribution_title_keys = array_remove(array[nullif($3, '')], null) where repo = $1 and number = $2`, repo, number, issue)
+		readWords(t, database, repo, number, issue)
 	}
 	settleItems(t, database)
 }
@@ -252,7 +267,7 @@ func TestTheRepositoryListsAnswerTheRequestRoleAlone(t *testing.T) {
 		if err := database.Pool.QueryRow(t.Context(), `select concat_ws(' ', prosecdef, provolatile, proparallel, proconfig,
 				has_function_privilege('dispatch_app', oid, 'EXECUTE'),
 				exists (select from aclexplode(coalesce(proacl, acldefault('f', proowner))) held
-					where held.grantee not in (proowner, 'dispatch_app'::regrole::oid, 'dispatch_open'::regrole::oid)))
+					where held.grantee not in (proowner, 'dispatch_app'::regrole::oid) and held.grantee is distinct from to_regrole('dispatch_open')::oid))
 			from pg_proc where oid = ('public.' || $1 || '()')::regprocedure`, name).Scan(&held); err != nil {
 			t.Fatal(err)
 		}

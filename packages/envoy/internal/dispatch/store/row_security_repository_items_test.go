@@ -174,6 +174,9 @@ func TestItemClaimsReachEveryRowOfAPullRequestAndOutliveItsHead(t *testing.T) {
 		values ('Acme/Widgets', 1, 'Work', 'https://github.com/acme/widgets/pull/1', 'carol', 'KEYCASE-3')`)
 	changeRow(t, database, `update delivery_pull_requests set `+wordsNamingNothing)
 	settleItems(t, database)
+	requireItemTargets(t, database.Pool, "with the words that its delivery row holds, which prove no whole read", 1, "GAMMA", "SEEDA")
+	readWords(t, database, "acme/widgets", 1, "")
+	settleItems(t, database)
 	requireItemTargets(t, database.Pool, "once the words of the reopened pull request are read", 1, "GAMMA")
 }
 

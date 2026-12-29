@@ -63,18 +63,22 @@ func plainStampForms(t *testing.T, name string) map[string]string {
 	if oneProject == short {
 		t.Fatalf("the short way of the stamp of %s gives no target", name)
 	}
-	if !twoSearches.MatchString(short) || !twoSearches.MatchString(stamp[end:]) {
-		t.Fatalf("a way of the stamp of %s does not search for an artifact's address and its id apart", name)
+	forms := map[string]string{
+		"full":      stamp[:start] + stamp[end:],
+		"as_built":  stamp,
+		"marked":    stamp[:end] + "new.owner := '" + plainStampMark + "';\nreturn new;\n" + stamp[end:],
+		"unguarded": stamp[:start] + unasked + stamp[end:],
+		"own_alone": stamp[:start] + oneProject + stamp[end:],
 	}
-	return map[string]string{
-		"full":       stamp[:start] + stamp[end:],
-		"as_built":   stamp,
-		"marked":     stamp[:end] + "new.owner := '" + plainStampMark + "';\nreturn new;\n" + stamp[end:],
-		"one_search": withOneSearch(stamp),
-		"unguarded":  stamp[:start] + unasked + stamp[end:],
-		"own_alone":  stamp[:start] + oneProject + stamp[end:],
-		"swapped":    strings.ReplaceAll(stamp, ", '/') > 0 then", ", '/') = 0 then"),
+	apart := twoSearches.MatchString(short) && twoSearches.MatchString(stamp[end:])
+	if apart == plainStampTables[name].byID {
+		t.Fatalf("the ways of the stamp of %s search for an artifact's address and its id apart: %t, want %t", name, apart, !apart)
 	}
+	if apart {
+		forms["one_search"] = withOneSearch(stamp)
+		forms["swapped"] = strings.ReplaceAll(stamp, ", '/') > 0 then", ", '/') = 0 then")
+	}
+	return forms
 }
 
 // plainEnd is one row that a link can name, and the project that the item, its node and its workflow node give a stamp
@@ -259,6 +263,7 @@ type plainStampTable struct {
 	from, to func(plainLink) []string
 	// bare is a source end of which every row that the stamp reads is there without keys.
 	bare string
+	byID bool
 }
 
 const (
@@ -331,6 +336,17 @@ var plainStampTables = map[string]plainStampTable{
 			return append(itemFrom(link), "PLAIN")
 		},
 		bare: bareMessage,
+	},
+	"embeddings": {
+		insert: `insert into %s (kind, id, text_snapshot, content_hash)
+			select case from_kind when 'issue' then 'issue' when 'artifact' then 'document_block' else 'message_block' end,
+				case from_kind when 'issue' then from_id when 'artifact' then from_id || '#b1' else 'message/' || from_id || '#b1' end, 'a window', 'hash' from ` + plainLinks,
+		link: `case kind when 'issue' then 'issue ' || id when 'document_block' then 'artifact ' || split_part(id, '#', 1)
+			else 'message ' || split_part(split_part(id, '#', 1), '/', 2) end || ' to  '`,
+		sources: func(end plainEnd) bool {
+			return end.kind == "issue" || end.kind == "message" || end.kind == "artifact" && strings.HasPrefix(end.id, "98000000-") && !strings.Contains(end.id, "/")
+		},
+		from: itemFrom, bare: bareMessage, byID: true,
 	},
 }
 
@@ -494,7 +510,7 @@ func requireShortWay(t *testing.T, database *Store, name string, ends []plainEnd
 			if built := held["as_built"][row]; full != built {
 				t.Errorf("%s: the stamp gives %s, and its full way alone %s", what, built, full)
 			}
-			if one := held["one_search"][row]; full != one {
+			if one := held["one_search"][row]; !table.byID && full != one {
 				t.Errorf("%s: one search for an address and an id gives %s, and two give %s", what, one, full)
 			}
 			tookShort := !strings.Contains(held["marked"][row], plainStampMark)
@@ -505,7 +521,7 @@ func requireShortWay(t *testing.T, database *Store, name string, ends []plainEnd
 				short++
 			}
 			for control := range plainControls {
-				if held[control][row] != full {
+				if held[control] != nil && held[control][row] != full {
 					wrong[control]++
 				}
 			}
@@ -549,7 +565,7 @@ func requireShortWay(t *testing.T, database *Store, name string, ends []plainEnd
 		t.Error("no row takes the short way")
 	}
 	for control, lacks := range plainControls {
-		if wrong[control] == 0 && (table.to != nil || control != "own_alone") {
+		if wrong[control] == 0 && (table.to != nil || control != "own_alone") && (!table.byID || control != "swapped") {
 			t.Errorf("control: without %s, the short way gives the same keys, so the comparison does not show it", lacks)
 		}
 	}

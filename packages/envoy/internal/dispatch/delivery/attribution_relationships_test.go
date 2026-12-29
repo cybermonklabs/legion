@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -171,6 +172,22 @@ func TestDeliveryPullRequestCopiesLiveKeysBeforeCommit(t *testing.T) {
 	requireTargets(t, ctx, pool, "the changes after that transaction rolled back", changesOfPullRequest, pr.Repo, pr.Number, targetsDeliveryProject)
 }
 
+func storeWholeReadNamingNothing(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) {
+	t.Helper()
+	tag, err := pool.Exec(ctx, `update pull_request_items i set own_inputs = jsonb_build_object('version', $3::integer, 'url', 'x', 'inputs',
+			'{"TitleKeys":[],"CitedIssues":[],"BranchKeys":[],"CommitKeys":[],"BodyTrailerKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[]}'::jsonb
+				|| jsonb_build_object('HeadRepo', $1::text))
+			|| coalesce((select jsonb_build_object('head_sha', h.head_sha, 'base_ref', h.base_ref, 'head_ref', h.head_ref, 'title', h.title,
+				'read_inputs_digest', h.read_inputs_digest) from pull_request_heads h where h.repo = $1 and h.number = $2), '{}')
+		where i.repo = $1 and i.number = $2`, repo, number, attributiontext.Version)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the whole read of %s#%d in %d items: %v", repo, number, tag.RowsAffected(), err)
+	}
+	if _, err := pool.Exec(ctx, refreshItemClaims, repo, number); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"move head", "follow head", "move unheaded"} {
@@ -202,6 +219,7 @@ func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			storeWholeReadNamingNothing(t, ctx, pool, repo, number)
 			requireTargets(t, ctx, pool, "the changes before the stored attribution moved", changesOfPullRequest, repo, number, targetsDeliveryProject)
 			if n, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil || n != 1 {
 				t.Fatalf("stored attribution moved %d rows, %v; want one", n, err)

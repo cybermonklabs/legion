@@ -3,7 +3,6 @@ package store
 import (
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,7 +35,11 @@ end $$`)
 	if err := deleter.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the handoff after its issue is deleted", written); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
-		t.Errorf("a handoff of a deleted issue answers %v, want a foreign key violation", err)
+	if err := testwait.Receive(t, "the handoff after its issue is deleted", written); err != nil {
+		t.Fatalf("store a handoff of a deleted issue without the foreign key: %v", err)
 	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	contentWant(t, database, `select project_key from handoffs where id = '96000000-0000-4000-8000-000000000003'`, NobodyTarget)
 }

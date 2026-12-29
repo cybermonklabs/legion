@@ -1394,9 +1394,33 @@ func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 	return false
 }
 
+var seedLiteralReads = regexp.MustCompile(`\bfrom (\w+)\b`)
+
+func seedReads(table string) []string {
+	var reads []string
+	for name, entry := range applyOrderSeedValues {
+		if owner, _, _ := strings.Cut(name, "."); owner != table {
+			continue
+		}
+		for _, row := range append([]map[string]string{{"": entry.literal}}, entry.rows...) {
+			for _, literal := range row {
+				for _, read := range seedLiteralReads.FindAllStringSubmatch(literal, -1) {
+					reads = append(reads, read[1])
+				}
+			}
+		}
+	}
+	return reads
+}
+
 func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	parents := map[string][]string{}
 	for name, table := range tables {
+		for _, read := range seedReads(name) {
+			if read != name && tables[read] != nil {
+				parents[name] = append(parents[name], read)
+			}
+		}
 		for _, key := range table.keys {
 			if key.parent != name && tables[key.parent] != nil && seedWritesKey(table, key) {
 				parents[name] = append(parents[name], key.parent)
@@ -1455,7 +1479,7 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 					cycle = append(cycle, name)
 				}
 			}
-			return nil, fmt.Errorf("the foreign keys or required row-security parents of %s form a cycle, so no one of them can be written first: give one of them a table entry in applyOrderSeedValues whose rows set the foreign key that closes the cycle, or correct its required parent",
+			return nil, fmt.Errorf("the foreign keys, the tables their seed reads or required row-security parents of %s form a cycle, so no one of them can be written first: give one of them a table entry in applyOrderSeedValues whose rows set the foreign key that closes the cycle, or correct its required parent",
 				strings.Join(cycle, ", "))
 		}
 		placed[ready] = true

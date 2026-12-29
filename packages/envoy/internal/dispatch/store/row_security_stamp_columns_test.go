@@ -55,6 +55,8 @@ func seedStampSources(t *testing.T, database *Store) {
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
 		`update request_key_steps set entry = '{"key":"KEYCASE-1"}'`,
 		`update request_keys set recovery = jsonb_build_object('message_id', (select id from messages order by ctid limit 1))`,
+		`insert into key_fills (table_name, started_at) values ('session_titles', now())`,
+		`update session_titles set session_id = session_id`,
 	} {
 		contentExec(t, database, statement)
 	}
@@ -154,6 +156,7 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"ci_commit_statuses", commit},
 		{"ci_workflow_jobs", commit},
 		{"ci_workflow_runs", commit},
+		{"ci_workflow_runs", map[string]any{"repo": repo, "head_sha": "landed", "run_id": 900000001, "check_suite_id": 900000001, "on_default_branch": true, "event": "push"}},
 		{"ci_merged_head_runs", map[string]any{"repo": repo, "pull_request": 1}},
 		{"merge_bot_outcomes", pullRequest},
 		{"merge_bot_pull_request_claims", map[string]any{"repo": repo, "number": 1, "body_issue_key": "KEYCASE-2"}},
@@ -172,6 +175,7 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"pull_request_window_facts", pullRequest},
 		{"pull_request_window_files", pullRequest},
 		{"branch_commits", map[string]any{"repo": repo, "sha": "shared"}},
+		{"merge_window_repositories", map[string]any{"repo": "acme/gadgets", "default_branch": "dave", "base_sha": "tip"}},
 		{"ci_check_map_heads", map[string]any{"repo": repo, "commit_sha": "shared"}},
 		{"ci_check_maps", map[string]any{"repo": repo, "commit_sha": "shared"}},
 		{"commit_holds", map[string]any{"repo": repo, "commit_sha": "shared", "merge_sha": "none"}},
@@ -179,6 +183,7 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"merge_window_code_owners", map[string]any{"repo": repo}},
 		{"merge_window_repositories", map[string]any{"repo": repo, "default_branch": "main", "base_sha": "tip"}},
 		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "refs/heads/gh-readonly-queue/main/pr-1-base", "head_sha": "none", "base_sha": "tip"}},
+		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "refs/heads/gh-readonly-queue/main/pr-2-base", "head_sha": "moved-key", "base_sha": "tip"}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "members": listed, "commits": []any{}, "sha": "none"}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "id": movedVersion, "members": listedOther, "commits": []any{}, "ended_at": "2026-01-01T00:00:00Z"}},
 		{"merge_bot_merges", map[string]any{"repo": repo, "layers": listed}},
@@ -232,6 +237,9 @@ const (
 	copiesLending       = `type = 'merge_window.stack_lending_changed', payload = '{"repo":"acme/widgets","lending":[{"lower":1,"lender":2}]}'`
 	copiesMissingDeploy = `type = 'deploy.recorded', payload = '{"repo":"acme/widgets","program":"gone","commit":"gone"}'`
 )
+
+// The form of a CI row whose commit nobody knows. Only its run can say that the commit is one of the default branch.
+const ofUnknownCommit = `head_sha = 'gone'`
 
 // stampStates are further forms of a table's row, for the columns that its seeded form leaves without effect and the
 // sources that it does not name. A form that no one update can reach has its updates joined by "then".
@@ -293,7 +301,7 @@ var stampStates = map[string][]string{
 	"message_block_refs": {namesOtherIssue},
 	"refs":               {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
 	"priority_tuples":    {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
-	"graph_nodes":        {`kind = 'message', id = '` + movedMessage + `'`, `kind = 'note', id = 'unplaced-note', made_by = '{"kind":"user","id":"carol"}'`},
+	"graph_nodes":        {`kind = 'interaction', id = '` + movedRequest + `'`, `kind = 'message', id = '` + movedMessage + `'`, `kind = 'note', id = 'unplaced-note', made_by = '{"kind":"user","id":"carol"}'`},
 	"graph_tuples": {
 		`from_kind = 'handoff', from_id = '` + movedHandoff + `', ` + namesOtherIssue,
 		`from_kind = 'note', from_id = 'missing-node', to_kind = 'note', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
@@ -306,6 +314,11 @@ var stampStates = map[string][]string{
 		`from_kind = 'step', from_id = 'stamp-node', ` + namesOtherIssue,
 		`from_kind = 'step', from_id = 'missing-node', to_kind = 'step', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
 	},
+	"ci_check_runs":         {ofUnknownCommit},
+	"ci_check_suites":       {ofUnknownCommit},
+	"ci_workflow_jobs":      {ofUnknownCommit},
+	"ci_workflow_runs":      {ofUnknownCommit + `, event = 'push', on_default_branch = false`, ofUnknownCommit + `, event = 'pull_request', on_default_branch = true`},
+	"deploys":               {`commit_sha = 'gone'`},
 	"merge_bot_tree_checks": {`members = '[]'`},
 	"delivery_changes": {
 		`kind = 'pull_request', repo = 'acme/widgets', ref = '1', copied_owner_required = true`,
@@ -313,7 +326,8 @@ var stampStates = map[string][]string{
 		`kind = 'issue_facts', repo = 'SEEDB', ref = 'KEYCASE-1'`,
 	},
 	"delivery_pull_requests":         {`item_words_unread = false`},
-	"delivery_runs":                  {`pr_number = null`},
+	"delivery_runs":                  {`pr_number = null`, `pr_number = null, head_sha = 'gone', head_branch = 'main', event = 'push'`},
+	"branch_commits":                 {`sha = 'gone', branch = 'main', on_branch = false`, `sha = 'gone', repo = 'acme/gadgets', branch = 'work', on_branch = true`},
 	"merge_window_stack_lending":     {`lower_pr = 0, lender_pr = 0`, `lender_pr = 1, lower_issue = '', lender_issue = ''`},
 	"pull_request_attribution_moves": {`number = 0`, `from_key = '', to_key = ''`},
 	"pull_request_heads":             {`item_words_unread = false`},
@@ -331,7 +345,7 @@ var stampValues = map[string][]string{
 	"jsonb": {
 		`{"kind":"user","id":"dave","project":"SEEDB"}`, `[{"kind":"user","id":"dave","project":"SEEDB"}]`, `{"kind":"user","id":"dave"}`,
 		`{"project":"SEEDB"}`, `{"kind":"issue","id":"KEYCASE-2"}`, `{"id":"` + movedMessage + `"}`, `{"id":"` + movedComment + `"}`,
-		`{"message_id":"` + movedMessage + `"}`, `{"key":"KEYCASE-2"}`, `{"plan":"1"}`, `{}`, `[{"number":2}]`,
+		`{"message_id":"` + movedMessage + `"}`, `{"key":"KEYCASE-2"}`, `{"plan":"1"}`, `{"source":"going_requests"}`, `{}`, `[{"number":2}]`,
 	},
 	"boolean": {"true", "false"},
 	"text[]":  {`{SEEDB}`, `{KEYCASE-2}`, `{person:dave}`, `{dave}`, `{}`},

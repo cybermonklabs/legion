@@ -109,18 +109,23 @@ func TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents(t *testing.T) {
 		fills   []string
 		written bool
 		keys    string
+		ruled   bool
 	}{
-		{"before any walk", nil, false, "{}"},
-		{"during the first walk", []string{began + `('events', now())`}, true, "{HIDE}"},
-		{"between the walks", []string{ended + `('events', now(), now())`}, false, "{}"},
-		{"during the second walk", []string{ended + `('events', now(), now())`, began + `('events_source_rule', now())`}, true, "{HIDE}"},
-		{"after both walks", []string{ended + `('events', now(), now()), ('events_source_rule', now(), now())`}, true, "{HIDE} f f"},
+		{"before any walk", nil, false, "{}", false},
+		{"during the first walk", []string{began + `('events', now())`}, true, "{HIDE}", false},
+		{"between the walks", []string{ended + `('events', now(), now())`}, false, "{}", false},
+		{"during the second walk", []string{ended + `('events', now(), now())`, began + `('events_source_rule', now())`}, true, "{HIDE}", false},
+		{"after both walks", []string{ended + `('events', now(), now()), ('events_source_rule', now(), now())`}, true, "{HIDE}", true},
 	} {
-		for _, first := range []struct{ name, types, unfill, write string }{
+		for _, first := range []struct{ name, types, unfill, write, rule string }{
 			{"a deploy", "deploy.%", `update deploys set target_project_keys = null, source_rule_required = null, words_unread = null`,
-				keyFillTableSetting("deploys") + `; update deploys set target_project_keys = target_project_keys`},
-			{"an item", "issue.%", `delete from pull_request_item_heads; delete from pull_request_items`, `select public.fill_pull_request_item_claims('acme/free', 11)`},
+				keyFillTableSetting("deploys") + `; update deploys set target_project_keys = target_project_keys`, "f f"},
+			{"an item", "issue.%", `delete from pull_request_item_heads; delete from pull_request_items`, `select public.fill_pull_request_item_claims('acme/free', 11)`, "t t"},
 		} {
+			want := state.keys
+			if state.ruled {
+				want += " " + first.rule
+			}
 			inRolledBack(t, database, func(tx pgx.Tx) {
 				read := func() (versions, keys string) {
 					t.Helper()
@@ -138,8 +143,8 @@ func TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents(t *testing.T) {
 				}
 				before, _ := read()
 				ownerExec(t, tx, first.write)
-				if after, keys := read(); (after != before) != state.written || keys != state.keys {
-					t.Errorf("%s, the first keys of %s write its events: %t, want %t, and leave them %q, want %q", state.name, first.name, after != before, state.written, keys, state.keys)
+				if after, keys := read(); (after != before) != state.written || keys != want {
+					t.Errorf("%s, the first keys of %s write its events: %t, want %t, and leave them %q, want %q", state.name, first.name, after != before, state.written, keys, want)
 				}
 			})
 		}

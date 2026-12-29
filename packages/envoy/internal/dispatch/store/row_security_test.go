@@ -36,6 +36,14 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 			t.Errorf("installed row-security relation %s is absent from the migrated catalog", name)
 			continue
 		}
+		if entry.TargetOnly && !entry.sourceRuled() {
+			for _, column := range RowSecurityClasses.KeyColumns(name) {
+				if !slices.Contains(relation.Columns, column) {
+					t.Errorf("target-only relation %s lacks target column %s", name, column)
+				}
+			}
+			continue
+		}
 		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, name)
 		if err != nil {
 			t.Errorf("installed row-security metadata for %s: %v", name, err)

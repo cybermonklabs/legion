@@ -144,7 +144,7 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "made_by": map[string]any{"kind": "session", "id": "maker", "project": "ALPHA"}})
+	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "project_key": "ALPHA", "made_by": map[string]any{"kind": "session", "id": "maker", "project": "ALPHA"}})
 	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "role", "to_kind": "value", "to_id": "tester"})
 	filling, err := database.Pool.Begin(ctx)
 	if err != nil {
