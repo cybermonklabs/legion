@@ -220,7 +220,7 @@ describe("the built Codex plugin", () => {
 describe("the independent codex-envoy package", () => {
   const pluginRoot = resolve(packageRoot, "..", "..", "plugins", "codex-envoy")
   const pluginJson = JSON.parse(readFileSync(join(pluginRoot, ".codex-plugin", "plugin.json"), "utf8"))
-  const hooksJson = JSON.parse(readFileSync(join(pluginRoot, ".codex-plugin", "hooks.json"), "utf8"))
+  const hooksJson = JSON.parse(readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8"))
   const pkg = JSON.parse(readFileSync(join(pluginRoot, "package.json"), "utf8"))
 
   test("the build script produces every dist/ file the manifests reference", () => {
@@ -258,8 +258,24 @@ describe("the independent codex-envoy package", () => {
     for (const entry of entries) {
       expect(existsSync(resolve(pluginRoot, entry))).toBe(true)
     }
-    // no hooks/ directory ships with the package (no TS shims)
-    expect(pkg.files).not.toContain("hooks/**")
+    // hooks/ ships the hooks manifest (hooks/hooks.json), not TS sources
+    expect(pkg.files).toContain("hooks/**")
+  })
+
+  test("hooks sit at hooks/hooks.json, where Codex reads them", () => {
+    expect(existsSync(join(pluginRoot, "hooks", "hooks.json"))).toBe(true)
+    expect(existsSync(join(pluginRoot, ".codex-plugin", "hooks.json"))).toBe(false)
+    expect(pkg.files).toContain("hooks/**")
+  })
+
+  test("the env_vars match the canonical codex plugin", () => {
+    const canonical = JSON.parse(readFileSync(join(packageRoot, "codex", ".codex-plugin", "plugin.json"), "utf8"))
+    const canonicalVars = new Set(canonical.mcpServers.envoy.env_vars as string[])
+    const independentVars = new Set(pluginJson.mcpServers.envoy.env_vars as string[])
+    const missing = [...canonicalVars].filter((v) => !independentVars.has(v))
+    const extra = [...independentVars].filter((v) => !canonicalVars.has(v))
+    expect(missing).toEqual([])
+    expect(extra).toEqual([])
   })
 
   test("the fronted skill list covers every linked skill name", () => {

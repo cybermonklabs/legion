@@ -1,34 +1,55 @@
 /**
- * Prepack for codex-envoy: stage fronted skills via the shared script,
- * then apply the codexSkill transform so disable-model-invocation skills
- * get the Codex-native policy (openai.yaml with allow_implicit_invocation).
+ * Prepack transform for codex-envoy: runs after fronted-pack-skills.sh
+ * stages raw copies into skills/.
  *
- * postpack (--restore) delegates to the shared script, which removes
- * the staged copies and restores .gitkeep.
+ * Applies the codexSkill transform to each staged skill, so skills with
+ * disable-model-invocation: true get the Codex-native policy
+ * (agents/openai.yaml with allow_implicit_invocation: false and interface
+ * metadata), and that field is removed from the SKILL.md front matter.
+ *
+ * On failure, restores the staged skills to the fronted-pack-skills.sh
+ * state (--restore) so the working tree is not left with a partial
+ * transform.
  */
-import { readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs"
+import { chmodSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { codexSkill } from "../../../packages/claude-envoy/scripts/build"
+import { execSync } from "node:child_process"
 
 const pluginRoot = resolve(import.meta.dir, "..")
 const skillsDir = join(pluginRoot, "skills")
+const restoreScript = resolve(pluginRoot, "..", "..", "scripts", "fronted-pack-skills.sh")
 
-// The shared script has already staged the fronted skills into skills/
-// (called from the shell wrapper). Apply the codexSkill transform to each.
-for (const name of readdirSync(skillsDir)) {
-  if (name === ".gitkeep") continue
-  const skillFile = join(skillsDir, name, "SKILL.md")
-  let source: string
+function restore(): void {
   try {
-    source = readFileSync(skillFile, "utf8")
+    execSync(`bash ${JSON.stringify(restoreScript)} --restore`, { cwd: pluginRoot, stdio: "inherit" })
   } catch {
-    continue
+    // best effort
   }
-  const { skill, openaiYaml } = codexSkill(name, source)
-  if (skill !== source) writeFileSync(skillFile, skill)
-  if (openaiYaml !== null) {
-    const agents = join(skillsDir, name, "agents")
-    mkdirSync(agents, { recursive: true })
-    writeFileSync(join(agents, "openai.yaml"), openaiYaml)
+}
+
+// The shared script has already staged the fronted skills into skills/.
+// Apply the codexSkill transform to each.
+try {
+  for (const name of readdirSync(skillsDir)) {
+    if (name === ".gitkeep") continue
+    const skillFile = join(skillsDir, name, "SKILL.md")
+    const source = readFileSync(skillFile, "utf8")
+    const { skill, openaiYaml } = codexSkill(name, source)
+    if (skill !== source) {
+      writeFileSync(skillFile, skill)
+      chmodSync(skillFile, 0o644)
+    }
+    if (openaiYaml !== null) {
+      const agents = join(skillsDir, name, "agents")
+      mkdirSync(agents, { recursive: true })
+      chmodSync(agents, 0o755)
+      const openaiFile = join(agents, "openai.yaml")
+      writeFileSync(openaiFile, openaiYaml)
+      chmodSync(openaiFile, 0o644)
+    }
   }
+} catch (error) {
+  restore()
+  throw error
 }

@@ -11,6 +11,7 @@
     ".codex-plugin/**",
     "bin/**",
     "dist/**",
+    "hooks/**",
     "skills/**",
     "README.md"
   ],
