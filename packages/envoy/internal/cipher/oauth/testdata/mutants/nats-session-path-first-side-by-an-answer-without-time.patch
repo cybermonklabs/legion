@@ -6,12 +6,12 @@
 # must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-passed-deadline/bound-to-the-listener-alone/on-none
 --- a/packages/envoy/internal/ciphertoken/hub.go
 +++ b/packages/envoy/internal/ciphertoken/hub.go
-@@ -28,9 +28,6 @@
+@@ -31,9 +31,6 @@
  	case answer.Held:
  		return ErrPersonHeld
  	}
 -	valid, err := ValidFor(answer)
--	if err == nil && valid <= 0 {
+-	if err == nil && valid <= took {
 -		return Exhausted(answer)
 -	}
 +	_, err := ValidFor(answer)
