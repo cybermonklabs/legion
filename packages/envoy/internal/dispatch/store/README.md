@@ -59,7 +59,7 @@ That command exits 1 for a recorded version that its image has no file of, as af
 ## Commit outcomes
 
 A COMMIT error can leave the database's outcome unknown, even when the error is cancellation.
-`CommitWasNotSent` recognizes the returned COMMIT errors that prove COMMIT was never sent, so none of the transaction's writes can commit: a canceled request rolled back before COMMIT, a failed `BeforeCommit` step, and pgx's unsent-COMMIT errors.
+`CommitWasNotSent` recognizes the returned COMMIT errors that prove COMMIT was never sent, so none of the transaction's writes can commit: a transaction rolled back before COMMIT on a canceled context, a failed `BeforeCommit` step, and pgx's unsent-COMMIT errors.
 PostgreSQL's refusal of a COMMIT it received also stores nothing, and the predicate does not recognize it.
 It is not a classifier for statement errors and does not authorize an automatic retry.
 

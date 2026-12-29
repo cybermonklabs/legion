@@ -265,13 +265,15 @@ func (c *cancelConn) Close() error {
 }
 
 // Commit commits tx on ctx, and once ctx has ended canceled, rolls it back as Rollback does and
-// answers ctx's error: pgx refuses to send a commit on an ended context and closes the connection for
-// its open transaction, so a statement that ended with its result as its client left would cost the
-// connection that its cancel left usable.
+// answers CommitNotSentError around ctx's error, since it sent no COMMIT: pgx refuses to send a
+// commit on an ended context and closes the connection for its open transaction, so a statement
+// that ended with its result as its client left would cost the connection that its cancel left
+// usable. A cancellation after that point answers pgx's own error, which alone does not say
+// whether COMMIT reached the server.
 func Commit(ctx context.Context, tx pgx.Tx) error {
 	if ctx.Err() == context.Canceled {
 		_ = Rollback(ctx, tx)
-		return ctx.Err()
+		return &CommitNotSentError{Err: ctx.Err()}
 	}
 	return tx.Commit(ctx)
 }
