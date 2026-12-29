@@ -583,6 +583,7 @@ test("CLI records broker approval only when the per-call proxy and CA reach the 
     },
   });
   const tunnels: string[] = [];
+  let authenticatedTunnels = 0;
   const relay = createServer();
   relay.on("connect", (request, client, head) => {
     tunnels.push(request.url ?? "");
@@ -594,6 +595,7 @@ test("CLI records broker approval only when the per-call proxy and CA reach the 
       return;
     }
     const socket = connect(Number(source.url.port), "127.0.0.1", () => {
+      authenticatedTunnels++;
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length) socket.write(head);
       socket.pipe(client).pipe(socket);
@@ -620,11 +622,43 @@ test("CLI records broker approval only when the per-call proxy and CA reach the 
     );
     const unexpectedOrigin = "https://other.approval.test";
     for (const trial of [
-      { proxy: undefined, ca: matchingCA, origin, status: 502, tunnels: 0, accepted: 0 },
-      { proxy, ca: matchingCA, origin: unexpectedOrigin, status: 502, tunnels: 0, accepted: 0 },
-      { proxy, ca: mismatchedCA, origin, status: 502, tunnels: 1, accepted: 0 },
+      {
+        proxy: undefined,
+        ca: matchingCA,
+        origin,
+        status: 502,
+        tunnels: 0,
+        accepted: 0,
+        reason: "approval-transport-required",
+      },
+      {
+        proxy,
+        ca: matchingCA,
+        origin: unexpectedOrigin,
+        status: 502,
+        tunnels: 0,
+        accepted: 0,
+        reason: "upstream-origin-mismatch",
+      },
+      {
+        proxy,
+        ca: mismatchedCA,
+        origin,
+        status: 502,
+        tunnels: 1,
+        accepted: 0,
+        reason: "upstream-unavailable",
+      },
       { proxy, ca: matchingCA, origin, status: 201, tunnels: 2, accepted: 1 },
-      { proxy, ca: mismatchedCA, origin, status: 502, tunnels: 3, accepted: 1 },
+      {
+        proxy,
+        ca: mismatchedCA,
+        origin,
+        status: 502,
+        tunnels: 3,
+        accepted: 1,
+        reason: "upstream-unavailable",
+      },
     ]) {
       const send = requestLogFetch({
         url: run.url,
@@ -644,6 +678,7 @@ test("CLI records broker approval only when the per-call proxy and CA reach the 
       });
       expect(response.status).toBe(trial.status);
       expect(tunnels).toEqual(Array(trial.tunnels).fill("dispatch.approval.test:443"));
+      expect(authenticatedTunnels).toBe(trial.tunnels);
       expect(accepted).toEqual(Array(trial.accepted).fill(sourceReceipt));
       const evidence = await readFile(run.log, "utf8");
       const id = response.headers.get("x-request-log-id");
@@ -659,6 +694,7 @@ test("CLI records broker approval only when the per-call proxy and CA reach the 
         item: approvalId,
         revision: "3",
         judge_session: firstJudge,
+        transport: "broker-approval",
       });
       if (trial.status === 201) {
         expect(phases.at(-1)).toMatchObject({
@@ -667,7 +703,11 @@ test("CLI records broker approval only when the per-call proxy and CA reach the 
           upstreamRequestId: sourceReceipt,
         });
       } else {
-        expect(phases.at(-1)).toMatchObject({ phase: "failed", status: null });
+        expect(phases.at(-1)).toMatchObject({
+          phase: "failed",
+          status: null,
+          reason: trial.reason,
+        });
       }
       for (const secret of [
         placeholder,
@@ -698,7 +738,8 @@ test("Bun sender preload records the configured API and leaves signed downloads 
       if (
         new URL(request.url).pathname !== "/user" ||
         request.headers.get("authorization") !== authorization ||
-        request.headers.has("x-request-log-key")
+        request.headers.has("x-request-log-key") ||
+        request.headers.has("x-request-log-origin")
       )
         return new Response(null, { status: 400 });
       sourceReads++;
@@ -767,6 +808,27 @@ test("Bun sender preload records the configured API and leaves signed downloads 
         expect(log).toBe("");
       }
     }
+    const otherOrigin = "https://other-github.example.test";
+    const misrouted = requestLogFetch({
+      url: run.url,
+      key: keyA,
+      origins: { github: otherOrigin },
+    });
+    const refused = await misrouted(`${otherOrigin}/user`, {
+      headers: { authorization, "x-request-log-origin": github.url.origin },
+    });
+    expect(sourceReads).toBe(2);
+    expect(refused.status).toBe(502);
+    const log = await readFile(run.log, "utf8");
+    const rows = log
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rows.filter((row) => row.id === refused.headers.get("x-request-log-id"))).toMatchObject([
+      { phase: "attempt", service: "github", route: "/user" },
+      { phase: "failed", reason: "upstream-origin-mismatch" },
+    ]);
+    expect(log).not.toContain(otherOrigin);
   } finally {
     run?.cli.kill();
     await run?.cli.exited;

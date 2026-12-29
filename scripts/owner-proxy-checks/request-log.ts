@@ -12,6 +12,7 @@ import {
 
 const ingressHeader = "x-request-log-key";
 const judgeHeader = "x-owner-proxy-judge-session";
+const originHeader = "x-request-log-origin";
 const approvalTransportHeader = "x-request-log-approval-transport";
 const approvalPlaceholder = /^DPoP agent-secrets-placeholder-approve-\S+$/i;
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
@@ -33,6 +34,7 @@ function forwardedHeaders(input: Headers): Headers {
   for (const name of hopHeaders) headers.delete(name);
   headers.delete(ingressHeader);
   headers.delete(judgeHeader);
+  headers.delete(originHeader);
   headers.delete(approvalTransportHeader);
   return headers;
 }
@@ -139,6 +141,14 @@ function serverFor(config: RequestConfig, fd: number) {
       }
       try {
         log("attempt");
+        const originalOrigin = request.headers.get(originHeader);
+        if (originalOrigin !== null && originalOrigin !== target.origin) {
+          log("failed", { reason: "upstream-origin-mismatch", status: null });
+          return Response.json(
+            { error: "Recorder upstream does not match the request origin" },
+            { status: 502, headers: requestIdHeader }
+          );
+        }
         const wireTransport = request.headers.get(approvalTransportHeader);
         const perCall =
           brokerApproval &&
@@ -292,6 +302,7 @@ export function requestLogFetch(config: RequestLogTransport): typeof fetch {
       const request = new Request(input, init);
       const headers = new Headers(request.headers);
       headers.delete(approvalTransportHeader);
+      headers.set(originHeader, url.origin);
       const brokerApproval =
         route.service === "dispatch" &&
         approvalPlaceholder.test(headers.get("authorization") ?? "");
