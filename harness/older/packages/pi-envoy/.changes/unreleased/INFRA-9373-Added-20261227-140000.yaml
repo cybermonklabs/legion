@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The card of a direct message, or of a comment that mentions the session or a role it holds, shows
+  the number of the request that sent it as `attempt`, so an agent can tell a new request for the
+  same post from a repeat. The card of a reply on an ask also shows the comment's id and its edit
+  time. A person's Send or Aside to the session's direct conversation that is a comment arrives as
+  the person's own turn, as a direct message does.
+time: 2026-12-27T14:00:00Z
+custom:
+  Issue: INFRA-9373

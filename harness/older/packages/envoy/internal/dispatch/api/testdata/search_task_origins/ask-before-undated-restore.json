@@ -1,0 +1,5 @@
+{
+  "question": "- [ ] Restored wording\n\n# Original question",
+  "options": [{"label": "Keep"}, {"label": "Drop"}],
+  "answer": {"selected": ["Keep"]}
+}

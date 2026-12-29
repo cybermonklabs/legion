@@ -1,0 +1,22 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/plans/register",
+      "addFieldPaths": [
+        "archives",
+        "archives.*",
+        "archives.*.commit",
+        "archives.*.repository",
+        "archives.*.tag",
+        "archives.*.task",
+        "transfers",
+        "transfers.*",
+        "transfers.*.binding",
+        "transfers.*.task"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

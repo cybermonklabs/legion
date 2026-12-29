@@ -1,0 +1,16 @@
+# nats-session-path-unknown-word-in-an-open-change-unread: a move of a session whose newest change has a word that this release does not know is answered as if its path could not be read, though the path itself can.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAnUnknownWordOfAChangeReadsAsUnknown/as-its-from
+# must fail: TestAnUnknownWordOfAChangeReadsAsUnknown/as-its-to
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -135,6 +135,9 @@
+ 	if err != nil {
+ 		return verdict{}, err
+ 	}
++	if newest != nil && r.From != FromAny && (newest.From == StoredUnknown || newest.To == StoredUnknown) {
++		return verdict{}, ErrUnknownPath
++	}
+ 	row, found, err := s.storedPath(ctx, tx, r.Session, "")
+ 	path, link := row.path, row.link
+ 	if err == nil && !found {

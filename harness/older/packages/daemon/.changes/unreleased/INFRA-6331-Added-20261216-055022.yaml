@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The launch of a role that is none of Legion's carries `LEGION_ROLE_TYPE`, the type of the role's step: the type an issue's plan gives a role it defines.
+  The value is whatever type the plan names, and the agent picks the skills it loads from it.
+  A launch of Legion's own roles, and of a role with no type, carries none.
+  An operator's pane or pod variable of that name is refused, as one named like any other variable a launch sets is.
+time: 2026-12-16T05:50:22Z
+custom:
+    Issue: INFRA-6331

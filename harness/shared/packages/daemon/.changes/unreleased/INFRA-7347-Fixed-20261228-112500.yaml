@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The daemon gives up on a `wss://` server of `nats_urls` that accepts its connection and never
+  answers the TLS handshake, at the connect timeout, and tries again or tries the next server.
+  Before, it waited for that server without end.
+time: 2026-12-28T11:25:00Z
+custom:
+    Issue: INFRA-7347

@@ -1,0 +1,12 @@
+<!--
+  The backups' endpoint: the one storage endpoint a query of this server signs with the server's
+  own credential, and only for a login whose profile allows it, which legion_backup's does.
+-->
+<clickhouse>
+    <s3>
+        <backups>
+            <endpoint>https://storage.googleapis.com/example-backups/events/</endpoint>
+            <http_client>gcp_oauth</http_client>
+        </backups>
+    </s3>
+</clickhouse>

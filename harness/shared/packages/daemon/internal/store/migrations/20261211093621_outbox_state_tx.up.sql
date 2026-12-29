@@ -1,0 +1,23 @@
+-- 20261211093621_outbox_state_tx.up.sql — the index the state lane's reads of the rows that
+-- committed with its head use.
+--
+-- A project's state lane publishes its head row together with the rows that committed in the
+-- head's transaction after it (internal/record's StateRowsAfter). That read selects the project
+-- key, the head's transaction and a sequence above the head's (`issue = $1 and state_tx = $2
+-- and state_seq > $3`). Through outbox_state_seq_unique (issue, state_seq) alone, it would test
+-- the transaction of every state row the lane has queued after the head, the whole backlog.
+-- This index holds the head's transaction's rows together, in sequence order, so StateRowsAfter
+-- reads only the rows it answers.
+--
+-- FinishStateRows deletes the published rows with `state_seq > $3 and state_seq <= $4`:
+-- a sequence above the head's and at most through. That range is bounded on both sides, so
+-- the delete is not the reason for this index.
+--
+-- The index is partial: only a committed state row carries a transaction, which the commit
+-- trigger of 20261126163320_state_events writes, so no other outbox row is in it. StateRowsAfter
+-- tests `state_tx is not null`, the index's predicate as written, so its generic plan reads
+-- the index as its custom plan does.
+--
+-- It carries no way back: a release before this one reads and writes the outbox the same with the
+-- index in place, so a rollback leaves it standing.
+create index outbox_state_tx on outbox (issue, state_tx, state_seq) where state_tx is not null;

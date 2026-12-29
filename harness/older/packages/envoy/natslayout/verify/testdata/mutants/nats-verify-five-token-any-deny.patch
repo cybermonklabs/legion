@@ -1,0 +1,17 @@
+# nats-verify-five-token-any-deny: five-token-create takes a deny of one stream's create for a deny of every stream's.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/static-user-denied-one-streams-create
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -695,7 +695,10 @@
+ 	}
+ 	for _, o := range j.occupants() {
+ 		for _, allow := range o.grant.Publish {
+-			allowed := natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}
++			allowed := natsgrant.Permissions{Publish: []string{allow}}
++			if slices.ContainsFunc(o.grant.PublishDeny, func(deny string) bool { return natsgrant.SubjectsOverlap(deny, jsAPI+"CONSUMER.CREATE.*") }) {
++				continue
++			}
+ 			if publishes(allowed, jsAPI+"CONSUMER.CREATE.*") || publishes(allowed, jsAPI+"CONSUMER.DURABLE.CREATE.>") {
+ 				j.refuseReach(RuleFiveTokenCreate, o.account, allow, occupantName(o.Occupant), apiStream(allow), "", "%s: a create that names no consumer in its subject", occupantName(o.Occupant))
+ 			}

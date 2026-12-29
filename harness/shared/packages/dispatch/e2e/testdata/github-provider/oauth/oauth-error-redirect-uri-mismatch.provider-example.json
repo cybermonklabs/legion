@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "error": "redirect_uri_mismatch",
+    "error_description": "The redirect_uri MUST match the registered callback URL for this application.",
+    "error_uri": "/apps/managing-oauth-apps/troubleshooting-authorization-request-errors/#redirect-uri-mismatch2"
+  }
+}

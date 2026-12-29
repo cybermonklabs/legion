@@ -1,0 +1,15 @@
+# nats-floor-first-pod-only: the floor rule resolves only the first running auth pod's image.
+# package: ./infra/barrierread/
+# must fail: TestTheReadsRefuseOnePodBehindTheFloor/barrier-read
+# must fail: TestTheReadsRefuseOnePodBehindTheFloor/step-read
+# must fail: TestTheStepReadRefusesOnePodBehindTheFloor
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -87,6 +87,7 @@
+ 		}
+ 		if revision == "" {
+ 			revision, first = got, pod.Name
++			break
+ 		} else if got != revision {
+ 			return time.Time{}, &Refusal{Rule: RuleAuthPodsDisagree, Pods: []string{first, pod.Name}, Commits: []string{revision, got},
+ 				message: fmt.Sprintf("the auth pods run different revisions: %s runs %s and %s runs %s", first, revision, pod.Name, got)}

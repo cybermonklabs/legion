@@ -1,0 +1,12 @@
+diff --git a/tests/models/notice-delivery/notice_delivery.qnt b/tests/models/notice-delivery/notice_delivery.qnt
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -229,7 +229,7 @@
+       { ...w, ctrlTook: true, lateCtrlTake: w.lateCtrlTake or w.roleTook, keptTaken: w.keptTaken or kept }
+ 
+   /// The receipt Envoy sends the sender once a session's consumer acknowledged copy c (#10420).
+-  def receiptOf(c: Copy): Set[Report] = Set({ lane: c.lane, key: c.key, took: true, due: now + LETTER })
++  def receiptOf(c: Copy): Set[Report] = Set()
+ 
+   def laneLive(lane: str): bool = if (lane == ROLE) role.live else ctrl.live
+ 
