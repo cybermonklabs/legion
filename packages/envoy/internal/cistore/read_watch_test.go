@@ -121,7 +121,7 @@ func newReadWatch(t *testing.T) *ReadWatch {
 func askRead(t *testing.T, s *Store, h head) contracts.CIReadRequest {
 	t.Helper()
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
-	if written, err := s.requestRead(t.Context(), ciHead); err != nil || !written {
+	if written, _, err := s.requestRead(t.Context(), ciHead, 0, 0); err != nil || !written {
 		t.Fatalf("write the read request of %s: %t, %v", h.key(), written, err)
 	}
 	entry, held := readRequestOf(t, s, h)

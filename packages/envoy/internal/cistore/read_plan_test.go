@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -144,6 +145,10 @@ func (r *planRig) wantNoAsk(h head, now int64, what string) {
 
 // wantAsk runs the summary loop's pass at now, wants a read request of h in the bucket, and then
 // answers it as Dispatch does (DoneReading), so the next ask can be seen.
+func answeredRead(read contracts.CIHead, entry jetstream.KeyValueEntry) contracts.CIReadRequest {
+	return contracts.CIReadRequest{Head: read, Revision: entry.Revision(), Created: entry.Created()}
+}
+
 func (r *planRig) wantAsk(h head, now int64, what string) {
 	r.t.Helper()
 	r.pass(now)
@@ -153,7 +158,7 @@ func (r *planRig) wantAsk(h head, now int64, what string) {
 			what, time.UnixMilli(now).UTC().Format(time.RFC3339Nano), h.key(), r.logs.String())
 	}
 	writer := &Writer{store: r.store}
-	if err := writer.DoneReading(context.Background(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, entry.Revision()); err != nil {
+	if err := writer.DoneReading(context.Background(), answeredRead(contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, entry)); err != nil {
 		r.t.Fatalf("%s: answer the read request: %v", what, err)
 	}
 }
@@ -408,7 +413,7 @@ func TestADispatchThatStartsAgainFindsTheBackstopRequestInTheBucket(t *testing.T
 	if len(requests) != 1 || requests[0].Head != (contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}) {
 		t.Fatalf("the restarted Dispatch lists the read requests %+v, want the one of %s", requests, h.key())
 	}
-	if err := restarted.DoneReading(context.Background(), requests[0].Head, requests[0].Revision); err != nil {
+	if err := restarted.DoneReading(context.Background(), requests[0]); err != nil {
 		t.Fatalf("the restarted Dispatch's answer: %v", err)
 	}
 	r.wantNoAsk(h, planAt(139*time.Minute)-1, "a millisecond before the second ask")
@@ -775,7 +780,7 @@ func TestAListenerThatStartsAgainPastADueKeepsARequestAskedAtIt(t *testing.T) {
 	if still, held := readRequestOf(t, r.store, h); !held || still.Revision() != asked.Revision() {
 		t.Fatalf("the restarted listener left the request asked at the backstop as %v, want it at revision %d:\n%s", still, asked.Revision(), r.logs.String())
 	}
-	if err := (&Writer{store: r.store}).DoneReading(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, asked.Revision()); err != nil {
+	if err := (&Writer{store: r.store}).DoneReading(t.Context(), answeredRead(contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, asked)); err != nil {
 		t.Fatalf("answer the read request: %v", err)
 	}
 	r.wantNoAsk(h, planAt(145*time.Minute)-1, "a millisecond before 20 minutes after the restarted listener's first ask")
@@ -862,7 +867,7 @@ func TestARequestAskedBeforeADueIsAskedAgainAtTheDue(t *testing.T) {
 			}
 			r.deliverRun(h, "900", 1, "completed", "success", planTime(-time.Minute), planTime(20*time.Minute))
 			if row.answeredBefore {
-				if err := writer.DoneReading(t.Context(), read, old.Revision()); err != nil {
+				if err := writer.DoneReading(t.Context(), answeredRead(read, old)); err != nil {
 					t.Fatalf("answer the held line's request: %v", err)
 				}
 			}
@@ -871,7 +876,7 @@ func TestARequestAskedBeforeADueIsAskedAgainAtTheDue(t *testing.T) {
 			if !held || asked.Revision() == old.Revision() {
 				t.Fatalf("at the run end's due the read request of %s is %v, want one written after the held line's at revision %d:\n%s", h.key(), asked, old.Revision(), r.logs.String())
 			}
-			if err := writer.DoneReading(t.Context(), read, old.Revision()); err != nil {
+			if err := writer.DoneReading(t.Context(), answeredRead(read, old)); err != nil {
 				t.Fatalf("answer the held line's request: %v", err)
 			}
 			if still, held := readRequestOf(t, r.store, h); !held || still.Revision() != asked.Revision() {
@@ -908,7 +913,7 @@ func TestAListenerThatStartsAgainPastADueAsksThoughAnOlderRequestWasAnsweredAfte
 			if !held {
 				t.Fatalf("no read request of %s at the held line:\n%s", h.key(), r.logs.String())
 			}
-			if err := (&Writer{store: r.store}).DoneReading(t.Context(), read, old.Revision()); err != nil {
+			if err := (&Writer{store: r.store}).DoneReading(t.Context(), answeredRead(read, old)); err != nil {
 				t.Fatalf("answer the held line's request: %v", err)
 			}
 			answered := answeredAt(t, r.store, h)
@@ -1058,13 +1063,13 @@ func TestARefusedWriteAtADueIsTriedAgainOverTheOlderRequest(t *testing.T) {
 	if !held || asked.Revision() == old.Revision() {
 		t.Fatalf("a minute after the refused write the read request of %s is %v, want one written over the held line's at revision %d:\n%s", h.key(), asked, old.Revision(), r.logs.String())
 	}
-	if err := writer.DoneReading(t.Context(), read, old.Revision()); err != nil {
+	if err := writer.DoneReading(t.Context(), answeredRead(read, old)); err != nil {
 		t.Fatalf("answer the held line's request: %v", err)
 	}
 	if still, held := readRequestOf(t, r.store, h); !held || still.Revision() != asked.Revision() {
 		t.Fatalf("Dispatch's answer of the held line's request left %v, want the retry's request at revision %d", still, asked.Revision())
 	}
-	if err := writer.DoneReading(t.Context(), read, asked.Revision()); err != nil {
+	if err := writer.DoneReading(t.Context(), answeredRead(read, asked)); err != nil {
 		t.Fatalf("answer the retry's request: %v", err)
 	}
 	r.wantNoAsk(h, planAt(40*time.Minute), "before the doubling wait's ask, 20 minutes after the retry")
@@ -1096,9 +1101,9 @@ func TestARequestThatStoodServesNoDueLearnedAfterItsAsk(t *testing.T) {
 			h := row.h
 			read := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 			writer := &Writer{store: r.store}
-			answer := func(revision uint64, what string) {
+			answer := func(entry jetstream.KeyValueEntry, what string) {
 				t.Helper()
-				if err := writer.DoneReading(t.Context(), read, revision); err != nil {
+				if err := writer.DoneReading(t.Context(), answeredRead(read, entry)); err != nil {
 					t.Fatalf("answer %s: %v", what, err)
 				}
 			}
@@ -1110,7 +1115,7 @@ func TestARequestThatStoodServesNoDueLearnedAfterItsAsk(t *testing.T) {
 				t.Fatalf("no read request of %s at A's due:\n%s", h.key(), r.logs.String())
 			}
 			if row.answered {
-				answer(first.Revision(), "A's request")
+				answer(first, "A's request")
 			}
 			r.pass(planAt(32 * time.Minute))
 			doubled, held := readRequestOf(t, r.store, h)
@@ -1131,12 +1136,12 @@ func TestARequestThatStoodServesNoDueLearnedAfterItsAsk(t *testing.T) {
 				if !held || asked.Revision() == first.Revision() {
 					t.Fatalf("past B's due the read request of %s is %v, want one written over A's at revision %d:\n%s", h.key(), asked, first.Revision(), r.logs.String())
 				}
-				answer(first.Revision(), "A's request")
+				answer(first, "A's request")
 				if still, held := readRequestOf(t, r.store, h); !held || still.Revision() != asked.Revision() {
 					t.Fatalf("Dispatch's answer of A's request left %v, want the request asked past B's due at revision %d", still, asked.Revision())
 				}
 			}
-			answer(asked.Revision(), "the newest request")
+			answer(asked, "the newest request")
 			r.wantNoAsk(h, planAt(50*time.Minute), "B's attempt read once at its due, before the doubling wait's ask")
 		})
 	}

@@ -190,17 +190,12 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
 // has not finished, quiet long enough that the webhook of its end may be lost, or on a suite whose
-// re-run ended short of the runs GitHub counts in it. Where Dispatch's own
-// row of the pull request says it closed, merged or moved on to another head commit, nothing waits
-// on the head, and the request is deleted with no GitHub read (openHead). Otherwise the answer
-// reads the head whole and writes what it read, as a verify answer does, and deletes the request
-// where the key still holds it at the revision listed (cistore.Writer.DoneReading). A run GitHub
-// has finished then reaches the record and the head settles; one GitHub still runs leaves the
-// record as it was, and the listener asks again later. A read whose write leaves the head short of
+// re-run ended short of the runs GitHub counts in it. A read whose write leaves the head short of
 // a completed suite's runs in the suite's first attempt, as when GitHub lists a job's check run
 // some time after the suite completed, keeps the request and reads the head again on the backoff,
 // up to readShortTries reads more, and then leaves the head to the listener's asks
-// (readShortAgain).
+// (readShortAgain). A read request whose token GitHub refused before the head read started is not
+// given up, but read again after the backoff (read).
 //
 // For a suite short in a later attempt (cistore.HeadRecord.ShortReruns) the answer also lists the
 // jobs of its workflow run's latest attempt, once, and writes onto each check run it read the
@@ -209,68 +204,12 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // and the check run says nothing of its attempt. An attempt that starts between the two lists has
 // other ids, so it places none of the runs read, and the head stays held. A job list GitHub
 // refuses for good (a 403 that is no rate limit, a 404) is logged and leaves the runs unplaced:
-// what was read is written, and the listener asks again on its own waits. Given up as a failed
-// read, it would delete every read request of the head unread for verifyForget. Any other failure
-// of the list has the head read again after the backoff, and is passed over in the same way once
-// the list has failed rerunJobsTries times for the request with no complete read between, so a list
-// that keeps failing is read only as long as the listener asks; a failure before the list, as a
-// token GitHub refused, spends none of those tries. A verify request passes it over at once: the
-// settlement it holds back waits on no job's attempt. A rate limit is never passed over.
-//
-// Neither request of a former head of an open pull request, a head a `synchronize` push replaced
-// (pull_request_former_heads), is read from GitHub: a read request is deleted unread, and a verify
-// request's episode is ended with no answer, and the issues that hold the pull request are marked
-// once, so the check states settler publishes what the record holds at that head (verifyFormer).
-// The episode ends as the listener's protocol has Dispatch end one it will not answer: a guarded
-// stop on the record (cistore.Writer.RetireVerify), and the request is deleted only once that stop
-// commits or the episode is found ended, so the waiting listener drops its claim with no give-up
-// ERROR. Every other verify request is read and answered, a head whose row says its pull request
-// closed, merged or moved on included: the row can lag GitHub, the listener holds the head's claim
-// until Dispatch answers, and only a fresh read of the request's own pull request may stop such an
-// episode (retireObsolete). Dispatch's rows are read under every case spelling of the request's
-// repository, and the row that wins across them decides (authoritativeHead).
-//
-// The rows decide only whether what GitHub answered, and the answer, are written. Both writes are
-// made under the lock of the pull request's head (writeUnderHeadLock), and only where the head's
-// classification by the rows read again under that lock is the one read before the GitHub read.
-// The classification is headStanding's two booleans, current and former, not the row, so a close
-// and a reopen at the same head between the two reads change nothing. A head that became a former
-// head meanwhile is handled as one; any other change writes nothing and leaves the request for the
-// next pass. Where the rows were read before the GitHub read, a read under the lock that fails
-// writes nothing, and the request is read again after the failure's backoff, as the pass's own
-// check fails closed (stillCurrent). Where they could not be read before it, the writes are refused
-// only where the rows under the lock call the head former, and made under the lock where those
-// cannot be read either, as a process with no rows makes them.
-//
-// The GitHub calls of a read request count under the verify loop's caller kind, ci_verify, as its
-// answers to verify requests do, apart from the pass's own ci_reconcile, in the rate reading
-// (githubrate) and the GitHub series on /metrics. Each answer logs them on its own INFO line, with
-// requests: "ci verify read a held head from GitHub", or, where the pull request moved on while
-// GitHub answered, "ci verify wrote nothing of a held head it read". Every request to GitHub of a
-// pass but its first waits Pace after the one before (answer), so a backlog of requests costs one
-// installation, and all of them together, at most 60s/Pace + 1 requests in any minute and one more
-// for each pass that starts.
-//
-// A limit in force on the App's budget ends the pass with the requests it has not reached left in
-// place; a limit on one installation's budget costs that installation's heads alone. With a
-// zero VerifyEvery, a head the loop cannot answer is read again after verifyRetryAfter, a wait
-// that doubles at each failed answer up to verifyRetryMax. A nonzero VerifyEvery, which only a
-// test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces each wait with that fixed
-// duration; it also replaces VerifyInterval, ReadRequestInterval and the verifyRetry wait after
-// a held answer. A new settlement episode of the head is read at once. The loop gives a request
-// up only for a failure no later read mends (permanentVerifyFailure), at once: it logs one ERROR
-// naming the head and why, deletes the request at the revision it read, and deletes every later
-// request of that episode unread. A read request is given up at its own revision alone, so a
-// later read request of the head is read; and a read request whose token GitHub refused before
-// the head read started is not given up, but read again after the backoff (read).
-// A verify request given up first marks the issues that hold the head's pull request where it is
-// still its open pull request's head, so the settler publishes the state the record holds rather
-// than one the listener has not settled; a mark that fails leaves the request for the next pass.
-//
-// Verify touches nothing a reconcile pass takes up: it reads GitHub with the Reconciler's
-// collaborators alone, so it runs beside a pass. Only its records of failed requests, of heads left
-// short (readShort) and of currentness reads are kept between its passes, and one Verify runs at a
-// time.
+// what was read is written, and the listener asks again on its own waits. Any other failure of the
+// list has the head read again after the backoff, and is passed over in the same way once the
+// list has failed rerunJobsTries times for the request, so a list that keeps failing is read only
+// as long as the listener asks; a failure before the list, as a token GitHub refused, spends none
+// of those tries. A verify request passes it over at once: the settlement it holds back waits on
+// no job's attempt. A rate limit is never passed over.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	clock, interval := r.deadlineClock(), r.every(VerifyInterval)
 	next := clock.Now().Add(interval)
@@ -708,8 +647,8 @@ func verifyHeadKey(head contracts.CIHead) string {
 // (readRerunJobs), the one failure a read request counts toward that list's tries. stopped says a
 // rate limit or the pass's own end stopped the read, which is no failure of the head's, and goOn
 // then whether the pass goes on to the next request: a limit on one installation's budget costs
-// that installation's heads alone, and a limit on the App's ends the pass. changed says the gate
-// refused the writes (Verify), and standing is what the rows said under the lock. pull is the head
+// that installation's heads alone, and a limit on the App's ends the pass. changed says the locked
+// head rows refused the writes, and standing is what the rows said under the lock. pull is the head
 // as a complete read reached it, with the token and scope of its installation, for a named-pull
 // read of its pull request (retireObsolete).
 type requestedRead struct {
@@ -1333,12 +1272,13 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 // read answers one read request (Verify), and reports whether the pass goes on to the next: false
 // when a limit on the App's budget stopped it, or the pass ended. Its calls to GitHub count under
 // the verify loop's caller kind (verifyCaller), which answer tags, as a verify request's do. A
-// failure no later read mends gives the request up at its own revision; a failure before the head
-// read started (requestedRead.unread), as GitHub refusing the token of a repository the App is no
-// longer installed on, gives up nothing: no read served the due the request stands for, so it waits
-// out the backoff and is read once access is back. Only a failed list of a re-run's jobs spends
-// that list's tries (verifyFailure.jobsFailures), so a request GitHub refused a token first still
-// reads the list rerunJobsTries times before passing it over. A read that leaves its head short of
+// failure no later read mends gives the request up and deletes it, and is remembered against that
+// request alone (readFailureKey), so a request the listener writes later is read. A failure before
+// the head read started (requestedRead.unread), as GitHub refusing the token of a repository the
+// App is no longer installed on, gives up nothing: no read served the due the request stands for,
+// so it waits out the backoff and is read once access is back. Only a failed list of a re-run's
+// jobs spends that list's tries (verifyFailure.jobsFailures), so a request GitHub refused a token
+// first still reads the list rerunJobsTries times before passing it over. A read that leaves its head short of
 // a completed suite's runs in the suite's first attempt keeps the request for a read again on the
 // backoff (readShortAgain).
 func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.CIReadRequest) (goOn bool) {
@@ -1448,7 +1388,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 // head still short after them is logged with what each suite lacks, and left to the listener's
 // asks, which go on on the doubling wait for 6 hours after its last event (cistore's
 // readAsk.next): its request is deleted. The reads more are counted by head, whatever request they
-// answer, and forgotten readShortForget after the last read (forgetVerifyFailures), so each later
+// answer, and forgotten readShortForget after the last read (forgetReadFailures), so each later
 // ask costs one read. A head no longer short forgets them at once. A record that cannot be read
 // back keeps nothing: the request is deleted, and the listener asks again.
 func (r *Reconciler) readShortAgain(writer Writer, head contracts.CIHead, key string, now time.Time, fields []any) bool {

@@ -223,7 +223,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 
 	t.Run("DoneReading", func(t *testing.T) {
 		r := newBoundRig(t)
-		if _, err := r.writer.store.requestRead(t.Context(), ciHead); err != nil {
+		if _, _, err := r.writer.store.requestRead(t.Context(), ciHead, 0, 0); err != nil {
 			t.Fatalf("write the read request: %v", err)
 		}
 		requests, err := r.writer.ReadRequests(testnats.Context(t))
