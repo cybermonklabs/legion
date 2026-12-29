@@ -180,7 +180,7 @@ func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.Consum
 }
 
 func (d *heldDurable) handlingContext(call context.Context) (context.Context, context.CancelFunc, error) {
-	if !d.tuning.fencedHold {
+	if !d.fencedHold {
 		handling, abandon := context.WithCancel(context.Background())
 		return handling, abandon, nil
 	}

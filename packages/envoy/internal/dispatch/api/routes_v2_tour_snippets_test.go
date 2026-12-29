@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -12,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -66,21 +67,7 @@ const (
 	tourSealedCommit     = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed"
 	tourSealedPath       = "sealed.go"
 	tourSealedText       = "package sealed\n\nfunc Sealed() {}\n"
-
-	tourGitHubGranted = "github-granted"
-	tourGitHubRefused = "github-refused"
 )
-
-var tourGitHubReaders = map[string]struct {
-	principal auth.Principal
-	user      githuboauth.User
-	token     string
-}{
-	tourGitHubGranted: {auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-github-granted"},
-		githuboauth.User{ID: 7101, Login: "granted-on-github"}, "throwaway_granted"},
-	tourGitHubRefused: {auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-github-refused"},
-		githuboauth.User{ID: 7102, Login: "refused-on-github"}, "throwaway_refused"},
-}
 
 func readSealed(login string) func(*testing.T, *routeTour) tourRequest {
 	return func(t *testing.T, tour *routeTour) tourRequest {
@@ -142,21 +129,6 @@ func (tour *routeTour) linkGitHubReader(t *testing.T, login string) {
 		return
 	}
 	linkGitHub(t, connections, login, reader.principal, reader.user, githuboauth.Tokens{AccessToken: reader.token, AccessExpiresIn: pastTheRun})
-}
-
-func linkGitHub(t *testing.T, connections *store.GitHubConnections, login string, principal auth.Principal, user githuboauth.User, tokens githuboauth.Tokens) {
-	t.Helper()
-	nonce := uuid.NewString()
-	if err := connections.StartLink(t.Context(), nonce, login, principal, time.Hour); err != nil {
-		t.Fatalf("start the link of %s's GitHub account: %v", login, err)
-	}
-	claim, err := connections.ClaimLink(t.Context(), nonce, login, principal, time.Hour)
-	if err != nil {
-		t.Fatalf("claim the link of %s's GitHub account: %v", login, err)
-	}
-	if err := connections.CompleteLink(t.Context(), claim, user, tokens, nil); err != nil {
-		t.Fatalf("complete the link of %s's GitHub account: %v", login, err)
-	}
 }
 
 func tourGitHubJSON(t *testing.T, status int, body any) http.HandlerFunc {
