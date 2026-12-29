@@ -431,25 +431,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var actor model.Actor
 	var ok bool
-	var unchanged func(current string, setter putSetter) bool
-	var state string
+	var sent commentStateInput
 	switch body := v2BodyArm(r).(type) {
 	case resolveCommentStateInput:
-		state = body.State
+		sent = commentStateInput(body)
 		actor, ok = s.requireActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	case commentStateInput:
-		state = body.State
+		sent = body
 		actor, ok = s.correctionActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
 		return
@@ -462,25 +451,20 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	current := commentStateOf(comment)
-	decided := current == "accepted" || current == "rejected"
-	if state == "resolved" && decided {
-		current = "resolved"
-	}
-	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
+	if goingMutation(r.Context()) == nil && commentStateUnchanged(comment, sent, actor) {
 		shaped := newShapedComment(comment, wantsDisplayTrees(r))
-		if state == "accepted" {
+		if sent.State == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
 			return
 		}
 		WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
-	if state == "resolved" && decided {
+	if sent.State == "resolved" && suggestionDecided(comment) {
 		writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
 		return
 	}
-	switch state {
+	switch sent.State {
 	case "open":
 		s.reopenCommentAs(w, r, actor)
 	case "resolved":
@@ -490,8 +474,22 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "rejected":
 		s.commentActionAs(w, r, actor, "reject")
 	default:
-		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
+		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, sent.State))
 	}
+}
+
+func suggestionDecided(comment model.Comment) bool {
+	current := commentStateOf(comment)
+	return current == "accepted" || current == "rejected"
+}
+
+func commentStateUnchanged(comment model.Comment, sent commentStateInput, actor model.Actor) bool {
+	present := sent
+	present.State = commentStateOf(comment)
+	if sent.State == "resolved" && suggestionDecided(comment) {
+		present.State = "resolved"
+	}
+	return putChangesNothing(sent, present, commentStateSetter(comment), actorIdentity(actor))
 }
 
 func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {

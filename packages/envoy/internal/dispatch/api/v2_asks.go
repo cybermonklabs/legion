@@ -827,13 +827,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			sent, current := body, body
-			if sent.Text != nil {
-				lined := pmdoc.LineFeeds(*sent.Text)
-				sent.Text = &lined
-			}
-			current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
-			if putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID) {
+			if answerChangesNothing(ask, body, actor) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -849,13 +843,9 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		if actor, ok = s.askCloser(w, r, actor, body.Actor, func() (model.Actor, error) { return ask.Author, nil }); !ok {
 			return
 		}
-		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
-			sent, current := body, body
-			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
-			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
-				written.writeUnchanged(w, r, http.StatusOK, id)
-				return
-			}
+		if resolveChangesNothing(ask, body, actor) {
+			written.writeUnchanged(w, r, http.StatusOK, id)
+			return
 		}
 		if _, ok := s.recordResolution(w, r, actor, body.State, body.Reason, written.readBack); !ok {
 			return
@@ -871,14 +861,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			if s.refusePersonPodDecision(w, r, "a decline") {
 				return
 			}
-			note := ""
-			if body.Reason != nil {
-				note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
-			}
-			stored := pmdoc.LineFeeds(resolution.Reason)
-			sent, current := body, body
-			sent.Reason, current.Reason = &note, &stored
-			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
+			if declineChangesNothing(ask, body, actor) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -891,6 +874,34 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written.write(w, r, http.StatusOK)
+}
+
+func answerChangesNothing(ask model.Ask, body answerAskStateInput, actor model.Actor) bool {
+	sent, current := body, body
+	if sent.Text != nil {
+		lined := pmdoc.LineFeeds(*sent.Text)
+		sent.Text = &lined
+	}
+	current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
+	return putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID)
+}
+
+func resolveChangesNothing(ask model.Ask, body resolveAskStateInput, actor model.Actor) bool {
+	resolution := ask.Resolution
+	if ask.State != "resolved" || resolution == nil || resolution.Kind != body.State {
+		return false
+	}
+	sent, current := body, body
+	sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
+	return putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor))
+}
+
+func declineChangesNothing(ask model.Ask, body declineAskStateInput, actor model.Actor) bool {
+	note := declineNote(body.Reason)
+	stored := pmdoc.LineFeeds(ask.Resolution.Reason)
+	sent, current := body, body
+	sent.Reason, current.Reason = &note, &stored
+	return putChangesNothing(sent, current, setBy(actorIdentity(ask.Resolution.Actor)), actorIdentity(actor))
 }
 
 func actorIdentity(actor model.Actor) string {

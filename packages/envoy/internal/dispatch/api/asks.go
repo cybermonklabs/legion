@@ -542,23 +542,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
+	if actor, err = rewordRefusal(ask, actor, holdsPerson, asThePerson); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
-	}
-	if ask.Kind == "approval" {
-		writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-		return model.Ask{}, false
-	}
-	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
-		if !holdsPerson {
-			writeError(w, r, apicode.NotAuthor,
-				"only the asking session, or a credential holding the person scope, may edit an ask")
-			return model.Ask{}, false
-		}
-		if asThePerson != nil {
-			actor = *asThePerson
-		}
 	}
 
 	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
@@ -583,6 +569,25 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
 	return ask, true
+}
+
+func rewordRefusal(ask model.Ask, actor model.Actor, holdsPerson bool, asThePerson *model.Actor) (model.Actor, error) {
+	if ask.State != "open" {
+		return model.Actor{}, errorf(apicode.AskNotOpen, "only open asks may be edited")
+	}
+	if ask.Kind == "approval" {
+		return model.Actor{}, errorf(apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
+	}
+	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
+		if !holdsPerson {
+			return model.Actor{}, errorf(apicode.NotAuthor,
+				"only the asking session, or a credential holding the person scope, may edit an ask")
+		}
+		if asThePerson != nil {
+			return *asThePerson, nil
+		}
+	}
+	return actor, nil
 }
 
 func actsAsPerson(r *http.Request) bool {
