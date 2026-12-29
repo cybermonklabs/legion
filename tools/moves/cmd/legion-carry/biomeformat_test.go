@@ -273,12 +273,15 @@ func TestBiomeFormat(t *testing.T) {
 		dir := testrepo.Init(t, map[string]string{
 			"src/hello.ts": unformattedFile(),
 		})
-		// Add biome.json as a symlink in the git tree.
+		outside := filepath.Join(t.TempDir(), "marker.json")
+		if err := os.WriteFile(outside, []byte(`{"marker":"PRIVATE_OUTSIDE_CONTENT"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		testrepo.Git(t, dir, "rm", "-q", "--cached", "--", ".")
 		if err := os.Remove(filepath.Join(dir, "biome.json")); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if err := os.Symlink("/etc/hostname", filepath.Join(dir, "biome.json")); err != nil {
+		if err := os.Symlink(outside, filepath.Join(dir, "biome.json")); err != nil {
 			t.Fatal(err)
 		}
 		testrepo.Git(t, dir, "add", "-A")
@@ -290,13 +293,13 @@ func TestBiomeFormat(t *testing.T) {
 		}
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 		m := manifest.Manifest{
-			ID:          "20261228000006-biome-symlink",
-			Kind:        manifest.FileRename,
-			Sources:     []string{"src"},
+			ID:           "20261228000006-biome-symlink",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
 			Destinations: []string{"lib"},
-			BiomeFormat: true,
-			Reads:       []string{"src/**"},
-			Writes:      []string{"src", "lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
 		}
 		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
 		if err == nil {
@@ -309,7 +312,6 @@ func TestBiomeFormat(t *testing.T) {
 
 	t.Run("refuses extends outside checkout via jsonc", func(t *testing.T) {
 		t.Parallel()
-		// biome.jsonc with comments and trailing comma -- the parser must handle JSONC.
 		outsideConfig := `{
   // biome configuration
   "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
@@ -347,12 +349,16 @@ func TestBiomeFormat(t *testing.T) {
 
 	t.Run("refuses absolute extends path", func(t *testing.T) {
 		t.Parallel()
-		absConfig := `{
+		outside := filepath.Join(t.TempDir(), "shared.json")
+		if err := os.WriteFile(outside, []byte(`{"marker":"PRIVATE_ABS"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		absConfig := fmt.Sprintf(`{
   "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
-  "extends": ["/etc/biome-shared.json"],
+  "extends": [%q],
   "formatter": { "enabled": true }
 }
-`
+`, outside)
 		dir := testrepo.Init(t, map[string]string{
 			"biome.json":   absConfig,
 			"src/hello.ts": unformattedFile(),
@@ -383,7 +389,10 @@ func TestBiomeFormat(t *testing.T) {
 
 	t.Run("refuses extends target that is a symlink outside", func(t *testing.T) {
 		t.Parallel()
-		// biome.json extends ./other.json, which is a symlink to outside the checkout.
+		outside := filepath.Join(t.TempDir(), "marker.json")
+		if err := os.WriteFile(outside, []byte(`{"marker":"PRIVATE_LINK_TARGET"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		linkConfig := `{
   "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
   "extends": ["./other.json"],
@@ -394,9 +403,8 @@ func TestBiomeFormat(t *testing.T) {
 			"biome.json":   linkConfig,
 			"src/hello.ts": unformattedFile(),
 		})
-		// Replace other.json with a symlink to outside.
 		otherPath := filepath.Join(dir, "other.json")
-		if err := os.Symlink("/etc/hostname", otherPath); err != nil {
+		if err := os.Symlink(outside, otherPath); err != nil {
 			t.Fatal(err)
 		}
 		testrepo.Git(t, dir, "add", "-A")
@@ -425,6 +433,49 @@ func TestBiomeFormat(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses extends with comma-bracket filename via jsonc", func(t *testing.T) {
+		t.Parallel()
+		outside := filepath.Join(t.TempDir(), "marker.json")
+		if err := os.WriteFile(outside, []byte(`{"marker":"PRIVATE_COMMA_BRACKET"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		commaConfig := `{
+  "extends": ["./with,].json",],
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.jsonc":  commaConfig,
+			"src/hello.ts": unformattedFile(),
+		})
+		if err := os.Symlink(outside, filepath.Join(dir, "with,].json")); err != nil {
+			t.Fatal(err)
+		}
+		testrepo.Git(t, dir, "add", "-A")
+		testrepo.Git(t, dir, "commit", "-q", "--no-verify", "-m", "comma bracket filename")
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000012-biome-comma-bracket",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for symlink extends target with comma-bracket filename, got nil")
+		}
+		if !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("error should mention symbolic link: %v", err)
+		}
+	})
+
 	t.Run("accepts valid in-tree extends", func(t *testing.T) {
 		t.Parallel()
 		baseConfig := `{
@@ -438,9 +489,9 @@ func TestBiomeFormat(t *testing.T) {
 }
 `
 		dir := testrepo.Init(t, map[string]string{
-			"biome.json":        baseConfig,
-			"shared/base.json":  sharedConfig,
-			"src/hello.ts":      unformattedFile(),
+			"biome.json":       baseConfig,
+			"shared/base.json": sharedConfig,
+			"src/hello.ts":     unformattedFile(),
 		})
 		ctx := testrepo.Context(context.Background())
 		r, err := gitx.Open(ctx, dir)

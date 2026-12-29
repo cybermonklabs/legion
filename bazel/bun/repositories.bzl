@@ -219,7 +219,6 @@ def _bun_install_impl(rctx):
         source_path = template.replace("{arch}", npm_arch)
         source = rctx.path(source_path)
         if not source.exists:
-            # Try resolve_from, keyed by either the template or the expanded path.
             parent = rctx.attr.resolve_from.get(template, rctx.attr.resolve_from.get(source_path, ""))
             if not parent:
                 fail(
