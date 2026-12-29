@@ -1,6 +1,7 @@
 import { Popover as BasePopover } from "@base-ui/react/popover";
 import { createContext, useContext, useState } from "react";
 import { buttonLook } from "./Button";
+import { CONTROL_TARGET } from "./control-size";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -11,6 +12,7 @@ import {
   usePopupLayer,
 } from "./layers";
 import { POPUP_SURFACE } from "./list-row";
+import { usePaletteMark } from "./PaletteScope";
 
 const PopoverFocus = createContext<BasePopover.Popup.Props["finalFocus"]>(undefined);
 
@@ -51,19 +53,28 @@ export function Popover<Payload = unknown>({
 export type PopoverTriggerProps<Payload = unknown> = Omit<
   BasePopover.Trigger.Props<Payload>,
   "className"
-> & { className?: string };
+> & { className?: string; shape?: "button" | "pill" };
+
+const PILL_LOOK = `${CONTROL_TARGET} inline-flex h-9 max-w-full min-w-0 cursor-pointer select-none items-center gap-2 rounded-full border border-border bg-surface px-2 text-xs whitespace-nowrap text-text hover:bg-surface-hover data-[popup-open]:border-accent data-[popup-open]:bg-accent/10 md:h-8 md:px-3 md:text-sm`;
 
 export function PopoverTrigger<Payload = unknown>({
   className,
   render,
+  shape = "button",
   ...props
 }: PopoverTriggerProps<Payload>) {
+  const palette = usePaletteMark();
   return (
     <BasePopover.Trigger
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
-      className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
+      className={
+        render
+          ? className
+          : `${shape === "pill" ? PILL_LOOK : buttonLook("secondary", false)} ${className ?? ""}`
+      }
     />
   );
 }
@@ -111,6 +122,7 @@ export function PopoverPopup({
         <BasePopover.Popup
           {...props}
           {...PANEL_MARKER}
+          {...usePaletteMark()}
           onKeyDown={(event) => {
             onKeyDown?.(event);
             stopPopupKey(event);
@@ -126,9 +138,11 @@ export function PopoverPopup({
 
 export type PopoverCloseProps = Omit<BasePopover.Close.Props, "className"> & { className?: string };
 export function PopoverClose({ className, render, ...props }: PopoverCloseProps) {
+  const palette = usePaletteMark();
   return (
     <BasePopover.Close
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("ghost", false)} ${className ?? ""}`}

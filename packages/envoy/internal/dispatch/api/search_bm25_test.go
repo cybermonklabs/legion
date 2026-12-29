@@ -124,22 +124,6 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 	}
 }
 
-func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	createInteractionIssue(t, handler, "RGONE", "Orrery calibration", "")
-	if _, err := database.Pool.Exec(context.Background(), "delete from search_items_fill"); err != nil {
-		t.Fatal(err)
-	}
-	query := url.Values{"q": {"orrery"}, "project": {"RGONE"}, "keywords_only": {"true"}}.Encode()
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
-		response := searchRequestOn(t, handler, path, query)
-		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SEARCH_ITEMS_NOT_FILLED" {
-			t.Errorf("GET %s?%s with no fill record answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED", path, query, response.Code, response.Body)
-		}
-	}
-}
-
 func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -172,42 +156,6 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 		if accepted == 0 || refused == 0 {
 			t.Errorf("spelling %q: Postgres accepted %d and refused %d of the counts, so the case tests one side only", spelling("- - - "), accepted, refused)
 		}
-	}
-}
-
-func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "RFILL", "Orrery calibration", "")
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, "update search_items_fill set kind = '', id = '', done = false, completed_at = null"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, "delete from search_items where kind = 'issue' and id = $1", issue.Key); err != nil {
-		t.Fatal(err)
-	}
-	query := url.Values{"q": {"orrery"}, "project": {"RFILL"}, "keywords_only": {"true"}}.Encode()
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
-		response := searchRequestOn(t, handler, path, query)
-		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SEARCH_ITEMS_NOT_FILLED" {
-			t.Fatalf("GET %s?%s with the fill unfinished answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED", path, query, response.Code, response.Body)
-		}
-	}
-	for {
-		if _, err := database.FillSearchItems(ctx); err != nil {
-			t.Fatal(err)
-		}
-		done, err := database.SearchItemsFillDone(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if done {
-			break
-		}
-	}
-	body := searchResponse(t, handler, query)
-	if len(body.Results) != 1 || body.Results[0].ID != issue.Key || body.Total != 1 {
-		t.Fatalf("after the fill finished, q=orrery answered %+v (total %d); want the issue %s alone, total 1", body.Results, body.Total, issue.Key)
 	}
 }
 
@@ -293,9 +241,9 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`"sad cat" or "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' & 'fat' <-> 'rat'`, []string{"phrase"}},
 		{`in a day or two`, `in a day or two`, ``, []string{}},
 		{`check the deploy logs or something`, `check the deploy logs or something`, ``, []string{}},
-		{`ask Parth or other GCP folks`, `ask Parth or other GCP folks`, ``, []string{}},
-		{`The rollout failed again, so check the deploy logs or something and ask Parth or other GCP folks whether the quota moves in a day or two`,
-			`The rollout failed again, so check the deploy logs or something and ask Parth or other GCP folks whether the quota moves in a day or two`, ``, []string{}},
+		{`ask Morgan or other cloud operators`, `ask Morgan or other cloud operators`, ``, []string{}},
+		{`The rollout failed again, so check the deploy logs or something and ask Morgan or other cloud operators whether the quota moves in a day or two`,
+			`The rollout failed again, so check the deploy logs or something and ask Morgan or other cloud operators whether the quota moves in a day or two`, ``, []string{}},
 		{`alpha OR beta`, `alpha beta`, `'alpha' | 'beta'`, []string{"or"}},
 		{`alpha Or beta`, `alpha Or beta`, ``, []string{}},
 		{`alpha oR beta`, `alpha oR beta`, ``, []string{}},
@@ -309,7 +257,7 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`example.com/or/x or y`, `example.com/or/x or y`, ``, []string{}},
 		{`or/x or y`, `or/x or y`, ``, []string{}},
 		{`or/x foo`, `or/x foo`, ``, []string{}},
-		{`or@theorem.dev`, `or@theorem.dev`, ``, []string{}},
+		{`or@example.net`, `or@example.net`, ``, []string{}},
 		{`or.example.com`, `or.example.com`, ``, []string{}},
 		{`foo OR or.example.com`, `foo or.example.com`, `'foo' | 'or.example.com'`, []string{"or"}},
 		{`"red -ferry"`, `red ferry`, `'red' <-> 'ferri'`, []string{"phrase"}},
@@ -320,7 +268,7 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`"state of the art" - 3`, `state art`, `'state' <3> 'art' & !'3'`, []string{"phrase", "exclude"}},
 		{`release -beta`, `release`, `'releas' & !'beta'`, []string{"exclude"}},
 		{`search_items fill`, `search_items fill`, ``, []string{}},
-		{`INFRA-8556 bm25`, `INFRA-8556 bm25`, ``, []string{}},
+		{`DEMO-417 bm25`, `DEMO-417 bm25`, ``, []string{}},
 		{`well-known fact`, `well-known fact`, ``, []string{}},
 		{`search.go OR bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
 		{`search.go or bm25`, `search.go or bm25`, ``, []string{}},
@@ -457,7 +405,7 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "RPLAINOR", "Plain or survey", "")
 	harbor := searchComment(t, handler, issue.Key, "alice", "the harbor froze")
 	lantern := searchComment(t, handler, issue.Key, "alice", "the lantern lit")
-	address := searchComment(t, handler, issue.Key, "alice", "write to or@theorem.dev")
+	address := searchComment(t, handler, issue.Key, "alice", "write to or@example.net")
 	path := searchComment(t, handler, issue.Key, "alice", "lives at or/x")
 	host := searchComment(t, handler, issue.Key, "alice", "or.example.com is down")
 	for _, c := range []struct {
@@ -472,7 +420,7 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 		{"the harbor froze in a day or two", []string{}, []string{harbor}, nil},
 		{"or", []string{}, nil, []string{lantern, harbor}},
 		{"-or", []string{}, nil, []string{lantern, harbor}},
-		{"or@theorem.dev", []string{}, []string{address}, nil},
+		{"or@example.net", []string{}, []string{address}, nil},
 		{"or/x", []string{}, []string{path}, nil},
 		{"or.example.com", []string{}, []string{host}, nil},
 		{"lantern OR or.example.com", []string{"or"}, []string{lantern, host}, []string{harbor}},
@@ -644,14 +592,8 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 func drainSearchItems(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
-	for {
-		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
-		if err != nil {
-			t.Fatalf("drain the search items queue: %v", err)
-		}
-		if taken < store.SearchItemsQueueBatch {
-			return
-		}
+	if _, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+		t.Fatalf("drain the search items queue: %v", err)
 	}
 }
 

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, test } from "bun:test"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
 import {
   NATS_START_HOOK_MS,
@@ -9,12 +10,11 @@ import {
   useNatsServerDirectory,
 } from "@legion/envoy-client/test/nats-server"
 import { runReplayGrantScenario } from "@legion/envoy-client/test/replay-grant-scenario"
-import { connect, type NatsConnection, nkeys } from "nats"
+import { type NatsConnection, nkeys } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import type { ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
 import type { ModLink } from "../src/mod-link"
-
-const testKeys: { createUser(): { getSeed(): Uint8Array; getPublicKey(): string } } = nkeys
 
 const serverDirectory = useNatsServerDirectory()
 
@@ -47,8 +47,8 @@ function silentLink(): { readonly link: ModLink; readonly close: () => void } {
 }
 
 describe.skipIf(LEGION_E2E !== "1")("the replay answer under a session's own NATS grant", () => {
-  const sessionUser = testKeys.createUser()
-  const requesterUser = testKeys.createUser()
+  const sessionUser = nkeys.createUser()
+  const requesterUser = nkeys.createUser()
   const server = natsServerWithConfig(
     serverDirectory,
     sessionGrantConfig({
@@ -97,6 +97,7 @@ describe.skipIf(LEGION_E2E !== "1")("the replay answer under a session's own NAT
     open.push(requester)
     const mod = silentLink()
     const runner = startAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
       connection: session,
       followsSessionId: false,
       link: mod.link,

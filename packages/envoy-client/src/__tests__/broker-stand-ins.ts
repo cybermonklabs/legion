@@ -8,6 +8,10 @@ import {
 } from "@legion/cipher-client/test/device-logins";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { HEADER_DPOP_HOLDER } from "@legion/cipher-client/wire";
+import {
+  cipherTokenResponse,
+  unregisteredPodResponse,
+} from "@legion/test-fixtures/cipher-exchange";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { forgetBrokerClients } from "../broker-credential";
@@ -134,6 +138,7 @@ export function natsBrokerStandIns(prefix: string) {
       trades: 0,
       seconds: lifeSeconds,
       badProofs: 0,
+      pathProblem: "",
     };
     const server = Bun.serve({
       port: 0,
@@ -158,16 +163,7 @@ export function natsBrokerStandIns(prefix: string) {
         }
         state.trades += 1;
         if (state.down) return new Response("the broker is away", { status: 503 });
-        if (state.unregistered) {
-          const session = form.get("session") ?? "";
-          return Response.json(
-            {
-              error: "invalid_grant",
-              error_description: `pod_session_not_registered: No registration says this pod may write under the session name '${session}'. A pod writes under a session name its deployment registered for it.`,
-            },
-            { status: 400 }
-          );
-        }
+        if (state.unregistered) return unregisteredPodResponse(form.get("session") ?? "");
         let header: { readonly jwk: JsonWebKey };
         try {
           header = JSON.parse(
@@ -190,12 +186,11 @@ export function natsBrokerStandIns(prefix: string) {
           jkt: await thumbprintOf(header.jwk),
           expiresAt: Date.now() + state.seconds * 1000,
         });
-        return Response.json({
-          access_token: value,
-          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-          token_type: "DPoP",
-          expires_in: state.seconds,
-        });
+        return cipherTokenResponse(
+          value,
+          state.seconds,
+          state.pathProblem === "" ? {} : { envoy_path_problem: state.pathProblem }
+        );
       },
     });
     servers.push(server);

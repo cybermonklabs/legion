@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cievidence/kvask"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func TestAskPutsOneRequestWhereNoneWaits(t *testing.T) {
 	conn := testnats.Connect(t, testnats.URL(t))

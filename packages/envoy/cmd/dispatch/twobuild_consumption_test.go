@@ -287,7 +287,7 @@ func runTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.C
 	return output, runErr
 }
 
-func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) *twoBuildFile { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) *twoBuildFile { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
@@ -297,7 +297,7 @@ func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.
 	return file
 }
 
-func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBuildFile, command *exec.Cmd) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBuildFile, command *exec.Cmd) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	file.requirePath(t, command.Path)
 	if command.ProcessState == nil {

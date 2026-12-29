@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -31,6 +32,20 @@ type Runtime interface {
 	PodRepository(ctx context.Context, k Known) (string, error)
 	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
 	CleanupTree(ctx context.Context, tree string) error
+}
+
+type Freezer interface {
+	Freeze(ctx context.Context, loc Locator) error
+	Thaw(ctx context.Context, loc Locator) error
+}
+
+type TaskProcessFinder interface {
+	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
+}
+
+type MissingCheckout interface {
+	error
+	CheckoutMismatchRevision() string
 }
 
 // SessionAdopter can verify a session before the claim records it and return an action to run after the record is durable.
@@ -62,6 +77,8 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 var ErrSessionStore = errors.New("the session store could not be asked")
 
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
+
+var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
 
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
@@ -112,11 +129,7 @@ type TakenPod struct {
 	Why        string
 	Act        RecordedAct
 	WithPod    bool
-	Work       WorkspaceWork
-	Err        error
 }
-
-func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
 
@@ -160,14 +173,18 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// IssuePodProcessState describes the Pod with a requested UID.
+type IssuePodProcessState uint8
+
+const (
+	IssuePodProcessUnread IssuePodProcessState = iota
+	IssuePodProcessAvailable
+	IssuePodProcessUnavailable
+	IssuePodProcessAbsent
+)
+
 type MemoryKillReportWaiter interface {
 	WaitMemoryKillReports()
-}
-
-type CallerPod struct {
-	UID        string
-	Issue      string
-	Controller bool
 }
 
 var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
@@ -293,6 +310,17 @@ type IssueSuspender interface {
 
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
+}
+
+// IssueVolumeRecoveryReader reads whether the old volume is kept and whether the current configuration can reuse it.
+type IssueVolumeRecoveryReader interface {
+	IssueVolumeRecovery(issue string, since time.Time) IssueVolumeRecovery
+}
+
+// IssueVolumeRecovery describes the volume that predates the update round.
+type IssueVolumeRecovery struct {
+	Kept      bool
+	BlockedBy string
 }
 
 type GatewayClassWriter interface {
@@ -421,15 +449,13 @@ func (e *NoWorkspaceReaderError) Error() string {
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 type WorkspaceWork struct {
-	Head        string
-	Changed     bool
-	Commits     []string
-	Count       int
-	PodUID      string
-	MergedHeads []string
-	OriginHeld  []string
-	// SideHeadsRead is the answer's own word that it read the side heads or every head
-	// (shimwire.WorkspaceWorkResult SideHeads or AllHeads), so its list is all the work there is.
+	Head          string
+	Changed       bool
+	Commits       []string
+	Count         int
+	PodUID        string
+	MergedHeads   []string
+	OriginHeld    []string
 	SideHeadsRead bool
 }
 
@@ -516,37 +542,97 @@ func (k Known) Validate() error {
 	return nil
 }
 
+type TaskScopeTracker interface {
+	TrackTaskScope(context.Context, Locator, uint64) error
+}
+
+type TaskScopeEndReader interface {
+	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
+}
+
+type TaskScopeStopper interface {
+	// StopTaskScope returns nil only with proof that the exact generation's process scope has ended.
+	// Sending a stop signal or losing contact with the process is not proof.
+	StopTaskScope(context.Context, Locator, uint64) error
+}
+
+var ErrTaskPodHeld = errors.New("the task's selected team pod or role slot is unavailable")
+
+var ErrTaskPreparation = errors.New("the task process was held before starting")
+
+type TaskPodPlacement interface {
+	TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, PodLack, error)
+}
+
+type TaskGitHubRole struct {
+	App     string
+	Profile string
+}
+
+// OrderProcessStart registers one physical launch. A revoke result of true
+// proves the backend cannot create the process. Otherwise a stop waits for finish.
+type OrderProcessStart func(ctx context.Context, issue string, revoke func(context.Context) (bool, error)) (FinishProcessStart, error)
+
+// FinishProcessStart reports a known outcome with nil. An unanswered launch
+// supplies the operation that must succeed before a stop or replacement.
+type FinishProcessStart func(unresolved func(context.Context) error)
+
+var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
+
 type SpawnSpec struct {
-	Claim             claim.Token
-	Project           string
-	Tree              string
-	Issue             string
-	Role              claim.Role
-	Generation        uint64
-	BootToken         string
-	Env               map[string]string
-	Secrets           map[string]string
-	Prompt            PromptParts
-	Repository        ghrepo.Repository
-	DefaultBranch     string
-	ResumeSessionFile string
-	ResumeSessionID   string
-	ResumeSession     string
-	ResumeByAgent     bool
-	Plugins           *PluginInstall
-	InPlaceOfResume   bool
-	Variants          []Variant
-	IssueTrailer      string
-	Backend           Backend
-	ReviewHead        string
-	ReviewBase        string
-	Model             string
-	MergedHeads       []string
-	PlanRole          bool
-	PhaseCommits      PhaseCommits
+	TaskRepositoryCredential *TaskGitHubRole
+	TaskPodUID               string
+	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
+	CheckProcessStart        func(context.Context) error          `json:"-"`
+	OrderProcessStart        OrderProcessStart                    `json:"-"`
+	WaitForPodRound          bool
+
+	TaskScope          bool
+	Claim              claim.Token
+	Project            string
+	Tree               string
+	Issue              string
+	KeepIssueVolume    bool
+	Role               claim.Role
+	RoleType           string
+	Generation         uint64
+	BootToken          string
+	Env                map[string]string
+	Secrets            map[string]string
+	Prompt             PromptParts
+	Repository         ghrepo.Repository
+	DefaultBranch      string
+	ResumeSessionFile  string
+	ResumeSessionID    string
+	ResumeSession      string
+	ResumeByAgent      bool
+	Plugins            *PluginInstall
+	InPlaceOfResume    bool
+	Variants           []Variant
+	IssueTrailer       string
+	Backend            Backend
+	ReviewHead         string
+	ReviewBase         string
+	ReviewBaseRef      string
+	ReviewComparison   string
+	ReviewCheckoutOnly bool
+	// ReviewTask is the classification of a native task. A nil value uses the phase role.
+	ReviewTask   *bool
+	Model        string
+	MergedHeads  []string
+	PlanRole     bool
+	PhaseCommits PhaseCommits
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64
+}
+
+// ReviewsRecordedCommits reports whether the launch needs review worker capabilities.
+func (s SpawnSpec) ReviewsRecordedCommits() bool {
+	if s.ReviewTask != nil {
+		return *s.ReviewTask
+	}
+	return s.PhaseCommits.Known && plan.ReviewWorker(s.Role, s.PhaseCommits.Commits)
 }
 
 type PhaseCommits struct {
@@ -564,7 +650,7 @@ func (s SpawnSpec) OhMyPiModel() string {
 }
 
 func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
-	if s.PlanRole {
+	if s.PlanRole || s.Backend == BackendCodex {
 		return nil
 	}
 	return byRole[s.Role]
@@ -684,10 +770,11 @@ const (
 type DeathCauseKind string
 
 const (
-	DeathMemoryLimit   DeathCauseKind = "memory_limit"
-	DeathMemoryRequest DeathCauseKind = "memory_request"
-	DeathDiskLimit     DeathCauseKind = "disk_limit"
-	DeathDiskRequest   DeathCauseKind = "disk_request"
+	DeathMemoryLimit     DeathCauseKind = "memory_limit"
+	DeathMemoryRequest   DeathCauseKind = "memory_request"
+	DeathDiskLimit       DeathCauseKind = "disk_limit"
+	DeathDiskRequest     DeathCauseKind = "disk_request"
+	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
 )
 
 type DeathCause struct {

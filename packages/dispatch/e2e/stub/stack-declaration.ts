@@ -7,7 +7,7 @@ import { sourceFiles } from "../source-files";
 type StackChoice = "real" | "stub";
 export type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
 
-export function stackDeclaration(
+function stackDeclaration(
   file: string,
   source: string
 ): StackDeclaration | { readonly fault: string } {

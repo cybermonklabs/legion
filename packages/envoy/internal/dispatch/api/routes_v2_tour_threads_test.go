@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -329,18 +331,6 @@ func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 		ID string `json:"id"`
 	}](t, created).ID
 	settledCommentDeliveries(t, tour.database, id)
-	return id
-}
-
-func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
-	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Is the tour green?", "target": "session:" + tourRecipient, "delivery": "btw",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("post targeted message: %d %s", created.Code, created.Body.String())
-	}
-	id := decodeBody[model.Message](t, created).ID
 	return id
 }
 

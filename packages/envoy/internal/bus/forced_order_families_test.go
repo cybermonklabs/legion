@@ -168,6 +168,7 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_killed_restart")
+	r.leavePullWaiting(t, s.id, s.start)
 	killed := errors.New("the process was killed before its create")
 	var fired atomic.Int32
 	r.consumers.SetCreateFault(func(string) error {
@@ -257,13 +258,7 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_lost_after_publish")
-	var restarted SessionConsumerStart
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-		return err
-	}); err != nil {
-		t.Fatalf("restart: %v", err)
-	}
+	restarted := r.restartWithAPullWaiting(t, s.id, s.start)
 	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id), testnats.MaxWait(t))
 	other := forcedProcess(t, r.urls)
 	var again SessionConsumerStart
@@ -542,13 +537,7 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	}
 	spy, spyConn := r.spy(t)
 
-	var restarted SessionConsumerStart
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-		return err
-	}); err != nil {
-		t.Fatalf("the restart at a full cap: %v", err)
-	}
+	restarted := r.restartWithAPullWaiting(t, s.id, s.start)
 	got := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) {
 		return forcedPull(t, ctx, r.consumers, restarted, s.id)
 	})
@@ -612,6 +601,7 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	}
 	pull.Stop()
 	waitForAckPending(t, r.consumers, id, 1)
+	awaitWaiting(t, r.consumers, id, 0)
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		restarted, err = r.consumers.RestartAtFloor(ctx, id, []string{agent})
@@ -619,8 +609,12 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got := delivered(t, seqs, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, restarted, id) })
-	requireDelivered(t, got, seqs, "the restarted consumer")
+	if restarted.Created {
+		t.Fatalf("the restart = %+v, want %s kept: no pull request waits on it", restarted, forcedName(start, id))
+	}
+	want := append(seqs[:1:1], r.publish(t, agent, 1)...)
+	got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, restarted, id) })
+	requireDelivered(t, got, want, "the restarted consumer")
 }
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.

@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  The loopback service relay package, which sent model and telemetry requests over TLS with the
-  session's own Cipher credential, is removed. No process ever started it, and no package imports it.
-time: 2026-12-24T20:17:26Z
-custom:
-  Issue: INFRA-9380

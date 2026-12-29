@@ -3,20 +3,20 @@
 # must fail: TestNotificationsIsJETSTREAMInEveryStep
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -60,7 +60,7 @@
- // that today's clients reach; the table's intake rows are left to the intake stores' own rows.
+@@ -74,7 +74,7 @@
+ 
  func stores() []store {
  	rows := []store{
--		{bus.Stream, JetStreamAccount, true},
-+		{bus.Stream, "NOTIFICATIONS", true},
- 		{natsgrant.HoldBarrierStream, JetStreamAccount, false},
- 		{native.MailboxStream, MailboxesAccount, false},
- 	}
-@@ -161,6 +161,7 @@
- 	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
+-		{bus.Stream, JetStreamAccount, todaysCalls},
++		{bus.Stream, "NOTIFICATIONS", todaysCalls},
+ 		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
+ 		{native.MailboxStream, MailboxesAccount, flowReplies},
+ 		{native.RoleMailboxStream, MailboxesAccount, noCalls},
+@@ -175,6 +175,7 @@
+ 	PresenceAccount:       "The sessions' presence alone, which the listeners write, which fan-out reads through its provisioned readers, and which no other store's consumer creator reaches.",
  	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
  	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",
 +	"NOTIFICATIONS":       "The notification stream alone.",
  }
  
- // why is why account cannot join its neighbours at step.
+ func why(step Step, account string) string {

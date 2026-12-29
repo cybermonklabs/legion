@@ -254,7 +254,7 @@ export function placementOf(
   };
 }
 
-function remarkRange(
+export function resolveRecordMarkRange(
   state: EditorState,
   markId: string,
   quote: string,
@@ -303,7 +303,7 @@ export function remarkRecordMark(
   quote: string,
   placement: RecordMarkPlacement | null
 ): RemarkOutcome {
-  const range = remarkRange(view.state, markId, quote, placement);
+  const range = resolveRecordMarkRange(view.state, markId, quote, placement);
   if ("refused" in range) return range;
   const marked = view.state.doc.textBetween(range.from, range.to, "\n", "\n");
   const placed = placementOf(view.state.doc, range, marked);

@@ -1,0 +1,22 @@
+# nats-session-path-client-silent-end-as-refusal: a login that ends without the server's answer counts as a refusal, so a live token is dropped.
+# package: ./natscred/
+# must fail: TestALoginWithoutAnAnswerIsNoRefusal
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -3,7 +3,6 @@
+ import (
+ 	"context"
+ 	"crypto/ecdsa"
+-	"errors"
+ 	"fmt"
+ 	"sync"
+ 	"time"
+@@ -135,7 +134,7 @@
+ func (c *sessionCredential) Failed(err error) {
+ 	c.mu.Lock()
+ 	refused := c.presented
+-	drop := errors.Is(err, nats.ErrAuthorization) && refused != nil && c.refusals.drops(refused)
++	drop := err != nil && refused != nil && c.refusals.drops(refused)
+ 	c.mu.Unlock()
+ 	if drop {
+ 		c.drop(refused)

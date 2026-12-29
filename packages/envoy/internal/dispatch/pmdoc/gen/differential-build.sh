@@ -73,7 +73,7 @@ export GOPROXY=file://$PWD/$proxy
 export GOSUMDB=off
 export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE='' GOENV=off
 
-if ! "$go" -C "$pmdoc" test -c -trimpath -buildvcs=false -o "$output" .; then
+if ! "$go" -C "$pmdoc" test -tags testhooks -c -trimpath -buildvcs=false -o "$output" .; then
   if [ "$side" = base ]; then
     echo "differential-build.sh: go could not build pmdoc's test from the change base's files; where it names a package of the envoy module that the base does not contain, the base's test imports a package whose directory the change_base pmdoc_base in MODULE.bazel does not read: keep that directory in its paths while the base imports it" >&2
   fi

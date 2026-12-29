@@ -18,8 +18,6 @@ const (
 	undecidedAlertAfter  = 15 * time.Minute
 )
 
-// settleSendFault keeps on row what the attempt that ended with cause made it wait for, at its send or at the question
-// before it: a fault of the setup, or an answer that decides nothing. Every other end of an attempt takes it off.
 func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
 	if !row.Kind.WaitsForRole() {
 		return nil
@@ -42,31 +40,32 @@ func sendFaultAlert(fault string) (fleetalert.Case, time.Duration) {
 	return fleetalert.SendFault(fault), setupFaultAlertAfter
 }
 
-// watchSendFaults opens an alert for each fault that a message has waited long enough for, and closes the others. Only
-// the role service gives such an outcome. So a daemon that sends to the listener first drops the marks of an earlier start.
 func (r *outbox) watchSendFaults(ctx context.Context) {
-	if r.sendAlerts == nil || r.sendFaultsDropped {
+	if r.sendAlerts == nil {
 		return
 	}
-	if !r.notices.WaitsForAnswer() {
+	var waiting []record.WaitingFault
+	switch {
+	case r.notices.WaitsForAnswer():
+		var err error
+		if waiting, err = store.ReadOnly(ctx, r.pool, "read the faults that role messages wait for", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
+			return r.records.SendFaults(ctx, tx, r.dispatchProject)
+		}); err != nil {
+			if ctx.Err() == nil {
+				r.log.Error("outbox sweep could not read what role messages wait for; the next sweep tries again", "error", err)
+			}
+			return
+		}
+	case !r.sendFaultsDropped:
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.DropSendFaults(ctx, tx, r.dispatchProject)
 		}); err != nil {
 			if ctx.Err() == nil {
-				r.log.Error("outbox sweep could not drop what role messages waited for in the time with role_service; the next sweep tries again", "error", err)
+				r.log.Error("outbox sweep could not drop what role messages waited for in the time with the role service; the next sweep tries again", "error", err)
 			}
 			return
 		}
 		r.sendFaultsDropped = true
-	}
-	waiting, err := store.ReadOnly(ctx, r.pool, "read the faults that role messages wait for", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
-		return r.records.SendFaults(ctx, tx, r.dispatchProject)
-	})
-	if err != nil {
-		if ctx.Err() == nil {
-			r.log.Error("outbox sweep could not read what role messages wait for; the next sweep tries again", "error", err)
-		}
-		return
 	}
 	holds := map[string]bool{}
 	for _, fault := range waiting {

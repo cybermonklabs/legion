@@ -19,38 +19,14 @@ import (
 
 var wrongLastSequenceReplicated = &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequenceConstant}
 
-func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
-	t.Helper()
-	conn := Connect(t, c.URL())
-	defer conn.Close()
-	js, err := conn.JetStream(MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	want := c.Name(i)
-	request := stepDownRequest(t, want)
-	awaitInfo(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want),
-		func() (*natsgo.StreamInfo, error) {
-			info, err := js.StreamInfo(stream, natsgo.MaxWait(readWait))
-			if err != nil || info.Cluster == nil || info.Cluster.Leader == want || info.Cluster.Leader == "" {
-				return info, err
-			}
-			return info, askStepDown(conn, stream, info.Cluster.Leader, request, readWait)
-		},
-		func(info *natsgo.StreamInfo) bool {
-			return info.Cluster != nil && info.Cluster.Leader == want && settled(info.Cluster, info.Config.Replicas)
-		},
-		describeStream)
-}
-
-// MoveAgreedStreamLeader moves the leader of the global account's stream to member i, and waits
+// MoveStreamLeader moves the leader of the global account's stream to member i, and waits
 // until the running members agree that member i leads it with every copy current and member i
 // serves it (AwaitAgreedStreamLeader), so it needs a replicated stream with every member running.
 // It reads each member's own state rather than STREAM.INFO, which draws no answer while the stream
 // elects a leader. A step-down request reaches whichever member leads when it lands, so it is sent
 // only to a leader the members agree on, and again only once another member leads or two seconds
 // passed with no change.
-func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, stream string, i int) {
+func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
 	conn := Connect(t, c.URL())
 	defer conn.Close()

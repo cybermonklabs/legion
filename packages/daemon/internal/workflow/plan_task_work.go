@@ -17,16 +17,7 @@ type firstPlanChoice struct {
 	plan    *record.StoredPlan
 	group   record.Assignment
 	passed  []record.PlanVersion
-	refused []record.PlanVersion
 	kept    []plan.Refusal
-}
-
-func (c *firstPlanChoice) refuses(stored *record.StoredPlan, generation uint64) bool {
-	if stored == nil || stored.Version.Generation == generation || record.CanCarryPlan(stored, false) {
-		return false
-	}
-	c.refused = append(c.refused, stored.Version)
-	return true
 }
 
 func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.Issue, pending bool, work *issueWork) (firstPlanChoice, error) {
@@ -60,9 +51,6 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	} else if choice.plan == nil {
 		if choice.plan, err = e.ownersPlanForFirstStep(ctx, tx, *issue); err != nil {
 			return firstPlanChoice{}, err
-		}
-		if choice.refuses(choice.plan, issue.Generation) {
-			choice.plan = nil
 		}
 	}
 	if record.OnNextChange(*issue) || !slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation != 0 }) {
@@ -105,9 +93,6 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			if _, keeps := choice.plan.TaskOf(task.Task); defaultGroup || !keeps && (choice.plan != nil || task.Task != plan.DefaultTask) {
 				omitted = append(omitted, reason)
 			}
-		}
-		if len(omitted) != 0 && choice.refuses(stored, issue.Generation) {
-			continue
 		}
 		if len(omitted) == 0 {
 			pass = append(pass, version)

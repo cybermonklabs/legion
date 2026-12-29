@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"net"
-	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -99,6 +98,7 @@ type Runtime struct {
 	slowCommandTimeout                       time.Duration
 	tokens                                   ProvisionTokens
 	newGitHubBundles                         func() *appauth.Bundles
+	githubRepositoryCredential               appauth.RepositoryCredential
 	controllerCredential                     runtime.ControllerCredential
 	gitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	store                                    Store
@@ -171,6 +171,7 @@ type Runtime struct {
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
 	pool                     *warmPool
+	guestBoots               guestBoots
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
@@ -342,8 +343,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		}
 	}
 	issueRoles := slices.Clone(claim.Roles)
+	blockWork := opts.Sandbox.MicroVM != nil && opts.Sandbox.MicroVM.BlockWork != nil
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
+		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker), blockWork); err != nil {
 		return refuse("%v", err)
 	}
 	for _, name := range opts.ProvidersSecrets {
@@ -392,7 +394,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
@@ -614,6 +616,9 @@ func (r *Runtime) notify(obj any, gone bool) {
 	default:
 		return
 	}
+	if pod != nil && (gone || pod.DeletionTimestamp != nil) {
+		r.guestBoots.forget(pod.UID)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if event != nil {
@@ -688,28 +693,6 @@ func (r *Runtime) storedPod(name string) *corev1.Pod {
 	return obj.(*corev1.Pod)
 }
 
-func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
-	for _, obj := range r.pods.GetStore().List() {
-		pod, ok := obj.(*corev1.Pod)
-		if !ok || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-			continue
-		}
-		held := append([]corev1.PodIP{{IP: pod.Status.PodIP}}, pod.Status.PodIPs...)
-		for _, ip := range held {
-			if parsed, err := netip.ParseAddr(ip.IP); err == nil && parsed.Unmap() == addr.Unmap() {
-				caller := runtime.CallerPod{UID: string(pod.UID)}
-				if issue, provisioned := podIssue(pod); provisioned {
-					caller.Issue = issue
-				} else if kind, err := podKindOf(pod.Labels); err == nil {
-					_, caller.Controller = kind.(controllerPod)
-				}
-				return caller, true
-			}
-		}
-	}
-	return runtime.CallerPod{}, false
-}
-
 func ownedBy(p *corev1.Pod, uid types.UID) bool {
 	if p == nil {
 		return false
@@ -727,6 +710,45 @@ func imageDrift(p *corev1.Pod, image string) (string, bool) {
 		return "", false
 	}
 	return imageOtherThan(&p.Spec, image)
+}
+
+type workerImageMismatch struct {
+	container, image, expected string
+}
+
+func (m *workerImageMismatch) subject(pod string) string {
+	if m.container != "" {
+		return pod + " container " + m.container
+	}
+	return pod
+}
+
+func (r *Runtime) workerImageDrift(p *corev1.Pod) *workerImageMismatch {
+	if p != nil && p.Labels[labelIssue] != "" && hasIssueBlockWork(&p.Spec) {
+		return blockWorkImageOtherThan(&p.Spec, r.blockWorkForLabel(p.Labels[labelIssue]).workerImage(r.image))
+	}
+	if image, drifted := imageDrift(p, r.image); drifted {
+		return &workerImageMismatch{image: image, expected: r.image}
+	}
+	return nil
+}
+
+func (r *Runtime) configuredImageDrift(p *corev1.Pod) *workerImageMismatch {
+	if mismatch := r.workerImageDrift(p); mismatch != nil {
+		return mismatch
+	}
+	if p == nil || !hasIssueBlockWork(&p.Spec) {
+		return nil
+	}
+	cfg := r.blockWorkForLabel(p.Labels[labelIssue])
+	if cfg != nil {
+		for _, c := range p.Spec.InitContainers {
+			if (c.Name == workDiskMounter || c.Name == workDiskFill) && c.Image != cfg.Image {
+				return &workerImageMismatch{container: c.Name, image: c.Image, expected: cfg.Image}
+			}
+		}
+	}
+	return nil
 }
 
 func imageOtherThan(spec *corev1.PodSpec, image string) (string, bool) {
@@ -856,6 +878,49 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	return nil
 }
 
+func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {
+	if err := r.checkLocator(loc); err != nil {
+		return false, err
+	}
+	if loc.Sandbox.Generation != generation {
+		return false, fmt.Errorf("task %s: a different sandbox generation was recorded", loc.Claim)
+	}
+	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+	if connected {
+		return state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded, nil
+	}
+	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, loc.Sandbox.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
+	}
+	if string(pod.UID) != loc.Sandbox.PodUID {
+		return false, fmt.Errorf("task %s: pod %s is not the recorded pod %s", loc.Claim, pod.UID, loc.Sandbox.PodUID)
+	}
+	status := containerStatus(pod, loc.Sandbox.Container)
+	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
+}
+
+func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	ended, err := r.TaskScopeEnd(ctx, loc, generation)
+	if err != nil {
+		return err
+	}
+	if ended {
+		r.forgetIf(loc)
+		return nil
+	}
+	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
+	defer cancel()
+	command := r.stopFrame(generation)
+	command.ID = "prove-" + command.ID
+	command.ProveScope = true
+	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
+		return err
+	}
+	r.forgetIf(loc)
+	return nil
+}
+
 func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 	return shimwire.LauncherStop{
 		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,
@@ -905,11 +970,20 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	}
 	if k.Locator != nil {
 		if err := r.Stop(ctx, *k.Locator); err != nil {
-			return err
+			state, connected := r.launchers.state(k.Claim, k.Locator.Sandbox.PodUID)
+			if !connected || !exitedGeneration(state, k.Locator.Sandbox.Generation) {
+				return err
+			}
+			r.log.Warn("sandbox runtime: released a claim whose process has exited, though its launcher cannot tell that nothing of it still runs; the launcher starts no other generation of the role until it can, and the pod's end ends what is left",
+				"claim", k.Claim, "sandbox", k.Locator.Sandbox.Name, "pod", k.Locator.Sandbox.PodUID, "generation", k.Locator.Sandbox.Generation, "error", err)
 		}
 	}
 	r.forget(k.Claim)
 	return r.releaseControllerSandbox(ctx, k.Claim)
+}
+
+func exitedGeneration(state shimwire.LauncherState, generation uint64) bool {
+	return state.LastExit != nil && state.LastExit.Generation == generation
 }
 
 func (r *Runtime) ReleaseProjectController(ctx context.Context, token claim.Token) error {
@@ -1200,19 +1274,24 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	}
 	kind, err := podKindOf(u.GetLabels())
 	covered := err == nil && roundCovers(kind)
-	keeps := "its next launch that installs no plugin replaces the pod"
+	keeps, held := "its next launch that installs no plugin replaces the pod", "until the next launch of its role replaces the pod"
 	if covered {
-		keeps = "the pod keeps it until it is next made, unless the floor rises above the pod's contract"
+		keeps, held = "the pod keeps it until it is next made", "until the pod ends"
 	}
-	if other, drifted := imageDrift(pod, r.image); drifted {
-		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),
+	if mismatch := r.configuredImageDrift(pod); mismatch != nil {
+		release := "its agents call this daemon as the older release, and "
+		if slices.Contains([]string{initContainer, workDiskSeed, workDiskMounter, workDiskFill}, mismatch.container) {
+			release = ""
+		}
+		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; %s%s",
+			mismatch.subject(u.GetName()), mismatch.image, mismatch.expected, release, keeps),
 			"sandbox", u.GetName(), "pod", pod.UID)
 	}
 	if kind, err := podKindOf(u.GetLabels()); err == nil {
 		configured := kind.serviceAccount(r)
 		if account, drifted := accountDrift(pod, configured); drifted {
-			r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs as ServiceAccount %s, the configured ServiceAccount is %s; its agents hold that identity until the pod is replaced — by its update round where a round covers the pod, by the next launch of one of its roles where none does",
-				u.GetName(), account, serviceAccountOr(configured)),
+			r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs as ServiceAccount %s, the configured ServiceAccount is %s; its agents hold that identity %s",
+				u.GetName(), account, serviceAccountOr(configured), held),
 				"sandbox", u.GetName(), "pod", pod.UID)
 		}
 	}
@@ -1279,10 +1358,21 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if live {
 		return nil
 	}
-	if home, err := r.store.IssueSandboxHome(ctx, r.project, issue); err != nil {
+	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
-	} else if home == tree {
+	}
+	if home == tree {
 		return nil
+	}
+	if storedOwnsScopedVolume(u) {
+		kept, err := r.liveOtherSandboxHome(ctx, tree, home)
+		if err != nil {
+			return fmt.Errorf("reconcile orphans: %w", err)
+		}
+		if kept {
+			return nil
+		}
 	}
 	s, err := decodeSandbox(u)
 	if err != nil {
