@@ -20,8 +20,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"replied to, a constraint every reader of the issue sees, or for a check a requirement it serves; a check with no " +
 			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. after names the node right " +
 			"above the node's place among the nodes that stand right under under, or under itself for the first place; the node keeps " +
-			"that place whatever is written later. A create without after stands after every node under under made before it, and a " +
-			"move without after after every node under under. An after that names no such node is 400 UNDER_INPUT. fields are a " +
+			"that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. A create " +
+			"without after stands after every node under under made before it, and a move without after after every node under " +
+			"under; a move to the parent the node already has, without after, changes nothing. An after that names no such node is " +
+			"400 UNDER_INPUT. fields are a " +
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
 			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). A credential that " +
 			"holds approve, which a signed-in browser's does, writes a node settled and settles, unsettles, deletes and " +
