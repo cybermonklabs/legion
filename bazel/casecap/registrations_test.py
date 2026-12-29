@@ -2,11 +2,12 @@
 
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from casecap.registrations import compare_target, read_bundle
+from casecap.registrations import compare_target, read_bundle, source_positions
 
 
 TARGET = "//pkg:test"
@@ -27,8 +28,23 @@ def row(limit, scope=(), *, line=30, name="case"):
             "timeout": limit, "preload": False}
 
 
-def receipt(rows):
-    return {"format": 1, "target": TARGET, "bun": "1.4.4", "entries": [ENTRY], "rows": rows}
+def receipt(rows, *, scopes=None):
+    if scopes is None:
+        descriptors = {}
+        for record in rows:
+            for i in range(1, len(record["suite"]) + 1):
+                ancestry = record["suite"][:i]
+                key = tuple((item["title"], item["occurrence"]) for item in ancestry)
+                descriptors.setdefault(key, {"entry": ENTRY, "suite": ancestry})
+        scopes = list(descriptors.values())
+    occurrences = Counter()
+    numbered = []
+    for record in rows:
+        path = tuple((item["title"], item["occurrence"]) for item in record["suite"])
+        key = record["entry"], path, record["kind"], record["name"]
+        occurrences[key] += 1
+        numbered.append({**record, "occurrence": occurrences[key]})
+    return {"format": 1, "target": TARGET, "bun": "1.4.4", "entries": [ENTRY], "scopes": scopes, "rows": numbered}
 
 
 class RegistrationBundleTest(TestCase):
@@ -59,12 +75,14 @@ class RegistrationBundleTest(TestCase):
             binding.write_text(json.dumps(manifest))
             self.assertEqual(read_bundle(*args, recorder_digest=expected_recorder),
                              ({TARGET: receipt([row(5000)])}, {TARGET: receipt([row(5000)])}))
-            incomplete = receipt([row(5000)])
+            complete = receipt([row(5000)])
+            malformed = {"missing scopes": {key: value for key, value in complete.items() if key != "scopes"}}
             for field in ("entry", "suite", "occurrence"):
-                with self.subTest(missing_identity=field):
-                    malformed = dict(incomplete["rows"][0])
-                    del malformed[field]
-                    content = json.dumps(receipt([malformed])).encode()
+                record = {key: value for key, value in complete["rows"][0].items() if key != field}
+                malformed[f"missing row {field}"] = {**complete, "rows": [record]}
+            for problem, receipt_data in malformed.items():
+                with self.subTest(problem=problem):
+                    content = json.dumps(receipt_data).encode()
                     head_record = manifest["head"]["targets"][TARGET]
                     (root / head_record["file"]).write_bytes(content)
                     head_record["digest"] = hashlib.sha256(content).hexdigest()
@@ -74,8 +92,10 @@ class RegistrationBundleTest(TestCase):
 
 
 class RegistrationComparisonTest(TestCase):
-    def compare(self, prior, current, *, default=5000, before_anchors=None, head_anchors=None):
-        before, head = receipt(prior), receipt(current)
+    def compare(self, prior, current, *, default=5000, before_anchors=None, head_anchors=None,
+                before_scopes=None, head_scopes=None):
+        before = receipt(prior, scopes=before_scopes)
+        head = receipt(current, scopes=head_scopes)
         return compare_target(before, head, default, default, before_anchors or {}, head_anchors or {})
 
     def test_same_title_rows_in_different_suites_do_not_share_budgets(self):
@@ -96,6 +116,81 @@ class RegistrationComparisonTest(TestCase):
         current = [row(20000, scope, line=45), row(20000, scope, line=46)]
         self.assertEqual(self.compare(prior, current), [])
         self.assertTrue(self.compare(prior, current + [row(20000, scope, line=47)]))
+
+    def test_a_visible_low_suite_cannot_exchange_limits_with_a_missing_frame(self):
+        first = [suite("same", 1, 10)]
+        second = [suite("same", 2, 20)]
+        before = [{**row(20000, first), "site": None}, row(5000, second, line=40)]
+        after = [{**row(5000, first), "site": None}, row(20000, second, line=40)]
+        anchors = {tuple(location(10)): "first suite", tuple(location(20)): "second suite",
+                   tuple(location(40)): "second row"}
+        problems = self.compare(before, after, before_anchors=anchors, head_anchors=anchors)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{ENTRY}:40: Bun case same > case", problems[0])
+        self.assertIn("5000 to 20000", problems[0])
+
+    def test_ambiguous_repeated_suite_rows_each_consume_a_budget(self):
+        first = [suite("same", 1, 10)]
+        second = [suite("same", 2, 10)]
+        before = [row(20000, first), row(20000, second)]
+        anchors = {tuple(location(10)): "shared suite", tuple(location(30)): "shared row"}
+        self.assertEqual(self.compare(before, before, before_anchors=anchors, head_anchors=anchors), [])
+        problems = self.compare(before, [before[0], *before], before_anchors=anchors, head_anchors=anchors)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("5000 to 20000 ms with ambiguous suite identity", problems[0])
+
+    def test_a_formerly_empty_sibling_cannot_spend_a_deleted_siblings_budget(self):
+        high = [suite("same", 1, 10)]
+        empty = [suite("same", 2, 20)]
+        retained = [suite("same", 1, 20)]
+        scopes = [{"entry": ENTRY, "suite": item} for item in (high, empty)]
+        anchors = {tuple(location(10)): "high suite", tuple(location(20)): "empty suite",
+                   tuple(location(30)): "moved row"}
+        before = [row(20000, high)]
+        after = [row(20000, retained)]
+        self.assertEqual(self.compare(before, before, before_scopes=scopes, head_scopes=scopes,
+                                      before_anchors=anchors, head_anchors=anchors), [])
+        problems = self.compare(before, after, before_scopes=scopes, before_anchors=anchors, head_anchors=anchors)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("5000 to 20000 ms with ambiguous suite identity", problems[0])
+
+    def test_source_positions_include_empty_siblings(self):
+        first = [suite("same", 1, 10)]
+        empty = [suite("same", 2, 20)]
+        scopes = [{"entry": ENTRY, "suite": item} for item in (first, empty)]
+        before, after = receipt([row(20000, first)], scopes=scopes), receipt([row(20000, first)])
+        base_positions, head_positions = source_positions({TARGET: before}, {TARGET: after})
+        self.assertEqual(base_positions[ENTRY], {(10, 1), (20, 1), (30, 1)})
+        self.assertEqual(head_positions[ENTRY], {(10, 1), (30, 1)})
+
+    def test_comparison_refuses_malformed_scope_and_occurrence_evidence(self):
+        parent = suite("same", 1, 10)
+        sibling = suite("same", 2, 20)
+        child = suite("nested", 1, 11)
+        original = receipt([row(5000, [parent, child]), row(5000, [sibling])])
+        scopes = original["scopes"]
+        invalid = {
+            "missing scopes": {key: value for key, value in original.items() if key != "scopes"},
+            "child before parent": {**original, "scopes": [scopes[1], scopes[0], scopes[2]]},
+            "missing child": {**original, "scopes": [scopes[0], scopes[2]]},
+            "duplicate scope": {**original, "scopes": [*scopes, scopes[2]]},
+            "skipped sibling ordinal": {**original, "scopes": [*scopes[:2], {
+                "entry": ENTRY, "suite": [{**sibling, "occurrence": 3}],
+            }]},
+            "conflicting parent frame": {**original, "scopes": [scopes[0], {
+                "entry": ENTRY, "suite": [{**parent, "site": location(21)}, child],
+            }, scopes[2]]},
+            "incorrect row occurrence": {**original, "rows": [{**original["rows"][0], "occurrence": 2}]},
+            "noncanonical entries": {**original, "entries": [ENTRY, "pkg/a.test.ts"]},
+            "rows outside entry order": {**original, "entries": ["pkg/a.test.ts", ENTRY],
+                                         "rows": [*original["rows"], {**row(5000), "entry": "pkg/a.test.ts"}]},
+            "scopes outside entry order": {**original, "entries": ["pkg/a.test.ts", ENTRY],
+                                           "scopes": [*scopes, {**scopes[0], "entry": "pkg/a.test.ts"}]},
+        }
+        self.assertEqual(compare_target(original, original, 5000, 5000, {}, {}), [])
+        for label, malformed in invalid.items():
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "UNKNOWN.*receipt"):
+                compare_target(original, malformed, 5000, 5000, {}, {})
 
     def test_repeated_suite_uses_lowest_bound_when_the_anchors_disagree(self):
         first = [suite("same", 1, 10)]

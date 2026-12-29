@@ -151,10 +151,19 @@ cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
 "$BAZEL" build //a:tool
+if [[ $(<bazel/query-input.py) != '# candidate' ]]; then
+  printf '%s\n' '{"file":"bazel/query-input.py","message":"the checker read dirty source bytes"}' > "$LEGION_INVENTORY_FINDINGS"
+  echo "test inventory: complete"
+  exit 1
+fi
 : > "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
 INVENTORY
+mkdir -p "$root/bazel/casecap" "$root/bazel/bun"
+cp "$script_dir/casecap/capture_bun_registrations.py" "$root/bazel/casecap/"
+cp "$script_dir/bun/"{registration-mode.sh,registrations.ts} "$root/bazel/bun/"
 printf '# candidate\n' > "$root/bazel/query-input.py"
+git -C "$root" add -- bazel/casecap bazel/bun
 git -C "$root" commit -q -am "change the checker"
 printf '# dirty\n' > "$root/bazel/query-input.py"
 
@@ -170,15 +179,17 @@ scratch_cache() { [[ $1 == "$TMPDIR/"* ]] && echo true || echo false; }
 
 echo "case: a change to a checker file"
 check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build info query")"
-check "the current checker runs in the candidate checkout without querying again" "$(is "$(commands candidate)" build)"
+check "the candidate checker uses a detached tree without querying again" "$(is "$(commands candidate-tree)" build)"
 check "the candidate's snapshot is queried and replayed" "$(is "$(commands head-tree)" "build info query")"
 check "both replays read the committed graphs for their own tree and the comparison base" \
   "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
 check "the base tree's contents cache is in scratch" "$(scratch_cache "$(caches base-tree)")"
 check "the base tree names no second contents cache" "$(is "$(caches base-tree | wc -l)" 1)"
-check "the candidate names the shared contents cache" "$(is "$(caches candidate)" shared)"
+check "the candidate checker names the shared contents cache" "$(is "$(caches candidate-tree)" shared)"
 check "the candidate's snapshot names the shared contents cache" "$(is "$(caches head-tree)" shared)"
 check "a finding that names Bazel is the same finding in both trees" "$(is "$status" 0)"
+check "the candidate checker accepts the committed source despite the dirty checkout" "$(is "$status" 0)"
+check "the dirty checkout itself was left intact" "$(is "$(<"$root/bazel/query-input.py")" '# dirty')"
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
@@ -192,7 +203,7 @@ check "both replays build and find the compiler in the trusted checkout" "$(is "
 check "the comparison capture and replay both run a graph query" "$(is "$(commands base-tree)" "query query")"
 check "the comparison queries use a contents cache in scratch" "$(scratch_cache "$(caches base-tree)")"
 check "the comparison queries do not also use the shared cache" "$(is "$(caches base-tree | wc -l)" 1)"
-check "the current checker runs in the candidate checkout" "$(is "$(commands candidate)" build)"
+check "the candidate checker runs in its detached tree" "$(is "$(commands candidate-tree)" build)"
 check "the check completes without new findings" "$(is "$status" 0)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 

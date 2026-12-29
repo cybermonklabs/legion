@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { onHookClock, spawnWithinAsync } from "./row-clock";
+import { fileHookLimit, onHookClock, spawnWithinAsync } from "./row-clock";
 import { frameLocation } from "./timer-record";
 
 export type TemporaryDirectoriesOptions = {
@@ -24,8 +24,6 @@ export type TemporaryDirectoryOptions = {
 
 export type TemporaryDirectoryMaker = (suffix?: string) => string;
 
-const NO_HOOK_LIMIT = Number.POSITIVE_INFINITY;
-
 const REMOVAL_SCRIPT = join(import.meta.dir, "remove-trees.ts");
 
 export function temporaryDirectories(
@@ -33,6 +31,7 @@ export function temporaryDirectories(
   options: TemporaryDirectoriesOptions = {}
 ): TemporaryDirectoryMaker {
   const root = resolve(options.root ?? tmpdir());
+  const hookLimit = fileHookLimit();
   const made: Made[] = [];
   const removed: Made[] = [];
   let rowsEnded = 0;
@@ -41,7 +40,7 @@ export function temporaryDirectories(
     const removing = made.splice(0);
     await removeEvery(removing.map(({ directory }) => directory));
     removed.push(...removing);
-  }, NO_HOOK_LIMIT);
+  }, hookLimit);
   afterAll(async () => {
     const back = removed.splice(0).filter(({ directory }) => present(directory));
     const unremoved =
@@ -66,7 +65,7 @@ export function temporaryDirectories(
     throw new Error(
       `temporaryDirectories("${prefix}") found what a row left behind:\n  ${found.join("\n  ")}${refused}`
     );
-  }, NO_HOOK_LIMIT);
+  }, hookLimit);
   return (suffix) => {
     const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
     made.push({ directory, madeAt: madeAt() });
@@ -141,12 +140,13 @@ export function temporaryDirectory(
     parent,
     `${nameTemplate(prefix, undefined)}${randomBytes(4).toString("hex")}`
   );
+  const hookLimit = fileHookLimit();
   beforeAll(() => {
     mkdirSync(directory, { mode: 0o700 });
-  }, NO_HOOK_LIMIT);
+  }, hookLimit);
   afterAll(async () => {
     await removeEvery([directory]);
-  }, NO_HOOK_LIMIT);
+  }, hookLimit);
   return directory;
 }
 

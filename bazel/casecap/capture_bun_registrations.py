@@ -1,7 +1,7 @@
 """Capture Bun registrations from public Bazel test actions at two Git snapshots."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -20,6 +20,8 @@ GRAPH_READER = "bazel/bazel_patterns.py"
 BUN_VERSION = "1.4.4"
 OUTPUT = "test.outputs/registrations.json"
 RECORDER = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
+TRUSTED_TIMEOUT = "bazel/bun/case-timeout.sh"
+GLOBAL_LAUNCH_INPUTS = {"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelrc", ".bazelversion"}
 LEGACY_DIGESTS = {
     "bazel/bun/runner.sh": "0982136ddf2211c102f3b10fd6234365b53238c6b59993aeec7d2d0992476076",
     "bazel/bun/defs.bzl": "4918e37d80f547bb7f4312be7ccf96d1363f149acc2524cea7bff371c4f9e718",
@@ -86,17 +88,32 @@ def packages_at(root, commit):
             if path.rsplit(b"/", 1)[-1] in (b"BUILD", b"BUILD.bazel")}
 
 
-def changed_packages(root, base, head, package_sets):
-    changed = git(root, "diff", "--name-only", "--no-renames", "-z", base, head)
+def changed_packages(root, base, head, package_sets, graphs):
+    changed = [os.fsdecode(path) for path in git(root, "diff", "--name-only", "--no-renames",
+                                                "-z", base, head).split(b"\0") if path]
     packages = set()
-    for path in filter(None, changed.split(b"\0")):
-        directory = PurePosixPath(os.fsdecode(path)).parent
-        for known in package_sets:
+    for known, graph in zip(package_sets, graphs, strict=True):
+        seeds = set()
+        tests = set(graph.tests())
+        build_packages = set()
+        for path in changed:
+            if path in GLOBAL_LAUNCH_INPUTS or path.endswith(".bzl") and path not in BRIDGE_REGIONS:
+                packages.update(label[2:].partition(":")[0] for label in tests if label.startswith("//"))
+            directory = PurePosixPath(path).parent
             for parent in (directory, *directory.parents):
                 package = "/".join(parent.parts)
-                if package in known:
-                    packages.add(package)
-                    break
+                if package not in known:
+                    continue
+                packages.add(package)
+                label = f"//{package}:{PurePosixPath(path).relative_to(parent)}"
+                if path not in BRIDGE_REGIONS and path not in RECORDER and path != TRUSTED_TIMEOUT:
+                    seeds.add(label)
+                if PurePosixPath(path).name in {"BUILD.bazel", "BUILD"} and path not in BRIDGE_REGIONS:
+                    build_packages.add(package)
+                break
+        seeds.update(label for label in graph.rules if label[2:].partition(":")[0] in build_packages)
+        packages.update(label[2:].partition(":")[0]
+                        for label in graph.closure(seeds, graph.dependents) & tests if label.startswith("//"))
     return packages
 
 
@@ -145,22 +162,30 @@ def install_recorder(root, tree, trusted, recorder, side, *, legacy):
         if legacy:
             path.write_bytes(bridge(name, source, instrumented))
         else:
+            normalized = source
             for before, after in anchors:
-                start, end = region(source, before, after, name)
+                start, end = region(normalized, before, after, name)
                 trusted_start, trusted_end = region(instrumented, before, after, name)
                 trusted_region = instrumented[trusted_start:trusted_end]
-                if source[start:end] == trusted_region:
+                if normalized[start:end] == trusted_region:
                     continue
                 if (before, after) != MODE_CALL:
                     raise CaptureError(f"{name} has an incompatible registration interface on {side}")
-                source = source[:start] + trusted_region + source[end:]
-                path.write_bytes(source)
+                normalized = normalized[:start] + trusted_region + normalized[end:]
+            if name in ("bazel/bun/runner.sh", "bazel/bun/defs.bzl") and normalized != instrumented:
+                raise CaptureError(f"{name} differs outside the trusted registration bridge on {side}")
+            if normalized != source:
+                path.write_bytes(normalized)
     for name, source in zip(RECORDER, recorder):
         path = checked_path(tree, name)
         if legacy and path.exists():
             raise CaptureError(f"the legacy base already contains {name}")
         if not path.is_file() or path.read_bytes() != source:
             path.write_bytes(source)
+    timeout = checked_path(tree, TRUSTED_TIMEOUT)
+    trusted_timeout = read_blob(root, trusted, TRUSTED_TIMEOUT)
+    if timeout.read_bytes() != trusted_timeout:
+        timeout.write_bytes(trusted_timeout)
 
 
 def public_targets(graph, only, packages):
@@ -308,8 +333,9 @@ def local_receipt(output, output_base, label):
 
 def check_receipt(data, label):
     receipt = decode_json(data)
-    if (receipt.keys() != {"format", "target", "bun", "entries", "rows"}
+    if (receipt.keys() != {"format", "target", "bun", "entries", "scopes", "rows"}
             or type(receipt["format"]) is not int or receipt["format"] != 1
+            or not isinstance(receipt["scopes"], list)
             or receipt["target"] != label or receipt["bun"] != BUN_VERSION):
         raise CaptureError(f"{label} receipt names the wrong format, target or Bun version")
     entries = receipt["entries"]
@@ -379,7 +405,7 @@ def capture(args):
     recorder = tuple(read_blob(root, trusted, name) for name in RECORDER)
     bazel = bazel_path(os.environ.get("BAZEL", "bazel"))
     base_bazel = bazel_path(os.environ.get("LEGION_TARGET_BAZEL") or bazel)
-    with tempfile.TemporaryDirectory(prefix="bun-registration-", dir=out.parent.resolve()) as scratch, ExitStack() as trees:
+    with tempfile.TemporaryDirectory(prefix="bun-registration-", dir=out.parent.resolve()) as scratch:
         work = Path(scratch)
         bundle = work / "bundle"
         bundle.mkdir(mode=0o700)
@@ -387,35 +413,34 @@ def capture(args):
         graph_reader.write_bytes(read_blob(root, base, GRAPH_READER))
         reader = runpy.run_path(str(graph_reader))["RuleGraph"]
         sides = (("base", base, base_bazel), ("head", head, bazel))
+        tree, output_base = work / "tree", work / "bazel"
         packages = None
-        known = ()
-        if args.changed_packages_out is not None or args.base_rules is None:
-            known = tuple(packages_at(root, commit) for _, commit, _ in sides)
-            packages = (changed_packages(root, base, head, known) if args.changed_packages_out is not None
-                        else {args.target[2:].partition(":")[0]})
-            print(f"Bun registration capture scope: {json.dumps(sorted(packages))}", flush=True)
-        snapshots, graphs = [], []
-        for index, (side, commit, executable) in enumerate(sides):
-            tree = work / f"{side}-tree"
-            trees.enter_context(disposable_tree(root, tree, commit))
-            scratch_output = tempfile.TemporaryDirectory(prefix=f"{side}-bazel-", dir=work)
-            output_base = Path(trees.enter_context(scratch_output))
-            startup = (executable, "--batch", f"--output_base={output_base}")
-            snapshots.append((tree, scratch_output, output_base, startup))
-            if args.base_rules is not None:
-                with (args.base_rules, args.head_rules)[index].open(encoding="utf-8") as stream:
-                    graphs.append(reader(line for line in stream if line.strip()))
-            else:
-                graphs.append(query_packages(reader, tree, startup, packages & known[index], work / f"{side}.query"))
-        base_labels, head_labels = resolve_selections(graphs, args.target, packages)
+        graphs = []
         manifest = {"format": 1}
-        for (side, commit, _), (tree, scratch_output, output_base, startup), labels in zip(
-            sides, snapshots, (base_labels, head_labels)
-        ):
-            print(f"Bun registration capture on {side}: {len(labels)} public test actions", flush=True)
-            manifest[side] = capture_side(root, work, bundle, side, commit, trusted, recorder, labels,
-                                          tree, output_base, startup, legacy=not present and side == "base")
-            scratch_output.cleanup()
+        with disposable_tree(root, tree, base):
+            if args.base_rules is None:
+                packages = {args.target[2:].partition(":")[0]}
+                for side, commit, executable in sides:
+                    git(tree, "checkout", "--quiet", "--detach", commit)
+                    startup = (executable, "--batch", f"--output_base={output_base}")
+                    graphs.append(query_packages(reader, tree, startup, packages_at(root, commit) & packages,
+                                                 work / f"{side}.query"))
+            else:
+                for path in (args.base_rules, args.head_rules):
+                    with path.open(encoding="utf-8") as stream:
+                        graphs.append(reader(line for line in stream if line.strip()))
+            if args.changed_packages_out is not None:
+                known = tuple(packages_at(root, commit) for _, commit, _ in sides)
+                packages = changed_packages(root, base, head, known, graphs)
+            if packages is not None:
+                print(f"Bun registration capture scope: {json.dumps(sorted(packages))}", flush=True)
+            labels_by_side = resolve_selections(graphs, args.target, packages)
+            for (side, commit, executable), labels in zip(sides, labels_by_side, strict=True):
+                git(tree, "checkout", "--quiet", "--force", "--detach", commit)
+                print(f"Bun registration capture on {side}: {len(labels)} public test actions", flush=True)
+                startup = (executable, "--batch", f"--output_base={output_base}")
+                manifest[side] = capture_side(root, work, bundle, side, commit, trusted, recorder, labels,
+                                              tree, output_base, startup, legacy=not present and side == "base")
         (bundle / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
         bundle.replace(out)
         for item in out.rglob("*"):
@@ -437,12 +462,14 @@ def main():
     capture_scope = parser.add_mutually_exclusive_group()
     capture_scope.add_argument("--target", help="capture one exact eligible public Bazel label on both sides")
     capture_scope.add_argument("--changed-packages-out", type=Path, metavar="FILE",
-                               help="capture the packages touched by the Git diff and write the package scope to FILE")
+                               help="capture the affected packages from the two complete saved graphs")
     args = parser.parse_args()
     if (args.base_rules is None) != (args.head_rules is None):
         parser.error("--base-rules and --head-rules must be supplied together")
-    if args.base_rules is None and args.target is None and args.changed_packages_out is None:
-        parser.error("supply both saved graphs, --target, or --changed-packages-out")
+    if args.base_rules is None and args.target is None:
+        parser.error("supply both saved graphs or --target")
+    if args.changed_packages_out is not None and args.base_rules is None:
+        parser.error("--changed-packages-out requires both full saved graphs")
     if args.target is not None and (not args.target.startswith("//") or ":" not in args.target):
         parser.error("--target must be an exact public label, such as //scripts:bun_test_same_code")
     try:

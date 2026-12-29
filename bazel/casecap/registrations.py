@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from pathlib import PurePosixPath
 from uuid import UUID
 
@@ -69,21 +69,50 @@ def valid_row(row, entries):
             and row["timeout"] == (operand if operand is not None else default))
 
 
-def valid_registrations(rows, entries):
-    occurrences = Counter()
-    scopes = {}
-    for row in rows:
-        if not valid_row(row, entries):
+def valid_receipt(receipt, target):
+    if (not isinstance(receipt, dict)
+            or receipt.keys() != {"format", "target", "bun", "entries", "scopes", "rows"}
+            or type(receipt["format"]) is not int or receipt["format"] != 1
+            or receipt["target"] != target or receipt["bun"] != BUN_VERSION):
+        return False
+    entries, recorded_scopes, rows = receipt["entries"], receipt["scopes"], receipt["rows"]
+    if (not isinstance(entries, list) or not entries or not all(map(repo_path, entries))
+            or entries != sorted(set(entries)) or not isinstance(recorded_scopes, list) or not isinstance(rows, list)):
+        return False
+    selected = set(entries)
+    ancestry = {}
+    sibling_counts = Counter()
+    last_entry = ""
+    for descriptor in recorded_scopes:
+        if (not isinstance(descriptor, dict) or descriptor.keys() != {"entry", "suite"}
+                or not repo_path(descriptor["entry"]) or descriptor["entry"] not in selected):
             return False
-        identity = row["entry"], scope_path(row), row_name(row)
+        entry, suite = descriptor["entry"], descriptor["suite"]
+        if (entry < last_entry or not isinstance(suite, list) or not suite or not all(map(valid_scope, suite))):
+            return False
+        last_entry = entry
+        path = scope_path(descriptor)
+        parent, (title, ordinal) = path[:-1], path[-1]
+        if parent and ancestry.get((entry, parent)) != suite[:-1]:
+            return False
+        sibling_counts[entry, parent, title] += 1
+        if ordinal != sibling_counts[entry, parent, title]:
+            return False
+        ancestry[entry, path] = suite
+
+    occurrences = Counter()
+    last_entry = ""
+    for row in rows:
+        if not valid_row(row, selected) or row["entry"] < last_entry:
+            return False
+        entry, path = row["entry"], scope_path(row)
+        last_entry = entry
+        if path and ancestry.get((entry, path)) != row["suite"]:
+            return False
+        identity = entry, path, row_name(row)
         occurrences[identity] += 1
         if row["occurrence"] != occurrences[identity]:
             return False
-        path = scope_path(row)
-        for index, scope in enumerate(row["suite"], 1):
-            identity = row["entry"], path[:index]
-            if scopes.setdefault(identity, scope) != scope:
-                return False
     return True
 
 
@@ -136,15 +165,7 @@ def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_ta
                 if hashlib.sha256(blob).hexdigest() != record.get("digest"):
                     raise ValueError("registration receipt digest differs")
                 receipt = json_object(blob)
-                entries, rows = receipt.get("entries"), receipt.get("rows")
-                if (receipt.keys() != {"format", "target", "bun", "entries", "rows"}
-                        or type(receipt["format"]) is not int or receipt["format"] != 1 or receipt["target"] != label
-                        or receipt.get("bun") != BUN_VERSION or not isinstance(entries, list)
-                        or not entries or not all(map(repo_path, entries))
-                        or not isinstance(rows, list)):
-                    raise ValueError("invalid registration receipt contents")
-                selected = set(entries)
-                if len(entries) != len(selected) or not valid_registrations(rows, selected):
+                if not valid_receipt(receipt, label):
                     raise ValueError("invalid registration receipt contents")
                 receipts[label] = receipt
             except (OSError, ValueError) as error:
@@ -176,38 +197,54 @@ def row_name(row):
     return row["kind"], row["name"]
 
 
+def row_branch(row, depth):
+    return tuple(scope["title"] for scope in row["suite"][depth:]), row_name(row), row["preload"]
+
+
 class Scopes:
-    def __init__(self, rows, anchors):
+    def __init__(self, receipt, anchors):
         self.anchors = anchors
         self.children = defaultdict(dict)
+        self.descendants = defaultdict(list)
         self.contents = defaultdict(list)
-        for row in rows:
+        if receipt is None:
+            return
+        for descriptor in receipt["scopes"]:
+            entry, path = descriptor["entry"], scope_path(descriptor)
+            title, ordinal = path[-1]
+            marker = descriptor["suite"][-1]
+            self.children[entry, path[:-1], title][ordinal] = marker
+            for depth in range(1, len(path) + 1):
+                self.descendants[entry, path[:depth]].append((path, marker))
+        for row in receipt["rows"]:
             path = scope_path(row)
-            for index, scope in enumerate(row["suite"]):
-                parent, title, ordinal = path[:index], *path[index]
-                self.children[row["entry"], parent, title][ordinal] = scope
-                self.contents[row["entry"], path[:index + 1]].append(row)
+            for depth in range(1, len(path) + 1):
+                self.contents[row["entry"], path[:depth]].append(row)
 
-    def signatures(self, entry, parent, title, children):
-        signatures = []
-        for ordinal, scope in sorted(children.items()):
-            anchor = site_anchor(scope, self.anchors)
-            rows = self.contents[entry, parent + ((title, ordinal),)]
-            descendants = [(row_name(row), site_anchor(row, self.anchors)) for row in rows]
-            if anchor is None or any(origin is None for _, origin in descendants):
-                return None
-            signatures.append((anchor, descendants))
-        return signatures
+    def profiles(self, entry, parent, title, siblings):
+        ordered, budgets = [], defaultdict(list)
+        for ordinal in siblings:
+            path = parent + ((title, ordinal),)
+            scopes = tuple((descendant[len(path):], site_anchor(marker, self.anchors))
+                           for descendant, marker in self.descendants[entry, path])
+            rows = [(scope_path(row)[len(path):], row_name(row), row["preload"],
+                     site_anchor(row, self.anchors), ceiling(row)) for row in self.contents[entry, path]]
+            if all(origin is not None for _, origin in scopes) and all(item[-2] is not None for item in rows):
+                ordered.append((scopes, tuple(item[:-1] for item in rows)))
+            budgets[scopes, frozenset(Counter(rows).items())].append(ordinal)
+        return ordered if len(ordered) == len(siblings) else None, budgets
 
-    def ceilings(self, entry, parent, title, children):
-        start = len(parent) + 1
-        groups = defaultdict(list)
-        for ordinal in sorted(children):
-            rows = self.contents[entry, parent + ((title, ordinal),)]
-            signature = tuple(sorted((scope_path(row)[start:], row_name(row), row["preload"], row["timeout"])
-                                     for row in rows))
-            groups[signature].append(ordinal)
-        return groups
+    def matching_siblings(self, entry, parent, title, siblings, branch, suite_origin, row_origin):
+        suite_matches, row_matches, relevant = set(), set(), []
+        for ordinal, marker in siblings.items():
+            if suite_origin is not None and site_anchor(marker, self.anchors) == suite_origin:
+                suite_matches.add(ordinal)
+            rows = [prior for prior in self.contents[entry, parent + ((title, ordinal),)]
+                    if row_branch(prior, len(parent) + 1) == branch]
+            relevant.append(rows)
+            if row_origin is not None and any(site_anchor(prior, self.anchors) == row_origin for prior in rows):
+                row_matches.add(ordinal)
+        return suite_matches, row_matches, relevant
 
 
 def align_scopes(row, before, after):
@@ -220,66 +257,54 @@ def align_scopes(row, before, after):
         new = after.children[entry, head_path, title]
         if not old:
             return None, None
-        candidates = {key: before.contents[entry, prior_path + ((title, key),)] for key in old}
         if len(old) == len(new) == 1:
             match = next(iter(old))
         else:
-            prior_signatures = before.signatures(entry, prior_path, title, old)
-            current_signatures = after.signatures(entry, head_path, title, new)
-            if prior_signatures is not None and prior_signatures == current_signatures:
-                match = sorted(old)[sorted(new).index(ordinal)]
+            branch = row_branch(row, index + 1)
+            suite_origin = site_anchor(marker, after.anchors)
+            row_origin = site_anchor(row, after.anchors)
+            suite_matches, row_matches, relevant = before.matching_siblings(
+                entry, prior_path, title, old, branch, suite_origin, row_origin,
+            )
+            head_suites, head_rows, _ = after.matching_siblings(
+                entry, head_path, title, new, branch, suite_origin, row_origin,
+            )
+            if len(suite_matches) == 1 and suite_matches == row_matches and head_suites == head_rows == {ordinal}:
+                match = next(iter(suite_matches))
             else:
-                suite_origin = site_anchor(marker, after.anchors)
-                row_origin = site_anchor(row, after.anchors)
-                suite_matches = {key for key, scope in old.items()
-                                 if suite_origin is not None and site_anchor(scope, before.anchors) == suite_origin}
-                tail = tuple(scope["title"] for scope in row["suite"][index + 1:])
-                relevant = {key: [prior for prior in rows if row_name(prior) == row_name(row)
-                                  and tuple(scope["title"] for scope in prior["suite"][index + 1:]) == tail]
-                            for key, rows in candidates.items()}
-                row_matches = {key for key, rows in relevant.items()
-                               if row_origin is not None
-                               and any(site_anchor(prior, before.anchors) == row_origin for prior in rows)}
-                if (prior_signatures is None or current_signatures is None) and not (suite_matches and row_matches
-                                                                                    and suite_matches.isdisjoint(row_matches)):
-                    old_ceilings = before.ceilings(entry, prior_path, title, old)
-                    new_ceilings = after.ceilings(entry, head_path, title, new)
-                    if {key: len(value) for key, value in old_ceilings.items()} == {
-                        key: len(value) for key, value in new_ceilings.items()
-                    }:
-                        signature, siblings = next((key, value) for key, value in new_ceilings.items() if ordinal in value)
-                        match = old_ceilings[signature][siblings.index(ordinal)]
-                        prior_path += ((title, match),)
-                        head_path += ((title, ordinal),)
-                        continue
-                if len(suite_matches) != 1 or suite_matches != row_matches:
-                    plausible = [prior for rows in relevant.values() for prior in rows]
-                    may_be_new = not row_matches or len(new) > len(old) or any(not rows for rows in relevant.values())
-                    return None, (plausible, may_be_new)
-                match = next(iter(row_matches))
+                old_order, old_budgets = before.profiles(entry, prior_path, title, old)
+                new_order, new_budgets = after.profiles(entry, head_path, title, new)
+                if {key: len(siblings) for key, siblings in old_budgets.items()} == {
+                    key: len(siblings) for key, siblings in new_budgets.items()
+                }:
+                    signature, siblings = next((key, group) for key, group in new_budgets.items() if ordinal in group)
+                    match = old_budgets[signature][siblings.index(ordinal)]
+                elif old_order is not None and old_order == new_order:
+                    match = ordinal
+                else:
+                    return None, (relevant, not row_matches or len(new) > len(old))
         prior_path += ((title, match),)
         head_path += ((title, ordinal),)
     return prior_path, None
 
 
-def hook_phase(row):
-    return row["entry"], tuple(scope["title"] for scope in row["suite"]), row_name(row)
+def hook_grant(row, grants):
+    if row["kind"] == "hook":
+        grant = grants.get(source_site(row))
+        if grant is not None and row["operand"] == grant[2]:
+            return grant
+    return None
 
 
-def evidence_key(row, grants, hooks, order_only):
-    if row["kind"] == "row":
-        return None
-    site = source_site(row)
-    grant = grants.get(site)
-    if grant is not None:
-        return ("grant", grant[0])
-    if hook_phase(row) in order_only:
-        return ("hook-order", row["occurrence"])
-    return ("hook", hooks.get(site, site))
+def evidence_key(row, hooks):
+    if row["kind"] == "hook":
+        site = source_site(row)
+        return hooks.get(site, site)
+    return None
 
 
-def registration_key(row, path, grants, hooks, order_only):
-    return row["entry"], row["preload"], path, row_name(row), evidence_key(row, grants, hooks, order_only)
+def registration_key(row, path, hooks):
+    return row["entry"], row["preload"], path, row_name(row), evidence_key(row, hooks)
 
 
 def process_wrapper_move(row, candidates, before_anchors, head_anchors):
@@ -324,28 +349,57 @@ def finding(row, target, limit, ambiguous=False):
     return f"{where}: Bun {kind} {title} in {target}: timeout rose from {old} to {new}{suffix}"
 
 
+def add_positions(positions, records):
+    for record in records:
+        for frame in (record["site"], record["caller"]):
+            if frame is not None:
+                path, line, column = frame
+                positions[path].add((line, column))
+
+
 def source_positions(base_receipts, head_receipts):
     """Find source positions for hook declarations, repeated suites and the retained Process row."""
     sides = defaultdict(set), defaultdict(set)
     for target in base_receipts.keys() | head_receipts.keys():
         receipts = base_receipts.get(target), head_receipts.get(target)
-        rows_by_side = [receipt["rows"] if receipt else () for receipt in receipts]
         repeated = set()
-        for rows in rows_by_side:
-            scopes = Scopes(rows, {})
-            repeated.update((entry, title) for (entry, _, title), children in scopes.children.items()
-                            if len(children) > 1)
-        for positions, rows in zip(sides, rows_by_side, strict=True):
-            for row in rows:
-                if (row["kind"] != "hook" and (not row["site"] or row["site"][0] != PROCESS_ROW)
-                        and not any((row["entry"], scope["title"]) in repeated for scope in row["suite"])):
-                    continue
-                for record in [row, *row["suite"]]:
-                    for frame in (record["site"], record.get("caller")):
-                        if frame is not None:
-                            path, line, column = frame
-                            positions[path].add((line, column))
+        for receipt in receipts:
+            if receipt is not None:
+                counts = Counter((scope["entry"], scope_path(scope)[:-1], scope["suite"][-1]["title"])
+                                 for scope in receipt["scopes"])
+                repeated.update((entry, title) for (entry, _, title), count in counts.items() if count > 1)
+        for positions, receipt in zip(sides, receipts, strict=True):
+            if receipt is None:
+                continue
+            for descriptor in receipt["scopes"]:
+                if any((descriptor["entry"], scope["title"]) in repeated for scope in descriptor["suite"]):
+                    add_positions(positions, descriptor["suite"])
+            for row in receipt["rows"]:
+                if (row["kind"] == "hook" or (row["site"] and row["site"][0] == PROCESS_ROW)
+                        or any((row["entry"], scope["title"]) in repeated for scope in row["suite"])):
+                    add_positions(positions, [row, *row["suite"]])
     return sides
+
+
+def reserve_budget(index, candidates, owners):
+    """Reassign an ambiguous match if that frees a suitable budget for this row."""
+    pending = deque([(index, None)])
+    reached = {}
+    while pending:
+        claimant, previous = pending.popleft()
+        for donor in candidates[claimant][1]:
+            if donor in reached:
+                continue
+            reached[donor] = claimant, previous
+            if donor in owners:
+                pending.append((owners[donor], donor))
+                continue
+            while donor is not None:
+                claimant, previous = reached[donor]
+                owners[donor] = claimant
+                donor = previous
+            return True
+    return False
 
 
 def compare_target(prior, head, prior_default, head_default, before_anchors, head_anchors,
@@ -353,12 +407,13 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
     """Compare one public Bazel action, applying each prior registration at most once."""
     before_grants, head_grants = before_grants or {}, head_grants or {}
     before_hooks, head_hooks = before_hooks or {}, head_hooks or {}
-    target = head["target"]
+    target = head.get("target") if isinstance(head, dict) else None
+    if (not isinstance(target, str) or not valid_receipt(head, target)
+            or (prior is not None and not valid_receipt(prior, target))):
+        raise ValueError(f"UNKNOWN: invalid Bun registration receipt for {target}")
     old_rows = prior["rows"] if prior is not None else ()
     new_rows = head["rows"]
-    order_only = {hook_phase(row) for row in (*old_rows, *new_rows)
-                  if row["kind"] == "hook" and row["site"] is None}
-    before, after = Scopes(old_rows, before_anchors), Scopes(new_rows, head_anchors)
+    before, after = Scopes(prior, before_anchors), Scopes(head, head_anchors)
     default = prior_default if prior is not None else head_default
     populated = {row["entry"] for row in new_rows if not row["preload"]}
     problems = [f"{entry}: Bun selected an entry with no registrations in {target}"
@@ -366,44 +421,60 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
     previous = defaultdict(list)
     prior_granted = {}
     for row in old_rows:
-        previous[registration_key(row, scope_path(row), before_grants, before_hooks, order_only)].append(row)
-        grant = before_grants.get(source_site(row))
-        if grant is not None:
-            prior_granted[grant[0]] = min(prior_granted.get(grant[0], grant[1]), ceiling(row))
+        grant = hook_grant(row, before_grants)
+        if grant is None:
+            previous[registration_key(row, scope_path(row), before_hooks)].append(row)
+        else:
+            family, maximum, _ = grant
+            prior_granted[family] = min(prior_granted.get(family, maximum), ceiling(row))
     groups = defaultdict(list)
+    ambiguous_rows = []
     for row in new_rows:
-        grant = head_grants.get(source_site(row))
-        absolute = min(grant[1], prior_granted.get(grant[0], grant[1])) if grant else None
+        grant = hook_grant(row, head_grants)
+        if grant is not None:
+            family, maximum, _ = grant
+            limit = min(maximum, prior_granted.get(family, maximum))
+            if ceiling(row) > limit:
+                problems.append(finding(row, target, limit))
+            continue
         path, ambiguous = align_scopes(row, before, after)
-        if ambiguous is not None and grant is None:
+        if ambiguous is not None:
             plausible, may_be_new = ambiguous
-            hook = evidence_key(row, head_grants, head_hooks, order_only)
-            possible = [ceiling(old) for old in plausible if old["preload"] == row["preload"]
-                        and evidence_key(old, before_grants, before_hooks, order_only) == hook]
-            if may_be_new or not possible:
+            evidence = evidence_key(row, head_hooks)
+            matching = [[old for old in siblings if hook_grant(old, before_grants) is None
+                         and evidence_key(old, before_hooks) == evidence] for siblings in plausible]
+            donors = [old for siblings in matching for old in siblings]
+            possible = [ceiling(old) for old in donors]
+            if may_be_new or any(not siblings for siblings in matching):
                 possible.append(default)
             limit = min(possible)
             if ceiling(row) > limit:
                 problems.append(finding(row, target, limit, ambiguous=True))
+                continue
+            if ceiling(row) > default:
+                ambiguous_rows.append((row, [id(old) for old in donors]))
             continue
-        if absolute is not None and ceiling(row) > absolute:
-            problems.append(finding(row, target, absolute))
-            continue
-        if path is None and ambiguous is None:
-            root = registration_key(row, (), head_grants, head_hooks, order_only)
+        if path is None:
+            root = registration_key(row, (), head_hooks)
             if process_wrapper_move(row, previous.get(root, ()), before_anchors, head_anchors):
                 path = ()
-        key = registration_key(row, path if path is not None else (None, scope_path(row)),
-                               head_grants, head_hooks, order_only)
-        groups[key].append((row, absolute if absolute is not None else default))
+        key = registration_key(row, path if path is not None else (None, scope_path(row)), head_hooks)
+        groups[key].append(row)
+    consumed = set()
     for key, records in groups.items():
-        ceilings = [ceiling(row) for row in previous.get(key, ())]
-        surplus = len(records) - len(ceilings)
-        if surplus > 0:
-            ceilings.extend([min(limit for _, limit in records)] * surplus)
-        ordered = sorted(records, key=lambda record: ceiling(record[0]), reverse=True)
-        for (row, absolute), previous_limit in zip(ordered, sorted(ceilings, reverse=True)):
-            limit = min(absolute, previous_limit) if head_grants.get(source_site(row)) else previous_limit
+        budgets = [(ceiling(row), id(row)) for row in previous.get(key, ())]
+        budgets.extend([(default, None)] * (len(records) - len(budgets)))
+        ordered = sorted(records, key=ceiling, reverse=True)
+        for row, (limit, donor) in zip(ordered, sorted(budgets, key=lambda budget: budget[0], reverse=True)):
+            if donor is not None:
+                consumed.add(donor)
             if ceiling(row) > limit:
                 problems.append(finding(row, target, limit))
+
+    candidates = [(row, [donor for donor in donors if donor not in consumed])
+                  for row, donors in ambiguous_rows]
+    owners = {}
+    for index, (row, _) in enumerate(candidates):
+        if not reserve_budget(index, candidates, owners):
+            problems.append(finding(row, target, default, ambiguous=True))
     return sorted(set(problems))

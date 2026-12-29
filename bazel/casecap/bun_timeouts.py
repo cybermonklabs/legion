@@ -459,7 +459,7 @@ def fixture_site_bound(call, family, fixture_limit, family_counts):
     return None
 
 
-def fixture_grants(path, calls):
+def fixture_placements(path, calls):
     families = [fixture_family(path, call) for call in calls]
     counts = Counter(families)
     grants = {}
@@ -477,16 +477,22 @@ def source_evidence(ids, scanned):
         for address, anchor in answer["anchors"].items():
             line, column = map(int, address.split(":"))
             anchors[path, line, column] = anchor
+        placements = fixture_placements(path, answer["calls"]) if any(
+            fixture[0] == path for fixture in _FIXTURE_HOOK_BOUNDS
+        ) else {}
         declarations = Counter()
         for call in answer["calls"]:
             if call["kind"] != "hook":
                 continue
+            callback = tuple(call["hookCallback"]) if call["hookCallback"] is not None else None
             declaration = (path, call["registrationContext"], tuple(json.loads(call["key"])[:-1]),
-                           call["directStatement"])
+                           call["directStatement"], callback)
             declarations[declaration] += 1
-            hooks[path, call["line"], call["column"]] = declaration, declarations[declaration]
-        if any(fixture[0] == path for fixture in _FIXTURE_HOOK_BOUNDS):
-            grants.update(fixture_grants(path, answer["calls"]))
+            address = path, call["line"], call["column"]
+            hooks[address] = declaration, declarations[declaration]
+            if address in placements and milliseconds(call["literal"]):
+                family, bound = placements[address]
+                grants[address] = family, bound, call["literal"]
     return anchors, grants, hooks
 
 
@@ -550,14 +556,14 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         for target, before, after in commands
     ]
     records = {site(item): item for item in prior}
-    grants = fixture_grants(path, current)
+    placements = fixture_placements(path, current)
     for call in current:
         where = f"{path}:{call['line']}: Bun {call['kind']} {call['key']}"
         key = site(call)
         old = records.get(key)
         family = fixture_family(path, call)
         fixture_limit = _FIXTURE_HOOK_BOUNDS.get(family)
-        grant = grants.get((path, call["line"], call["column"]))
+        grant = placements.get((path, call["line"], call["column"]))
         if old and (runtime or call["kind"] == "hook") and (
             old.get("registrationContext") != call.get("registrationContext")
             or old.get("directStatement") != call.get("directStatement")

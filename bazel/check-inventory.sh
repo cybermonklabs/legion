@@ -77,7 +77,7 @@ def read_findings():
 
 def normalize(value):
     value = value.replace(f"{scratch}/base-bazel", bazel)
-    for path in (f"{scratch}/head-tree", f"{scratch}/base-tree", checkout):
+    for path in (f"{scratch}/candidate-tree", f"{scratch}/head-tree", f"{scratch}/base-tree", checkout):
         value = value.replace(path, "<tree>")
     value = value.replace(scratch, "<scratch>")
     return re.sub(r"""[^ '"\n]*/tmp\.[A-Za-z0-9]{10}""", "<tmp>", value)
@@ -207,29 +207,32 @@ git show "$driver_revision:$driver" > "$scratch/capture-bun-registrations.py" ||
   unknown 'could not read the trusted Bun registration capture driver'
 receipts=$scratch/registrations
 receipt_packages=$scratch/registration-packages.json
-python3 -I "$scratch/capture-bun-registrations.py" --base "$base" --head "$head" --out "$receipts" \
-  --changed-packages-out "$receipt_packages" > "$scratch/registration-capture.log" 2>&1 &
-replay_pids+=("$!")
 graph_started=$SECONDS
 capture_graph "$head_tree" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
 replay_pids+=("$!")
 BAZEL=$base_bazel capture_graph "$base_tree" "$graph_for_base" > "$scratch/comparison-query.log" 2>&1 &
 replay_pids+=("$!")
-preparation_failed=0
-finish_jobs || preparation_failed=1
-cat "$scratch/registration-capture.log"
-if ((preparation_failed != 0)); then
+if ! finish_jobs; then
   cat "$scratch/candidate-query.log" "$scratch/comparison-query.log"
-  unknown 'could not prepare the full rule graphs and scoped Bun registrations'
+  unknown 'could not prepare both full rule graphs'
+fi
+if ! python3 -I "$scratch/capture-bun-registrations.py" --base "$base" --head "$head" --out "$receipts" \
+  --base-rules "$graph_for_base" --head-rules "$graph_for_head" \
+  --changed-packages-out "$receipt_packages"; then
+  unknown 'could not prepare Bun registrations for the affected actions'
 fi
 printf 'test inventory: prepared both full rule graphs and scoped Bun registrations in %s s\n' \
   "$((SECONDS - graph_started))"
 graph_compatible=false
-if [[ -f bazel/bazel_patterns.py ]] && cmp -s bazel/bazel_patterns.py "$scratch/base-graph-reader.py"; then
+if [[ -f $head_tree/bazel/bazel_patterns.py ]] && cmp -s "$head_tree/bazel/bazel_patterns.py" "$scratch/base-graph-reader.py"; then
   graph_compatible=true
 fi
 
+candidate_tree=$head_tree
 if [[ $checker_changed == true ]]; then
+  candidate_tree=$scratch/candidate-tree
+  git worktree add --quiet --detach "$candidate_tree" "$head" || unknown 'could not stage the exact candidate checker'
+  own_trees+=("$candidate_tree")
   { git ls-tree -rz --name-only "$base" -- bazel/ &&
     git ls-tree -rz --name-only "$head" -- bazel/; } |
     checker_paths | LC_ALL=C sort -zu > "$scratch/checkers" || unknown 'could not enumerate checker paths'
@@ -262,7 +265,7 @@ if [[ $graph_compatible == true ]]; then
   head_arguments=(--rules "$graph_for_head" --base-rules "$graph_for_base")
 fi
 (
-  run_inventory "$PWD" 'the candidate tree' head "$candidate_scratch" head "${head_arguments[@]}"
+  run_inventory "$candidate_tree" 'the candidate tree' head "$candidate_scratch" head "${head_arguments[@]}"
   printf '%s\n' "$inventory_status" > "$scratch/head-status"
 ) > "$scratch/head.output" 2>&1 &
 replay_pids+=("$!")

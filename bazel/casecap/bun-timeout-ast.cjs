@@ -352,8 +352,7 @@ function scan(file, text, positions = []) {
     }
     if (api.split(".").includes("unknown"))
       problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
-    // The ordinal is the site's position within this describe path and hook phase.
-    // Changing the callback must not create a new allowance or lose the old one.
+    // Static timeout checks track positions within each describe path and hook phase.
     const identity =
       kind === "hook" || kind === "default"
         ? [...scopes, root]
@@ -377,6 +376,9 @@ function scan(file, text, positions = []) {
       registrationContext: context.length ? JSON.stringify(context) : null,
       suitePlacement: JSON.stringify(placement),
       directStatement: ts.isExpressionStatement(node.parent) && node.parent.parent === directScope,
+      hookCallback: kind === "hook" && title && !ts.isSpreadElement(title)
+        ? syntax(ts.skipParentheses(title))
+        : null,
       raw,
       literal,
       resolved,

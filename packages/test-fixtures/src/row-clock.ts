@@ -43,6 +43,13 @@ export function fileLimit(limitMs: number): number {
   return limitMs;
 }
 
+export function fileHookLimit(): number | undefined {
+  const limit = stated.get(Bun.main);
+  return limit !== undefined && Number.isInteger(limit) && limit > 0 && limit < 2 ** 32
+    ? limit
+    : undefined;
+}
+
 export async function onRowClock<T>(limitMs: number, run: () => T | Promise<T>): Promise<T> {
   const found = currentClock();
   useRowGuard(limitMs);
@@ -63,7 +70,7 @@ export async function onRowClock<T>(limitMs: number, run: () => T | Promise<T>):
 
 export async function onHookClock<T>(run: () => Promise<T>): Promise<T> {
   const parent = callbackClocks.getStore();
-  const limitMs = stated.get(Bun.main);
+  const limitMs = fileHookLimit();
   const scope: ClockScope =
     limitMs === undefined
       ? { bounded: false, parent, ended: false }

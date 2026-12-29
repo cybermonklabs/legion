@@ -23,9 +23,11 @@ from casecap.bun_timeouts import (
     parse_sources,
     preload_paths,
     registration_scope,
+    source_evidence,
     stale_source_rows,
     syntax_inputs,
 )
+from casecap.registrations import compare_target, source_positions
 
 
 _PROCESS_PATH = "packages/activity/server/process-row.ts"
@@ -883,6 +885,86 @@ class BunTimeoutTest(TestCase):
         for launch in ("web/BUILD.bazel", "web/run.bzl", "web/bunfig.toml", "web/package.json", "bun.lock", "bazel/test-case-exceptions.tsv"):
             with self.subTest(launch=launch):
                 self.assertIsNone(registration_scope({*changed, launch}, introduced=True))
+
+    def compare_runtime_hooks(self, path, base, head, before_hooks, after_hooks):
+        target = "//pkg:test"
+
+        def receipt(hooks):
+            records = [
+                {"entry": path, "kind": "hook", "name": "beforeAll", "suite": [], "occurrence": index,
+                 "site": [path, line, 1] if line is not None else None, "caller": None,
+                 "operand": timeout, "default": 5000, "timeout": timeout, "preload": False}
+                for index, (line, timeout) in enumerate(hooks, 1)
+            ]
+            records.append({"entry": path, "kind": "row", "name": "carrier", "suite": [], "occurrence": 1,
+                            "site": None, "caller": None, "operand": None, "default": 5000, "timeout": 5000,
+                            "preload": False})
+            return {"format": 1, "target": target, "bun": "1.4.4", "entries": [path], "scopes": [], "rows": records}
+
+        before, after = receipt(before_hooks), receipt(after_hooks)
+        positions = source_positions({target: before}, {target: after})
+        inputs, old_ids, new_ids = syntax_inputs({path}, {path: base}, {path: head}, positions=positions)
+        scanned = self.parse(inputs)
+        prior_anchors, prior_grants, prior_hooks = source_evidence(old_ids, scanned)
+        head_anchors, head_grants, head_hooks = source_evidence(new_ids, scanned)
+        return compare_target(before, after, 5000, 5000, prior_anchors, head_anchors, prior_grants, head_grants,
+                              before_hooks=prior_hooks, head_hooks=head_hooks)
+
+    def test_runtime_named_hook_budgets_follow_callbacks_across_reorder(self):
+        path = "pkg/entry.test.ts"
+        imports = 'import { beforeAll } from "bun:test";\n'
+        base = imports + "beforeAll(prepare, 20_000);\nbeforeAll(warm, 5_000);\n"
+        moved = imports + "beforeAll(warm, 5_000);\nbeforeAll(prepare, 20_000);\n"
+        raised = imports + "beforeAll(warm, 20_000);\nbeforeAll(prepare, 5_000);\n"
+        self.assertEqual(self.compare_runtime_hooks(path, base, moved, [(2, 20000), (3, 5000)],
+                                                    [(2, 5000), (3, 20000)]), [])
+        problems = self.compare_runtime_hooks(path, base, raised, [(2, 20000), (3, 5000)],
+                                              [(2, 20000), (3, 5000)])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{path}:2: Bun hook beforeAll", problems[0])
+        self.assertIn("5000 to 20000", problems[0])
+
+    def test_runtime_visible_hook_keeps_its_limit_with_a_frameless_tail(self):
+        path = "pkg/entry.test.ts"
+        base = 'import { beforeAll } from "bun:test";\nbeforeAll(prepare, 20_000);\nbeforeAll(warm, 5_000);\n'
+        retained = base.replace("beforeAll(prepare, 20_000);\n", "")
+        raised = retained.replace("5_000", "20_000")
+        prior_hooks = [(2, 20000), (3, 5000), (None, 5000)]
+        self.assertEqual(self.compare_runtime_hooks(path, base, retained, prior_hooks, [(2, 5000), (None, 5000)]), [])
+        problems = self.compare_runtime_hooks(path, base, raised, prior_hooks, [(2, 20000), (None, 5000)])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{path}:2: Bun hook beforeAll", problems[0])
+        self.assertIn("5000 to 20000", problems[0])
+
+    def test_runtime_fixture_grant_requires_a_literal_at_the_observed_site(self):
+        imports = 'import { beforeAll } from "bun:test";\nconst setupMs = 20_000;\n'
+        provider = imports + "beforeAll(setup, setupMs);\n"
+        literal = imports + "beforeAll(setup, 20_000);\n"
+        self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, literal, literal, [], [(3, 20000)]), [])
+        problems = self.compare_runtime_hooks(_DEPLOYS_PATH, provider, provider, [], [(3, 20000)])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("5000 to 20000", problems[0])
+        mismatched = self.compare_runtime_hooks(_DEPLOYS_PATH, literal, literal, [], [(3, 19999)])
+        self.assertEqual(len(mismatched), 1, mismatched)
+        self.assertIn("5000 to 19999", mismatched[0])
+
+    def test_runtime_fixture_grant_keeps_the_lower_prior_literal_at_the_same_site(self):
+        imports = 'import { beforeAll } from "bun:test";\n'
+        reduced = imports + "beforeAll(setup, 19_999);\n"
+        relocated = imports + "\nbeforeAll(setup, 19_999);\n"
+        raised = relocated.replace("19_999", "20_000")
+        self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, reduced, relocated, [(2, 19999)], [(3, 19999)]), [])
+        problems = self.compare_runtime_hooks(_DEPLOYS_PATH, reduced, raised, [(2, 19999)], [(3, 20000)])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("19999 to 20000", problems[0])
+
+    def test_runtime_fixture_grant_cannot_follow_a_hook_into_a_block(self):
+        imports = 'import { beforeAll } from "bun:test";\n'
+        direct = imports + "beforeAll(setup, 20_000);\n"
+        displaced = imports + "{\nbeforeAll(setup, 20_000);\n}\n"
+        problems = self.compare_runtime_hooks(_DEPLOYS_PATH, direct, displaced, [(2, 20000)], [(3, 20000)])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("5000 to 20000", problems[0])
 
 
 if __name__ == "__main__":

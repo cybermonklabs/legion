@@ -7,8 +7,8 @@ bun_registration_unknown() {
 
 bun_registration_mode() {
   local recorder=$TEST_SRCDIR/_main/bazel/bun/registrations.ts
-  local state receipt report status=0 arg selection_mode=unfiltered
-  local -a bun_launch bun_args capped_args registration_args=() operands=()
+  local state receipt status=0 arg option entry index=0 parallel=0
+  local -a bun_launch bun_args capped_args capture_args=() discovery_args=() operands=() selected=() worker_carrier=()
   if ! resolve_bun_command "$@" || ! bun_case_timeout_args "${bun_args[@]}"; then
     bun_registration_unknown 'could not resolve the Bun test command'
     return 2
@@ -26,74 +26,114 @@ bun_registration_mode() {
     bun_registration_unknown 'could not create private registration directory'
     return 2
   }
-  report=$state/junit.xml
   local LEGION_BUN_REGISTRATION_TIMEOUT=
   set -- "${bun_args[@]}"
   while [ "$#" -gt 0 ]; do
     arg=$1
+    option=${arg%%=*}
     shift
-    case "${arg%%=*}" in
-      --path-ignore-patterns|--shard|--changed)
-        selection_mode=filtered
-        ;;&
-      --update-timings) continue ;;
-      --timeout)
+    case "$option" in
+      --update-timings|--isolate|--no-isolate) continue ;;
+      --changed)
+        bun_registration_unknown '--changed requires a native Git dependency scan and is unsupported in recording mode'
+        return 2
+        ;;
+      --parallel)
         if [[ "$arg" = *=* ]]; then
-          LEGION_BUN_REGISTRATION_TIMEOUT=${arg#*=}
-        else
-          LEGION_BUN_REGISTRATION_TIMEOUT=$1
-          registration_args+=("$arg" "$1")
+          parallel=${arg#*=}
+        elif [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+          parallel=$1
+          capture_args+=("$arg" "$1")
           shift
           continue
+        else
+          parallel=2
         fi
+        capture_args+=("$arg")
         ;;
-      --changed)
-        registration_args+=("$arg")
-        continue
-        ;;
-      -t|--test-name-pattern|--preload|-r|--require|--path-ignore-patterns|--timings|--shard|--seed|--max-concurrency|--parallel-delay|--env-file)
+      --timeout|-t|--test-name-pattern|--preload|-r|--require|--path-ignore-patterns|--timings|--shard|--seed|--max-concurrency|--parallel-delay|--env-file|--loader|--define|--conditions|--coverage-dir|--coverage-reporter|--concurrent-test-glob|--tsconfig-override)
+        local -a flag=("$arg")
         if [[ "$arg" != *=* ]]; then
           if [ "$#" -eq 0 ]; then
             bun_registration_unknown "$arg is missing its operand"
             return 2
           fi
-          registration_args+=("$arg" "$1")
+          flag+=("$1")
           shift
-          continue
+        fi
+        case "$option" in
+          --timeout) LEGION_BUN_REGISTRATION_TIMEOUT=${flag[1]:-${arg#*=}} ;;
+          --shard|--path-ignore-patterns|--loader) discovery_args+=("${flag[@]}") ;;
+        esac
+        if [ "$option" != --shard ] && [ "$option" != --path-ignore-patterns ]; then
+          capture_args+=("${flag[@]}")
         fi
         ;;
-      -*) ;;
+      -*) capture_args+=("$arg") ;;
       *) operands+=("$arg") ;;
     esac
-    registration_args+=("$arg")
   done
 
   local LEGION_BUN_REGISTRATION_DIR=$state
   local LEGION_BUN_REGISTRATION_ROOT=$ws
   local LEGION_BUN_REGISTRATION_CWD=$PWD
+  local LEGION_BUN_REGISTRATION_ENTRY= LEGION_BUN_REGISTRATION_PROCESS_DIR= LEGION_BUN_REGISTRATION_CARRIER=
+  local LEGION_BUN_REGISTRATION_DISCOVERY_LOG=$state/discovery-loads.jsonl
   export LEGION_BUN_REGISTRATION_DIR LEGION_BUN_REGISTRATION_ROOT LEGION_BUN_REGISTRATION_CWD
-  export LEGION_BUN_REGISTRATION_TIMEOUT
-  (cd "$state" && "$bun" --no-env-file "$recorder" prepare "$selection_mode" "${operands[@]}") || return $?
+  export LEGION_BUN_REGISTRATION_TIMEOUT LEGION_BUN_REGISTRATION_DISCOVERY_LOG
+  export LEGION_BUN_REGISTRATION_ENTRY LEGION_BUN_REGISTRATION_PROCESS_DIR LEGION_BUN_REGISTRATION_CARRIER
+  (cd "$state" && "$bun" --no-env-file "$recorder" prepare "${operands[@]}") || return $?
+  mapfile -d '' -t operands < "$state/discovery-args"
 
   trap '' TERM INT HUP
-  XML_OUTPUT_FILE="$report" env --default-signal=TERM,INT,HUP "${bun_launch[@]}" test \
-    "${registration_args[@]}" --pass-with-no-tests --reporter=junit "--reporter-outfile=$report" \
-    2> "$state/stderr" || status=$?
+  (
+    cd "$state/discovery${PWD#"$ws"}"
+    HOME="$state/discovery-home" env -u BUN_OPTIONS -u NODE_OPTIONS --default-signal=TERM,INT,HUP \
+      "$bun" test --no-env-file "--config=$state/discovery.toml" "${discovery_args[@]}" \
+      --pass-with-no-tests "${operands[@]}"
+  ) > "$state/discovery.stdout" 2> "$state/discovery.stderr" || status=$?
   trap - TERM INT HUP
-  cat -- "$state/stderr" >&2
   if [ "$status" -ne 0 ]; then
-    bun_registration_unknown "native Bun failed with status $status"
+    cat -- "$state/discovery.stdout" "$state/discovery.stderr" >&2
+    bun_registration_unknown "native Bun discovery failed with status $status"
     return 2
   fi
+  (cd "$state" && "$bun" --no-env-file "$recorder" select) || return $?
+  mapfile -d '' -t selected < "$state/entries"
+  if [ "${#selected[@]}" -eq 0 ]; then
+    bun_registration_unknown 'native Bun did not select any test entries'
+    return 2
+  fi
+  if [ "${#selected[@]}" -gt 1 ] && [[ "$parallel" =~ ^[0-9]+$ ]] && ((10#$parallel > 1)); then
+    LEGION_BUN_REGISTRATION_CARRIER=$state/worker-carrier.ts
+    : > "$LEGION_BUN_REGISTRATION_CARRIER"
+    worker_carrier=("$LEGION_BUN_REGISTRATION_CARRIER")
+  fi
+
+  trap '' TERM INT HUP
+  for entry in "${selected[@]}"; do
+    LEGION_BUN_REGISTRATION_ENTRY=$entry
+    LEGION_BUN_REGISTRATION_PROCESS_DIR=$state/entry-$index
+    mkdir -- "$LEGION_BUN_REGISTRATION_PROCESS_DIR"
+    local report=$LEGION_BUN_REGISTRATION_PROCESS_DIR/junit.xml
+    XML_OUTPUT_FILE="$report" env --default-signal=TERM,INT,HUP "${bun_launch[@]}" test \
+      "${capture_args[@]}" --preload "$state/entry-ready.ts" \
+      --pass-with-no-tests --reporter=junit "--reporter-outfile=$report" "$ws/$entry" "${worker_carrier[@]}" \
+      2> "$LEGION_BUN_REGISTRATION_PROCESS_DIR/stderr" || status=$?
+    cat -- "$LEGION_BUN_REGISTRATION_PROCESS_DIR/stderr" >&2
+    if [ "$status" -ne 0 ]; then
+      trap - TERM INT HUP
+      bun_registration_unknown "native Bun failed for $entry with status $status"
+      return 2
+    fi
+    index=$((index + 1))
+  done
+  trap - TERM INT HUP
   if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$run_tmpdir/")" ]; then
     bun_registration_unknown 'native Bun left files in its TMPDIR'
     return 2
   fi
   (cd "$state" && "$bun" --no-env-file "$recorder" finish) || return $?
-  if [ -f "$report" ] && ! mv -fT -- "$report" "$XML_OUTPUT_FILE"; then
-    bun_registration_unknown 'could not retain the native JUnit report'
-    return 2
-  fi
   if ! mv -T -- "$state/registrations.json" "$receipt"; then
     bun_registration_unknown 'could not publish the registration receipt'
     return 2
