@@ -471,19 +471,22 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 	}
 }
 
+// The case sets the tree by hand and leaves the issue's generation as it was, so it shows the look at
+// the root alone. An adoption and a re-admission raise the generation, which refuses the approval of
+// an older catch-up too.
 func TestATreesKeptApprovalDoesNotFollowItsIssueUnderAnotherRoot(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*publishedCatchUp){
 		"the answer to its next send ended it":             (*publishedCatchUp).unread,
 		"a stored notice said that its reader was refused": func(c *publishedCatchUp) { c.ends(listenerwire.ReasonRecipientRefused) },
 	} {
-		t.Run("a catch-up that was told, and its issue moved, before "+name, func(t *testing.T) {
+		t.Run("a catch-up that was told, and its issue set under another root at the same generation, before "+name, func(t *testing.T) {
 			t.Parallel()
 			c := newPublishedCatchUp(t)
 			c.toldAndSentAgain()
 			putOutboxIssue(t, c.pool, c.runner.records, record.Issue{Key: "INFRA-20", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: storedNoticeProject, Tree: "INFRA-20", Title: "Other root", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
-			c.write("move the issue under another root", func(ctx context.Context, tx pgx.Tx) error {
+			c.write("set the issue under another root by hand, at the same generation", func(ctx context.Context, tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, "update issues set tree = 'INFRA-20', parent = 'INFRA-20' where key = 'INFRA-12'")
 				return err
 			})
