@@ -228,6 +228,8 @@ export function HeldApprove(): ReactNode {
   );
 }
 
+const APPROVE_LOOKS = { foot: `${dsControlBox} font-semibold` } as const;
+
 export function ApprovalRequestReview({
   artifact,
   ask,
@@ -241,7 +243,7 @@ export function ApprovalRequestReview({
   ask: InboxRow;
   documents: readonly RequestDocument[];
   held?: boolean;
-  look?: "foot";
+  look: keyof typeof APPROVE_LOOKS;
   note?: () => string;
   onAnswered: (askId: string) => void;
 }): ReactNode {
@@ -326,11 +328,11 @@ export function ApprovalRequestReview({
   const pending = approve.isPending || approve.keptPending;
   return (
     <>
-      {look === "foot" && documents.some(({ state }) => state === "pending") ? (
+      {documents.some(({ state }) => state === "pending") ? (
         <HeldApprove />
       ) : awaitsReview(documents) ? (
         <button
-          className={`${look === "foot" ? `${dsControlBox} font-semibold` : "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1"} ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+          className={`${APPROVE_LOOKS[look]} ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
           ref={approveButton}
           {...heldPress(pending || held, () =>
