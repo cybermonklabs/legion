@@ -9,6 +9,7 @@
 mod cc;
 mod reads;
 
+use crate::digests::Digests;
 use crate::graph::{Graph, Node};
 use crate::project::{self, Header, Module, Project, sha256};
 use crate::toolchain::{Stamp, stamp_of};
@@ -680,7 +681,7 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
     }
     let part = if step.made == Made::Object { "c" } else { "c.o.export" };
     // The first of the needs are the units that made the inputs, in their order.
-    let inputs = step.needs.iter().zip(&step.inputs).map(|(need, file)| Input::of(need, part, file));
+    let inputs = step.needs.iter().zip(&step.inputs).map(|(need, file)| Input::of(&project.digests, need, part, file));
     let inputs = inputs.collect::<Result<Vec<_>>>()?;
     let count = RUNS.fetch_add(1, Ordering::Relaxed);
     let unique = format!("{}.{count}", std::process::id());
@@ -849,9 +850,13 @@ pub(crate) struct Input<'p> {
 
 impl<'p> Input<'p> {
     /// Looks at the output `part` of `unit` before the run does.
-    pub(crate) fn of(unit: &str, part: &str, file: &'p Path) -> Result<Self> {
+    pub(crate) fn of(digests: &Digests, unit: &str, part: &str, file: &'p Path) -> Result<Self> {
         let stamp = stamp_of(file);
-        let content = content(file, &mut |object: Object| object.digest()).map_err(|error| on(file, error))?;
+        let mut digest = |object: Object| match object {
+            Object::File(path) => digests.of(path),
+            list => list.digest(),
+        };
+        let content = content(file, &mut digest).map_err(|error| on(file, error))?;
         Ok(Self { question: Question::Output(unit.to_owned(), part.to_owned()), file, stamp, content })
     }
 
