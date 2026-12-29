@@ -23,6 +23,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -544,21 +545,13 @@ func TestMixScheduleCountsLiveOpensInTheirMinute(t *testing.T) {
 			}()
 		}
 	}()
-	refusing, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused := "http://" + refusing.Addr().String()
-	if err := refusing.Close(); err != nil {
-		t.Fatal(err)
-	}
 	for _, c := range []struct {
 		name, dispatch string
 		sent           bool
 	}{
 		{"opens the server answers", answering.URL, true},
 		{"opens whose upgrade the server reads and closes unanswered", "http://" + unanswering.Addr().String(), true},
-		{"opens whose connection is refused", refused, false},
+		{"opens whose connection is refused", "http://" + testport.Refused(t), false},
 	} {
 		row, entry, scheduled := scheduledLiveOpens(t, c.dispatch)
 		var sent int64

@@ -134,11 +134,13 @@ func TestCampaignEndsAStartedSwapForARunWaitingForAPlace(t *testing.T) {
 		waits         bool
 		step4, answer string
 		want          string
+		cloning       bool
 	}{
-		{"a run waits", true, "", swapGo, campaignSwapStep},
-		{"a run waits after the host's step 4 yielded", true, "prewarm-restart", swapGo, campaignSwapStep},
-		{"no run waits", false, "", swapGo, ""},
-		{"the host's step 4 yielded and it runs no swap", true, "prewarm-restart", "skip", ""},
+		{"a run waits", true, "", swapGo, campaignSwapStep, false},
+		{"a run waits for another's clone of its copy", true, "", swapGo, "", true},
+		{"a run waits after the host's step 4 yielded", true, "prewarm-restart", swapGo, campaignSwapStep, false},
+		{"no run waits", false, "", swapGo, "", false},
+		{"the host's step 4 yielded and it runs no swap", true, "prewarm-restart", "skip", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, cluster := testSwapCampaign(t, at)
@@ -148,6 +150,12 @@ func TestCampaignEndsAStartedSwapForARunWaitingForAPlace(t *testing.T) {
 			jobs := slices.Clone(c.st.Jobs)
 			if tc.waits {
 				jobs = append(jobs, &campaignJob{Name: "c1a2c-d1-w2-r1", Role: campaignRoleShape, Dump: 1, Shape: "prod-32", Kind: shapeKindSecond, State: jobQueued})
+			}
+			if tc.cloning {
+				const name, copied = "c1a2c-d1-w1-r2", "example-scratch-prep"
+				cluster.cloneTakes = time.Hour
+				cluster.jobs[name] = &fakeCampaignJob{args: []string{"--prepared", copied}, createdAt: at}
+				c.st.Jobs = append(c.st.Jobs, &campaignJob{Name: name, Role: campaignRoleShape, Dump: 1, Shape: "shared-64", Kind: shapeKindFirst, State: jobRunning, Args: []string{"--prepared", copied}})
 			}
 			if err := c.yield(context.Background(), jobs); err != nil {
 				t.Fatal(err)

@@ -209,3 +209,12 @@ func ungatedUnmeasured(t *testing.T, ms []measure, id, why string) {
 		t.Errorf("%s is %+v, want it ungated and unmeasured, naming %q", id, m, why)
 	}
 }
+
+func sentBatchLine(first, last int64, ackMS int, ackID int64) string {
+	line := fmt.Sprintf(`time=2026-12-01T12:04:03.100Z level=INFO msg="dispatch outbox: sent batch" instance=i-1 sent=%d published=%d first_id=%d last_id=%d started=2026-12-01T12:04:02.900Z`,
+		last-first+1, last-first+1, first, last)
+	if ackMS >= 0 {
+		line += fmt.Sprintf(" max_commit_to_ack_ms=%d max_commit_to_ack_id=%d commit_to_ack_sent_stamped=%d", ackMS, ackID, last-first+1)
+	}
+	return line + "\n"
+}

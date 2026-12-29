@@ -47,7 +47,7 @@
 #       208Gi, requests equal to limits, on a node of the ComputeClass --pg-compute-class, default
 #       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; Dispatch 16 /
 #       --dispatch-memory, default 32Gi, which state.json keeps as dispatch_memory for every later
-#       render, listener 500m / 512Mi, the token issuer 50m / 64Mi, NATS 3 × 2 / 4Gi, runner
+#       render, listener 1 / 3Gi, the token issuer 50m / 64Mi, NATS 3 × 5 / 32Gi, runner
 #       --runner-cpu 8 / --runner-memory 16Gi), checks that the
 #       listener admits Dispatch's token and takes a send's role mark from it, copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
@@ -59,7 +59,7 @@
 #       at multiple M with 30% free: ceil(G × M / 0.7) Gi, G the source's size on disk in GiB
 #       (production's dispatch database, 642.6 GiB on 2026-12-18, until a restored dump's size is
 #       known); state.json keeps M, and copy refuses a chosen multiple above it.
-#       Budget 63.25 CPUs, 269.31Gi of memory and 19.5Gi of ephemeral storage for the default
+#       Budget 72.75 CPUs, 355.81Gi of memory and 19.5Gi of ephemeral storage for the default
 #       32-vCPU Postgres copy. These are the sums of container requests in manifests/, including
 #       the pprof sidecar and the reloader on each of the three NATS pods. The 9 pods count
 #       Postgres, Dispatch, the listener, the issuer, three NATS pods, nats-box and the runner.
@@ -2399,19 +2399,21 @@ NATS_BOX_POD=""
 TRANSIENT_RE='^(Error from server: error dialing backend: |The connection to the server .* was refused|Unable to connect to the server: |error: .*(connect: connection refused|connection reset by peer))'
 TRANSIENT_RETRY_SECONDS=5
 COPY_EXEC_SECONDS=300
+# The judge's input reads every line of a step's logs, 30 million where a warm-up lasts 2 hours.
+STEP_FILES_SECONDS=3600
 # kubectl exec ends with 0 where its connection drops: client-go reads an error stream that ends empty
 # as success. So a step with a time of its own (copy_exec -t) runs in its container apart from the
 # exec that starts it, with its output and its exit status in files there, and later execs look at them.
-EXEC_LOOK_SECONDS=5 EXEC_REFUSALS=10
+EXEC_LOOK_SECONDS=5 EXEC_REFUSALS=10 EXEC_READ_SECONDS=1800
 # shellcheck disable=SC2016 # expanded by the container's sh
-EXEC_START_SCRIPT='id=$1 bytes=$2; shift 2; umask 077
+EXEC_START_SCRIPT='id=$1 bytes=$2 mask=$(umask); shift 2; umask 077
 for d in /work /tmp /dev/shm; do [ ! -w "$d" ] || break; done
 d=$d/loadtest-exec-$id i=0
 if mkdir "$d" 2>/dev/null; then
   cat >"$d/in"
   [ "$(wc -c <"$d/in")" -eq "$bytes" ] || { rm -rf "$d"; exit 1; }
   apart=$(command -v setsid) || apart=""
-  $apart sh -c '\''d=$1; shift; "$@"; echo "$?" >"$d/rc.new"; mv "$d/rc.new" "$d/rc"'\'' sh "$d" "$@" <"$d/in" >"$d/out" 2>"$d/err" &
+  $apart sh -c '\''d=$1; umask "$2"; shift 2; "$@"; echo "$?" >"$d/rc.new"; mv "$d/rc.new" "$d/rc"'\'' sh "$d" "$mask" "$@" <"$d/in" >"$d/out" 2>"$d/err" &
   set -- "$!" $(cat "/proc/$!/stat" 2>/dev/null)
   echo "$1 ${23:-}" >"$d/pid.new"; mv "$d/pid.new" "$d/pid"
   rm -f "$d/in"
@@ -2420,13 +2422,13 @@ while [ ! -f "$d/pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 [ ! -f "$d/pid" ] || echo "$d"'
 # shellcheck disable=SC2016 # expanded by the container's sh
 EXEC_LOOK_SCRIPT='d=$2
-ended() { [ ! -f "$d/rc" ] || { echo "ended $(cat "$d/rc") $(($(wc -c <"$d/out"))) $(($(wc -c <"$d/err")))"; exit 0; }; }
+ended() { [ ! -s "$d/rc" ] || { echo "ended $(cat "$d/rc") $(($(wc -c <"$d/out"))) $(($(wc -c <"$d/err")))"; exit 0; }; }
 case $1 in
 look)
   ended
   read -r pid start <"$d/pid"
   set -- $(cat "/proc/$pid/stat" 2>/dev/null)
-  if [ -n "$start" ] && [ "${3:-Z}" != Z ] && [ "${22:-}" = "$start" ]; then echo runs; exit 0; fi
+  if [ ! -f "$d/rc" ] && [ -n "$start" ] && [ "${3:-Z}" != Z ] && [ "${22:-}" = "$start" ]; then echo runs; exit 0; fi
   ended
   echo gone
   ;;
@@ -3586,7 +3588,7 @@ copy_exec_apart() {
 exec_look() { kube exec "$pod" -c "$container" -- sh -c "$EXEC_LOOK_SCRIPT" loadtest-exec-look "$@"; }
 
 exec_apart() {
-  local id=$BASHPID-${EPOCHREALTIME/[.,]/} at="" look ended deadline pause=1 refused=0 try file size sizes NOW
+  local id=$BASHPID-${EPOCHREALTIME/[.,]/} at="" look ended deadline pause=1 refused=0 file size sizes NOW
   timer_now "exec start"
   deadline=$((NOW + seconds))
   while :; do
@@ -3605,7 +3607,8 @@ exec_apart() {
     [ -z "$at" ] || look=$(exec_look look "$at" 2>/dev/null) || look=""
     [[ ! $look =~ ^ended\ [0-9]+\ [0-9]+\ [0-9]+$ ]] || break
     if [ "$look" = gone ]; then
-      note "the step in $what ended without an exit status (its container restarted, or it was killed)"
+      note "the step in $what ended without an exit status (its container restarted, it was killed, or its disk is full)"
+      exec_said
       return 1
     fi
     if [ "$look" != runs ] && ended=$(pod_ended "$pod"); then
@@ -3615,28 +3618,39 @@ exec_apart() {
     timer_now "exec look"
     if ((NOW >= deadline)); then
       [ -z "$at" ] || exec_look stop "$at" >/dev/null 2>&1 || true
+      exec_said
       return 124
     fi
     sleep "$pause"
     ((pause >= EXEC_LOOK_SECONDS)) || pause=$((pause + 1))
   done
   read -r _ rc sizes <<<"$look"
+  timer_now "exec read"
+  deadline=$((NOW + EXEC_READ_SECONDS))
   for file in out err; do
     size=${sizes%% *} sizes=${sizes#* }
-    for ((try = 1; ; try++)); do
+    while :; do
       exec_look read "$at" "$file" >"$said/$file" 2>/dev/null || true
       [ "$(($(wc -c <"$said/$file")))" != "$size" ] || break
-      ((try < EXEC_REFUSALS)) || {
-        note "the step in $what ended with $rc, and its $size bytes of $file could not be read in $EXEC_REFUSALS tries"
+      timer_now "exec read again"
+      if ((NOW >= deadline)) || ended=$(pod_ended "$pod"); then
+        note "the step in $what ended with $rc, and its $size bytes of $file could not be read (the pod $pod: ${ended:-no answer in $EXEC_READ_SECONDS s})"
         return 1
-      }
-      sleep 1
+      fi
+      sleep "$EXEC_LOOK_SECONDS"
     done
   done
   exec_look remove "$at" >/dev/null 2>&1 || true
-  cat -- "$said/err" >&2
   cat -- "$said/out"
+  cat -- "$said/err" >&2
   return "$rc"
+}
+
+# What a step with no exit status had said, as far as one read gives it.
+exec_said() {
+  [ -n "$at" ] || return 0
+  exec_look read "$at" out 2>/dev/null || true
+  exec_look read "$at" err 2>/dev/null >&2 || true
 }
 
 postgres_exec() { copy_exec postgres-0 postgres "the Postgres pod postgres-0" "$@"; }
@@ -5216,6 +5230,17 @@ runner_has() {
   # shellcheck disable=SC2016 # expanded by the runner's sh
   got=$(kube_read exec "$RUNNER_POD" -c runner -- sh -c 'test "$1" "$2" && sha256sum "$2"' sh "$3" "$2" 2>/dev/null) || return 1
   [ "${got%% *}" = "$(sha256_of "$1")" ]
+}
+
+# kubectl cp ends with 0 where its connection drops, as kubectl exec does.
+runner_put_whole() {
+  local try
+  for ((try = 1; try <= 3; try++)); do
+    runner_put "$1" "$2"
+    ! runner_has "$1" "$2" -f || return 0
+    note "the copy of ${1##*/} into the runner is not whole (try $try of 3)"
+  done
+  die "copying $1 into the runner failed: 3 copies of it came in part"
 }
 
 put_executable() {
@@ -8176,8 +8201,8 @@ replay_log_follows() {
       continue
     fi
     ask=$((silent + (${#follow} > 0 ? REPLAY_LOG_QUIET_SECONDS : REPLAY_LOG_SILENT_SECONDS)))
-    running=$(kube_for 20 get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
-      jq -r --arg p "$pod" '[.items[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state.running.startedAt // empty][0] // ""') || continue
+    running=$(kube_for 20 get pod "$pod" --ignore-not-found -o json | jq -r '[.status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state | .running.startedAt // (if .waiting then "waiting" else empty end)][0] // ""') || continue
+    [ "$running" != waiting ] || continue
     started=${started:-$running}
     if [ -z "$running" ] || [ "$running" != "$started" ]; then
       replay_log_follow_end
@@ -8414,7 +8439,7 @@ replay_deleted_watch_start() {
   }
   printf '%s\n' "$rv" >"$dir/pods-watch.resource-version"
   mkfifo "$dir/pods-watch.pipe" || die "making the deleted-pod watch pipe failed"
-  bound=$((30 + $(duration_seconds "${OPT[duration]}") + RUNNER_RUN_SLACK_SECONDS + 600))
+  bound=$((30 + run_seconds + 600))
   timeout "$bound" kubectl -n "$NS" get --raw \
     "/api/v1/namespaces/$NS/pods?watch=1&labelSelector=${RUN_LABEL//\//%2F}%3D$RUN&resourceVersion=$rv&timeoutSeconds=$bound" \
     >"$dir/pods-watch.pipe" 2>"$dir/pods-watch.log" &
@@ -8563,7 +8588,7 @@ replay_collect() {
   for logf in "$dir"/final-metrics-*.log; do
     [ -e "$logf" ] || continue
     base=${logf##*/}
-    runner_put "$logf" "/work/steps/$name/$base"
+    runner_put_whole "$logf" "/work/steps/$name/$base"
   done
   replay_layout_json "$name" "$dir"
   runner_put "$dir/layout.json" "/work/steps/$name/layout.json"
@@ -8584,7 +8609,7 @@ replay_collect() {
   # shellcheck disable=SC2016 # $1 is the runner's sh variable
   runner_exec sh -c 'd=/work/steps/$1; for f in /work/copy/copy.json /work/copy/census-*.md /work/copy/rank-*.json; do [ -e "$f" ] && cp -f "$f" "$d/"; done; exit 0' sh "$name" ||
     note "replay-mix $name: copying copy.json and the rankings into the step dir failed; job-files ships what it finds"
-  kube exec "$RUNNER_POD" -c runner -- tar -C "/work/steps/$name" -czf - . | tar -C "$dir" -xzf - 2>/dev/null ||
+  kube exec "$RUNNER_POD" -c runner -- tar -C "/work/steps/$name" --exclude='./final-metrics-*.log' -czf - . | tar -C "$dir" -xzf - 2>/dev/null ||
     note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
 }
 
@@ -8594,12 +8619,12 @@ replay_judge() {
   [ -z "${OPT[embed-query-delays]:-}" ] || args=(-embed-query-delays "/work/stub-embed/$name/query-delays")
   [ -z "$REPLAY_BASE_BUILD" ] || args+=(-base-build)
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
-  runner_exec /work/loadgen judge-input -step "$step" -mix "$mix" ${args[@]+"${args[@]}"} ||
+  runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen judge-input -step "$step" -mix "$mix" ${args[@]+"${args[@]}"} ||
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   for f in "${REPLAY_STEP_OWN_FILES[@]}"; do own+=("$(step_file "$name" "$f")"); done
   # shellcheck disable=SC2016 # $1 to $8, $@, $f and $c are the runner's sh's
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls copy.json census-*.md rank-*.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json replay-prepared.json pods-window-deleted.json effects-faults.json instance.json neighbour.json search-records.csv "$warm" "$log" "$rate" 2>/dev/null) "$@"' sh \
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls copy.json census-*.md rank-*.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json replay-prepared.json pods-window-deleted.json effects-faults.json instance.json neighbour.json search-records.csv "$warm" "$log" "$rate" 2>/dev/null) "$@"' sh \
     "$name" "${RUN_NAME:-$RUN}" "$(step_file "$name" judge-input.json)" "$(step_file "$name" meta.json)" "$(step_file "$name" summary.json)" "$(prewarm_log_file "$name")" "$(prewarm_rate_file "$name")" \
     "$(step_file "$name" graphs-warm.json)" "${own[@]}" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"

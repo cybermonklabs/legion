@@ -1305,7 +1305,7 @@ func (c *campaign) firstWait() error {
 	if err := c.writeResults(); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: %s's first run went alone and has ended; every other run and each move of the copy wait for -first-passed REFERENCE", errCampaignWaits, c.st.Config.FirstAlone)
+	return fmt.Errorf("%w: %s's first run goes alone and is over; every other run and each move of the copy wait for -first-passed REFERENCE", errCampaignWaits, c.st.Config.FirstAlone)
 }
 
 func (c *campaign) loadRulingWait() error {
@@ -2594,7 +2594,10 @@ func (c *campaign) refuseLeastStores(runs []campaignPlannedRun, room campaignRoo
 }
 
 func (c *campaign) yield(ctx context.Context, jobs []*campaignJob) error {
-	owed := c.waitingForPlace(jobs)
+	owed, err := c.waitingForPlace(ctx, jobs)
+	if err != nil {
+		return err
+	}
 	for _, o := range jobs {
 		if o.State == jobRunning && o.freesItsPlace() {
 			owed--
@@ -2632,17 +2635,31 @@ func (c *campaign) yield(ctx context.Context, jobs []*campaignJob) error {
 	return nil
 }
 
-func (c *campaign) waitingForPlace(jobs []*campaignJob) int {
-	n := 0
+// waitingForPlace counts the queued runs that only a place holds back: not those that -first-alone
+// or another clone of their copy does, for which a running step would be cut in vain.
+func (c *campaign) waitingForPlace(ctx context.Context, jobs []*campaignJob) (int, error) {
+	n, cloning := 0, map[string]bool{}
 	for _, o := range jobs {
-		if o.Role != campaignRoleShape || o.State != jobQueued {
+		if o.Role != campaignRoleShape || o.State != jobQueued || c.firstHolds(o.Shape) {
 			continue
 		}
-		if cp, _ := c.copyOf(c.st.Dumps[o.Dump-1], o.Shape); cp.Instance != "" {
+		cp, _ := c.copyOf(c.st.Dumps[o.Dump-1], o.Shape)
+		if cp.Instance == "" {
+			continue
+		}
+		held, known := cloning[cp.Instance]
+		if !known {
+			var err error
+			if held, err = c.cloning(ctx, cp.Instance); err != nil {
+				return 0, err
+			}
+			cloning[cp.Instance] = held
+		}
+		if !held {
 			n++
 		}
 	}
-	return n
+	return n, nil
 }
 
 type campaignInstance struct {
@@ -8957,7 +8974,7 @@ func (k kubeCampaignCluster) touchStep(ctx context.Context, name, file string) (
 	if err != nil {
 		return "", err
 	}
-	current, err := k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "cat", "/work/steps/current")
+	current, err := k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "sh", "-c", "cat /work/steps/current 2>/dev/null; true")
 	if err != nil || (current != campaignSwapStep && !strings.HasPrefix(current, "prewarm-")) {
 		return "", err
 	}

@@ -277,10 +277,11 @@ for ((at = 1; at <= $#; at++)); do
     mkdir -p "$FAKE_DIR/execs"
     if mkdir "$exec_dir" 2>/dev/null; then
       bare=("${@:1:at-4}" "${@:at+3}")
+      cat >"$exec_dir/in"
       if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *"$FAKE_EXEC_DROPPED"* ]] && mkdir "$FAKE_DIR/exec-dropped" 2>/dev/null; then
         printf '3\n' >"$exec_dir/looks"
         (
-          "$0" "${bare[@]}" >"$exec_dir/out" 2>"$exec_dir/err"
+          "$0" "${bare[@]}" <"$exec_dir/in" >"$exec_dir/out" 2>"$exec_dir/err"
           rc=$?
           while [ "$(<"$exec_dir/looks")" != 0 ]; do read -r -t 0.05 || :; done <>"$FAKE_DIR/sample-hold"
           printf 'exec-ended\n' >>"$FAKE_DIR/kubectl.log"
@@ -288,7 +289,7 @@ for ((at = 1; at <= $#; at++)); do
         ) </dev/null >/dev/null 2>&1 &
         exit 0
       fi
-      "$0" "${bare[@]}" >"$exec_dir/out" 2>"$exec_dir/err"
+      "$0" "${bare[@]}" <"$exec_dir/in" >"$exec_dir/out" 2>"$exec_dir/err"
       printf '%s\n' "$?" >"$exec_dir/rc"
     fi
     printf '/work/%s\n' "${exec_dir##*/}"
@@ -314,10 +315,12 @@ for ((at = 1; at <= $#; at++)); do
   esac
 done
 if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *" exec "*"$FAKE_EXEC_DROPPED"* ]] && mkdir "$FAKE_DIR/exec-dropped" 2>/dev/null; then
+  : >"$FAKE_DIR/exec-dropped/in"
+  [[ $* != *" exec -i "* ]] || cat >"$FAKE_DIR/exec-dropped/in"
   {
-    "$0" "$@"
+    "$0" "$@" <"$FAKE_DIR/exec-dropped/in"
     printf 'exec-ended\n' >>"$FAKE_DIR/kubectl.log"
-  } </dev/null >/dev/null 2>&1 &
+  } >/dev/null 2>&1 &
   exit 0
 fi
 printf . >>"$FAKE_DIR/kubectl-count"
@@ -744,6 +747,14 @@ case $verb in
       # file_store_place's read of Service storage's cluster IP: 10.96.0.78.
       *"get service storage -o jsonpath={.spec.clusterIP}") printf '10.96.0.78' ;;
       # runner_ended's read of the runner pod: FAKE_RUNNER_ENDED, or a pod that runs.
+      # A Dispatch pod by its name, from the listing: none where its Deployment was last scaled to 0.
+      *" get pod "*" --ignore-not-found -o json")
+        name=$(awk '{ for (i = 1; i < NF; i++) if ($i == "pod") { print $(i + 1); exit } }' <<<"$*")
+        item=$(jq -c --arg n "$name" '.items[] | select(.metadata.name == $n)' "$FAKE_DIR/pods.role.dispatch.json")
+        [ -n "$item" ] || exit 0
+        name=$(jq -r '.metadata.labels["dispatch-loadtest/deployment"] // "dispatch"' <<<"$item")
+        [[ $(grep -oE "scale deployment $name --replicas [0-9]+" "$FAKE_DIR/kubectl.log" | tail -n1) == *" 0" ]] || printf '%s\n' "$item"
+        ;;
       *"get pod "*"-o jsonpath={.status.phase} {.status.containerStatuses[*].state.terminated.reason}") printf '%s' "${FAKE_RUNNER_ENDED-Running }" ;;
       # stub_embed_place's read of Service stub-embed's cluster IP: 10.96.0.79.
       *"stub-embed -o jsonpath={.spec.clusterIP}") printf '10.96.0.79' ;;
@@ -4051,7 +4062,7 @@ grep -qxF -- "plan-docs -json -seed $run_dir/seed.json -sessions 400 -top 3 -eve
   fail "the step's typing documents are not the 3 plan-docs plans the most versions for: $(cat "$fake/runner/work/typing/10x-typing.docs" 2>/dev/null)"
 ! grep -q 'WARNING: step 10x-typing:' "$tmp/out" ||
   fail "a step whose 3rd typed document has 30 planned versions warned: $(grep 'WARNING: step 10x-typing:' "$tmp/out")"
-grep -qxF -- "typing-10x-typing /work/browsertype -url http://dispatch.$ns.svc:8766 -identity-header X-Dispatch-User -person browsertype -artifacts-file /work/typing/10x-typing.docs -peers 3 -rate 2.5 -duration 8810s -seed 1 -protect Revision token" \
+grep -qxF -- "typing-10x-typing /work/browsertype -url http://dispatch.$ns.svc:8766 -identity-header X-Dispatch-User -person browsertype -artifacts-file /work/typing/10x-typing.docs -peers 3 -rate 2.5 -duration 10610s -seed 1 -protect Revision token" \
   "$fake/runner-starts" || fail "browsertype did not start with the step's flags: $(grep '^typing-' "$fake/runner-starts")"
 bt_start=$(grep -F 'typing-10x-typing /work/browsertype ' "$fake/runner-starts")
 { [[ $bt_start != *-token-file* ]] && [[ $bt_start != *-session* ]]; } ||
@@ -6089,7 +6100,7 @@ followed_logs_check() {
   followed_line() { printf '%sZ time=%sZ level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} n=%s\n' "$1" "${1%??????}" "$2"; }
   followed_pods() {
     jq -n '{items: [$ARGS.positional[] | split("=") | {metadata: {name: .[0], labels: {"dispatch-loadtest/deployment": "dispatch"}},
-      status: {podIP: "10.1.2.3", containerStatuses: [{name: "envoy-dispatch", state: {running: {startedAt: .[1]}}}]}}]}' --args "$@" >"$fake/pods.role.dispatch.json.new"
+      status: {podIP: "10.1.2.3", containerStatuses: [{name: "envoy-dispatch", state: (if .[1] == "waiting" then {waiting: {}} else {running: {startedAt: .[1]}} end)}]}}]}' --args "$@" >"$fake/pods.role.dispatch.json.new"
     mv -- "$fake/pods.role.dispatch.json.new" "$fake/pods.role.dispatch.json"
   }
   followed_wait() {
@@ -6107,7 +6118,8 @@ followed_logs_check() {
   printf '3 stall\n8 cut\n' >"$fake/livelog.dispatch-busy.follows"
   for pod in quiet anew last; do followed_line 2026-12-28T10:00:01.000000001 1 >"$fake/livelog.dispatch-$pod"; done
   followed_line 2026-12-28T10:00:01.000000002 2 >>"$fake/livelog.dispatch-last"
-  printf '1 cut\n' >"$fake/livelog.dispatch-anew.follows"
+  printf '1 cut\n' | tee "$fake/livelog.dispatch-late.follows" >"$fake/livelog.dispatch-anew.follows"
+  : >"$fake/livelog.dispatch-late"
   printf '1 stall\n' | tee "$fake/livelog.dispatch-quiet.follows" >"$fake/livelog.dispatch-last.follows"
   printf '1 stall\n1 stall\n' >"$fake/livelog.dispatch-stream.follows"
   for tries in 1 2; do followed_line "2026-12-28T10:00:0$tries.000000001" "$tries"; done | tee "$fake/livelog.dispatch-stream" | cut -d' ' -f2- >"$dir/stream"
@@ -6119,14 +6131,17 @@ followed_logs_check() {
     sleep() {
       while read -r -t 0.05 <>"$fake/sample-hold" || [ ! -e "$tmp/followed-logs/ask" ]; do :; done
     }
-    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=1 dispatch-last=1
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=1 dispatch-last=1 dispatch-late=waiting
     replay_logs_follow followed "$dir/step"
-    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=2
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=2 dispatch-late=waiting
     followed_line 2026-12-28T10:00:09.000000001 2 >>"$fake/livelog.dispatch-anew"
     : >"$tmp/followed-logs/ask"
     followed_wait "a follow that brings no line while its pod logs on was not started again from its last line, nor one that was cut" \
       followed_calls dispatch-busy '-f .*--since-time=2026-12-28T10:00:1[0-9]Z' 1
     followed_wait "a quiet pod's log was not asked for its last line" followed_calls dispatch-quiet '--tail=1 --timestamps' 2
+    for tries in 1 2; do followed_line "2026-12-28T10:00:0$tries.000000001" "$tries"; done >"$fake/livelog.dispatch-late"
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-late=1
+    followed_wait "a pod whose container was not running yet was not followed once it ran" followed_calls dispatch-late -f 2
     followed_pods
     replay_logs_stop followed
     RUNNER_POD=$runner_pod SHAPE_PREWARM_LOG_PATTERN=n=2
@@ -6142,10 +6157,10 @@ followed_logs_check() {
     after_hour_streams_stop
     replay_prewarm_stream_stop
   ) >"$dir/said" 2>&1 || fail "following the Dispatch pods' logs failed: $(cat "$dir/said")"
-  for pod in busy quiet anew last; do
+  for pod in busy quiet anew last late; do
     gzip -dc -- "$dir/step/final-metrics-dispatch-$pod.log" >"$dir/$pod" || fail "the kept log of dispatch-$pod is no whole gzip stream after the stop"
   done
-  for pod in busy last; do
+  for pod in busy last late; do
     cut -d' ' -f2- "$fake/livelog.dispatch-$pod" | cmp - "$dir/$pod" || fail "the kept log of dispatch-$pod does not hold each line of its pod once: $(cat "$dir/$pod")"
   done
   for pod in quiet anew; do
@@ -6153,7 +6168,7 @@ followed_logs_check() {
     calls=$(grep -c "logs dispatch-$pod -c envoy-dispatch -f" "$fake/kubectl.log")
     [ "$calls" = 1 ] || fail "dispatch-$pod's log was followed $calls times, though its container logged nothing more"
   done
-  grep -qF 'dispatch-busy 2, dispatch-quiet 0, dispatch-anew 0, dispatch-last 0' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
+  grep -qF 'dispatch-busy 2, dispatch-quiet 0, dispatch-anew 0, dispatch-last 0, dispatch-late 1' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
 }
 
 part_replay_mix_pod() {
@@ -8814,8 +8829,8 @@ run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 FAKE_EXEC_DROPPED="loadgen restore" run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --jobs 8
 ((RC == 0)) || fail "restore into the Cloud SQL instance, whose exec lost its connection, exited $RC: $(cat "$tmp/out")"
-[ "$(grep -nE '^exec-ended$|delete job ' "$fake/kubectl.log" | sed 's/^[0-9]*://; s/^.*delete job.*$/delete/' | paste -sd' ')" = "exec-ended delete" ] ||
-  fail "the restore's Job was deleted before the restore had ended, once its exec had lost its connection: $(grep -nE '^exec-ended$|delete job ' "$fake/kubectl.log")"
+[ "$(grep -oE '^exec-ended$|delete job -l .*role=restore' "$fake/kubectl.log" | cut -d' ' -f1 | paste -sd' ')" = "exec-ended delete" ] ||
+  fail "the restore's Job was deleted before the restore had ended, once its exec had lost its connection: $(grep -nE '^exec-ended$|delete job -l' "$fake/kubectl.log")"
 [ "$(sed -n 1,5p "$fake/pod-calls")" = "guard postgres restore-create
 psql postgres create database dispatch
 guard dispatch

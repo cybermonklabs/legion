@@ -63,6 +63,9 @@ func TestCampaignRunsTheFirstShapeAloneUntilItsWord(t *testing.T) {
 	if i := slices.IndexFunc(tc.stateNow().Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleDerive }); i >= 0 {
 		t.Error("before the word the campaign moved a copy")
 	}
+	if len(tc.cluster.yields) != 0 {
+		t.Errorf("the campaign cut the steps %v of the run that goes alone, for runs that wait for its word", tc.cluster.yields)
+	}
 	if err := tc.run("-state", tc.state, "-resume"); !errors.As(err, &exit) || exit.status != campaignExitWaits || len(testShapeJobs(tc, made)) != 1 {
 		t.Errorf("taken up without the word the campaign ended with %v and made %v, want it to wait still", err, testShapeJobs(tc, made))
 	}

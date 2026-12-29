@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -346,15 +345,6 @@ func TestTheSendLineReadsTheOutboxSendHistogramWhereTheBuildServesIt(t *testing.
 			t.Errorf("with the send histogram served the send line is %+v, want the window's median %g s of its 100 sends, reported", m, want)
 		}
 	}
-}
-
-func sentBatchLine(first, last int64, ackMS int, ackID int64) string {
-	line := fmt.Sprintf(`time=2026-12-01T12:04:03.100Z level=INFO msg="dispatch outbox: sent batch" instance=i-1 sent=%d published=%d first_id=%d last_id=%d started=2026-12-01T12:04:02.900Z`,
-		last-first+1, last-first+1, first, last)
-	if ackMS >= 0 {
-		line += fmt.Sprintf(" max_commit_to_ack_ms=%d max_commit_to_ack_id=%d commit_to_ack_sent_stamped=%d", ackMS, ackID, last-first+1)
-	}
-	return line + "\n"
 }
 
 func TestTheAckLineReadsTheSentBatchLinesWhereTheBuildLogsThem(t *testing.T) {

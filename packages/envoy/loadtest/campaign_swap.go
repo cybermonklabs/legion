@@ -110,13 +110,13 @@ func (c *campaign) swapArgs(r campaignPlannedRun, s *campaignRunStore) []string 
 	return nil
 }
 
-func (c *campaign) swapRefusal(j *campaignJob, jobs []*campaignJob) string {
+func (c *campaign) swapRefusal(j *campaignJob, waiting int) string {
 	if started := c.swapsStarted(); len(started) >= 1+len(c.st.SwapAgain) {
 		last := started[len(started)-1]
 		return fmt.Sprintf("the swap ran on %s (%s), and INFRA-7302's architect asked for no other (-swap-again)", last.Name, last.what())
 	}
-	if n := c.waitingForPlace(jobs); n > 0 {
-		return fmt.Sprintf("a run waits for a place (%d of them), which this run frees by ending", n)
+	if waiting > 0 {
+		return fmt.Sprintf("a run waits for a place (%d of them), which this run frees by ending", waiting)
 	}
 	d := c.st.Dumps[j.Dump-1]
 	cp, _ := c.copyOf(d, j.Shape)
@@ -149,9 +149,13 @@ func (c *campaign) answerSwap(ctx context.Context, j *campaignJob, jobs []*campa
 		return err
 	}
 	if j.Swap.Answer == "" {
+		waiting, err := c.waitingForPlace(ctx, jobs)
+		if err != nil {
+			return err
+		}
 		at := c.now()
 		j.Swap.At = &at
-		if why := c.swapRefusal(j, jobs); why != "" {
+		if why := c.swapRefusal(j, waiting); why != "" {
 			j.Swap.Answer, j.Swap.Why = swapSkip, why
 			c.say("the run %s (%s) runs no index swap after its last step: %s; the swap goes to the next first or second run of %s at the head's build", j.Name, j.what(), why, campaignSwapShape)
 		} else {

@@ -251,7 +251,8 @@ body: |-
   The copy's hub and listener have production's CPU, memory and `GOMEMLIMIT`, and the watch of a run's deleted pods asks the API
   itself, since `kubectl get` takes no resource version.
   A long step of `cluster.sh` in a pod runs apart from the `kubectl exec` that starts it and records its own exit status, since
-  that exec ends with 0 where its connection drops; a lost connection leads to another look and stops nothing.
+  that exec ends with 0 where its connection drops; a lost connection leads to another look and stops nothing. A log copied into the
+  runner is checked by its hash.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

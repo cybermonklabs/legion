@@ -518,7 +518,7 @@ step_job_files() {
   local name=$1
   shift
   # shellcheck disable=SC2016
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; run=$2; shift 2; exec /work/loadgen job-files -step . -run "$run" "$@"' sh "$name" "${RUN_NAME:-$RUN}" "$@" ||
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; run=$2; shift 2; exec /work/loadgen job-files -step . -run "$run" "$@"' sh "$name" "${RUN_NAME:-$RUN}" "$@" ||
     die "$CMD: loadgen job-files of $* in the step $name failed; they did not reach the Job's log"
 }
 
@@ -1371,7 +1371,7 @@ prepare_ship() {
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"
   note "prepare: writing ${files[*]}, the census and the rankings to the Job's log (loadgen job-files)"
   # shellcheck disable=SC2016
-  runner_exec sh -c "cd $COPY_DIR || exit 1; "'run=$1; shift; exec /work/loadgen job-files -step . -run "$run" "$@" $(ls census-*.md rank-*.json 2>/dev/null)' sh \
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c "cd $COPY_DIR || exit 1; "'run=$1; shift; exec /work/loadgen job-files -step . -run "$run" "$@" $(ls census-*.md rank-*.json 2>/dev/null)' sh \
     "${RUN_NAME:-$RUN}" "${files[@]}" ||
     die "prepare: loadgen job-files failed; the prepared copy's records did not reach the Job's log"
 }
