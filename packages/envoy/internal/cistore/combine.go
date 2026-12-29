@@ -150,6 +150,7 @@ type batch struct {
 	changed       []bool
 	created       bool
 	wasOverflowed bool
+	strictBounds  bool
 }
 
 func (b *batch) apply(st *State, statuses, stored bool) bool {
