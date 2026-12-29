@@ -4,11 +4,18 @@
 -- table locked: the LOCK statement is dynamic, because the runner takes its first lock on each table
 -- that a DO body names in one, also where the body returns.
 --
--- It writes the versions whose indexed text the first text changed, and the documents, issues,
--- search items and issue history made from them. A queued refresh can leave a search item behind its
--- document, so each item of such a document is compared. A narrowed history row becomes whole and
--- loses its mark, and the keyword fill narrows it again. An issue's vector and item follow the
--- plan's latest version.
+-- A transaction that is open when the repair starts can still commit rows that the first text
+-- narrowed, and the repair would not see them. So it waits for every writer of versions, issues and
+-- keyword history, and holds back new ones until it commits. The mode is EXCLUSIVE because a batch of
+-- the keyword fill and an event of an issue lock their row with SELECT FOR UPDATE before they write
+-- it, which SHARE ROW EXCLUSIVE lets pass. Reads go on.
+--
+-- Every text is compared, with its asks and without them as the index holds it: taking an ask out can
+-- join two parts of a line into the opening of a task. The versions that the first text changed are
+-- written, with the documents, issues, search items and issue history made from them. A queued
+-- refresh can leave a search item behind its document, so each item of such a document is compared.
+-- A narrowed history row becomes whole and loses its mark, and the keyword fill narrows it again. An
+-- issue's vector and item follow the plan's latest version.
 --
 -- The way back is an image rollback alone.
 do $repair$
@@ -18,8 +25,7 @@ begin
   end if;
 
   perform pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0);
-  perform 1 from public.search_text_versions_fill where id = 1 for update;
-  execute 'lock table public.artifact_versions in share row exclusive mode';
+  execute 'lock table public.artifact_versions, public.issues, public.search_text_versions_fill in exclusive mode';
 
   create temporary table plan_value_versions on commit drop as
   select v.id, v.artifact_id, v.number, whole.markdown
@@ -27,11 +33,11 @@ begin
    cross join lateral (
      select coalesce(v.markdown, public.artifact_version_text(v.artifact_id, v.number)) as markdown offset 0
    ) whole
-   where (strpos(v.markdown, ':::plan_task{') > 0 or v.markdown is null and exists (
-           select from public.artifact_version_forms f where f.version_id = v.id and f.text_form is not null))
-     and (public.search_without_plan_bindings(whole.markdown) is distinct from whole.markdown
-          or public.search_document_text(whole.markdown) is distinct from
-             public.search_text(regexp_replace(whole.markdown, '(?s):::ask\{.*?:::', '', 'g')));
+   cross join lateral (
+     select regexp_replace(whole.markdown, '(?s):::ask\{.*?:::', '', 'g') as markdown offset 0
+   ) indexed
+   where public.search_without_plan_bindings(whole.markdown) is distinct from whole.markdown
+      or public.search_without_plan_bindings(indexed.markdown) is distinct from indexed.markdown;
 
   create or replace function public.search_document_text(markdown text) returns text
   language sql immutable parallel safe strict as $$

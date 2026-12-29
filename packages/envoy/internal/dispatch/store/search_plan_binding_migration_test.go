@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -19,13 +21,23 @@ const (
 	planValuesFirstText = "testdata/20261225215433_search_omit_plan_bindings.9f883bad.up.sql"
 	planValuesRepair    = "20261229185600_search_keep_plan_values.up.sql"
 
-	planSearchPlan  = "00000000-0000-4000-8000-000000000001"
-	planSearchNotes = "00000000-0000-4000-8000-000000000002"
-	planSearchAsked = "00000000-0000-4000-8000-000000000003"
-	planSearchTask  = ":::plan_task{#build needs=\"dispatch://PRIV-1/artifact/plan-md#b-umbraflint\" " +
+	planSearchPlan   = "00000000-0000-4000-8000-000000000001"
+	planSearchNotes  = "00000000-0000-4000-8000-000000000002"
+	planSearchAsked  = "00000000-0000-4000-8000-000000000003"
+	planSearchJoined = "00000000-0000-4000-8000-000000000004"
+	planSearchTask   = ":::plan_task{#build needs=\"dispatch://PRIV-1/artifact/plan-md#b-umbraflint\" " +
 		"owner=\"literal issue=\" issue=\"dispatch://ZKADJACENT-2\" role=\"implementer\"}\nSearch the cinnabar compass.\n:::\n"
-	planSearchFencedAsk = "```\n:::ask{#q1}\n```\n\n"
-	planSearchAskEnding = ":::ask{#q1}\nWhich one? :::"
+	planSearchFencedAsk       = "```\n:::ask{#q1}\n```\n\n"
+	planSearchAskEnding       = ":::ask{#q1}\nWhich one? :::"
+	planSearchTaskAroundAnAsk = "```\n:::plan_task:::ask{#q}:::{#build needs=\"dispatch://PRIV-1/artifact/plan-md#b-umbraflint\" " +
+		"issue=\"dispatch://ZKADJACENT-2\"}\n```\n"
+
+	planHistoryInsert = `
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, spec_artifact_id, spec_version, search)
+		select 'issue', i.key, i.key, i.project_key, v.number, v.number, v.created_at, i.title, 'event', v.artifact_id, v.number,
+			issue_search_vector(i.key, i.title, v.markdown)
+		from artifact_versions v join artifacts a on a.id = v.artifact_id join issues i on i.key = a.issue_key
+		where v.artifact_id = $1 and v.number = $2`
 )
 
 var planSearchTypedWords = []string{"umbraflint", "zkadjac"}
@@ -134,77 +146,172 @@ func TestSearchKeepsTheNeedsAndIssueOfAPlanInEveryHistoryOfADatabase(t *testing.
 		same(t, db)
 	})
 
-	t.Run("a title that changes while the repair runs keeps its words", func(t *testing.T) {
-		t.Parallel()
-		db := openPlansAfterTheFirstText(t)
-		statements, err := migrationFiles.ReadFile("migrations/" + planValuesRepair)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rename, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rename.Rollback(ctx)
-		if _, err := rename.Exec(ctx, `update issues set title = 'Tamarack task plan'`); err != nil {
-			t.Fatal(err)
-		}
-		repair, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer repair.Rollback(ctx)
-		repaired := make(chan error, 1)
-		go func() {
-			_, err := repair.Exec(ctx, string(statements))
-			repaired <- err
-		}()
-		waitForPIDQueuedBehind(t, rename, int32(repair.Conn().PgConn().PID()))
-		if err := rename.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-repaired; err != nil {
-			t.Fatal(err)
-		}
-		if err := repair.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-		drainSearchItems(t, db)
-		got := planSearchRows(t, db)
-		for _, place := range []string{"issue", "issue item text", "issue item search"} {
-			for _, word := range append([]string{"tamarack"}, planSearchTypedWords...) {
-				if !strings.Contains(strings.ToLower(got[place]), word) {
-					t.Errorf("%s lacks %q: %s", place, word, got[place])
+	for _, start := range []struct {
+		name string
+		open func(*testing.T) *Store
+	}{
+		{"its words were dropped", openPlansAfterTheFirstText},
+		{"its words were still there", func(t *testing.T) *Store {
+			db := openAtTheFirstText(t, func(t *testing.T, db *Store) {
+				seedPlanIssue(t, db)
+				seedSearchItemsVersion(t, db, planSearchPlan, 1, planSearchAskEnding+planSearchTask)
+				drainSearchItems(t, db)
+			})
+			for _, word := range planSearchTypedWords {
+				if issue := planSearchRows(t, db)["issue"]; !strings.Contains(strings.ToLower(issue), word) {
+					t.Fatalf("the first text took %q out of the issue, so its words were not still there: %s", word, issue)
 				}
 			}
+			return db
+		}},
+	} {
+		t.Run("a title that changes while the repair runs keeps its words where "+start.name, func(t *testing.T) {
+			t.Parallel()
+			db := start.open(t)
+			repairBehind(t, db, func(rename pgx.Tx) error {
+				_, err := rename.Exec(ctx, `update issues set title = 'Tamarack task plan'`)
+				return err
+			}, nil)
+			drainSearchItems(t, db)
+			got := planSearchRows(t, db)
+			for _, place := range []string{"issue", "issue item text", "issue item search"} {
+				for _, word := range append([]string{"tamarack"}, planSearchTypedWords...) {
+					if !strings.Contains(strings.ToLower(got[place]), word) {
+						t.Errorf("%s lacks %q: %s", place, word, got[place])
+					}
+				}
+			}
+		})
+	}
+
+	for _, batch := range []struct {
+		name, takeCursor string
+		committedCursor  bool
+	}{
+		{"the first batch of the keyword fill", `insert into search_text_versions_fill (id, event_id, rules) values (1, 0, $1)`, false},
+		{"a later batch of the keyword fill", `select from search_text_versions_fill where id = 1 and rules = $1 for update`, true},
+	} {
+		t.Run("history that "+batch.name+" writes while the repair runs keeps its words", func(t *testing.T) {
+			t.Parallel()
+			db := openAtTheFirstText(t, func(t *testing.T, db *Store) {
+				seedPlanIssue(t, db)
+				seedSearchItemsVersion(t, db, planSearchPlan, 1, planSearchTask)
+				if batch.committedCursor {
+					seedFillCursor(t, db)
+				}
+			})
+			repairBehind(t, db, func(fill pgx.Tx) error {
+				if _, err := fill.Exec(ctx, batch.takeCursor, TextVersionsRules); err != nil {
+					return err
+				}
+				_, err := fill.Exec(ctx, planHistoryInsert, planSearchPlan, 1)
+				return err
+			}, func(fill pgx.Tx) error {
+				_, err := fill.Exec(ctx, `update search_text_versions_fill set event_id = 1 where id = 1`)
+				return err
+			})
+			got := planSearchRows(t, db)["history 1"]
+			for _, word := range planSearchTypedWords {
+				if !strings.Contains(strings.ToLower(got), word) {
+					t.Errorf("the history row lacks %q: %s", word, got)
+				}
+			}
+		})
+	}
+}
+
+func repairBehind(t *testing.T, db *Store, write, finish func(pgx.Tx) error) {
+	t.Helper()
+	ctx := t.Context()
+	statements, err := migrationFiles.ReadFile("migrations/" + planValuesRepair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(ctx)
+	if err := write(writer); err != nil {
+		t.Fatal(err)
+	}
+	repair, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repair.Rollback(ctx)
+	repaired := make(chan error, 1)
+	go func() {
+		_, err := repair.Exec(ctx, string(statements))
+		if err == nil {
+			err = repair.Commit(ctx)
 		}
-	})
+		repaired <- err
+	}()
+	repairErr, early := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), repair.Conn().PgConn().PID(), repaired)
+	if early {
+		t.Error("the repair ended before the open write it had to wait for")
+	}
+	if finish != nil {
+		if err := finish(writer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !early {
+		repairErr = <-repaired
+	}
+	if repairErr != nil {
+		t.Fatal(repairErr)
+	}
 }
 
 func openPlansAfterTheFirstText(t *testing.T) *Store {
+	t.Helper()
+	db := openAtTheFirstText(t, seedPlansBeforeTheChange)
+	seedPlansAfterTheChange(t, db)
+	return db
+}
+
+func openAtTheFirstText(t *testing.T, seed func(*testing.T, *Store)) *Store {
 	t.Helper()
 	firstText, err := os.ReadFile(planValuesFirstText)
 	if err != nil {
 		t.Fatal(err)
 	}
 	db := openMigratedTestStore(t, planValuesBefore)
-	seedPlansBeforeTheChange(t, db)
+	seed(t, db)
 	if err := db.migrate(t.Context(), migrationsWithText(t, planValuesVersion, planValuesFile, firstText)); err != nil {
 		t.Fatalf("migrate with the first text: %v", err)
 	}
-	seedPlansAfterTheChange(t, db)
 	return db
+}
+
+func seedPlanIssue(t *testing.T, db *Store) string {
+	t.Helper()
+	seedSearchItemsProject(t, db)
+	issue := seedSearchItemsIssue(t, db, 1, "Existing task plan")
+	seedSearchItemsExec(t, db, "the plan", `insert into artifacts
+		(id, issue_key, project_key, slug, name, kind, is_primary, created_by) values
+		($1, $2, 'SRCH', 'plan', 'plan.md', 'doc', true, $3)`, planSearchPlan, issue, searchItemsAlice)
+	return issue
+}
+
+func seedFillCursor(t *testing.T, db *Store) {
+	t.Helper()
+	seedSearchItemsExec(t, db, "the keyword fill's cursor", `insert into search_text_versions_fill (id, event_id, rules) values (1, 0, $1)`, TextVersionsRules)
 }
 
 func seedPlansBeforeTheChange(t *testing.T, db *Store) {
 	t.Helper()
-	seedSearchItemsProject(t, db)
-	issue := seedSearchItemsIssue(t, db, 1, "Existing task plan")
-	seedSearchItemsExec(t, db, "the plan and two other documents", `insert into artifacts
+	issue := seedPlanIssue(t, db)
+	seedSearchItemsExec(t, db, "three other documents", `insert into artifacts
 		(id, issue_key, project_key, slug, name, kind, is_primary, created_by) values
-		($1, $4, 'SRCH', 'plan', 'plan.md', 'doc', true, $5), ($2, $4, 'SRCH', 'notes', 'notes.md', 'doc', false, $5),
-		($3, $4, 'SRCH', 'asked', 'asked.md', 'doc', false, $5)`,
-		planSearchPlan, planSearchNotes, planSearchAsked, issue, searchItemsAlice)
+		($1, $4, 'SRCH', 'notes', 'notes.md', 'doc', false, $5), ($2, $4, 'SRCH', 'asked', 'asked.md', 'doc', false, $5),
+		($3, $4, 'SRCH', 'joined', 'joined.md', 'doc', false, $5)`,
+		planSearchNotes, planSearchAsked, planSearchJoined, issue, searchItemsAlice)
 	seedSearchItemsVersion(t, db, planSearchPlan, 1, planSearchTask)
 	seedPlanHistory(t, db, 1)
 	seedSearchItemsVersion(t, db, planSearchPlan, 2, planSearchFencedAsk+planSearchTask)
@@ -223,7 +330,7 @@ func seedPlansBeforeTheChange(t *testing.T, db *Store) {
 		with v as (update artifact_versions set markdown = null where artifact_id = $1 and number = 1 returning id)
 		insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length, schema_version)
 		select id, 2, 2, $2::jsonb, $3, $4, 1 from v`, planSearchPlan, string(delta), sum[:], len(planSearchTask))
-	seedSearchItemsExec(t, db, "the keyword fill's cursor", `insert into search_text_versions_fill (id, event_id, rules) values (1, 0, $1)`, TextVersionsRules)
+	seedFillCursor(t, db)
 	narrowPlanHistory(t, db, 1)
 }
 
@@ -233,18 +340,14 @@ func seedPlansAfterTheChange(t *testing.T, db *Store) {
 	seedPlanHistory(t, db, 3)
 	narrowPlanHistory(t, db, 2)
 	seedSearchItemsVersion(t, db, planSearchNotes, 3, planSearchAskEnding+planSearchTask)
+	seedSearchItemsVersion(t, db, planSearchJoined, 1, planSearchTaskAroundAnAsk)
 	drainSearchItems(t, db)
 	seedSearchItemsVersion(t, db, planSearchNotes, 4, "Again no task. Search spruce needles.")
 }
 
 func seedPlanHistory(t *testing.T, db *Store, version int) {
 	t.Helper()
-	seedSearchItemsExec(t, db, "a history row of the issue", `
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, spec_artifact_id, spec_version, search)
-		select 'issue', i.key, i.key, i.project_key, v.number, v.number, v.created_at, i.title, 'event', v.artifact_id, v.number,
-			issue_search_vector(i.key, i.title, v.markdown)
-		from artifact_versions v join artifacts a on a.id = v.artifact_id join issues i on i.key = a.issue_key
-		where v.artifact_id = $1 and v.number = $2`, planSearchPlan, version)
+	seedSearchItemsExec(t, db, "a history row of the issue", planHistoryInsert, planSearchPlan, version)
 }
 
 func narrowPlanHistory(t *testing.T, db *Store, version int) {
