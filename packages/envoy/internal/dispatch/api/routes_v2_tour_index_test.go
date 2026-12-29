@@ -50,7 +50,7 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
 	t.Parallel()
 	entries := map[string]routeIndexV2Entry{}
-	for _, entry := range routeIndexV2Entries(servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes())) {
+	for _, entry := range routeIndexV2Entries(servedAt(apiV2, (&server{deps: everyRouteDeps()}).routes())) {
 		entries[entry.Method+" "+entry.Path] = entry
 	}
 	asks := entries["GET /api/v2/asks"].List

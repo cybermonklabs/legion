@@ -438,20 +438,22 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 	}
 	document := openAPILiveJSON[openAPILiveDocument](t, serviceDescReply{request: "GET " + liveOpenAPIPath, body: body})
 	listed := make(map[string]bool, inventory.Total)
+	foundHooks := false
 	for _, route := range inventory.Items {
 		name := route.Method + " " + route.Path
 		if listed[name] {
 			t.Errorf("GET /api/v2 lists %s twice", name)
 		}
 		listed[name] = true
-		if document.Paths[route.Path][strings.ToLower(route.Method)].ID == "" {
-			t.Errorf("%s is in GET /api/v2, not in the document", name)
+		hook := strings.HasPrefix(route.Path, "/api/v2/_test/")
+		foundHooks = foundHooks || hook
+		if described := document.Paths[route.Path][strings.ToLower(route.Method)].ID != ""; described == hook {
+			t.Errorf("GET /api/v2 lists %s (a test hook: %t) and the document describes it: %t; want it to describe every route but a test hook", name, hook, described)
 		}
 	}
 	if !listed["GET "+liveOpenAPIPath] {
 		t.Error("GET /api/v2 did not list the document's own route")
 	}
-	foundHooks := false
 	for path, methods := range document.Paths {
 		for method, op := range methods {
 			name := strings.ToUpper(method) + " " + path
@@ -459,10 +461,7 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 				t.Errorf("%s in the document is not an indexed operation", name)
 			}
 			if len(op.TestHook) != 0 {
-				foundHooks = true
-				if !hooks || string(op.TestHook) != "true" {
-					t.Errorf("%s: unexpected x-test-hook %s (hooks enabled: %t)", name, op.TestHook, hooks)
-				}
+				t.Errorf("%s: unexpected x-test-hook %s", name, op.TestHook)
 			}
 			params := make(map[string]bool, len(op.Parameters))
 			for _, p := range op.Parameters {
@@ -490,7 +489,7 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 		}
 	}
 	if foundHooks != hooks {
-		t.Errorf("document contains x-test-hook operations: %t, want %t", foundHooks, hooks)
+		t.Errorf("GET /api/v2 lists test hooks: %t, want %t", foundHooks, hooks)
 	}
 }
 

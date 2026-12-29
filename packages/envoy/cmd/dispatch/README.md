@@ -12,7 +12,7 @@ See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api
 Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`settings.go`](settings.go) orders their rows into one table.
 `envoy-dispatch settings` prints that table.
 `dispatchd-test settings` prints the same table and, after it, the end-to-end tests' own `DISPATCH_TEST_*` settings, which only that build takes ([dispatchd-test](../../../../docs/site/src/content/docs/dispatch/server/dispatchd-test.md)).
-The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
+The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from `envoy-dispatch settings`.
 
 See [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md) for how Dispatch authenticates and authorizes callers.
 For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/README.md#gcpdispatch).

@@ -25,8 +25,12 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	for i := range mounts {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
-		server := register(mounted.mux, t.Context(), Deps{TestHooksEnabled: mounted.hooks})
-		mounted.rows = servedAt(apiV2, server.routes())
+		deps := Deps{}
+		if mounted.hooks {
+			deps = everyRouteDeps()
+		}
+		server := register(mounted.mux, t.Context(), deps)
+		mounted.rows = servedOpenAPIRoutes(servedAt(apiV2, server.routes()))
 	}
 	hooked := mounts[1].mux
 
@@ -53,9 +57,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 						}
 					}
 				}
-				if !mounted.hooks {
-					requireRouteNames(t, "the operations carrying x-test-hook", marked, nil)
-				}
+				requireRouteNames(t, "the operations carrying x-test-hook", marked, nil)
 			})
 		}
 	})
@@ -113,7 +115,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 
 	t.Run("two-servers", func(t *testing.T) {
 		second := http.NewServeMux()
-		Register(second, t.Context(), Deps{TestHooksEnabled: true})
+		Register(second, t.Context(), everyRouteDeps())
 		for _, encoding := range []string{"", "gzip"} {
 			first := readServedOpenAPI(t, hooked, "", encoding)
 			other := readServedOpenAPI(t, second, "", encoding)

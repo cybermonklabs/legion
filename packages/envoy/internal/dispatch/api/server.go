@@ -56,9 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -92,8 +90,8 @@ type ServiceTokenVerifier interface {
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
 // listener's holds its session (queueForUnknownSession, message_queue_publish.go): the bus client
-// (*bus.Client) where the deployment has NATS, and an AgentPublishRecorder in a test process that
-// has none.
+// (*bus.Client) where the deployment has NATS, and in dispatchd-test, the testhooks build, an
+// AgentPublishRecorder in a process that has none.
 type AgentPublisher interface {
 	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
 	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
@@ -197,12 +195,7 @@ type Deps struct {
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
-	RewriteDefine *RewriteDefine
-	// TestModels are the models a request may name in its Dispatch-Test-Model header in place of
-	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
-	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
-	// header; nil names none.
-	TestModels               map[string]reviewer.Model
+	RewriteDefine            *RewriteDefine
 	Envoy                    *envoy.Client
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
@@ -307,22 +300,14 @@ type Deps struct {
 	// PodView reads the pods agents' sessions run in (cmd/dispatch: DISPATCH_POD_VIEW_PROJECT).
 	// A nil reader gives the pod routes an empty page.
 	PodView PodReader
+	// TestHooks is the switch of the test hooks (TestHooks): on, routes() mounts each hook at its
+	// two paths (testHookRoutesOf) and register starts the hooks' fan-out (startTestHooks). It is
+	// empty in the production build, which holds no hook; dispatchd-test's main turns it on.
+	TestHooks TestHooks
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
 	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
-	TestHooksEnabled bool
-	// SafeDeleteHooks are the test switches shared with the document service.
-	SafeDeleteHooks *safedeletehooks.Switches
-	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
-	// that makes a delivery, after its write batch and before its commit, with the kind and the
-	// id of the post it writes; its error rolls that write back. nil, which every deployment
-	// leaves it, runs nothing; only a test process sets it (cmd/dispatch:
-	// DISPATCH_TEST_DELIVERY_COMMIT, under the test hooks), so an end-to-end run can hold a
-	// write open at that point and kill the process there, or end it in a rollback. register
-	// wires it into the server's own seam (server.beforeDeliveryCommit), which a test of this
-	// package sets directly and with the transaction beside it.
-	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
@@ -339,18 +324,18 @@ type Deps struct {
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
-	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row
+	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test), so a row
 	// that reads two processes inside one answer's life needs no timing window.
 	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced (listenerTakeoverWindow, envoy_resolve.go). Zero keeps twelve seconds; a
 	// deployment leaves it zero, and only a test process sets another (cmd/dispatch:
-	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under the test hooks), so a send to a session that
+	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, in dispatchd-test), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
 	// DefineBound replaces how long one Define may run (DefineBound, definitions.go). Zero keeps
 	// 150 seconds; a deployment leaves it zero, and only a test process sets a shorter one
-	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
+	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, in dispatchd-test), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
 	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
@@ -365,7 +350,7 @@ type Deps struct {
 	// failed-observation warning and the failed-persist warning (events.Horizon.SetStallWarning).
 	// Zero keeps the horizon's own five and thirty seconds; a deployment leaves both zero, and
 	// only a test process sets another (cmd/dispatch: DISPATCH_TEST_HORIZON_STALL_AFTER and
-	// DISPATCH_TEST_HORIZON_WARN_EVERY, under the test hooks), so a test whose wait keys on the
+	// DISPATCH_TEST_HORIZON_WARN_EVERY, in dispatchd-test), so a test whose wait keys on the
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
@@ -660,9 +645,7 @@ type DepsInput struct {
 	// Decider serves typed decisions; see Deps.Decider.
 	Decider *Decider
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
-	RewriteDefine *RewriteDefine
-	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
-	TestModels               map[string]reviewer.Model
+	RewriteDefine            *RewriteDefine
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
@@ -729,14 +712,10 @@ type DepsInput struct {
 	Files files.Store
 
 	PodView PodReader
+	// TestHooks is the test hooks' switch; see Deps.TestHooks.
+	TestHooks TestHooks
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
-	TestHooksEnabled bool
-	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
-	SafeDeleteHooks *safedeletehooks.Switches
-	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
-	// DISPATCH_TEST_DELIVERY_COMMIT); see Deps.BeforeDeliveryCommit.
-	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 	// Notices is the process's one shared LISTEN hub, on which register registers the relay's
 	// settle notices a waiting request reads (delivery_intent_wait.go); see Deps.Notices. Its
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
@@ -744,7 +723,7 @@ type DepsInput struct {
 	Notices *pglisten.Hub
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
-	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
+	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, in dispatchd-test).
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
 	// agents lists; see Deps.RouteRosterTTL.
@@ -915,7 +894,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AnswerModel:                  input.AnswerModel,
 		Decider:                      input.Decider,
 		RewriteDefine:                input.RewriteDefine,
-		TestModels:                   input.TestModels,
 		Envoy:                        envoyClient,
 		Events:                       input.Events,
 		ResolveWriteDestinations:     input.ResolveWriteDestinations,
@@ -946,9 +924,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Files:                        input.Files,
 		PodView:                      input.PodView,
 		LargeFileStorage:             input.LargeFileStorage,
-		TestHooksEnabled:             input.TestHooksEnabled,
-		SafeDeleteHooks:              input.SafeDeleteHooks,
-		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
+		TestHooks:                    input.TestHooks,
 		Notices:                      input.Notices,
 		CredentialCheck:              check,
 		RouteRosterTTL:               input.RouteRosterTTL,
@@ -1141,7 +1117,7 @@ type RouteMux interface {
 // which every events subscription reads and which starts its own listening connection on the
 // first of them, also on lifetime. lifetime is the process's own context, cancelled when the
 // server is shutting down (server.lifetime says what else it ends).
-// With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
+// With Deps.TestHooks on and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
 // request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
@@ -1272,9 +1248,7 @@ func (s *server) waitBackground() {
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
 	s.horizonObserver.Wait()
-	if s.testHooks != nil {
-		s.testHooks.wait()
-	}
+	s.waitTestHooks()
 }
 
 // detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
@@ -1454,7 +1428,7 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // must stay cheap and must not dial or read the nil Store: whatever reaches the database or the
 // network starts later, from a handler, the relay's first subscriber or the hub's, or on a
 // goroutine of its own, as the event log's boot mark does (takeBootMark), for a server that has a
-// Store. The test hooks' listener is one of those: it needs Deps.TestHooksEnabled and a Store and
+// Store. The test hooks' listener is one of those: it needs Deps.TestHooks on and a Store and
 // dials on a goroutine of its own, since a process has to be listening before another process
 // calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
@@ -1522,16 +1496,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 	}
-	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
-	// the server's own seam, with the write's transaction dropped: the setting that sets it names
-	// the post alone, and the seam's other callers are this package's tests, which read the
-	// transaction.
-	if deps.BeforeDeliveryCommit != nil {
-		hook := deps.BeforeDeliveryCommit
-		s.beforeDeliveryCommit = func(ctx context.Context, _ pgx.Tx, write deliveryWrite) error {
-			return hook(ctx, write.PostKind, write.PostID)
-		}
-	}
+	s.wireDeliveryCommitHook()
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.documentRepairs = registerDocumentRepairs(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
@@ -1542,9 +1507,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.registerInstruments(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
-	if deps.TestHooksEnabled && deps.Store != nil {
-		s.testHooks = startTestHookFanout(s, lifetime)
-	}
+	s.startTestHooks(lifetime)
 	routes := s.routes()
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.deploysRefusal = deploysOnlyRefusal(routes)
@@ -1594,7 +1557,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	s.routeIndex = routeIndexEntries(servedAt(apiV1, composed))
 	v2Routes := servedAt(apiV2, routes)
 	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, composed))
-	s.openAPI.routes = v2Routes
+	s.openAPI.routes = servedOpenAPIRoutes(v2Routes)
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, routes)
@@ -3441,28 +3404,6 @@ func decodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	}
 	logUndeclaredMembers(r, value, body)
 	return body, nil
-}
-
-// decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only
-// under Deps.TestHooksEnabled. No page or command of another build reaches one, so a member the
-// hook does not declare is a mistake in the test that sent it, and is refused by name rather than
-// ignored.
-func decodeJSONTestHook(r *http.Request, value any) error {
-	body, err := readJSONBody(r, value, maxJSONRequestBytes, errJSONTooLarge)
-	if err != nil {
-		return err
-	}
-	return refuseUndeclaredMembers(value, body)
-}
-
-// refuseUndeclaredMembers is decodeJSONTestHook's refusal on its own, for a test hook that reads
-// its body itself and decodes it after: it answers the error naming the top-level members of body
-// that value's type does not declare, and nil when it declares them all.
-func refuseUndeclaredMembers(value any, body []byte) error {
-	if undeclared := undeclaredMembers(value, body); len(undeclared) > 0 {
-		return errorf(apicode.InvalidJSON, "the hook does not take: %s", strings.Join(undeclared, ", "))
-	}
-	return nil
 }
 
 // readJSONBody decodes r's body, at most limit bytes of it, into value and returns the bytes it
