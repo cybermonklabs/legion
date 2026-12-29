@@ -1,6 +1,8 @@
 package ciphertest
 
 import (
+	"crypto/ecdsa"
+	"net/url"
 	"testing"
 	"time"
 
@@ -62,4 +64,26 @@ func Principal(answer Introspection) (string, error) {
 		return "", err
 	}
 	return caller.Principal(), nil
+}
+
+type (
+	DelegationRig = internal.DelegationRig
+	TokenResponse = internal.TokenResponse
+)
+
+const (
+	DelegationPerson         = internal.DelegationPerson
+	DelegationServiceAccount = internal.DelegationServiceAccount
+)
+
+func NewDelegationRig(t *testing.T, opts ...Option) *DelegationRig {
+	return internal.NewDelegationRig(t, opts...)
+}
+
+func PodExchangeForm(token, session string) url.Values {
+	return internal.PodExchangeForm(token, session)
+}
+
+func TokenForm(t *testing.T, baseURL string, key *ecdsa.PrivateKey, form url.Values) TokenResponse {
+	return internal.TokenForm(t, baseURL, key, form)
 }

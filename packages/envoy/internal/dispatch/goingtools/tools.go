@@ -128,7 +128,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Relations: []string{"answers", "replies_to"},
 		},
 	},
-	// The corrections of a post, each at the /api/v2 route its /api/v1 row names.
 	"dispatch_edit_comment": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
 		Path: map[string]string{"id": "comment"}, Relations: []string{"mentions"},
@@ -226,7 +225,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Path:      map[string]string{"key": "issue"},
 		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
 	}},
-	// The remaining reasoning writes await their /api/v2 routes.
 	"dispatch_finding":    nil,
 	"dispatch_risk":       nil,
 	"dispatch_constraint": nil,
