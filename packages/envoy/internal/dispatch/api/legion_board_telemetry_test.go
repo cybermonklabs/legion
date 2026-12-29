@@ -27,7 +27,7 @@ func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigu
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	hour := func(hours int) time.Time { return time.Date(2026, 12, 21, hours, 0, 0, 0, time.UTC) }
 	key := seedLegionIssue(t, database, "INFRA", 1, "The implementer's root", "a", nil, "")
 	seedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"planning"`, hour(1))
@@ -91,7 +91,7 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 	now := rig.clock.Now()
 	seedLegionProjects(t, rig.handler, "INFRA", "VAULT")
 	for _, project := range []string{"INFRA", "VAULT"} {
-		nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".internal:13370")
+		nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
 		seedLegionBoard(t, rig.database, project, now)
 	}
 	const bob = "bob@example.com"
@@ -148,7 +148,7 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 	rig := newStillHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "INFRA", "VAULT")
 	for _, project := range []string{"INFRA", "VAULT"} {
-		nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".internal:13370")
+		nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
 		seedLegionBoard(t, rig.database, project, rig.clock.Now())
 	}
 	const bob = "bob@example.com"
@@ -223,7 +223,7 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 		}
 	})
 	seedLegionProjects(t, rig.handler, "VAULT")
-	nameLegionDaemon(t, rig.handler, "VAULT", "http://legion-vault.internal:13370")
+	nameLegionDaemon(t, rig.handler, "VAULT", "http://legion-vault.invalid:13370")
 	seedLegionBoard(t, rig.database, "VAULT", rig.clock.Now())
 	const bob = "bob@example.com"
 	seedMember(t, rig.database, rig.deps, bob, "restricted", "VAULT")
