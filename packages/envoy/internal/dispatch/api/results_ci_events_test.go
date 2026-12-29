@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -169,28 +168,26 @@ func (r *ciLaneFedRig) read() cievents.Head {
 
 type ciLaneFedNoListenerRecord struct{}
 
-func (ciLaneFedNoListenerRecord) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return "", nil
+func (ciLaneFedNoListenerRecord) Record(context.Context, contracts.CIObservation) error { return nil }
+
+func (ciLaneFedNoListenerRecord) RecordSuite(context.Context, contracts.CIObservation) error {
+	return nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return "", nil
+func (ciLaneFedNoListenerRecord) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
+	return nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
-	return "", nil
-}
-
-func (ciLaneFedNoListenerRecord) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+func (ciLaneFedNoListenerRecord) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
 	return nil, nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+func (ciLaneFedNoListenerRecord) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	return nil, nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
-	return nil, nil
+func (ciLaneFedNoListenerRecord) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, nil
 }
 
 func ciLaneFedRepository() map[string]any {

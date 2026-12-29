@@ -68,7 +68,7 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	pull := suiteRun("unit-tests-2 / test", 149587544943, contracts.GithubActionsAppID, "131569176232")
 	other := suiteRun("unit-tests-2 / test", 149590000000, "57789", "131569999999")
 	for _, run := range []contracts.CIObservation{pull, other} {
-		if _, err := s.Record(ctx, run); err != nil {
+		if err := s.Record(ctx, run); err != nil {
 			t.Fatalf("record run %d: %v", run.CheckRunID, err)
 		}
 	}
@@ -76,13 +76,13 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	fake.Advance(time.Minute)
 	queued := dispatched
 	queued.Status, queued.Conclusion, queued.CompletedAt, queued.ObservedAt = "queued", "", "", "2026-12-10T23:05:01Z"
-	if _, err := s.Record(ctx, queued); err != nil {
+	if err := s.Record(ctx, queued); err != nil {
 		t.Fatalf("record the older run queued: %v", err)
 	}
-	if _, err := s.Record(ctx, dispatched); err != nil {
+	if err := s.Record(ctx, dispatched); err != nil {
 		t.Fatalf("record the older run finished: %v", err)
 	}
-	if _, err := s.Record(ctx, queued); err != nil {
+	if err := s.Record(ctx, queued); err != nil {
 		t.Fatalf("record the older run queued again: %v", err)
 	}
 	st, _ := recordRunsStored(t, s)
@@ -114,7 +114,7 @@ func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
-	if _, err := s.Record(context.Background(), suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+	if err := s.Record(context.Background(), suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	if st, _ := recordRunsStored(t, s); !st.RunsWhole {
@@ -139,14 +139,14 @@ func TestARecordAnEarlierWriterRewroteIsNotWhole(t *testing.T) {
 	defer cleanup()
 	s := openStore(t, conn)
 	ctx := context.Background()
-	if _, err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	rewriteAsEarlierBuild(t, s, func(*State) {})
 	if st, _ := recordRunsStored(t, s); st.RunsWhole {
 		t.Fatalf("the rewritten record = %+v, want it not whole", st)
 	}
-	if _, err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "100")); err != nil {
+	if err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record a run after the rewrite: %v", err)
 	}
 	if st, _ := recordRunsStored(t, s); st.RunsWhole {
@@ -170,14 +170,14 @@ func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 	third := suiteRun("test", 9, contracts.GithubActionsAppID, "300")
 	fourth := suiteRun("test", 10, contracts.GithubActionsAppID, "400")
 	for _, run := range []contracts.CIObservation{first, second} {
-		if _, err := s.Record(ctx, run); err != nil {
+		if err := s.Record(ctx, run); err != nil {
 			t.Fatalf("record run %d: %v", run.CheckRunID, err)
 		}
 	}
 	rewriteAsEarlierBuild(t, s, func(st *State) {
 		st.Checks["test"] = Check{Name: "test", CheckRunID: 9, URL: third.URL, Status: third.Status, Conclusion: third.Conclusion, ObservedAt: third.ObservedAt}
 	})
-	if _, err := s.Record(ctx, fourth); err != nil {
+	if err := s.Record(ctx, fourth); err != nil {
 		t.Fatalf("record run 10: %v", err)
 	}
 	st, _ := recordRunsStored(t, s)
@@ -206,7 +206,7 @@ func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
 	s := openStore(t, conn)
 	writer := dispatchWriter(t, conn)
 	ctx := context.Background()
-	if _, err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	rewriteAsEarlierBuild(t, s, func(*State) {})
@@ -239,7 +239,7 @@ func TestAWholeListingFoldsIntoTheHeadsOtherSpellings(t *testing.T) {
 	s := openStore(t, conn)
 	writer := dispatchWriter(t, conn)
 	ctx := context.Background()
-	if _, err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	rewriteAsEarlierBuild(t, s, func(*State) {})
