@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-func noWaitRestriction(context.Context, pgx.Tx) error { return nil }
-
 const (
 	accessOwner      = "owner@example.com"
 	accessAdmin      = "admin@example.com"
@@ -76,7 +74,7 @@ func wantAccess(t *testing.T, what string, response *httptest.ResponseRecorder, 
 func (f accessFixture) makePrivate(t *testing.T, key string) {
 	t.Helper()
 	accessWrite(t, f.database, "make "+key+" private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, f.deps.Events, key, model.ProjectPrivate, model.Actor{Kind: "user", ID: accessOwner}, noWaitRestriction)
+		_, _, err := access.SetVisibility(context.Background(), tx, f.deps.Events, key, model.ProjectPrivate, model.Actor{Kind: "user", ID: accessOwner})
 		return err
 	})
 	if record, err := access.ReadProject(context.Background(), f.database.Pool, key, access.VisibilityArgument(*model.ServerViewer)); err != nil ||
@@ -97,7 +95,7 @@ func (f accessFixture) settleClaims(t *testing.T) {
 func (f accessFixture) makeRestricted(t *testing.T, email string) {
 	t.Helper()
 	accessWrite(t, f.database, "make "+email+" restricted", func(tx pgx.Tx) error {
-		_, err := access.SetMemberKind(context.Background(), tx, email, model.MemberRestricted, noWaitRestriction)
+		_, err := access.SetMemberKind(context.Background(), tx, email, model.MemberRestricted)
 		return err
 	})
 	if kind, err := access.MemberKind(context.Background(), f.database.Pool, email); err != nil || kind != model.MemberRestricted {

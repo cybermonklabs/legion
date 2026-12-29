@@ -20,8 +20,7 @@ import (
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
 // every pool of the store opened and a process registered, scraping /metrics carries the three
 // connection gauges for exactly the fifteen pools (fourteen of store.Pool.Stats plus registry),
-// reports a request's held connection in dispatch_db_pool_in_use_conns{pool="requests"} and the
-// server's own in dispatch_db_pool_in_use_conns{pool="system"},
+// reports a request's held connection in dispatch_db_pool_in_use_conns{pool="requests"},
 // and sums every pool's max_conns but listen's, plus store.ListenerConnections,
 // store.HNSWFreezeConnections and store.HealthRetirementConnections, to
 // store.ConnectionsPerProcess. listen is left out of that sum because its one-connection pool
@@ -94,11 +93,6 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		release()
 	}
 
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a system connection: %v", err)
-	}
-	defer conn.Release()
 	requests, err := store.OpenRequestPool(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("open request pool: %v", err)
@@ -107,10 +101,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold a request connection: %v", err)
 	}
-	release := func() {
-		_ = held.Rollback(ctx)
-		conn.Release()
-	}
+	release := func() { _ = held.Rollback(ctx) }
 	defer release()
 
 	registry := metrics.New()
@@ -178,13 +169,11 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		}
 	}
 
-	for _, pool := range []string{"requests", "system"} {
-		if got["dispatch_db_pool_in_use_conns"][pool] != 1 {
-			t.Errorf("dispatch_db_pool_in_use_conns{pool=%q} = %d, want 1", pool, got["dispatch_db_pool_in_use_conns"][pool])
-		}
-		if got["dispatch_db_pool_open_conns"][pool] < 1 {
-			t.Errorf("dispatch_db_pool_open_conns{pool=%q} = %d, want >= 1", pool, got["dispatch_db_pool_open_conns"][pool])
-		}
+	if !strings.Contains(body, `dispatch_db_pool_in_use_conns{pool="requests"} 1`+"\n") {
+		t.Errorf("scrape does not contain dispatch_db_pool_in_use_conns{pool=\"requests\"} 1:\n%s", body)
+	}
+	if got["dispatch_db_pool_open_conns"]["requests"] < 1 {
+		t.Errorf(`dispatch_db_pool_open_conns{pool="requests"} = %d, want >= 1`, got["dispatch_db_pool_open_conns"]["requests"])
 	}
 
 	var maxSum int64
@@ -201,9 +190,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 
 	release()
 	_, after := scrape()
-	for _, pool := range []string{"requests", "system"} {
-		if after["dispatch_db_pool_in_use_conns"][pool] != 0 {
-			t.Errorf("after release, dispatch_db_pool_in_use_conns{pool=%q} = %d, want 0", pool, after["dispatch_db_pool_in_use_conns"][pool])
-		}
+	if after["dispatch_db_pool_in_use_conns"]["requests"] != 0 {
+		t.Errorf(`after release, dispatch_db_pool_in_use_conns{pool="requests"} = %d, want 0`, after["dispatch_db_pool_in_use_conns"]["requests"])
 	}
 }

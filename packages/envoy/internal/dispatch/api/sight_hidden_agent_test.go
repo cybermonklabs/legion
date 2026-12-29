@@ -284,7 +284,8 @@ func TestNoAnswerNamesAHiddenProjectsAgent(t *testing.T) {
 		t.Helper()
 		answered := 0
 		for _, route := range f.rig.served.routes() {
-			if route.Method != http.MethodGet || strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+			if route.Method != http.MethodGet || strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") ||
+				route.Sight == sightUntilPrivate && login != sightRestricted {
 				continue
 			}
 			for _, of := range []projectFixture{f.seen, byRole} {

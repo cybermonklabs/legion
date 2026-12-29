@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
@@ -274,12 +273,6 @@ func (r *rig) comment(t *testing.T, target, login, actor string, body map[string
 	return r.call(t, http.MethodPost, target, login, actor, body, http.StatusCreated)["id"].(string)
 }
 
-func withRecipientAccess(deps outbox.Deps) outbox.Deps {
-	deps.RecipientAccessRequired = access.RecipientAccessRequired
-	deps.RecipientMayReadStored = access.RecipientMayReadStored
-	return deps
-}
-
 // publishAll runs the real outbox until every event is published and every delivery intent is
 // settled. The events alone do not say so: an attempt that waited behind a newer one settles after
 // its event is published.
@@ -289,11 +282,11 @@ func (r *rig) publishAll(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		outbox.New(withRecipientAccess(outbox.Deps{
+		outbox.New(outbox.Deps{
 			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: r.database.Pool.Listener,
 			RoleClaims: heldRoles{}, Sessions: heldRoles{},
 			Intents: r.relay,
-		})).Run(ctx)
+		}).Run(ctx)
 	}()
 	defer func() {
 		cancel()

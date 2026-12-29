@@ -107,7 +107,7 @@ func (f *storedRowsFixture) send(t *testing.T, reader storedrowstest.Reader, sen
 func (f *storedRowsFixture) setVisibility(t *testing.T, visibility string) {
 	t.Helper()
 	accessWrite(t, f.drive.raw, "make HUSH "+visibility, func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, f.drive.rig.deps.Events, storedrowstest.Hidden, visibility, model.Actor{Kind: "user", ID: "carol"}, noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, f.drive.rig.deps.Events, storedrowstest.Hidden, visibility, model.Actor{Kind: "user", ID: "carol"})
 		return err
 	})
 }

@@ -16,8 +16,8 @@ import (
 func newSnapshotViewerRig(t *testing.T) (*privateProjectRig, *answersFixture, *afterTheViewerRead) {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
-		{"session_id":"`+readHidden+`","title":"Hidden","capabilities":["aside","btw","steer"],"last_seen":200,`+currentRegistration(privateTestProject)+`},
-		{"session_id":"`+readShown+`","title":"Shown","capabilities":["aside","btw","steer"],"last_seen":100,`+currentRegistration(brokerTestProject)+`}
+		{"session_id":"`+readHidden+`","title":"Hidden","capabilities":["aside","btw","steer"],"last_seen":200},
+		{"session_id":"`+readShown+`","title":"Shown","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`)
 	hook := &afterTheViewerRead{}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: hook, envoyURL: listener.URL, relay: true})

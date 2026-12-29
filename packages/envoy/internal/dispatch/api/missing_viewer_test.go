@@ -43,13 +43,6 @@ func TestACheckRefusesAContextThatNamesNoViewer(t *testing.T) {
 			_, err := served.replayThrough(ctx, 0, 0, time.Time{}, true, 0)
 			return err
 		},
-		"a named session": func(ctx context.Context) error {
-			_, err := served.callerSeesSession(ctx, named)
-			return err
-		},
-		"the sessions that an answer names": func(ctx context.Context) error {
-			return served.refuseOutsidersNamed(ctx, "", []string{"session:" + named})
-		},
 		"a list of subscribers": func(ctx context.Context) error {
 			_, err := served.visibleSubscribers(ctx, []subscriber{{SessionID: named}})
 			return err
