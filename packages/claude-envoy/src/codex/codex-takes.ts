@@ -14,19 +14,20 @@ import {
 import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-inbox"
 import type { CodexTranscriptEvent, TranscriptFollower } from "./codex-transcript"
 
-const LAST_READ_MS = 5_000
+const THREAD_END_MS = 5_000
 
 export async function settleTakes(
   follower: Pick<TranscriptFollower, "read"> | undefined,
   receipts: WriteReceipts | undefined,
   warn: (text: string) => void,
 ): Promise<void> {
+  const ending = AbortSignal.timeout(THREAD_END_MS)
   try {
-    await follower?.read(AbortSignal.timeout(LAST_READ_MS))
+    await follower?.read(ending)
   } catch (error) {
     warn(`could not read the rollout's last rows as this thread ends — ${messageFor(error)}`)
   }
-  await receipts?.idle()
+  await receipts?.settle(ending)
 }
 
 export interface CodexTakes {

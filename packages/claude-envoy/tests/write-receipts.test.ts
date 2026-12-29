@@ -203,3 +203,81 @@ test("a row seen before this session's kept receipts are restored still sends it
   await restarted.idle()
   expect(dispatch.sent).toEqual([{ id: POST, attempt: 1, actor: "ses_a" }])
 })
+
+test("a promise whose record cannot be written is written again once the host serves another session", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch()
+  const ledger = writeReceipts(directory, () => undefined)
+  let serving = "ses_a"
+  await ledger.serve(() => serving, dispatch.dispatch)
+  await writeFile(join(directory, "turns"), "a file where the records' directory goes\n")
+  await ledger.promise({ sessionId: "ses_a", commentId: POST, attempt: 1 })
+  expect(await keptReceipts(directory, "ses_a")).toEqual([])
+
+  serving = "ses_b"
+  await rm(join(directory, "turns"))
+  await until("the record of the session no longer served, written again", async () => {
+    ledger.retry()
+    await ledger.idle()
+    return (await keptReceipts(directory, "ses_a")).length === 1
+  })
+})
+
+test("a receipt that fails as a thread ends is sent again before the ledger settles", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch()
+  dispatch.failures.push(new Error("Dispatch is down"))
+  const ledger = writeReceipts(directory, () => undefined)
+  await ledger.serve(() => "ses_a", dispatch.dispatch)
+  await ledger.promise({ sessionId: "ses_a", commentId: POST, attempt: 1 })
+  ledger.written(POST)
+  await ledger.idle()
+  expect(dispatch.sent).toHaveLength(1)
+
+  await ledger.settle(AbortSignal.timeout(5_000))
+  expect(dispatch.sent).toHaveLength(2)
+  expect(await keptReceipts(directory, "ses_a")).toEqual([])
+})
+
+test("the ledger settles within its signal though a receipt's send does not return", async () => {
+  const directory = scratch()
+  let reached = 0
+  const ledger = writeReceipts(directory, () => undefined)
+  await ledger.serve(() => "ses_a", () => {
+    reached += 1
+    return new Promise<DispatchClient>(() => undefined)
+  })
+  await ledger.promise({ sessionId: "ses_a", commentId: POST, attempt: 1 })
+  ledger.written(POST)
+  await ledger.settle(AbortSignal.timeout(100))
+  expect(reached).toBeGreaterThan(0)
+})
+
+test("a row seen before a second session's kept receipts are restored still sends its receipt", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch()
+  const kept = writeReceipts(directory, () => undefined)
+  await kept.serve(() => "ses_b", dispatch.dispatch)
+  await kept.promise({ sessionId: "ses_b", commentId: POST, attempt: 1 })
+
+  let serving = "ses_a"
+  const host = writeReceipts(directory, () => undefined)
+  await host.serve(() => serving, dispatch.dispatch)
+  serving = "ses_b"
+  host.written(POST)
+  for (let row = 0; row < 1_200; row++) host.written(`row-${row}`)
+  await until("the receipt of the row the next session's replay reported first", async () => {
+    await host.idle()
+    return dispatch.sent.length === 1
+  })
+  expect(dispatch.sent).toEqual([{ id: POST, attempt: 1, actor: "ses_b" }])
+})
+
+test("the rows a replay reports are bounded though no session restores its kept receipts", async () => {
+  const directory = scratch()
+  const ledger = writeReceipts(directory, () => undefined)
+  ledger.written(POST)
+  for (let row = 0; row < 12_000; row++) ledger.written(`row-${row}`)
+  await ledger.promise({ sessionId: "ses_a", commentId: POST, attempt: 1 })
+  expect(ledger.awaiting()).toEqual([POST])
+})

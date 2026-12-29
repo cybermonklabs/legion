@@ -1,5 +1,6 @@
 import { readdir, readFile, rm } from "node:fs/promises"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
@@ -23,11 +24,16 @@ export interface WriteReceipts {
   written(commentId: string): void
   retry(): void
   idle(): Promise<void>
+  settle(signal: AbortSignal): Promise<void>
 }
 
 const RECEIPT_TIMEOUT_MS = USER_TURN_ACCEPT_TIMEOUT_MS.comment
 
 const WRITTEN_POSTS_MAX = 1_000
+
+const REPLAYED_ROWS_MAX = 10_000
+
+const SETTLE_PACE_MS = 20
 
 const RETRY_FIRST_MS = 1_000
 
@@ -84,7 +90,8 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
   let serving: { readonly sessionId: () => string; readonly dispatch: ReceiptDispatch } | undefined
   let retryMs = RETRY_FIRST_MS
   let later: ReturnType<typeof setTimeout> | undefined
-  let restored = false
+  let restoredFor: string | undefined
+  let restoring: string | undefined
 
   const track = (work: Promise<void>): Promise<void> => {
     pending.add(work)
@@ -185,15 +192,26 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
     )
   }
 
+  const unsettled = (): boolean => {
+    const sessionId = serving?.sessionId()
+    for (const { promised, seen, kept } of open.values()) {
+      if (!kept) return true
+      if (seen && promised.sessionId === sessionId) return true
+    }
+    return false
+  }
+
   const retry = (commentId?: string): void => {
+    for (const [key, held] of open) {
+      if (commentId !== undefined && held.promised.commentId !== commentId) continue
+      if (!held.kept) void saveOnce(key)
+    }
     if (serving === undefined) return
     const sessionId = serving.sessionId()
     for (const [key, held] of open) {
       const { promised, seen } = held
-      if (promised.sessionId !== sessionId) continue
+      if (!seen || promised.sessionId !== sessionId || sending.has(key)) continue
       if (commentId !== undefined && promised.commentId !== commentId) continue
-      if (!held.kept) void saveOnce(key)
-      if (!seen || sending.has(key)) continue
       sending.add(key)
       void track(
         send(key, promised, serving.dispatch).finally(() => {
@@ -227,27 +245,34 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
     }
   }
 
-  const restoredRows = (): void => {
-    restored = true
-    trimBounded(rows, WRITTEN_POSTS_MAX)
+  const followServed = (): Promise<void> => {
+    const sessionId = serving?.sessionId()
+    if (sessionId === undefined || sessionId === restoredFor || sessionId === restoring) {
+      return Promise.resolve()
+    }
+    restoring = sessionId
+    return track(
+      restore(sessionId)
+        .catch((error: unknown) => {
+          warn(`could not read this session's kept write receipts — ${messageFor(error)}`)
+        })
+        .finally(() => {
+          if (restoring === sessionId) restoring = undefined
+          restoredFor = sessionId
+          trimBounded(rows, WRITTEN_POSTS_MAX)
+          retry()
+        }),
+    )
+  }
+
+  const idleOnce = async (): Promise<void> => {
+    while (pending.size > 0) await Promise.allSettled(pending)
   }
 
   return {
     serve(sessionId, dispatch) {
       serving = { sessionId, dispatch }
-      return track(
-        restore(sessionId()).then(
-          () => {
-            restoredRows()
-            retry()
-          },
-          (error: unknown) => {
-            warn(`could not read this session's kept write receipts — ${messageFor(error)}`)
-            restoredRows()
-            retry()
-          },
-        ),
-      )
+      return followServed()
     },
     async promise(promised) {
       await saveOnce(keep(promised, false))
@@ -261,16 +286,27 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
       return [...posts]
     },
     written(commentId) {
-      if (restored) rememberBounded(rows, commentId, WRITTEN_POSTS_MAX)
-      else rows.add(commentId)
+      const sessionId = serving?.sessionId()
+      const settled = sessionId !== undefined && sessionId === restoredFor
+      rememberBounded(rows, commentId, settled ? WRITTEN_POSTS_MAX : REPLAYED_ROWS_MAX)
+      void followServed()
       for (const receipt of open.values()) {
         if (receipt.promised.commentId === commentId) receipt.seen = true
       }
       retry(commentId)
     },
     retry: () => retry(),
-    async idle() {
-      while (pending.size > 0) await Promise.allSettled(pending)
+    idle: idleOnce,
+    async settle(signal) {
+      const ended = Promise.withResolvers<void>()
+      if (signal.aborted) ended.resolve()
+      else signal.addEventListener("abort", () => ended.resolve(), { once: true })
+      while (!signal.aborted) {
+        retry()
+        await Promise.race([idleOnce(), ended.promise])
+        if (signal.aborted || !unsettled()) return
+        await Promise.race([delay(SETTLE_PACE_MS), ended.promise])
+      }
     },
   }
 }
