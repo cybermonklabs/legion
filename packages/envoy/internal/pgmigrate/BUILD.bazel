@@ -7,7 +7,6 @@ go_library(
         "concurrent_index_scan.go",
         "edits.go",
         "identity.go",
-        "landed.go",
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",
