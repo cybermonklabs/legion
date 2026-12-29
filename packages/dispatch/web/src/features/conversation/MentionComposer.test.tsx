@@ -1892,6 +1892,26 @@ test("Allow multiple is ticked by its words and by Space, and a send of the ask 
   }
 });
 
+test("Ctrl+Enter on Allow multiple sends the ask once and does not tick the box", async () => {
+  const user = userEvent.setup();
+  const createAsk = spyOn(api, "createAsk").mockReturnValue(Promise.withResolvers<never>().promise);
+  const { view } = renderComposer({ kind: "ask" });
+  try {
+    await user.type(screen.getByRole("textbox", { name: "Question" }), "Which path?");
+    const box = screen.getByRole("checkbox", { name: "Allow multiple" });
+    act(() => box.focus());
+    const pressedAfterwards = fireEvent.keyDown(box, { ctrlKey: true, key: "Enter" });
+    await waitFor(() => expect(createAsk).toHaveBeenCalledTimes(1));
+    expect(createAsk.mock.calls[0]?.[1]).toMatchObject({ multiple: false });
+    expect(pressedAfterwards).toBe(false);
+    expect(box).not.toBeChecked();
+    expect(box).toHaveFocus();
+  } finally {
+    view.unmount();
+    createAsk.mockRestore();
+  }
+});
+
 test("a mention survives its target going offline before Send", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);

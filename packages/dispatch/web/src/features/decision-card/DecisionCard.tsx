@@ -56,7 +56,6 @@ import {
 
 const TONES = {
   main: {
-    acts: "flex items-center gap-2",
     failed: dangerText,
     field: undefined,
     ink: textPrimaryOnSurface,
@@ -67,7 +66,6 @@ const TONES = {
     reason: textSecondaryOnSurface,
   },
   page: {
-    acts: "flex gap-2",
     failed: pageFailedText,
     field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
     ink: pageInkText,
@@ -83,6 +81,7 @@ export type CardPalette = keyof typeof TONES;
 
 const PAGE_BUTTONS = {
   primary: PAGE_LOOKS.primary,
+  secondary: PAGE_LOOKS["secondary-compact"],
   "secondary-compact": PAGE_LOOKS["secondary-compact"],
 } as const;
 
@@ -648,7 +647,7 @@ function ChangeForm({
             : change.error.message}
         </p>
       )}
-      <div className={tones.acts}>
+      <div className="flex gap-2">
         <CardButton
           look="primary"
           marks={marks}
@@ -662,7 +661,7 @@ function ChangeForm({
         >
           {change.pending ? DECISION_ACT_WORDS.sending_change : DECISION_ACT_WORDS.send_change}
         </CardButton>
-        <CardButton look="secondary-compact" marks={marks} onClick={onDone} palette={palette}>
+        <CardButton look="secondary" marks={marks} onClick={onDone} palette={palette}>
           {DECISION_ACT_WORDS.cancel}
         </CardButton>
       </div>
