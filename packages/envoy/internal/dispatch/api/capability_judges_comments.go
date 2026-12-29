@@ -226,7 +226,7 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 		if sent.State == "rejected" {
 			action = "reject"
 		}
-		if err := suggestionActionRefusal(ctx, q, comment, action); err != nil {
+		if _, err := suggestionActionRefusal(ctx, q, comment, action); err != nil {
 			return nil, err
 		}
 		switch {

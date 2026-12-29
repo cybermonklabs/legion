@@ -471,8 +471,8 @@ func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathVa
 	if err != nil || found && sees {
 		return nil, err
 	}
-	code, noun := sightNotFound(route.ProjectOf, route.IDs)
-	return errorf(code, "%s not found", noun), nil
+	code, message := sightNotFound(route.ProjectOf, route.IDs)
+	return errorf(code, "%s", message), nil
 }
 
 func (s *server) holdOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
@@ -595,12 +595,16 @@ type sightRow struct {
 func sightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 	row, held := sightRows[of]
 	if !held {
-		return apicode.NotFound, "row"
+		return apicode.NotFound, "row not found"
 	}
+	code, message := row.code, row.noun+" not found"
 	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
-		return ids.NotFound, row.noun
+		code = ids.NotFound
+		if ids.NotFoundMessage != "" {
+			message = ids.NotFoundMessage
+		}
 	}
-	return row.code, row.noun
+	return code, message
 }
 
 func readSightRow(ctx context.Context, q queryer, of projectPath, path pathValues, viewer model.Viewer) (found, sees bool, err error) {

@@ -36,6 +36,14 @@ const GatewayClass = 20261204093820
 
 const PhaseCompletedAtBackfill = 20261221145941
 
+const ExplicitNonMergingTasks = 20261228153459
+
+const TaskRetros = 20261228153500
+
+const RetainedTaskHistory = 20261228153504
+
+const MergeHeadConfirmation = 20261228153506
+
 var ErrNoWayBack = errors.New("the migration carries no way back")
 
 const noWayBack = "carries no way back"

@@ -187,7 +187,8 @@ func artifactIncludeOf(include []string) artifactV2Include {
 	return artifactV2Include{text: slices.Contains(include, "text"), blocks: slices.Contains(include, "blocks")}
 }
 
-func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
+func newArtifactV2(ctx context.Context, artifact model.Artifact, head artifactHead) artifactV2 {
+	artifact = visibleArtifactAttribution(ctx, artifact)
 	row := artifactV2{
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
@@ -209,7 +210,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	}
 	for index := range artifacts {
 		row := &rows[index]
-		*row = newArtifactV2(artifacts[index], heads[artifacts[index].ID])
+		*row = newArtifactV2(ctx, artifacts[index], heads[artifacts[index].ID])
 		if row.Kind != "doc" || row.DeletedAt != nil {
 			continue
 		}
@@ -738,7 +739,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		for index, edge := range outgoing {
 			items[index] = artifactReferenceV2{Kind: edge.Kind, ToID: edge.ToID}
 			if edge.Artifact != nil {
-				row := newArtifactV2(*edge.Artifact, heads[edge.Artifact.ID])
+				row := newArtifactV2(r.Context(), *edge.Artifact, heads[edge.Artifact.ID])
 				items[index].Artifact = &row
 			}
 		}
@@ -881,6 +882,9 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	if err := rows.Err(); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the artifact's versions: %w", err))
 		return
+	}
+	for i := range versions {
+		versions[i].Authors = visibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
 	}
 	model.StateFileTokens(artifact.Kind, versions)
 	WriteJSON(w, http.StatusOK, newPage(versions, total, query.pageQuery))

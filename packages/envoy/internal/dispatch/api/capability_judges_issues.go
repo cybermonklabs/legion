@@ -245,7 +245,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, provenSessions, labels, labelsAfter, reopen)
+	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, provenSessions, labels, labelsAfter, reopen, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +259,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		}
 	}
 	if input.RefuseOpenForeignChildren {
-		if err := refuseOpenForeignChildren(ctx, q, key, before.Project, callerProject); err != nil {
+		if err := refuseOpenForeignChildren(ctx, q, key, before.Project, callerProject, read.status); err != nil {
 			return nil, err
 		}
 	}

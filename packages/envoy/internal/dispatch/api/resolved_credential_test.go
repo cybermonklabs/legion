@@ -20,7 +20,8 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 	t.Parallel()
-	limited := &model.Credential{ReadOnly: true, ApproveOnly: true}
+	readOnly := &model.Credential{ReadOnly: true}
+	approveOnly := &model.Credential{ApproveOnly: true}
 	refusal := errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live")
 	carrying := func(caller resolvedCaller) *http.Request {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/widgets", nil)
