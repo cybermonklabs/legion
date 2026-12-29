@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/edit_time_rig_hooks_test.go
++++ b/packages/envoy/internal/dispatch/api/edit_time_rig_hooks_test.go
+@@ -104,7 +104,7 @@
+ 		if !e.began && e.before != nil {
+ 			acts = append(acts, e.before)
+ 		}
+-		if e.decoded && !e.ranBetween && e.between != nil {
++		if !e.ranBetween && e.between != nil {
+ 			acts = append(acts, e.between)
+ 			e.ranBetween = true
+ 		}

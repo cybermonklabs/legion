@@ -1,0 +1,11 @@
+head-docs	-	pass	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$
+head-api	-	pass	./internal/dispatch/api	^TestTheRigFindsTheSpanOfAnEdit$
+head-skips	-	pass	./internal/dispatch/pmdoc	^TestCount(BlockWork|ReadBacks)
+docs-cap	docs-cap.patch	fail	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$
+docs-head	docs-head.patch	fail	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$
+docs-decode	docs-decode.patch	fail	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$
+docs-render	docs-render.patch	fail	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$
+rig-start	rig-start.patch	fail	./internal/dispatch/api	^TestTheRigFindsTheSpanOfAnEdit$
+rig-end	rig-end.patch	fail	./internal/dispatch/api	^TestTheRigFindsTheSpanOfAnEdit$
+rig-between	rig-between.patch	fail	./internal/dispatch/api	^TestTheRigFindsTheSpanOfAnEdit$
+rig-aside	rig-aside.patch	fail	./internal/dispatch/api	^TestTheRigFindsTheSpanOfAnEdit$

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/docs/stored_head.go
++++ b/packages/envoy/internal/dispatch/docs/stored_head.go
+@@ -105,7 +105,7 @@
+ 	}
+ 	doc := newDocumentCopy()
+ 	if len(loaded.Update) > 0 {
+-		if err := decodeStoredState(doc, loaded.Update); err != nil {
++		if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
+ 			return nil, fmt.Errorf("decode the stored document: %w", err)
+ 		}
+ 	}

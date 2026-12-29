@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/edit_time_rig_hooks_test.go
++++ b/packages/envoy/internal/dispatch/api/edit_time_rig_hooks_test.go
+@@ -145,7 +145,7 @@
+ 	}
+ 	statement.phase = e.phase
+ 	e.statements = append(e.statements, statement)
+-	if statement.own && statement.sql == "commit" && err == nil && e.phase == underTheLock && conn == e.conn {
++	if statement.own && statement.sql == "commit" && err == nil {
+ 		e.phase, e.committed = afterTheCommit, now
+ 	}
+ }
