@@ -21,9 +21,5 @@
       "type": "integer"
     }
   },
-  "required": [
-    "repository",
-    "number"
-  ],
   "type": "object"
 }
