@@ -978,9 +978,11 @@ which no session may follow and which the publish route refuses. A session that 
 given a new consumer starting where the old one stopped: at the lower of the resume point its own
 plugin kept and that record, or at the record alone when the plugin has none, as after a `/clear`
 or a fresh install, and never past the stream's end. So it is handed what was published while it
-was away. Its plugin's delivery ledger drops a message it already wrote, so each message is
-written once, within the ledger's limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS`
-and `DELIVERY_LEDGER_LIMIT` in `packages/envoy-client/src/delivery-ledger.ts`).
+was away. Its plugin drops a message it already wrote, so each message is written once. A Codex
+session finds it in its record file, which the plugin never removes. An Oh My Pi or Claude Code
+session finds it in its delivery ledger, within the ledger's limits: 72 hours and 20,000 frames
+(`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
+`packages/envoy-client/src/delivery-ledger.ts`).
 
 - **What comes this way:** the session's inbox, `notifications.agent.<session_id>` (direct
   messages, Dispatch deliveries, and the forwards of role messages to a role it holds), and the

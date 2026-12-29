@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { createHash } from "node:crypto"
 import {
   appendFileSync,
   closeSync,
@@ -10,9 +11,21 @@ import {
   writeSync,
 } from "node:fs"
 import { join } from "node:path"
+import { legacyAgentSubject } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
+import {
+  digestOfWords,
+  type HandledIdentity,
+  type PersonIdentity,
+} from "@legion/envoy-client/host/identity"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
-import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
+import {
+  type CodexDelivery,
+  createCodexDelivery,
+  isKeptHandoffOf,
+} from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
@@ -24,9 +37,11 @@ import {
   putInbox,
   QUEUE_RUN_MAX_MS,
   recordQueued,
+  sentRuns,
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
+import { codexCardNotifier } from "../src/codex/codex-server"
 import { settled } from "./channel-session-harness"
 
 const { putInbox: realPutInbox, takeInbox: realTakeInbox, takenBy: realTakenBy } = codexInbox
@@ -38,6 +53,24 @@ function inbox(): string {
   mkdirSync(directory, { recursive: true })
   return directory
 }
+
+const send = (
+  attempt: number,
+  eventId: string,
+  changed: Partial<PersonIdentity> = {},
+): HandledIdentity => ({
+  sessionId: "session/1",
+  source: "dispatch",
+  eventId,
+  person: {
+    resource: "message",
+    id: "owned",
+    target: "session:session/1",
+    mode: "steer",
+    attempt,
+    ...changed,
+  },
+})
 
 function waitingLines(directory: string): number {
   try {
@@ -84,6 +117,32 @@ describe("the Codex inbox", () => {
       "x".repeat(HOOK_CONTEXT_MAX_BYTES),
       "short two",
     ])
+  })
+
+  test("a hook takes a burst of 16 marked cards, so the agent's next step holds each of them", async () => {
+    const directory = inbox()
+    const sessionId = crypto.randomUUID()
+    const sender = crypto.randomUUID()
+    const subject = legacyAgentSubject(sessionId)
+    const cards = Array.from({ length: 16 }, (_, index) => {
+      const eventId = crypto.randomUUID()
+      const payload = JSON.stringify({
+        event_id: eventId,
+        source: "agent",
+        source_session: sender,
+        topic: subject,
+        issued_at: 1_760_000_000_000,
+        payload_summary: `Card ${index} of a burst that comes while the agent works`,
+      })
+      return addCardMarks(
+        renderInbound(payload, sessionId, subject).content,
+        { sessionId, source: "agent", sender, wordsDigest: digestOfWords(`${index}`), eventId },
+        "secret",
+      )
+    })
+    for (const content of cards) await putInbox(directory, { content })
+    const hook = await takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES)
+    expect(hook.map(({ item }) => item.content)).toEqual(cards)
   })
 
   test("a server that binds drops the lines an earlier one left, except those it waits on", async () => {
@@ -190,6 +249,21 @@ describe("the Codex inbox", () => {
     expect(deliveries.queued("yes", made(at + 10))).toEqual({ dispatchMessageId: "first" })
     expect(deliveries.queued("yes", made(at + 2_010))).toEqual({ dispatchMessageId: "second" })
   })
+
+  test("the inbox names a run of this build with its whole message, and an earlier release's with its id", async () => {
+    const directory = inbox()
+    const at = 1_794_614_400_000
+    const item = { content: "yes", eventId: "evt-1", dispatchMessageId: "owned" }
+    const identity = send(1, "evt-1")
+    const runId = recordQueued(directory, "yes", { ...item, identity }, at)
+    expect(recordQueued(directory, "yes", item, at + 1)).toBeUndefined()
+    const digest = createHash("sha256").update("yes").digest("hex")
+    expect(await sentRuns(directory)).toEqual([
+      { runId: expect.any(String), at, digest, identity, sessionId: "session/1" },
+      { runId: `legacy:${digest}:1`, at: at + 1, digest, messageId: "owned" },
+    ])
+    expect((await sentRuns(directory))[0]?.runId).toBe(runId ?? "no run")
+  })
 })
 
 describe("createCodexDelivery", () => {
@@ -270,13 +344,74 @@ describe("createCodexDelivery", () => {
     }
   })
 
+  const { person: _, ...ownEventAsNews } = send(1, "evt-1")
+  test.each([
+    ["the same attempt under its own event", send(1, "evt-1"), true, true],
+    ["the same attempt under another event", send(1, "evt-2"), true, false],
+    ["the same attempt in another mode", send(1, "evt-2", { mode: "aside" }), true, false],
+    ["the event itself, with no attempt", ownEventAsNews, true, true],
+    ["a Retry", send(2, "evt-2"), false, false],
+    ["a corrected text", send(1, "evt-2", { edited_at: "2026-12-27T12:01:00Z" }), false, false],
+  ] as const)("a card finds the handoff kept for its message: %s", (_, card, isKept, isOfEvent) => {
+    const event = { content: "Ship it.", dispatchMessageId: "owned", eventId: "evt-1" }
+    const attempt = { ...event, dispatchAttempt: 1 }
+    expect({
+      named: isKeptHandoffOf({ ...attempt, identity: send(1, "evt-1") }, card),
+      unnamed: isKeptHandoffOf(attempt, card),
+      withoutAttempt: isKeptHandoffOf(event, card),
+    }).toEqual({ named: isKept, unnamed: isKept, withoutAttempt: isOfEvent })
+  })
+
+  test("a kept handoff that names neither its event nor its attempt takes no card for its own", () => {
+    const kept = { content: "Ship it.", dispatchMessageId: "owned" }
+    expect(isKeptHandoffOf(kept, send(1, "evt-1"))).toBe(false)
+  })
+
+  test("a card of the same attempt under another event waits on the kept handoff", async () => {
+    const directory = inbox()
+    const kept = { content: "Ship it.", eventId: "evt-1", identity: send(1, "evt-1") }
+    const queued: string[] = []
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      resumeManagedHandoff: async (inbox, card) =>
+        isKeptHandoffOf(kept, card)
+          ? { inbox, entry: "original.json", item: kept, stage: false }
+          : undefined,
+      managedHandoffTaken: async () => true,
+      queue: async (item) => {
+        queued.push(item.content)
+      },
+      warn: () => undefined,
+    })
+    const cards = codexCardNotifier((item, key) => delivery.deliver(item, key))
+    try {
+      for (const [attempt, content] of [
+        [1, "the copy"],
+        [2, "the Retry"],
+      ] as const) {
+        await cards.notification(
+          {
+            content,
+            eventId: "evt-2",
+            dispatchMessageId: "owned",
+            identity: send(attempt, "evt-2"),
+          },
+          `relay-${attempt}`,
+        )
+      }
+      expect(queued).toEqual(["the Retry"])
+    } finally {
+      await delivery.stop()
+    }
+  })
+
   test("a Dispatch card rendered as text waits on its owned handoff", async () => {
     const directory = inbox()
     const owned = {
       content: "original accepted message",
       dispatchMessageId: "owned",
       eventId: "evt-first",
-      take: { sessionId: "session/1", messageId: "owned" },
     }
     const watching = Promise.withResolvers<void>()
     const consumed = Promise.withResolvers<void>()
@@ -284,8 +419,8 @@ describe("createCodexDelivery", () => {
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
-      resumeManagedHandoff: async (inbox, messageId, eventId) =>
-        messageId === owned.dispatchMessageId && eventId === owned.eventId
+      resumeManagedHandoff: async (inbox, card) =>
+        isKeptHandoffOf(owned, card)
           ? { inbox, entry: "original.json", item: owned, stage: false }
           : undefined,
       async managedHandoffTaken(handoff) {
@@ -299,34 +434,20 @@ describe("createCodexDelivery", () => {
       },
       warn: () => undefined,
     })
+    const cards = codexCardNotifier((item, key) => delivery.deliver(item, key))
+    const show = async (content: string, identity: HandledIdentity, key: string): Promise<void> => {
+      await cards.notification({ content, identity }, key)
+    }
     try {
-      const replay = delivery.deliver(
-        { content: "fallback rendering", eventId: owned.eventId, take: owned.take },
-        "replay",
-      )
+      const replay = show("fallback rendering", send(1, "evt-first"), "replay")
       await settledBeforeDeadline("the replay to wait on its original handoff", watching.promise)
       expect(queued).toEqual([])
       consumed.resolve()
       await settledBeforeDeadline("the replay to settle after the original consumption", replay)
-      await delivery.deliver(
-        {
-          content: "unowned card",
-          cardDispatchMessageId: "unowned",
-          take: { sessionId: "session/1", messageId: "unowned" },
-        },
-        "genuine",
-      )
-      await delivery.deliver(
-        {
-          content: "a Retry's card",
-          cardDispatchMessageId: "owned",
-          eventId: "evt-retry",
-          take: owned.take,
-        },
-        "retry",
-      )
+      await show("another session's card", { ...send(1, "evt-first"), sessionId: "other" }, "other")
+      await show("a Retry's card", send(2, "evt-retry"), "retry")
       expect(queued).toEqual([
-        { content: "unowned card", key: "genuine" },
+        { content: "another session's card", key: "other" },
         { content: "a Retry's card", key: "retry" },
       ])
     } finally {
@@ -459,6 +580,70 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test.each([
+    ["the next message's own look", true],
+    ["the transcript's follower", false],
+  ])(
+    "what waited in a turn goes to Codex before the next message where %s finds the turn's end",
+    async (_, isLook) => {
+      const directory = inbox()
+      let isOver = false
+      const { delivery, queued } = harness(directory, false, 3_600_000, async () => {
+        if (isOver) {
+          isOver = false
+          void delivery.turnEnded()
+        }
+        return () => true
+      })
+      delivery.turnStarted()
+      const waited = [
+        delivery.deliver({ content: "first" }),
+        delivery.deliver({ content: "second" }),
+      ]
+      await until("both to wait in the inbox", () => waitingLines(directory) === 2)
+      if (isLook) isOver = true
+      else await delivery.turnEnded()
+      const next = [delivery.deliver({ content: "third" }), delivery.deliver({ content: "fourth" })]
+      await Promise.all([...waited, ...next])
+      await delivery.stop()
+      expect(queued).toEqual(["first", "second", "third", "fourth"])
+    },
+  )
+
+  test("a message that is prepared while the turn ends goes behind what waited in that turn", async () => {
+    const directory = inbox()
+    const preparing = Promise.withResolvers<void>()
+    const prepared = Promise.withResolvers<undefined>()
+    const queued: string[] = []
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 3_600_000,
+      prepareManagedHandoff: () => {
+        preparing.resolve()
+        return prepared.promise
+      },
+      queue: async ({ content }) => {
+        queued.push(content)
+      },
+      warn: () => undefined,
+    })
+    delivery.turnStarted()
+    const waited = delivery.deliver({ content: "first" })
+    await untilWaiting(directory)
+    const next = delivery.deliver({
+      content: "a person's message",
+      dispatchMessageId: "m1",
+      take: { sessionId: "session/1", messageId: "m1" },
+    })
+    await preparing.promise
+    void delivery.turnEnded()
+    prepared.resolve(undefined)
+    await Promise.all([waited, next])
+    await delivery.stop()
+    expect(queued).toEqual(["first", "a person's message"])
+  })
+
   test("a status line is never queued as a turn: it waits for the hook, idle or not", async () => {
     const directory = inbox()
     const { delivery, queued } = harness(directory)
@@ -479,10 +664,48 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test("a status line goes behind the message that is still being placed, and the message behind it does not wait until the hook takes it", async () => {
+    const directory = inbox()
+    const prepared = Promise.withResolvers<undefined>()
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 10,
+      prepareManagedHandoff: () => prepared.promise,
+      queue: async () => undefined,
+      warn: () => undefined,
+    })
+    delivery.turnStarted()
+    const first = delivery.deliver({
+      content: "a person's message",
+      dispatchMessageId: "m1",
+      take: { sessionId: "session/1", messageId: "m1" },
+    })
+    const status = delivery.deliver({ content: "status", status: true })
+    const last = delivery.deliver({ content: "a teammate's message" })
+    await settled()
+    expect(waitingLines(directory)).toBe(0)
+
+    prepared.resolve(undefined)
+    await status
+    await until("all three lines waiting", () => waitingLines(directory) === 3)
+    expect((await takeInbox(directory, "hook")).map(({ item }) => item.content)).toEqual([
+      "a person's message",
+      "status",
+      "a teammate's message",
+    ])
+    await Promise.all([first, last])
+    await delivery.stop()
+  })
+
   test("a status line longer than one hook context is cut in its middle, and holds back neither the status line nor the message behind it", async () => {
     const notice = (error: string): string =>
       `envoy:\n  notice: Envoy inbound unavailable\n  error: ${error}\n  detail: The session registers again.`
-    for (const error of ["x".repeat(120), "x".repeat(9_000), "é→😀".repeat(1_000)]) {
+    for (const error of [
+      "x".repeat(120),
+      "x".repeat(HOOK_CONTEXT_MAX_BYTES + 1_000),
+      "é→😀".repeat(HOOK_CONTEXT_MAX_BYTES / 8),
+    ]) {
       const directory = inbox()
       const { delivery, queued } = harness(directory, false, 3_600_000)
       delivery.turnStarted()
@@ -514,6 +737,42 @@ describe("createCodexDelivery", () => {
       await delivery.turnEnded()
       await message
       expect(queued).toEqual([])
+      await delivery.stop()
+    }
+  })
+
+  test("a later message is not written to the inbox before the earlier one that is still being placed", async () => {
+    const directory = inbox()
+    const prepared = Promise.withResolvers<undefined>()
+    const written: string[] = []
+    spyOn(codexInbox, "putInbox").mockImplementation((...args) => {
+      written.push(args[1].content)
+      return realPutInbox(...args)
+    })
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 3_600_000,
+      prepareManagedHandoff: () => prepared.promise,
+      queue: async () => undefined,
+      warn: () => undefined,
+    })
+    try {
+      delivery.turnStarted()
+      const earlier = delivery.deliver({
+        content: "a person's message",
+        dispatchMessageId: "m1",
+        take: { sessionId: "session/1", messageId: "m1" },
+      })
+      const later = delivery.deliver({ content: "a teammate's message" })
+      for (const write of [earlier, later]) write.catch(() => undefined)
+      await settled()
+      expect(written).toEqual([])
+
+      prepared.resolve(undefined)
+      await until("both lines waiting", () => waitingLines(directory) === 2)
+      expect(written).toEqual(["a person's message", "a teammate's message"])
+    } finally {
       await delivery.stop()
     }
   })

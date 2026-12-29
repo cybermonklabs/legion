@@ -1,5 +1,12 @@
 import { afterEach } from "bun:test"
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -37,6 +44,7 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
+import { queueAppServer, queuedCalls } from "./codex-queue-standin"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -128,6 +136,7 @@ async function startSharedAppServer(
     readonly podSession?: string
     readonly requestedSession?: string
     readonly projectedTokenContents?: string
+    readonly dispatch?: (request: Request) => Promise<Response>
   } = {},
 ) {
   const root = makeDirectory()
@@ -257,7 +266,10 @@ async function startSharedAppServer(
         await options.beforeDeregister?.(session)
         return new Response(null, { status: 200 })
       }
-      return Response.json({ error: "not found" }, { status: 404 })
+      return (
+        (await options.dispatch?.(request)) ??
+        Response.json({ error: "not found" }, { status: 404 })
+      )
     },
   })
   stops.push(async () => {
@@ -286,6 +298,9 @@ async function startSharedAppServer(
   const services: CodexServices = {
     ENVOY_NATS_URL: hub.url,
     ENVOY_URL: listener.url.origin,
+    ...(options.dispatch === undefined
+      ? {}
+      : { DISPATCH_URL: listener.url.origin, DISPATCH_TOKEN: fixtureSecret("dispatch") }),
     ...podEnv,
   }
   const describeServices = (): string =>
@@ -372,6 +387,7 @@ function startCodex(
     codex,
     [
       "#!/bin/sh",
+      queueAppServer(queuedDirectory),
       `call=$(mktemp -d '${queuedDirectory}/XXXXXX') || exit 1`,
       `for arg in "$@"; do printf '%s\\0' "$arg"; done > "$call/args.part" || exit 1`,
       `mv "$call/args.part" "$call/args"`,
@@ -430,8 +446,8 @@ function startCodex(
       const delay = timers.setTimeout
       let ending = ${options.endingCatchUps ?? 0}
       spyOn(timers, "setTimeout").mockImplementation((ms, value, options) => {
-        if (ms !== 1_000 || options?.signal === undefined || ending-- > 0)
-          return delay(ms, value, options)
+        const catchUp = ms === 1_000 && value === undefined && options?.signal !== undefined
+        if (!catchUp || ending-- > 0) return delay(ms, value, options)
         held("catch-up")
         return delay(${LONGEST_TIMER_MS}, value, options)
       })
@@ -530,11 +546,13 @@ function startCodex(
     thread: string,
     directory: string,
     source = "startup",
-    transcriptPath: string | null = null,
+    transcriptPath?: string,
     executable = codex,
   ): Promise<void> => {
     const cwd = join(root, directory)
     mkdirSync(cwd, { recursive: true })
+    const defaultPath = join(root, `${thread}.jsonl`)
+    if (transcriptPath === undefined) appendFileSync(defaultPath, "")
     const generation = crypto.randomUUID()
     generations.set(thread, generation)
     const value = {
@@ -544,7 +562,7 @@ function startCodex(
       cwd,
       session_id: thread,
       source,
-      transcript_path: transcriptPath,
+      transcript_path: transcriptPath ?? defaultPath,
     }
     if (options.legacy === true) {
       await settledFact(
@@ -746,5 +764,9 @@ function startCodex(
     stderr,
     toolSignal: stopped.signal,
     until: untilFact,
+    waitingIn: (thread: string): readonly string[] =>
+      queuedCalls(queuedDirectory).flatMap((queued) =>
+        queued.thread === thread ? [queued.text] : [],
+      ),
   }
 }
