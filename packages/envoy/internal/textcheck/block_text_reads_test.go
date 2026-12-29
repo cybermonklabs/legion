@@ -24,19 +24,10 @@ const (
 type tableUse struct{ words, reason string }
 
 var blockTextsUses = map[string][]tableUse{
-	"packages/envoy/internal/dispatch/refs/blocks.go": {
-		{"insert into document_block_texts (artifact_id, block_id, version, text)", "the block index, the table's one writer"},
-	},
-	"packages/envoy/internal/dispatch/api/block_cut_hook.go": {
-		{"update document_block_texts t set text = $3", "the test hook, which cuts a stored text"},
-		{"and t.version = (select max(held.version) from document_block_texts held where", "the row that update cuts"},
-		{"delete from document_block_texts where artifact_id = $1 and block_id = $2", "the test hook, which takes a block's texts out"},
-	},
 	"packages/envoy/internal/dispatch/asof/shadows.go": {
 		{"document_block_texts", "the list of the tables a read at a cut may use, which the view reads for it"},
 	},
 	"packages/envoy/internal/dispatch/refs/refstest/block_texts.go": {
-		{"insert into document_block_texts (artifact_id, block_id, version, text)", "the history the tests of the reads write"},
 		{"document_block_texts", "the table their plans must read by its key"},
 	},
 	"packages/envoy/internal/dispatch/refs/refstest/main-c38ec898-loaders/ask.sql": {
