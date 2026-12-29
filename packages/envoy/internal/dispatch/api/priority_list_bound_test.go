@@ -152,7 +152,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"artifacts":                     {probes: 1},
 		"issue_resolved":                {probes: 1},
 		"priority_tuples":               {full: 1},
-		"issue_links":                   {full: 1},
+		"issue_links":                   {probes: 1},
 		"priority_nodes":                {full: 3, probes: 1},
 		"projects":                      {full: viewerProjectsReads, probes: 1},
 		"delivery_rank_issue_revisions": {probes: 1},
