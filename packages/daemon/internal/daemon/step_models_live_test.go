@@ -1903,6 +1903,16 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 				return
 			}
 			watch.last = asked.Sub(stop.asked)
+			for i := range snapshot.Attempts {
+				if snapshot.Attempts[i].ID != stop.attempt {
+					continue
+				}
+				for j := range snapshot.Attempts[i].Launches {
+					if snapshot.Attempts[i].Launches[j].EndedAt != nil {
+						snapshot.Attempts[i].Launches[j].Retired = true
+					}
+				}
+			}
 			answered := time.Now().UTC()
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
 			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked, answered
