@@ -62,6 +62,7 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 			return http.MethodPatch + " /api/v2/issues/" + key
 		},
 	},
+	"PUT /api/v1/me/documents/{id}/read": {Tables: []string{"user_document_reads"}, Reason: oneStatement},
 }
 
 const (
@@ -70,35 +71,44 @@ const (
 	onlyDryRun     = "A dry run stores nothing."
 	refusesRestore = "Dispatch refuses every restore."
 	turnHasEnded   = "It writes only for messages that a stopped turn hands back, and the tour names a turn that has ended."
+	storesNoRank   = "It answers an order that it computes and stores nothing."
+	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
+	oneStatement   = "It is one statement on the pool itself, which has no transaction whose commit can be refused."
 )
 
 var routesWithNoCommitToRefuse = map[string]string{
-	"DELETE /api/v2/credential-grants/{id}":            brokerWrites,
-	"DELETE /api/v2/machine-logins/{id}":               brokerWrites,
-	"DELETE /api/v2/me/signins/{id}":                   brokerWrites,
-	"POST /api/v2/agents/{session_id}/interrupts":      turnHasEnded,
-	"POST /api/v2/artifacts/{id}/restores":             refusesRestore,
-	"POST /api/v2/issues/{key}/result-carries/dry-run": onlyDryRun,
-	"POST /api/v2/issues/{key}/results/dry-run":        onlyDryRun,
-	"POST /api/v2/machine-login-lookups":               brokerWrites,
-	"POST /api/v2/markdown-file-round-trips":           storesNoText,
-	"POST /api/v2/markdown-round-trips":                storesNoText,
-	"POST /api/v2/projects/{key}/related-searches":     relatedSearchRefresh,
-	"PUT /api/v2/credential-requests/{id}/state":       brokerWrites,
-	"POST /api/v1/agents/{session_id}/interrupts":      turnHasEnded,
-	"POST /api/v1/artifacts/{id}/restores":             refusesRestore,
-	"POST /api/v1/credential-grants/{id}/revoke":       brokerWrites,
-	"POST /api/v1/credential-requests/machine-lookup":  brokerWrites,
-	"POST /api/v1/credential-requests/{id}/approve":    brokerWrites,
-	"POST /api/v1/credential-requests/{id}/deny":       brokerWrites,
-	"POST /api/v1/credential-requests/{id}/dismiss":    brokerWrites,
-	"POST /api/v1/issues/{key}/result-carries/dry-run": onlyDryRun,
-	"POST /api/v1/issues/{key}/results/dry-run":        onlyDryRun,
-	"POST /api/v1/machine-logins/{id}/revoke":          brokerWrites,
-	"POST /api/v1/markdown/file-round-trip":            storesNoText,
-	"POST /api/v1/markdown/round-trip":                 storesNoText,
-	"POST /api/v1/projects/{key}/related":              relatedSearchRefresh,
-	"POST /api/v1/signins/{id}/revoke":                 brokerWrites,
+	"DELETE /api/v2/credential-grants/{id}":                  brokerWrites,
+	"DELETE /api/v2/machine-logins/{id}":                     brokerWrites,
+	"DELETE /api/v2/me/signins/{id}":                         brokerWrites,
+	"POST /api/v2/agents/{session_id}/interrupts":            turnHasEnded,
+	"POST /api/v2/artifacts/{id}/restores":                   refusesRestore,
+	"POST /api/v2/issues/{key}/result-carries/dry-run":       onlyDryRun,
+	"POST /api/v2/issues/{key}/results/dry-run":              onlyDryRun,
+	"POST /api/v2/machine-login-lookups":                     brokerWrites,
+	"POST /api/v2/markdown-file-round-trips":                 storesNoText,
+	"POST /api/v2/markdown-round-trips":                      storesNoText,
+	"POST /api/v2/projects/{key}/related-searches":           relatedSearchRefresh,
+	"PUT /api/v2/credential-requests/{id}/state":             brokerWrites,
+	"POST /api/v2/delivery-rank":                             storesNoRank,
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": storesNoCheck,
+	"POST /api/v2/projects/{key}/delivery-rank":              storesNoRank,
+	"POST /api/v1/agents/{session_id}/interrupts":            turnHasEnded,
+	"POST /api/v1/artifacts/{id}/restores":                   refusesRestore,
+	"POST /api/v1/credential-grants/{id}/revoke":             brokerWrites,
+	"POST /api/v1/credential-requests/machine-lookup":        brokerWrites,
+	"POST /api/v1/credential-requests/{id}/approve":          brokerWrites,
+	"POST /api/v1/credential-requests/{id}/deny":             brokerWrites,
+	"POST /api/v1/credential-requests/{id}/dismiss":          brokerWrites,
+	"POST /api/v1/issues/{key}/result-carries/dry-run":       onlyDryRun,
+	"POST /api/v1/issues/{key}/results/dry-run":              onlyDryRun,
+	"POST /api/v1/machine-logins/{id}/revoke":                brokerWrites,
+	"POST /api/v1/markdown/file-round-trip":                  storesNoText,
+	"POST /api/v1/markdown/round-trip":                       storesNoText,
+	"POST /api/v1/projects/{key}/related":                    relatedSearchRefresh,
+	"POST /api/v1/delivery-rank":                             storesNoRank,
+	"POST /api/v1/projects/{key}/delivery-rank":              storesNoRank,
+	"PUT /api/v1/me/documents/{id}/read":                     oneStatement,
+	"POST /api/v1/signins/{id}/revoke":                       brokerWrites,
 }
 
 func refuseFirstCommits(t *testing.T, tour *routeTour, target string) func() []writeAttemptTrace {
@@ -350,6 +360,17 @@ func v1FirstCommitWrites() map[string]func(*testing.T, *routeTour) (*routeTour, 
 					sending.Header.Set(contracts.IdempotencyKeyHeader, key)
 					return sending
 				}}
+		},
+		"PUT /api/v1/settings/delivery": func(t *testing.T, _ *routeTour) (*routeTour, firstCommitWrite) {
+			options := architectureAppOptions(t, deliverySettingsGitHub())
+			options.testHooks = true
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			return &routeTour{handler: handler, database: database, served: served}, firstCommitSend(callerSend{
+				method: http.MethodPut, target: "/api/v1/settings/delivery", body: map[string]any{
+					"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml", "production_job_names": []string{"release"},
+					"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
+				},
+			}, alice)
 		},
 	}
 }

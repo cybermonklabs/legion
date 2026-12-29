@@ -3,7 +3,10 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,8 +40,7 @@ func TestALaunchRunsAgainOnlyWhenTheReadsItStartedEnded(t *testing.T) {
 			h := mergewindowtest.NewHarness(t, f.database)
 			const repo, number, repositoryID = mergewindowtest.Repo, 73, mergewindowtest.RepositoryID
 			release, started := make(chan struct{}), make(chan struct{}, 8)
-			defer close(release)
-			var holdsLookup atomic.Bool
+			var holdsLookup, refusesMint atomic.Bool
 			hold := func() {
 				started <- struct{}{}
 				<-release
@@ -52,10 +54,25 @@ func TestALaunchRunsAgainOnlyWhenTheReadsItStartedEnded(t *testing.T) {
 			f.github.answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, repositoryID, repo)
 			})
-			f.github.answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusCreated)
-				fmt.Fprintf(w, `{"token":"ghs_review_contents","expires_at":%q,"permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":%d,"full_name":%q}]}`,
-					time.Now().UTC().Add(time.Hour).Format(time.RFC3339), repositoryID, repo)
+			f.github.answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+				var requested struct {
+					IDs []int64 `json:"repository_ids"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&requested); err != nil && !errors.Is(err, io.EOF) {
+					t.Errorf("decode the mint: %v", err)
+				}
+				expires := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+				switch {
+				case len(requested.IDs) == 0:
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprintf(w, `{"token":"ghs_review_installation","expires_at":%q}`, expires)
+				case refusesMint.Load():
+					w.WriteHeader(http.StatusUnprocessableEntity)
+				default:
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprintf(w, `{"token":"ghs_review_contents","expires_at":%q,"permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":%d,"full_name":%q}]}`,
+						expires, repositoryID, repo)
+				}
 			})
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 			work := h.Origin.Clone(t)
@@ -80,11 +97,18 @@ func TestALaunchRunsAgainOnlyWhenTheReadsItStartedEnded(t *testing.T) {
 				}
 				worker.ServeHTTP(w, r)
 			}))
+			defer server.Close()
+			defer close(release)
 			f.served.deps.ConflictWorker = conflicts.NewClient(server.URL, server.Client())
 
+			owner, name, _ := strings.Cut(repo, "/")
+			refusesMint.Store(true)
+			if _, _, err := f.served.deps.GitHub.RepositoryContentsAccess(t.Context(), owner, name); err == nil {
+				t.Fatal("the refused mint gave a token, so the installation stays known and nothing looks it up again")
+			}
+			refusesMint.Store(false)
 			holdsLookup.Store(launch.lookup)
 			if launch.joined {
-				owner, name, _ := strings.Cut(repo, "/")
 				go func() { _, _, _ = f.served.deps.GitHub.RepositoryContentsAccess(t.Context(), owner, name) }()
 				testwait.Receive(t, "the other caller's installation lookup", started)
 			}

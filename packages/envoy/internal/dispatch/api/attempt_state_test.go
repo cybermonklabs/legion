@@ -193,14 +193,14 @@ func TestAnAnswerThatWasRolledBackCountsNoDismissal(t *testing.T) {
 	ask := createAnswerListAsk(t, handler, issue, "Which day?")
 	path := "/api/v2/asks/" + ask.ID + "/state"
 	answer := func() *httptest.ResponseRecorder {
-		return dispatchRequest(t, handler, http.MethodPut, path, map[string]any{"state": "answered", "text": "Friday."}, "alice")
+		return dispatchRequest(t, handler, http.MethodPut, path, map[string]any{"state": "answered", "text": "Friday.", "expected_edited_at": ask.EditedAt}, "alice")
 	}
 	logged := captureLog(t)
 	attempts := refuseOneCommit(t, served, http.MethodPut+" "+path, func() {
 		wantStatus(t, "the same answer from another tab", answer(), http.StatusOK)
 	})
 
-	wantStatus(t, "the answer whose first commit was refused", answer(), http.StatusOK)
+	wantStatus(t, "the answer whose first commit was refused", answer(), http.StatusConflict)
 
 	if ran := attempts(); len(ran) != 2 {
 		t.Fatalf("the answer ran %d times, want 2: %+v", len(ran), ran)
