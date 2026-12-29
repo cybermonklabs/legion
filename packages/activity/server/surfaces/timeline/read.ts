@@ -1,5 +1,9 @@
 import type { Database } from "bun:sqlite";
-import type { Receipt } from "../../../shared/contract";
+import {
+  issueTimelineVisibilitySource,
+  observationUtcCoverageSource,
+  type Receipt,
+} from "../../../shared/contract";
 import type { IssueHours, Summary, WorkStateDuration } from "../../../shared/timeline";
 import {
   activityResolutionMs,
@@ -9,6 +13,12 @@ import {
 import { HttpError } from "../../http";
 import { type ReadModel, surfacePreparation } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
+import {
+  issueTimelineCheckpoint,
+  issueTimelineMarkerTable,
+  issueTimelineProjects,
+  issueTimelineVisibility,
+} from "../../model/issue-timeline";
 import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
   currentWorkHistory,
@@ -36,8 +46,10 @@ import {
   effortByKey,
   preparedTargets,
   storedEffort,
+  storedRoleEffort,
   type TargetKind,
   targetWork,
+  unrecordedRole,
 } from "./target-work";
 
 /** The rule that every Timeline count, density and work sum follows, for a person to read. */
@@ -56,7 +68,7 @@ type Population = {
   target?: { kind: TargetKind; targets: readonly string[]; rowKey?: string };
 };
 
-export const unrecordedRole = "(not recorded)";
+export { unrecordedRole };
 /** A session row: `startedAt` and `endedAt` bound the session's recorded time in the generation. */
 export type Membership = {
   host: string;
@@ -74,6 +86,13 @@ type Issue = {
   /** Active effort (model and tools) in the window, in milliseconds: the page's order. */
   effort: number;
 };
+
+function highestEffortFirst(
+  a: { key: string; effort: number },
+  b: { key: string; effort: number }
+) {
+  return b.effort - a.effort || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
 
 /** The rows after `after` in effort order (highest first, then the key), at most `limit`. */
 function afterPosition<T extends { key: string; effort: number }>(
@@ -134,6 +153,7 @@ const sessionKeys = "SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each($k
 export class TimelineRead {
   readonly receipt: Receipt;
   readonly bucketMs: number;
+  readonly visibilityRevision: string;
   private readonly bucketCount: number;
   private readonly scoped: string;
   private readonly bindings: Bindings;
@@ -146,15 +166,54 @@ export class TimelineRead {
   private readonly memberTable: "memberships" | "experiment_memberships";
   private readonly memberKey: "issue_key" | "experiment_id";
   private readonly selection: SelectionRead;
+  private readonly markerTable: string;
+  private readonly issueVisibilityCertified: boolean;
 
-  constructor(model: ReadModel, selection: SelectionRead) {
+  constructor(
+    model: ReadModel,
+    selection: SelectionRead,
+    private readonly visibilityIssue?: string
+  ) {
     const { from, to } = selection;
     this.selection = selection;
-    this.receipt = { ...selection.receipt, workRule };
+    this.receipt = {
+      ...selection.receipt,
+      coverage: selection.receipt.coverage.filter(
+        ({ source }) =>
+          source !== issueTimelineVisibilitySource && source !== observationUtcCoverageSource
+      ),
+      workRule,
+    };
     // Says on every Timeline page when its own rows are older than the generation, or when a
     // fill in parts does not reach the start of the window yet.
     markSurfaceAge(this.receipt, surfacePreparation(model.db, timelineSurface), from);
     this.db = model.db;
+    this.markerTable = issueTimelineMarkerTable(this.db);
+    const issueScope = this.receipt.scope.kind !== "experiments";
+    this.issueVisibilityCertified =
+      issueScope && issueTimelineCheckpoint(this.db)?.observedAt === selection.observedAt;
+    const visibility = issueScope ? this.readIssueVisibility(visibilityIssue) : null;
+    this.visibilityRevision = visibility?.held ? visibility.revision : "";
+    const issueCoverage = visibility && this.issueVisibilityCoverage(visibility.held);
+    if (issueCoverage) this.receipt.coverage.push(issueCoverage);
+    const observedAt = iso(selection.observedAt);
+    const utcProof = selection.receipt.coverage.find(
+      ({ source, host, through, state }) =>
+        source === observationUtcCoverageSource &&
+        host === null &&
+        state === "complete" &&
+        through === observedAt
+    );
+    this.receipt.coverage.push(
+      utcProof ?? {
+        source: observationUtcCoverageSource,
+        host: null,
+        through: null,
+        state: "unknown",
+        code: "utc_unbound",
+        detail: "No trusted UTC clock bound is available for this observation.",
+      }
+    );
     // Every count reads session spans, also with prepared rows (the incomplete-work check reads
     // each session's end), so the read refuses stale spans before it reads anything else.
     this.spans = sessionSpans(this.db, this.receipt.generation);
@@ -256,11 +315,19 @@ export class TimelineRead {
     };
   }
 
-  private rolePopulation(issue: string): Population {
+  private rolePopulation(issue: string, roles?: readonly string[]): Population {
+    const listed =
+      roles === undefined
+        ? ""
+        : " AND coalesce(role, $unknown) IN (SELECT value FROM json_each($roles))";
     return {
       sql: `SELECT coalesce(role, $unknown) AS rowKey, host, session_id, from_at, to_at
-        FROM (${this.members(`${this.memberKey} = $issue`)})`,
-      values: { issue, unknown: unrecordedRole },
+        FROM (${this.members(`${this.memberKey} = $issue${listed}`)})`,
+      values: {
+        issue,
+        unknown: unrecordedRole,
+        ...(roles !== undefined && { roles: JSON.stringify(roles) }),
+      },
     };
   }
 
@@ -269,6 +336,35 @@ export class TimelineRead {
       sql: `SELECT json_array(host, session_id) AS rowKey, host, session_id, from_at, to_at
         FROM (${this.members(`${this.memberKey} = $issue AND (host, session_id) IN (${sessionKeys})`)})`,
       values: { issue, keys: JSON.stringify(sessions) },
+    };
+  }
+
+  private readIssueVisibility(issue?: string) {
+    const { scope } = this.receipt;
+    const active = issueTimelineVisibility(this.db);
+    if (!active.held) return active;
+    const projects = issueTimelineProjects(
+      this.db,
+      `WITH ${this.selection.scoped}, selected AS (
+        SELECT issue_key FROM scoped ${issue === undefined ? "" : "WHERE issue_key = $visibilityIssue"}
+      )`,
+      { ...this.selection.bindings, ...(issue !== undefined && { visibilityIssue: issue }) },
+      issue === undefined && scope.kind === "project" ? scope.project : undefined
+    );
+    return issueTimelineVisibility(this.db, projects);
+  }
+
+  private issueVisibilityCoverage(held: boolean): Receipt["coverage"][number] | null {
+    if (!held && this.issueVisibilityCertified) return null;
+    return {
+      source: issueTimelineVisibilitySource,
+      host: null,
+      through: null,
+      state: "unknown",
+      code: held ? "visibility_proof_lost" : "no_coverage_record",
+      detail: held
+        ? "Activity cannot prove visibility for some saved stage visits or pull openings. The marks are withheld."
+        : "Visibility of stage visits and historical pull openings is unknown at this observation. This snapshot has no certified visibility checkpoint.",
     };
   }
 
@@ -293,10 +389,23 @@ export class TimelineRead {
       periods,
       bindings: { ...this.bindings, ...population.values },
     });
+    const targetCoverage =
+      this.receipt.scope.kind !== "experiments" &&
+      target !== undefined &&
+      target.issue !== this.visibilityIssue
+        ? this.issueVisibilityCoverage(this.readIssueVisibility(target.issue).held)
+        : undefined;
     return {
       ...this.receipt,
       coverage: [
-        ...this.receipt.coverage,
+        ...(targetCoverage === undefined
+          ? this.receipt.coverage
+          : [
+              ...this.receipt.coverage.filter(
+                ({ source }) => source !== issueTimelineVisibilitySource
+              ),
+              ...(targetCoverage ? [targetCoverage] : []),
+            ]),
         ...coverage,
         ...(target === undefined ? readProjectWorkFall(this.db, this.selection) : []),
       ],
@@ -466,7 +575,7 @@ export class TimelineRead {
     const effort = this.effortByRow(rows.map(({ key }) => key));
     return rows
       .map((row) => ({ ...row, effort: Math.round(effort.get(row.key) ?? 0) }))
-      .sort((a, b) => b.effort - a.effort || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      .sort(highestEffortFirst);
   }
 
   /**
@@ -499,7 +608,7 @@ export class TimelineRead {
   issueMarks(keys: string[]): { key: string; bucket: number; kind: string }[] {
     return this.all(
       `SELECT DISTINCT issue_key AS key, (at - $from) / $bucket AS bucket, kind
-      FROM markers JOIN json_each($keys) k ON k.value = issue_key
+      FROM ${this.markerTable} JOIN json_each($keys) k ON k.value = issue_key
       WHERE at >= $from AND at < $to ORDER BY key, bucket, kind`,
       { keys: JSON.stringify(keys) }
     );
@@ -533,9 +642,10 @@ export class TimelineRead {
 
   checkIssue(issue: string): void {
     if (
-      this.all(`WITH ${this.scoped} SELECT 1 FROM scoped WHERE ${this.memberKey} = $issue`, {
-        issue,
-      }).length === 0
+      this.all(
+        `WITH ${this.scoped} SELECT 1 FROM scoped WHERE ${this.memberKey} = $issue LIMIT 1`,
+        { issue }
+      ).length === 0
     ) {
       if (this.memberKey === "experiment_id")
         throw new HttpError(
@@ -638,12 +748,58 @@ export class TimelineRead {
     return { work, hours: rows.length > 0 ? hours : undefined };
   }
 
-  roles(issue: string) {
+  /**
+   * The roles of `issue` or an experiment by active effort in the window, highest first, then
+   * by name: at most `limit` after `after`, each measured over all its sessions, with the total
+   * number of roles. For an experiment, ranks published for this generation and exact window
+   * let the reader measure work only for the listed roles. Otherwise the rank uses every
+   * role's work. Each experiment member belongs for its session's whole span.
+   */
+  roles(issue: string, after: readonly [number, string] | null, limit: number) {
     const issueWork = this.memberKey === "issue_key" ? this.issueRoleWork(issue) : undefined;
-    const roles = [...this.metrics(this.rolePopulation(issue), true, issueWork?.work)]
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([role, measures]) => ({ role, ...measures }));
-    return { roles, issueHours: issueWork?.hours };
+    const population = this.rolePopulation(issue);
+    const oneSpan = this.memberKey === "experiment_id";
+    const roleWork = (roles?: readonly string[]) => {
+      const rows = roles === undefined ? population : this.rolePopulation(issue, roles);
+      return readWork(
+        this.db,
+        `WITH RECURSIVE ${this.scoped}, population AS (${rows.sql})`,
+        { ...this.bindings, ...rows.values },
+        { oneSpan }
+      );
+    };
+    const stored =
+      this.memberKey === "experiment_id" && this.prepared
+        ? storedRoleEffort(
+            this.db,
+            this.receipt.generation,
+            issue,
+            this.selection.from,
+            this.selection.to
+          )
+        : undefined;
+    const work = stored ? undefined : (issueWork?.work ?? roleWork());
+    const effort = stored ?? effortByKey(work ?? []);
+    const all = this.all<{ key: string }>(
+      `WITH ${this.scoped}, population AS (${population.sql})
+      SELECT DISTINCT rowKey AS key FROM population WHERE ${inWindow}`,
+      population.values
+    )
+      .map(({ key }) => ({ key, effort: effort.get(key) ?? 0 }))
+      .sort(highestEffortFirst);
+    const listed = afterPosition(all, after, limit);
+    const keys = new Set(listed.map(({ key }) => key));
+    const measures = this.metrics(
+      this.rolePopulation(issue, [...keys]),
+      true,
+      work?.filter(({ rowKey }) => keys.has(rowKey)) ?? roleWork([...keys])
+    );
+    const roles = listed.map(({ key, effort }) => {
+      const measured = measures.get(key);
+      if (measured === undefined) throw new Error("Measures missing for a listed role.");
+      return { role: key, effort, ...measured };
+    });
+    return { roles, total: all.length, issueHours: issueWork?.hours };
   }
 
   sessions(
@@ -707,7 +863,7 @@ export class TimelineRead {
   ): Mark[] {
     const [at, id] = after ?? [Number.MIN_SAFE_INTEGER, ""];
     return this.all<Mark>(
-      `SELECT id, at, kind, label, href FROM markers WHERE issue_key = $issue
+      `SELECT id, at, kind, label, href FROM ${this.markerTable} WHERE issue_key = $issue
       AND at >= $from AND at < $to AND (at, id) > ($at, $id)
       ${host === null ? "" : "AND host = $host AND session_id = $sessionId"} ORDER BY at, id LIMIT $limit`,
       { issue, host, sessionId, at, id, limit }

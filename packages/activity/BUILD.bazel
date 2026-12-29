@@ -176,8 +176,8 @@ bun_test(
         name = "bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target,
         size = "small",
         srcs = _SURFACE_TESTS[name],
-        data = _TEST_DATA,
         bun_args = ["--isolate"] if name == "timeline" else [],
+        data = _TEST_DATA,
     )
     for name, target in _SURFACE_TEST_TARGETS.items()
 ]

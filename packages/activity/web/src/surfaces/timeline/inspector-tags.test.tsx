@@ -83,6 +83,7 @@ test("a held Events panel marks loading and tags the selection while reading the
       root: issue.key,
       issue: issue.key,
       generation: receipt.generation,
+      visibilityRevision: "1",
     });
     expect({ loading, tag: request.tag }).toEqual({
       loading: true,

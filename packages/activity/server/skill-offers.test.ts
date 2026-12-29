@@ -25,11 +25,32 @@ test("another successful guide in the same session makes the unobserved offer re
 test("a possible qualified match is never reported as an unobserved offer", () => {
   expect(
     unmatchedSkillOffers(
-      ["agent-infra/example"],
+      ["garden-tools/example"],
       [
         { name: "control", state: "loaded" },
         { name: "example", state: "unknown" },
       ]
     )
   ).toEqual([]);
+});
+
+test("a guide offered with its filename matches attempts under the guide name", () => {
+  expect(
+    unmatchedSkillOffers(
+      [
+        "maple-tools/zephyr/SKILL.md",
+        "linden-tools/aster/SKILL.md",
+        "linden-tools/resources/aster/SKILL.md",
+        "unrelated-example",
+      ],
+      [
+        { name: "maple-tools/zephyr", state: "unknown" },
+        { name: "aster", state: "failed" },
+        { name: "control", state: "loaded" },
+      ]
+    )
+  ).toEqual([
+    { name: "linden-tools/resources/aster/SKILL.md", state: "not_observed" },
+    { name: "unrelated-example", state: "not_observed" },
+  ]);
 });

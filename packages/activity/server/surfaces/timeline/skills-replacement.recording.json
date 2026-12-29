@@ -161,7 +161,7 @@
           2,
           1746059399997,
           "read",
-          "{\"path\":\"skill://earlier-guide\"}",
+          "{\"path\":\"/fixture/guides/earlier-guide/SKILL.md:raw\"}",
           "202505",
           "202505_3_3_1"
         ],
@@ -245,7 +245,7 @@
           2,
           1746059405000,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_3_3_1"
         ],
@@ -269,7 +269,7 @@
           2,
           1746059405010,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_3_3_1"
         ],
@@ -281,7 +281,7 @@
           1,
           1746059399997,
           "read",
-          "{\"path\":\"skill://older-guide\"}",
+          "{\"path\":\"/fixture/guides/older-guide/SKILL.md:raw\"}",
           "202505",
           "202505_1_1_1"
         ],
@@ -293,7 +293,7 @@
           2,
           1746059405000,
           "read",
-          "{\"path\":\"skill://latest-guide\"}",
+          "{\"path\":\"/fixture/guides/latest-guide/SKILL.md:raw\"}",
           "202505",
           "202505_3_3_1"
         ],
@@ -317,7 +317,7 @@
           1,
           1746059405000,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_3_3_1"
         ],
@@ -353,7 +353,7 @@
           2,
           1746059405000,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_3_3_1"
         ],
@@ -425,7 +425,7 @@
           2,
           1746059405000,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_3_3_1"
         ],
@@ -1356,7 +1356,7 @@
           2,
           1746059405000,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_2_6_2"
         ],
@@ -1380,7 +1380,7 @@
           2,
           1746059405010,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_2_6_2"
         ],
@@ -1392,7 +1392,7 @@
           1,
           1746059399997,
           "read",
-          "{\"path\":\"skill://older-guide\"}",
+          "{\"path\":\"/fixture/guides/older-guide/SKILL.md:raw\"}",
           "202505",
           "202505_10_10_1"
         ],
@@ -1416,7 +1416,7 @@
           1,
           1746059405000,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_2_6_2"
         ],
@@ -1452,7 +1452,7 @@
           2,
           1746059405000,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_2_6_2"
         ],
@@ -1512,7 +1512,7 @@
           2,
           1746059405000,
           "read",
-          "{\"path\":\"skill://comparison-guide\"}",
+          "{\"path\":\"/fixture/guides/comparison-guide/SKILL.md:raw\"}",
           "202505",
           "202505_2_6_2"
         ],
@@ -2210,7 +2210,7 @@
     "calls": {
       "retained": [
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2219,10 +2219,10 @@
             ["session", "earlier"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier\",\"callsObserved\":1,\"candidates\":[[\"revised\",1746059399997,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/earlier-guide\\\"}\",1746059399998,false,null,false,1746059399998,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier\",\"callsObserved\":1,\"candidates\":[[\"revised\",1746059399997,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/earlier-guide\\/SKILL.md:raw\\\"}\",1746059399998,false,null,false,1746059399998,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2234,7 +2234,7 @@
           "ndjson": "{\"sessionId\":\"latest-committed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"latest-committed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2251,7 +2251,7 @@
           "ndjson": "{\"host\":\"fixture-main\",\"starts\":2,\"latest\":\"4\",\"open\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2260,10 +2260,10 @@
             ["session", "earlier"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[[\"revised\",1746059399997,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/earlier-guide\\\"}\",1746059399998,false,null,false,1746059399998,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[[\"revised\",1746059399997,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/earlier-guide\\/SKILL.md:raw\\\"}\",1746059399998,false,null,false,1746059399998,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2275,7 +2275,7 @@
           "ndjson": "{\"sessionId\":\"earlier-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":1,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2287,7 +2287,7 @@
           "ndjson": "{\"sessionId\":\"outside-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"outside-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2296,10 +2296,10 @@
             ["session", "retimed"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":2,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":2,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746055800000"],
             ["host", "fixture-main"],
@@ -2311,7 +2311,7 @@
           "ndjson": "{\"sessionId\":\"cross-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"cross-month\",\"callsObserved\":1,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2320,10 +2320,10 @@
             ["session", "retimed"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":2,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":2,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2335,7 +2335,7 @@
           "ndjson": "{\"sessionId\":\"ambiguous-first\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"ambiguous-first\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2347,7 +2347,7 @@
           "ndjson": "{\"sessionId\":\"cross-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"cross-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2359,7 +2359,7 @@
           "ndjson": "{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2371,7 +2371,7 @@
           "ndjson": "{\"sessionId\":\"earlier-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2383,7 +2383,7 @@
           "ndjson": "{\"sessionId\":\"latest-committed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"latest-committed\",\"callsObserved\":1,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2395,7 +2395,7 @@
           "ndjson": "{\"sessionId\":\"loading-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"loading-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2407,7 +2407,7 @@
           "ndjson": "{\"sessionId\":\"pending-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"pending-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":1,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2416,10 +2416,10 @@
             ["session", "quiet"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2431,7 +2431,7 @@
           "ndjson": "{\"sessionId\":\"reset-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"reset-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":1,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"reset-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2440,10 +2440,10 @@
             ["session", "retimed"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":2,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":2,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2455,7 +2455,7 @@
           "ndjson": "{\"sessionId\":\"right-edge\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"right-edge\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2469,7 +2469,7 @@
       ],
       "compacted": [
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2481,7 +2481,7 @@
           "ndjson": "{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2493,7 +2493,7 @@
           "ndjson": "{\"sessionId\":\"latest-committed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"latest-committed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2510,7 +2510,7 @@
           "ndjson": "{\"host\":\"fixture-main\",\"starts\":2,\"latest\":\"4\",\"open\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2522,7 +2522,7 @@
           "ndjson": "{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2534,7 +2534,7 @@
           "ndjson": "{\"sessionId\":\"earlier-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":1,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2546,7 +2546,7 @@
           "ndjson": "{\"sessionId\":\"outside-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"outside-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2555,10 +2555,10 @@
             ["session", "retimed"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746055800000"],
             ["host", "fixture-main"],
@@ -2570,7 +2570,7 @@
           "ndjson": "{\"sessionId\":\"cross-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"cross-month\",\"callsObserved\":1,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2579,10 +2579,10 @@
             ["session", "retimed"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2594,7 +2594,7 @@
           "ndjson": "{\"sessionId\":\"ambiguous-first\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"ambiguous-first\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2606,7 +2606,7 @@
           "ndjson": "{\"sessionId\":\"cross-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"cross-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2618,7 +2618,7 @@
           "ndjson": "{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2630,7 +2630,7 @@
           "ndjson": "{\"sessionId\":\"earlier-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"earlier-month\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2642,7 +2642,7 @@
           "ndjson": "{\"sessionId\":\"latest-committed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"latest-committed\",\"callsObserved\":1,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2654,7 +2654,7 @@
           "ndjson": "{\"sessionId\":\"loading-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"loading-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2666,7 +2666,7 @@
           "ndjson": "{\"sessionId\":\"pending-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"pending-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":1,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2678,7 +2678,7 @@
           "ndjson": "{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2690,7 +2690,7 @@
           "ndjson": "{\"sessionId\":\"reset-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"reset-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":1,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"reset-count\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2699,10 +2699,10 @@
             ["session", "retimed"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"retimed\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"retimed\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2714,7 +2714,7 @@
           "ndjson": "{\"sessionId\":\"right-edge\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"right-edge\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2730,7 +2730,7 @@
     "offers": {
       "retained": [
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2742,7 +2742,7 @@
           "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2759,7 +2759,7 @@
           "ndjson": "{\"host\":\"fixture-main\",\"starts\":2,\"latest\":\"4\",\"open\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2771,7 +2771,7 @@
           "ndjson": "{\"sessionId\":\"ambiguous-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":1}\n{\"sessionId\":\"ambiguous-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2783,7 +2783,7 @@
           "ndjson": "{\"sessionId\":\"no-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2792,10 +2792,10 @@
             ["session", "offers"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- retimed-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- same-time-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- retimed-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- same-time-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2804,10 +2804,10 @@
             ["session", "partial-call"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"partial-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-call\",\"callsObserved\":2,\"candidates\":[[\"revised\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/latest-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"],[\"comparison\",1746059405010,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405011,false,null,false,1746059405011,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"partial-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-call\",\"callsObserved\":2,\"candidates\":[[\"comparison\",1746059405010,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405011,false,null,false,1746059405011,\"output\",\"\"],[\"revised\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/latest-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2816,10 +2816,10 @@
             ["session", "partial-offer"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- latest-offer: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- latest-offer: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2828,10 +2828,10 @@
             ["session", "undated-offer"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- unplaced-offer: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":1,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- unplaced-offer: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":1,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2840,12 +2840,12 @@
             ["session", "offers"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- retimed-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- same-time-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- retimed-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- same-time-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         }
       ],
       "compacted": [
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2857,7 +2857,7 @@
           "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "3534fa94556b39752a268d3fb7d22eb4699ca86c301ab3104f744badeff15927",
+          "fingerprint": "3cdcf28f3d48d5e73759e567c7455c8ea6fec8e4b6fb5848d3d73f60725db941",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2874,7 +2874,7 @@
           "ndjson": "{\"host\":\"fixture-main\",\"starts\":2,\"latest\":\"4\",\"open\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2886,7 +2886,7 @@
           "ndjson": "{\"sessionId\":\"ambiguous-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":1}\n{\"sessionId\":\"ambiguous-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2898,7 +2898,7 @@
           "ndjson": "{\"sessionId\":\"no-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2907,10 +2907,10 @@
             ["session", "offers"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":1}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":1}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2919,10 +2919,10 @@
             ["session", "partial-call"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"partial-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-call\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405010,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405011,false,null,false,1746059405011,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"partial-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-call\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405010,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405011,false,null,false,1746059405011,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2931,10 +2931,10 @@
             ["session", "partial-offer"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":1}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":1}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"partial-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2943,10 +2943,10 @@
             ["session", "undated-offer"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- unplaced-offer: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":1,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- unplaced-offer: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":1,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         },
         {
-          "fingerprint": "eb33c01bbac35f0000b6aa01dd41d63355eafe44b139a6fbcbd8095ce4683b37",
+          "fingerprint": "63e64853c7faf702bd38449a457711c4c3676357b89954bc22fc793cdbe94dda",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -2955,7 +2955,7 @@
             ["session", "offers"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":1}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+          "ndjson": "{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":1}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- other-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offers\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1746059405000,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/guides\\/comparison-guide\\/SKILL.md:raw\\\"}\",1746059405001,false,null,false,1746059405001,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         }
       ]
     },
@@ -3079,7 +3079,7 @@
             ["session", "paged-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"page-child-21\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-21\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
           "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
@@ -3252,6 +3252,18 @@
           "ndjson": "{\"host\":\"fixture-reset\",\"starts\":1,\"latest\":\"3\",\"open\":0}\n"
         },
         {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["observedAt", "1746064800000"],
+            ["session", "moved-child"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"moved-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
           "fingerprint": "8b0294d62721503bffd28ff6db9d7abe8682f3c9847bbac22b25d446f7a83938",
           "params": [
             ["child", "old-root"],
@@ -3274,18 +3286,6 @@
             ["to", "1746063000000"]
           ],
           "ndjson": ""
-        },
-        {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["observedAt", "1746064800000"],
-            ["session", "moved-child"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"moved-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
         }
       ],
       "compacted": [
@@ -3629,6 +3629,18 @@
           "ndjson": "{\"host\":\"fixture-other\",\"starts\":1,\"latest\":\"3\",\"open\":0}\n"
         },
         {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["observedAt", "1746064800000"],
+            ["session", "stable-issue-child"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"stable-issue-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
           "fingerprint": "65f7d947a00f71d4f25da18e6fea69378b9bc0605f6d3edcfdb22915047809e4",
           "params": [
             ["child", "issue-empty"],
@@ -3653,7 +3665,210 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "issue-empty"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "issue-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "stable-issue-child"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"stable-issue-grandchild\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "20"],
+            ["session", "issue-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", "absent-fixture-child"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "issue-empty"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", "committed-tombstone"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "issue-empty"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", "issue-at-to"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "issue-empty"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", "issue-conflict"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "issue-empty"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", "issue-moved"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "issue-empty"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", "partial-tombstone"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "issue-empty"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "params": [
+            ["child", "stable-issue-child"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "issue-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        }
+      ],
+      "compacted": [
+        {
+          "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["session", "unverified-parent"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
+        },
+        {
+          "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-other"],
+            ["issue", "DEMO-1"],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["session", "issue-empty"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
+        },
+        {
+          "fingerprint": "4c77098359aad4d28cac9f2afd7b5520229b4a0d9325acba0723641b04ce3db6",
+          "params": [["hosts", "['fixture-main']"], ["observedAt", "1746064800000"]],
+          "ndjson": "{\"host\":\"fixture-main\",\"starts\":2,\"latest\":\"4\",\"open\":0}\n"
+        },
+        {
+          "fingerprint": "4c77098359aad4d28cac9f2afd7b5520229b4a0d9325acba0723641b04ce3db6",
+          "params": [["hosts", "['fixture-other']"], ["observedAt", "1746064800000"]],
+          "ndjson": "{\"host\":\"fixture-other\",\"starts\":1,\"latest\":\"3\",\"open\":0}\n"
+        },
+        {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
           "params": [
             ["from", "1746059400000"],
             ["host", "fixture-main"],
@@ -3663,6 +3878,30 @@
             ["to", "1746063000000"]
           ],
           "ndjson": "{\"sessionId\":\"stable-issue-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
+          "fingerprint": "65f7d947a00f71d4f25da18e6fea69378b9bc0605f6d3edcfdb22915047809e4",
+          "params": [
+            ["child", "issue-empty"],
+            ["from", "1746059400000"],
+            ["host", "fixture-other"],
+            ["issue", "DEMO-1"],
+            ["observedAt", "1746064800000"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": ""
+        },
+        {
+          "fingerprint": "65f7d947a00f71d4f25da18e6fea69378b9bc0605f6d3edcfdb22915047809e4",
+          "params": [
+            ["child", "unverified-parent"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["observedAt", "1746064800000"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": ""
         },
         {
           "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
@@ -3829,245 +4068,6 @@
           ],
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         }
-      ],
-      "compacted": [
-        {
-          "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["session", "unverified-parent"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
-        },
-        {
-          "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-other"],
-            ["issue", "DEMO-1"],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["session", "issue-empty"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
-        },
-        {
-          "fingerprint": "4c77098359aad4d28cac9f2afd7b5520229b4a0d9325acba0723641b04ce3db6",
-          "params": [["hosts", "['fixture-main']"], ["observedAt", "1746064800000"]],
-          "ndjson": "{\"host\":\"fixture-main\",\"starts\":2,\"latest\":\"4\",\"open\":0}\n"
-        },
-        {
-          "fingerprint": "4c77098359aad4d28cac9f2afd7b5520229b4a0d9325acba0723641b04ce3db6",
-          "params": [["hosts", "['fixture-other']"], ["observedAt", "1746064800000"]],
-          "ndjson": "{\"host\":\"fixture-other\",\"starts\":1,\"latest\":\"3\",\"open\":0}\n"
-        },
-        {
-          "fingerprint": "65f7d947a00f71d4f25da18e6fea69378b9bc0605f6d3edcfdb22915047809e4",
-          "params": [
-            ["child", "issue-empty"],
-            ["from", "1746059400000"],
-            ["host", "fixture-other"],
-            ["issue", "DEMO-1"],
-            ["observedAt", "1746064800000"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": ""
-        },
-        {
-          "fingerprint": "65f7d947a00f71d4f25da18e6fea69378b9bc0605f6d3edcfdb22915047809e4",
-          "params": [
-            ["child", "unverified-parent"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["observedAt", "1746064800000"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": ""
-        },
-        {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["observedAt", "1746064800000"],
-            ["session", "stable-issue-child"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"stable-issue-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "issue-empty"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "issue-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "stable-issue-child"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"stable-issue-grandchild\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "20"],
-            ["session", "issue-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", "absent-fixture-child"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "issue-empty"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", "committed-tombstone"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "issue-empty"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", "issue-at-to"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "issue-empty"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", "issue-conflict"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "issue-empty"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", "issue-moved"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "issue-empty"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", "partial-tombstone"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "issue-empty"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
-          "params": [
-            ["child", "stable-issue-child"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "issue-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        }
       ]
     },
     "workflow": {
@@ -4083,7 +4083,7 @@
             ["session", ""],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":1,\"transcriptUnproved\":0}\n{\"host\":\"fixture-main\",\"sessionId\":\"workflow-kept\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n"
+          "ndjson": "{\"host\":\"fixture-main\",\"sessionId\":\"workflow-kept\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":1,\"transcriptUnproved\":0}\n"
         },
         {
           "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
@@ -4096,7 +4096,7 @@
             ["session", ""],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"fixture-main\",\"sessionId\":\"workflow-kept\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"fixture-main\",\"sessionId\":\"workflow-moved\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n"
+          "ndjson": "{\"host\":\"fixture-main\",\"sessionId\":\"workflow-kept\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"fixture-main\",\"sessionId\":\"workflow-moved\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
         },
         {
           "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
@@ -4109,7 +4109,7 @@
             ["session", ""],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"fixture-main\",\"sessionId\":\"workflow-moved\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n"
+          "ndjson": "{\"host\":\"fixture-main\",\"sessionId\":\"workflow-moved\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
         },
         {
           "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
@@ -4174,7 +4174,7 @@
             ["session", "workflow-kept"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"fixture-main\",\"sessionId\":\"workflow-kept\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n"
+          "ndjson": "{\"host\":\"fixture-main\",\"sessionId\":\"workflow-kept\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
         },
         {
           "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
@@ -4187,7 +4187,7 @@
             ["session", "workflow-moved"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"host\":\"fixture-main\",\"sessionId\":\"workflow-moved\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
+          "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n{\"host\":\"fixture-main\",\"sessionId\":\"workflow-moved\",\"role\":\"reviewer\",\"replaced\":0,\"transcriptUnproved\":0}\n"
         },
         {
           "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
@@ -4345,6 +4345,42 @@
           "ndjson": "{\"host\":\"fixture-witness\",\"starts\":1,\"latest\":\"3\",\"open\":0}\n"
         },
         {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-2"],
+            ["observedAt", "1746064800000"],
+            ["session", "workflow-child"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"workflow-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-2"],
+            ["observedAt", "1746064800000"],
+            ["session", "workflow-kept-child"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"workflow-kept-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-2"],
+            ["observedAt", "1746064800000"],
+            ["session", "workflow-moved"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"workflow-moved\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
           "fingerprint": "65f7d947a00f71d4f25da18e6fea69378b9bc0605f6d3edcfdb22915047809e4",
           "params": [
             ["child", "workflow-kept"],
@@ -4393,42 +4429,6 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-2"],
-            ["observedAt", "1746064800000"],
-            ["session", "workflow-child"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"workflow-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-2"],
-            ["observedAt", "1746064800000"],
-            ["session", "workflow-kept-child"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"workflow-kept-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-2"],
-            ["observedAt", "1746064800000"],
-            ["session", "workflow-moved"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"workflow-moved\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
           "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
           "params": [
             ["child", ""],
@@ -4471,7 +4471,7 @@
             ["session", "workflow-moved"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"workflow-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"workflow-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
           "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
@@ -4790,6 +4790,18 @@
           "ndjson": "{\"host\":\"fixture-witness\",\"starts\":1,\"latest\":\"3\",\"open\":0}\n"
         },
         {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-2"],
+            ["observedAt", "1746064800000"],
+            ["session", "workflow-kept-child"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"workflow-kept-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
           "fingerprint": "65f7d947a00f71d4f25da18e6fea69378b9bc0605f6d3edcfdb22915047809e4",
           "params": [
             ["child", "workflow-kept"],
@@ -4838,18 +4850,6 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-2"],
-            ["observedAt", "1746064800000"],
-            ["session", "workflow-kept-child"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"workflow-kept-child\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
           "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
           "params": [
             ["child", ""],
@@ -4877,7 +4877,7 @@
             ["session", "workflow-kept"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"workflow-kept-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"workflow-kept-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         }
       ]
     },
@@ -5033,6 +5033,42 @@
           "ndjson": "{\"host\":\"fixture-other\",\"starts\":1,\"latest\":\"3\",\"open\":0}\n"
         },
         {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["observedAt", "1746064800000"],
+            ["session", "quiet"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-markerless"],
+            ["issue", "DEMO-6"],
+            ["observedAt", "1746064800000"],
+            ["session", "markerless-quiet"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"markerless-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"markerless-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- markerless-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-open"],
+            ["issue", "DEMO-6"],
+            ["observedAt", "1746064800000"],
+            ["session", "open-quiet"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"open-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"open-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- open-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
           "fingerprint": "65f7d947a00f71d4f25da18e6fea69378b9bc0605f6d3edcfdb22915047809e4",
           "params": [
             ["child", "open-quiet"],
@@ -5057,42 +5093,6 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["observedAt", "1746064800000"],
-            ["session", "quiet"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-markerless"],
-            ["issue", "DEMO-6"],
-            ["observedAt", "1746064800000"],
-            ["session", "markerless-quiet"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"markerless-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"markerless-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- markerless-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-open"],
-            ["issue", "DEMO-6"],
-            ["observedAt", "1746064800000"],
-            ["session", "open-quiet"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"open-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"open-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- open-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
           "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
           "params": [
             ["child", ""],
@@ -5105,7 +5105,7 @@
             ["session", "open-populated"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"open-confirmed-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"open-confirmed-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
           "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
@@ -5319,6 +5319,42 @@
           "ndjson": "{\"host\":\"fixture-other\",\"starts\":1,\"latest\":\"3\",\"open\":0}\n"
         },
         {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", "DEMO-1"],
+            ["observedAt", "1746064800000"],
+            ["session", "quiet"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-markerless"],
+            ["issue", "DEMO-6"],
+            ["observedAt", "1746064800000"],
+            ["session", "markerless-quiet"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"markerless-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"markerless-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- markerless-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
+          "fingerprint": "4e71333319e012174d77487b3df4a006bab818fb096223028e5f03c8b7cb962c",
+          "params": [
+            ["from", "1746059400000"],
+            ["host", "fixture-open"],
+            ["issue", "DEMO-6"],
+            ["observedAt", "1746064800000"],
+            ["session", "open-quiet"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"open-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"open-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- open-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
+        },
+        {
           "fingerprint": "65f7d947a00f71d4f25da18e6fea69378b9bc0605f6d3edcfdb22915047809e4",
           "params": [
             ["child", "open-quiet"],
@@ -5343,42 +5379,6 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", "DEMO-1"],
-            ["observedAt", "1746064800000"],
-            ["session", "quiet"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-markerless"],
-            ["issue", "DEMO-6"],
-            ["observedAt", "1746064800000"],
-            ["session", "markerless-quiet"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"markerless-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"markerless-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- markerless-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
-          "fingerprint": "90d93cb6c56894c9470be77be7cf53f4febfc63faf4f282b75c2f0ed192c74f3",
-          "params": [
-            ["from", "1746059400000"],
-            ["host", "fixture-open"],
-            ["issue", "DEMO-6"],
-            ["observedAt", "1746064800000"],
-            ["session", "open-quiet"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"open-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"open-quiet\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- open-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-        },
-        {
           "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
           "params": [
             ["child", ""],
@@ -5391,7 +5391,7 @@
             ["session", "open-populated"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"open-confirmed-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"open-confirmed-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
           "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",

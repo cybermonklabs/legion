@@ -87,12 +87,19 @@ export function experimentAnswer(receipt: Receipt, count: number): Experiment {
 /** The experiment chooser with one fixture experiment, as one page of the list. */
 export function experimentListAnswer(receipt: Receipt, count: number): ExperimentList {
   return {
-    items: [{ id: `sample-${count}`, sessions: count, sessionsReason: null }],
+    items: [
+      {
+        label: `sample-${count}`,
+        experiment: `sample-${count}`,
+        sessions: count,
+        sessions_unknown: null,
+      },
+    ],
     total: 1,
     limit: experimentListLimit,
     offset: 0,
     window: receipt.window,
-    generation: receipt.generation,
+    total_unknown: null,
   };
 }
 

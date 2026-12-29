@@ -1,7 +1,11 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import type { Receipt, Selection } from "../../../../shared/contract";
+import {
+  type Receipt,
+  replicaStatusCoverageFor,
+  type Selection,
+} from "../../../../shared/contract";
 import { loadingAttribute } from "../../../../shared/page-markers";
 import {
   readableSessionSkillsSchema,
@@ -20,7 +24,7 @@ import {
 } from "../../../../shared/skills";
 import { ActivityReadError, isStaleGeneration, readActivity } from "../../api";
 import { readTag } from "../../query-client";
-import { LoadError } from "../../receipt";
+import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import { stamp } from "./present";
 
 const labels: Record<SkillRead["state"], string> = {
@@ -35,16 +39,15 @@ const tones: Record<SkillRead["state"], string> = {
 };
 const reasons: Record<NonNullable<SkillRead["reason"]>, string> = {
   "completion-missing": "Call completion was not recorded.",
-  "result-missing": "The tool result was not recorded.",
+  "result-missing": "No usable result was recorded for this read.",
   "exit-status-missing": "The shell exit status was not recorded.",
-  "bundle-result-unattributed":
-    "The bundle failed and the result does not identify which files were read.",
+  "bundle-result-unattributed": "The result does not establish which files the tool read in full.",
   "setup-result-unattributed": "The command failed and may have stopped before reading the file.",
-  "reader-not-supported": "The command does not establish that the entire skill file was read.",
+  "reader-not-supported": "The recorded request and result do not establish a whole guide read.",
   "async-completion-unproven":
     "The result shows the command started. Its completion is unverified.",
   "shell-output-unverified": "The transcript has no usable shell output for this read.",
-  "partial-read": "The tool returned selected lines. The full guide was not verified.",
+  "partial-read": "The transcript contains only part of this read.",
   "tool-error": "The read tool reported an error.",
   "nonzero-exit": "The shell reader exited with an error.",
 };
@@ -122,11 +125,22 @@ export function WorkflowSkillsPanel({
         {detail}
       </p>
     ));
+  const replicaCoverage = replicaStatusCoverageFor(workflowReceipt.coverage, "skillReads");
+  const replicaNotice = replicaCoverage.length > 0 && (
+    <p className="ins-note">
+      <ReplicaStatusNotice coverage={replicaCoverage} />
+    </p>
+  );
   if (sessions.length === 0)
-    return workflowNotices.length > 0 ? (
-      workflowNotices
-    ) : (
-      <p>No additional sessions with transcripts were found in this window.</p>
+    return (
+      <>
+        {replicaNotice}
+        {workflowNotices.length > 0 ? (
+          workflowNotices
+        ) : (
+          <p>No additional sessions with transcripts were found in this window.</p>
+        )}
+      </>
     );
   return (
     <>
@@ -134,6 +148,7 @@ export function WorkflowSkillsPanel({
         Sessions recorded by workflow visits outside the issue session map.
       </p>
       {workflowNotices}
+      {replicaNotice}
       {truncated && <p>Narrow the time window to see more sessions.</p>}
       <ul className="space-y-2">
         {sessions.map((session) => (
@@ -253,7 +268,9 @@ function SkillEvidence({
         Loading skill reads…
       </p>
     );
-  if (query.error) {
+  const replicaHeld =
+    query.error instanceof ActivityReadError && query.error.code === "skills_replica_held";
+  if (query.error && !(replicaHeld && query.data)) {
     const stale = isStaleGeneration(query.error);
     return (
       <>
@@ -266,7 +283,8 @@ function SkillEvidence({
       </>
     );
   }
-  const [{ reads, earlierReads, offered, callsObserved, appended, workerRole }] =
+  if (!query.data) return null;
+  const [{ reads, earlierReads, offered, callsObserved, appended, workerRole, cutCoverage }] =
     query.data.sessions;
   const { coverage } = query.data.receipt;
   const transcriptCoverage =
@@ -289,11 +307,17 @@ function SkillEvidence({
         "The transcript evidence could not be verified for this generation.")
       : null;
   const historyChecked = earlierReads !== null;
+  const replicaCoverage = replicaStatusCoverageFor(query.data.receipt.coverage, "skillOffers");
   const priorReads = earlierReads ?? [];
   const unread = unmatchedSkillOffers(
     offered ?? [],
     [...reads, ...priorReads],
-    historyChecked && callsObserved !== null && !appended && hostState === "complete"
+    historyChecked &&
+      callsObserved !== null &&
+      !appended &&
+      hostState === "complete" &&
+      !replicaHeld &&
+      replicaCoverage.length === 0
   );
   const notObserved = unread[0]?.state === "not_observed";
   const unknownOfferReason =
@@ -303,11 +327,13 @@ function SkillEvidence({
         ? "transcript evidence is incomplete"
         : hostIssue
           ? "selected host transcript coverage is incomplete"
-          : !historyChecked
-            ? "earlier reads unverified"
-            : appended
-              ? "transcript grew after this generation"
-              : "offered with no successful read to compare";
+          : replicaCoverage.length > 0
+            ? "replica status unavailable"
+            : !historyChecked
+              ? "earlier reads unverified"
+              : appended
+                ? "transcript grew after this generation"
+                : "offered with no successful read to compare";
   return (
     <section className="space-y-1">
       <h3 className="font-semibold">
@@ -315,6 +341,24 @@ function SkillEvidence({
       </h3>
       <p className="ins-note break-all">{session}</p>
       {parent && <p className="ins-note break-all">Parent session {parent}</p>}
+      {replicaHeld && query.error && (
+        <>
+          <p className="ins-note">
+            Showing skill evidence read at {new Date(query.dataUpdatedAt).toISOString()}.
+          </p>
+          <LoadError error={query.error} reload={() => void query.refetch()} />
+        </>
+      )}
+      {replicaCoverage.length > 0 && (
+        <p className="ins-note">
+          <ReplicaStatusNotice coverage={replicaCoverage} />
+        </p>
+      )}
+      {cutCoverage && (
+        <p className="ins-note">
+          {cutCoverage.state}. {cutCoverage.detail}
+        </p>
+      )}
       {!historyChecked && callsObserved !== null && (
         <p className="ins-note">Earlier reads could not be checked.</p>
       )}
@@ -443,10 +487,21 @@ function SkillSubagents({
       row.state === "partial" &&
       row.detail
   );
-  if (total === 0) return null;
+  const replicaCoverage = replicaStatusCoverageFor(receipt.coverage, "skillReads");
+  if (total === 0)
+    return replicaCoverage.length > 0 ? (
+      <p className="ins-note">
+        <ReplicaStatusNotice coverage={replicaCoverage} />
+      </p>
+    ) : null;
   return (
     <section className="space-y-1">
       <h3 className="font-semibold">Subagents ({total})</h3>
+      {replicaCoverage.length > 0 && (
+        <p className="ins-note">
+          <ReplicaStatusNotice coverage={replicaCoverage} />
+        </p>
+      )}
       {parentCoverage && <p className="ins-note">{parentCoverage.detail}</p>}
       {childCoverage.map(({ source, detail }) => (
         <p key={source} className="ins-note">

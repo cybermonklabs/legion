@@ -168,7 +168,10 @@ test("isolates experiment rows, expands their roles and checks session membershi
     const selected = `experiment=case-one&experimentId=case-one&generation=${generation.id}`;
     const roles = await get("timeline/roles", selected);
     expect(roles.status).toBe(200);
-    expect(await roles.json()).toMatchObject({ roles: [{ role: "worker", sessions: 1, ...work }] });
+    expect(await roles.json()).toMatchObject({
+      roles: { rows: [{ role: "worker", sessions: 1, ...work }], next: null },
+      total: 1,
+    });
     const sessions = await get("timeline/sessions", `${selected}&role=worker`);
     expect(sessions.status).toBe(200);
     expect(await sessions.json()).toMatchObject({

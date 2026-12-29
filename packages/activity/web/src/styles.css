@@ -333,7 +333,7 @@ main[aria-busy="true"] > :not([data-window-pending]) {
 }
 .timeline-grid {
   min-width: 0;
-  /* The effort column fits "2,170 h", "21,700 h unknown" and "1.2K/2.7K incomplete" in full,
+  /* The effort column fits "3,585 h", "35,850 h unknown" and "1.4K/2.9K incomplete" in full,
      with room for a wider fallback font. */
   --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 140px;
 }
@@ -866,7 +866,7 @@ main[aria-busy="true"] > :not([data-window-pending]) {
   }
   .timeline-grid {
     /* Fits a whole 15-character issue key such as "BACKENDS-712345" beside its fold and status,
-       and "21,700 h", "Unknown" and "1.2K/2.7K" in full. A longer experiment ID ends in an
+       and "35,850 h", "Unknown" and "1.4K/2.9K" in full. A longer experiment ID ends in an
        ellipsis. */
     --lane-columns: minmax(176px, 38%) minmax(0, 1fr) 64px;
   }

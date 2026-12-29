@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import {
   type Experiment,
+  type ExperimentList,
   experimentSchema,
   type MergeKind,
 } from "../../../../server/surfaces/experiment/contract";
@@ -562,7 +563,9 @@ test("each grade measure shows all its runs in order, with tied retries and its 
     createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
   );
   const section = within(view.container).getByRole("region", { name: "Graded output" });
-  const initialBootRows = [...section.querySelectorAll("tbody tr")].slice(0, boot.runs.length);
+  const bootTables = () =>
+    within(section).getByRole("heading", { name: "boot" }).parentElement?.querySelectorAll("table");
+  const initialBootRows = [...(bootTables()?.[1]?.querySelectorAll("tbody tr") ?? [])];
   const headers = [
     "Commit",
     "Pushed (UTC)",
@@ -585,16 +588,24 @@ test("each grade measure shows all its runs in order, with tied retries and its 
     view.rerender(
       createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
     );
-    expect(section.querySelectorAll("table")).toHaveLength(2);
+    expect(section.querySelectorAll("table")).toHaveLength(3);
+    const tables = bootTables();
+    expect(tables).toHaveLength(2);
+    const baseline = tables?.[0];
+    expect(baseline?.parentElement?.previousElementSibling?.textContent).toBe("Baseline");
+    expect(baseline?.querySelector("tbody tr")?.textContent).toContain("Run grade-26, attempt 2");
+    expect(baseline?.querySelector("tbody tr")?.textContent).toContain("19 Dec, 10:00");
+    expect(baseline?.querySelector("tbody tr")?.children[3]?.textContent).toBe("7");
     expect(
       [...section.querySelectorAll("h4")].map((heading) => {
         const group = heading.parentElement;
+        const table = [...(group?.querySelectorAll("table") ?? [])].at(-1);
         return {
           measure: heading.textContent,
           reasons: [...(group?.querySelectorAll(":scope > p") ?? [])].map(linesOf),
-          repository: group?.querySelector("caption")?.textContent,
-          headers: [...(group?.querySelectorAll("th") ?? [])].map(linesOf),
-          rows: [...(group?.querySelectorAll("tbody tr") ?? [])].map((row) =>
+          repository: table?.querySelector("caption")?.textContent,
+          headers: [...(table?.querySelectorAll("th") ?? [])].map(linesOf),
+          rows: [...(table?.querySelectorAll("tbody tr") ?? [])].map((row) =>
             [...row.querySelectorAll("td")].map(linesOf)
           ),
         };
@@ -602,7 +613,7 @@ test("each grade measure shows all its runs in order, with tied retries and its 
     ).toEqual([
       {
         measure: boot.measure,
-        reasons: [],
+        reasons: ["Baseline"],
         repository: gradeRun.repo,
         headers,
         rows: runs.map(expectedRow),
@@ -615,9 +626,9 @@ test("each grade measure shows all its runs in order, with tied retries and its 
         rows: [expectedRow(safetyRun)],
       },
     ]);
-    const renderedRows = section.querySelectorAll("tbody tr");
+    const renderedRows = tables?.[1]?.querySelectorAll("tbody tr");
     for (const [index, run] of runs.entries()) {
-      expect(renderedRows[index]).toBe(initialBootRows[boot.runs.indexOf(run)]);
+      expect(renderedRows?.[index]).toBe(initialBootRows[boot.runs.indexOf(run)]);
     }
     const sourceNotes = [...section.querySelectorAll(":scope > p")].map((note) => linesOf(note));
     expect(sourceNotes).toHaveLength(1);
@@ -1047,7 +1058,8 @@ test("the page shows the coverage of the read", () => {
 test("tool time and model cost display the server's own calls-read reason for each null-cost state", () => {
   const host = "fixture-host.example.invalid";
   const hostReason = `the calls archive is missing an import for ${host}`;
-  const reasons = [callsNotRead, callsPartial, hostReason];
+  const bothHostsReason = "the calls archive is missing an import for box-1, box-2";
+  const reasons = [callsNotRead, callsPartial, hostReason, bothHostsReason];
   const times = ["23 Dec, 03:00", "25 Dec, 18:00"];
   const costed = fixture();
   const coveredTools = roleRows(costed).tools;
@@ -1058,6 +1070,11 @@ test("tool time and model cost display the server's own calls-read reason for ea
     {
       experiment: fixture({ toolsState: "notRead", unreadHosts: [host] }),
       reason: hostReason,
+      times: [],
+    },
+    {
+      experiment: fixture({ toolsState: "notRead", unreadHosts: ["box-1", "box-2"] }),
+      reason: bothHostsReason,
       times: [],
     },
     { experiment: costed, reason: null, times: [] },
@@ -1098,13 +1115,13 @@ test("the page passes fixed bounds to both routes and uses the bounds from the i
   const available = { from: "2026-12-21T19:19:00.123Z", to: "2026-12-22T01:09:00.456Z" };
   const answer = fixture();
   answer.receipt.window = available;
-  const list = {
-    items: [{ id: "wren-one", sessions: 4, sessionsReason: null }],
+  const list: ExperimentList = {
+    items: [listItem("wren-one", 4)],
     total: 1,
     limit: 50,
     offset: 0,
     window: available,
-    generation: "test-generation",
+    total_unknown: null,
   };
   const asked: URL[] = [];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
@@ -1714,7 +1731,18 @@ test("a merge scope of two recent publications shows the reason for its age once
   });
 });
 
-type ListItem = { id: string; sessions: number | null; sessionsReason: string | null };
+type ListItem = ExperimentList["items"][number];
+
+const listItem = (
+  experiment: string,
+  sessions: number | null,
+  sessionsUnknown: string | null = null
+): ListItem => ({
+  label: `experiment:${experiment}`,
+  experiment,
+  sessions,
+  sessions_unknown: sessionsUnknown,
+});
 
 function serveList(answer: (url: URL) => Response) {
   const asked: URL[] = [];
@@ -1731,7 +1759,7 @@ function serveList(answer: (url: URL) => Response) {
   return { asked, spy };
 }
 
-function listOf(items: ListItem[], window: { from: string; to: string }, generation = "fixture-7") {
+function listOf(items: ListItem[], window: { from: string; to: string }) {
   return (url: URL) => {
     const limit = Number(url.searchParams.get("limit") ?? 50);
     const offset = Number(url.searchParams.get("offset") ?? 0);
@@ -1741,7 +1769,7 @@ function listOf(items: ListItem[], window: { from: string; to: string }, generat
       limit,
       offset,
       window,
-      generation,
+      total_unknown: null,
     });
   };
 }
@@ -1751,11 +1779,9 @@ const labelsOf = (root: Element) =>
 
 test("the chooser reaches every experiment of a list longer than one page, one page at a time, and chooses one from the last page", async () => {
   const window = { from: "2026-12-21T01:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
-  const items = Array.from({ length: 120 }, (_, index) => ({
-    id: `exp-${String(index + 1).padStart(3, "0")}`,
-    sessions: 300 - index,
-    sessionsReason: null,
-  }));
+  const items = Array.from({ length: 120 }, (_, index) =>
+    listItem(`exp-${String(index + 1).padStart(3, "0")}`, 300 - index)
+  );
   const { asked, spy } = serveList(listOf(items, window));
   const chosen: Selection[] = [];
   try {
@@ -1783,7 +1809,7 @@ test("the chooser reaches every experiment of a list longer than one page, one p
       chosen,
     }).toEqual({
       pages: [50, 50, 20],
-      union: items.map((item) => item.id),
+      union: items.map((item) => item.experiment),
       offsets: ["0", "50", "100"],
       limits: true,
       lastNext: true,
@@ -1796,11 +1822,9 @@ test("the chooser reaches every experiment of a list longer than one page, one p
 
 test("paging after a rolling first page keeps the exact window that the first answer gives", async () => {
   const window = { from: "2026-12-26T09:09:00.123Z", to: "2026-12-27T09:09:00.123Z" };
-  const items = Array.from({ length: 60 }, (_, index) => ({
-    id: `exp-${String(index + 1).padStart(3, "0")}`,
-    sessions: 90 - index,
-    sessionsReason: null,
-  }));
+  const items = Array.from({ length: 60 }, (_, index) =>
+    listItem(`exp-${String(index + 1).padStart(3, "0")}`, 90 - index)
+  );
   const { asked, spy } = serveList(listOf(items, window));
   try {
     const view = showSurface({ scope: { kind: "all" }, window: { hours: 24 } });
@@ -1823,8 +1847,8 @@ test("paging after a rolling first page keeps the exact window that the first an
     }).toEqual({
       asked: [
         { hours: "24", from: null, to: null, offset: "0", generation: null },
-        { hours: null, ...window, offset: "50", generation: "fixture-7" },
-        { hours: null, ...window, offset: "0", generation: "fixture-7" },
+        { hours: null, ...window, offset: "50", generation: null },
+        { hours: null, ...window, offset: "0", generation: null },
       ],
       window: [true, true],
     });
@@ -1833,27 +1857,15 @@ test("paging after a rolling first page keeps the exact window that the first an
   }
 });
 
-test("the chooser restarts an expired generation and opens the item with the displayed bounds", async () => {
+test("the chooser reads the current list on the next page and opens the item with the displayed bounds", async () => {
   const window = { from: "2026-12-26T09:09:00.456Z", to: "2026-12-27T09:09:00.456Z" };
-  const items = Array.from({ length: 51 }, (_, index) => ({
-    id: `exp-${String(index + 1).padStart(3, "0")}`,
-    sessions: 90 - index,
-    sessionsReason: null,
-  }));
-  const old = listOf(items, window, "before-publish");
-  const updated = [{ id: "exp-new", sessions: 91, sessionsReason: null }, ...items];
-  const latest = listOf(updated, window, "after-publish");
+  const items = Array.from({ length: 51 }, (_, index) =>
+    listItem(`exp-${String(index + 1).padStart(3, "0")}`, 90 - index)
+  );
+  const old = listOf(items, window);
+  const latest = listOf([listItem("exp-new", 91), ...items], window);
   let published = false;
-  const { asked, spy } = serveList((url) => {
-    if (!published) return old(url);
-    if (url.searchParams.get("generation") === "before-publish") {
-      return Response.json(
-        { error: { code: "stale_generation", message: "fixture publish finished" } },
-        { status: 409 }
-      );
-    }
-    return latest(url);
-  });
+  const { asked, spy } = serveList((url) => (published ? latest : old)(url));
   const chosen: Selection[] = [];
   const view = showSurface({ scope: { kind: "all" }, window: { hours: 24 } }, (selection) => {
     chosen.push(selection);
@@ -1862,11 +1874,7 @@ test("the chooser restarts an expired generation and opens the item with the dis
     await waitFor(() => expect(labelsOf(view.container)[0]).toBe("exp-001"));
     published = true;
     fireEvent.click(within(view.container).getByRole("button", { name: "Next" }));
-    await waitFor(() => expect(labelsOf(view.container)[0]).toBe("exp-new"));
-    const first = labelsOf(view.container);
-    fireEvent.click(within(view.container).getByRole("button", { name: "Next" }));
     await waitFor(() => expect(labelsOf(view.container)).toEqual(["exp-050", "exp-051"]));
-    expect([...first, ...labelsOf(view.container)]).toEqual(updated.map(({ id }) => id));
     fireEvent.click(within(view.container).getByRole("button", { name: "exp-051" }));
     expect(chosen).toEqual([{ scope: { kind: "experiments", ids: ["exp-051"] }, window }]);
     expect(
@@ -1879,9 +1887,7 @@ test("the chooser restarts an expired generation and opens the item with the dis
       }))
     ).toEqual([
       { hours: "24", from: null, to: null, offset: "0", generation: null },
-      { hours: null, ...window, offset: "50", generation: "before-publish" },
-      { hours: null, ...window, offset: "0", generation: null },
-      { hours: null, ...window, offset: "50", generation: "after-publish" },
+      { hours: null, ...window, offset: "50", generation: null },
     ]);
   } finally {
     view.unmount();
@@ -1893,13 +1899,7 @@ test("an experiment whose session count is unknown shows its reason beside it", 
   const reason = "fixture cause: the members of exp-alder were read in part";
   const window = { from: "2026-12-21T01:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
   const { spy } = serveList(
-    listOf(
-      [
-        { id: "exp-alder", sessions: null, sessionsReason: reason },
-        { id: "exp-birch-launch", sessions: 1, sessionsReason: null },
-      ],
-      window
-    )
+    listOf([listItem("exp-alder", null, reason), listItem("exp-birch-launch", 1)], window)
   );
   try {
     const view = showSurface({ scope: { kind: "all" }, window });
@@ -1923,11 +1923,9 @@ test("an experiment whose session count is unknown shows its reason beside it", 
 
 test("a list page past the end of a list that shrank says how many the list holds now and keeps the way back", async () => {
   const window = { from: "2026-12-21T01:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
-  let items = Array.from({ length: 60 }, (_, index) => ({
-    id: `exp-${String(index + 1).padStart(3, "0")}`,
-    sessions: 500 + index,
-    sessionsReason: null,
-  }));
+  let items = Array.from({ length: 60 }, (_, index) =>
+    listItem(`exp-${String(index + 1).padStart(3, "0")}`, 500 + index)
+  );
   const { spy } = serveList((url) => listOf(items, window)(url));
   try {
     const view = showSurface({ scope: { kind: "all" }, window });

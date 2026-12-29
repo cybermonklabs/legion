@@ -1,0 +1,29 @@
+[
+  {
+    "fingerprint": "97dc804ea3ee6fa8a1bc6ec521c7a7f0ff592dab1a4dedeb04812e9405b1a8b3",
+    "params": [
+      ["from", "1900000020000"],
+      ["legacyHost", "fixture-legacy"],
+      ["legacyRoot", "/fixture/legacy-trials"],
+      ["observedAt", "1900000220000"],
+      ["to", "1900000120000"]
+    ],
+    "ndjson": "{\"experimentId\":\"Trial-1\",\"host\":\"fixture-legacy\",\"sessionId\":\"l-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"trial_folder\",\"state\":\"exact\"}\n{\"experimentId\":\"Trial-2\",\"host\":\"fixture-legacy\",\"sessionId\":\"l-unnamed\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"trial_folder\",\"state\":\"exact\"}\n{\"experimentId\":\"\",\"host\":\"linux-experiments\",\"sessionId\":\"fixture-late-run\",\"title\":null,\"role\":null,\"startedAt\":null,\"endedAt\":null,\"evidence\":\"experiment_path\",\"state\":\"rowless\"}\n{\"experimentId\":\"exp-a\",\"host\":\"linux-experiments\",\"sessionId\":\"m-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"exp-c\",\"host\":\"linux-experiments\",\"sessionId\":\"m-moved\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"exp-e\",\"host\":\"linux-experiments\",\"sessionId\":\"dup\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"exp-b\",\"host\":\"linux-experiments\",\"sessionId\":\"m-unnamed\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"exp-a\",\"host\":\"linux-experiments\",\"sessionId\":\"m-pending\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\",\"state\":\"approximate\"}\n{\"experimentId\":\"\",\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"title\":null,\"role\":null,\"startedAt\":null,\"endedAt\":null,\"evidence\":\"experiment_path\",\"state\":\"rowless\"}\n{\"experimentId\":\"\",\"host\":\"fixture-legacy\",\"sessionId\":\"fixture-legacy-run\",\"title\":null,\"role\":null,\"startedAt\":null,\"endedAt\":null,\"evidence\":\"trial_folder\",\"state\":\"rowless\"}\n{\"experimentId\":\"linux-exp-three\",\"host\":\"legion-b\",\"sessionId\":\"dup\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\",\"state\":\"exact\"}\n{\"experimentId\":\"linux-exp-one\",\"host\":\"legion-a\",\"sessionId\":\"w-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\",\"state\":\"exact\"}\n{\"experimentId\":\"linux-exp-two\",\"host\":\"legion-a\",\"sessionId\":\"w-unnamed\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\",\"state\":\"exact\"}\n{\"experimentId\":\"linux-exp-five\",\"host\":\"legion-a\",\"sessionId\":\"dup\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\",\"state\":\"exact\"}\n"
+  },
+  {
+    "fingerprint": "b604f3442a5897c6552ab24eca8ade57ae330d9734b696533db80ca416ae1787",
+    "params": [
+      ["from", "1900000020000"],
+      [
+        "hosts",
+        "['linux-experiments','linux-experiments','linux-experiments','legion-a','legion-b','fixture-legacy','fixture-plain']"
+      ],
+      ["legacyHost", "fixture-legacy"],
+      ["legacyRoot", "/fixture/legacy-trials"],
+      ["observedAt", "1900000220000"],
+      ["sessions", "['m-named','m-moved','m-pending','w-named','dup','l-named','plain']"],
+      ["to", "1900000120000"]
+    ],
+    "ndjson": "{\"experimentId\":\"exp-a\",\"host\":\"linux-experiments\",\"sessionId\":\"m-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"exp-c\",\"host\":\"linux-experiments\",\"sessionId\":\"m-moved\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"exp-a\",\"host\":\"linux-experiments\",\"sessionId\":\"m-pending\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_path\",\"state\":\"approximate\"}\n{\"experimentId\":\"Trial-1\",\"host\":\"fixture-legacy\",\"sessionId\":\"l-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"trial_folder\",\"state\":\"exact\"}\n{\"experimentId\":\"linux-exp-three\",\"host\":\"legion-b\",\"sessionId\":\"dup\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\",\"state\":\"exact\"}\n{\"experimentId\":\"linux-exp-one\",\"host\":\"legion-a\",\"sessionId\":\"w-named\",\"title\":null,\"role\":null,\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":\"experiment_repository\",\"state\":\"exact\"}\n"
+  }
+]

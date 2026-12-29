@@ -1,5 +1,6 @@
 import type { StoreReader } from "../server/sources/store";
 import type { SessionKey, Sources } from "../server/sources/types";
+import { visibleRepositoriesSql } from "../server/sources/visibility";
 import { gradesSql } from "../server/surfaces/experiment/grades";
 import { costHoursSql, toolHoursSql } from "../server/surfaces/experiment/storage";
 import { dispatch, epoch, sourceReader } from "../server/surfaces/overview/checkin/fixture";
@@ -7,6 +8,7 @@ import { checkinHistorySql, checkinWindowSql } from "../server/surfaces/overview
 import { currentDeploysSql, mergeCommitsSql } from "../server/surfaces/overview/deploys";
 import {
   workCommentsSql,
+  workLivesKeyedSql,
   workLivesSql,
   workSnapshotsSql,
 } from "../server/surfaces/overview/work/source";
@@ -159,12 +161,15 @@ export function fixtureStore(from: number, to: number): StoreReader {
   const emptyQueries = [
     workCommentsSql,
     workLivesSql,
+    workLivesKeyedSql,
     mergeCommitsSql,
+    visibleRepositoriesSql,
     pullQueries.changed,
     ...Object.values(pullQueries.partition),
     ...Object.values(pullQueries.listed),
     toolHoursSql,
-    costHoursSql,
+    costHoursSql(false),
+    costHoursSql(true),
     gradesSql,
   ];
   const store: StoreReader = async function* (sql, params, decode, signal) {

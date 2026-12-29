@@ -13,8 +13,17 @@ import {
   experimentListSchema,
   experimentSchema,
   type MergeKind,
+  toolCostCoverageSource,
+  toolDayCutLimit,
+  toolDaySource,
 } from "../../../../server/surfaces/experiment/contract";
-import { type Selection, selectionParams } from "../../../../shared/contract";
+import {
+  type Coverage,
+  replicaStatusUnavailable,
+  type Selection,
+  selectionParams,
+  sessionCutCoverageSources,
+} from "../../../../shared/contract";
 import {
   answerWindowAttribute,
   answerWindowKey,
@@ -27,9 +36,15 @@ import {
 } from "../../../../shared/page-markers";
 import { hours, type TimeParts } from "../../../../shared/timeline";
 import { activityAddress } from "../../address";
-import { isStaleGeneration, readActivity, readActivityResponse, untilWarm } from "../../api";
+import { readActivity, readActivityResponse, untilWarm } from "../../api";
 import { readTag, usePageReadRole } from "../../query-client";
-import { CoverageNotice, receiptTime as clock, LoadError, useNow } from "../../receipt";
+import {
+  CoverageNotice,
+  receiptTime as clock,
+  LoadError,
+  ReplicaStatusNotice,
+  useNow,
+} from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { previousWindow, useReadAhead, WindowPending } from "../../window-change";
 import { experimentFirstRead, experimentListLimit } from "./first-read";
@@ -258,9 +273,11 @@ function unmeasuredWorkNote(sessions: number | null): string | null {
 function RoleRows({
   role,
   timelineWindow,
+  toolLimit,
 }: {
   role: Experiment["roles"][number];
   timelineWindow: Selection["window"];
+  toolLimit: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const cutoff = role.parts === null ? [] : measuredThrough(role.workMeasuredThrough);
@@ -297,7 +314,11 @@ function RoleRows({
           <Figure value={<TimeBar value={role.parts} />} reason={missingWork} notes={cutoff} />
         </td>
         <td className={numberCell}>
-          <Figure value={role.usd === null ? "Unknown" : usd(role.usd)} reason={role.usdReason} />
+          <Figure
+            value={role.usd === null ? "Unknown" : usd(role.usd)}
+            reason={role.usdReason}
+            notes={role.usd === null || toolLimit === null ? [] : [toolLimit]}
+          />
         </td>
         <td />
       </tr>
@@ -335,10 +356,14 @@ function RoleRows({
             <Figure
               value={session.usd === null ? "Unknown" : usd(session.usd)}
               reason={session.usdReason}
+              notes={session.usd === null || toolLimit === null ? [] : [toolLimit]}
             />
           </td>
           <td className={`px-2 py-1 text-xs ${textSecondaryOnSurface}`}>
             {session.tools.map((tool) => `${tool.class} ${hours(tool.ms)}`).join(", ")}
+            {session.tools.length > 0 && toolLimit !== null && (
+              <span className="block">{toolLimit}</span>
+            )}
           </td>
         </tr>
       ))}
@@ -499,6 +524,17 @@ function GradeTable({
 
 const noGradeRuns = "No graded runs were pushed in this window.";
 
+function SessionCoverage({ coverage }: { coverage: readonly Coverage[] }) {
+  if (coverage.length === 0) return null;
+  return (
+    <ul className="mt-3 grid gap-1 text-sm" aria-label="Session coverage">
+      {coverage.map(({ source, host, detail }) => (
+        <li key={JSON.stringify([source, host, detail])}>{detail ?? source}</li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * One read of the chosen experiments. While a window change reads `pendingWindow`, the page shows
  * the old window's answer under its pending status. `readFor` is the window the answer was read
@@ -526,6 +562,31 @@ export function ExperimentPage({
               : gradeSource.publishedAt,
           reason: gradeSource.refreshReason ?? null,
         };
+  const sessionCoverage = receipt.coverage.filter(({ source }) =>
+    sessionCutCoverageSources.includes(source)
+  );
+  const gradeCoverage = receipt.coverage.filter(({ source }) => source === "events.graded_runs");
+  const gradeUnavailable = gradeCoverage.some(
+    ({ state, detail }) => state === "unknown" && detail === replicaStatusUnavailable
+  );
+  const toolCoverage = receipt.coverage.find(({ source }) => source === toolDaySource);
+  const toolHold = receipt.coverage.find(({ source }) => source === toolCostCoverageSource)?.detail;
+  const toolReplicaCoverage = receipt.coverage.filter(({ source }) =>
+    [
+      "events.tool_call_days",
+      "transcripts.loads",
+      "transcripts.load_starts",
+      "transcripts.resets",
+      "transcripts.usage",
+    ].includes(source)
+  );
+  const toolLimit = toolCoverage ? toolDayCutLimit : null;
+  const confirmedSessions =
+    total.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown")
+      ? "Session count unknown"
+      : sessionCoverage.length > 0
+        ? `${count.format(total.sessions)} confirmed sessions`
+        : sessionCount(total.sessions);
   const waiting = timeOf(total.parts, "waiting");
   const work = timeOf(total.parts, "work");
   const now = useNow(30_000);
@@ -539,7 +600,10 @@ export function ExperimentPage({
   const unmeasured = why(unmeasuredWorkNote(total.unmeasured), true);
   const noProof = perProof.proofs === 0;
   const sessionNotes = [...ages("sessions"), ...unmeasured];
-  const callNotes = ages("calls");
+  const callNotes = [
+    ...ages("calls"),
+    ...why(toolHold === (tools.state === "costed" ? null : tools.reason) ? null : toolHold, true),
+  ];
   const costReason =
     cost !== null ? cost.usdReason : tools.state === "costed" ? null : tools.reason;
   const workCutoff = work === null ? [] : measuredThrough(total.workMeasuredThrough);
@@ -577,7 +641,7 @@ export function ExperimentPage({
           <Stat
             label="Agent work"
             value={work === null ? "Unknown" : hours(work)}
-            detail={`${sessionCount(total.sessions)}; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
+            detail={`${confirmedSessions}; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
             notes={[
               ...ages("sessions"),
               ...unmeasured,
@@ -600,15 +664,28 @@ export function ExperimentPage({
             label="Model cost"
             value={cost?.usd == null ? "Unknown" : usd(cost.usd)}
             detail="Model cost of the window"
-            notes={[...ages("calls"), ...why(costReason, cost?.usd != null)]}
+            notes={[
+              ...ages("calls"),
+              ...why(costReason, cost?.usd != null),
+              ...why(
+                toolLimit === null ? null : `Cost coverage uses tool records. ${toolLimit}`,
+                true
+              ),
+            ]}
           />
           <Stat
             label="Cost per delivered proof"
             value={perProofValue(perProof.usd, perProof.proofs, usd)}
             detail={`The window's model cost ${divisor}`}
-            notes={[...ages("calls", "merges"), ...why(perProof.usdReason, noProof)]}
+            notes={[
+              ...ages("calls", "merges"),
+              ...why(perProof.usdReason, noProof),
+              ...why(perProof.usd === null ? null : toolLimit, true),
+            ]}
           />
         </dl>
+        <ReplicaStatusNotice coverage={receipt.coverage} />
+        <SessionCoverage coverage={sessionCoverage} />
       </section>
 
       <section className={panel} aria-labelledby={experimentRolesId} inert={inert}>
@@ -652,7 +729,12 @@ export function ExperimentPage({
               </tr>
             </thead>
             {roles.map((role) => (
-              <RoleRows key={role.role} role={role} timelineWindow={receipt.window} />
+              <RoleRows
+                key={role.role}
+                role={role}
+                timelineWindow={receipt.window}
+                toolLimit={toolLimit}
+              />
             ))}
           </table>
         </div>
@@ -663,12 +745,17 @@ export function ExperimentPage({
           Tool time by kind of call
         </h3>
         <Notes texts={callNotes} />
+        <ReplicaStatusNotice coverage={toolReplicaCoverage} />
+        {toolCoverage && (
+          <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+            {toolCoverage.source}. {toolLimit}
+          </p>
+        )}
         {tools.state === "costed" ? (
           <>
             <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-              The hours that tool calls ran in the window,{" "}
-              {between(receipt.window.from, receipt.window.to)}, by the telemetry pipeline's kind of
-              call.
+              The hours that tool calls ran in the window, {between(tools.from, tools.through)}, by
+              the telemetry pipeline's kind of call.
             </p>
             <ToolTable tools={tools} roles={roles.map((role) => role.role)} />
             {experiment.others && experiment.others.sessions > 0 && (
@@ -692,7 +779,7 @@ export function ExperimentPage({
                   {experiment.others.tools
                     .map((tool) => `${tool.class} ${hours(tool.ms)}`)
                     .join(", ")}
-                  .
+                  . {toolLimit}
                 </p>
               </div>
             )}
@@ -707,6 +794,9 @@ export function ExperimentPage({
           {mergesHeading}
         </h3>
         <Notes texts={ages("merges")} />
+        <ReplicaStatusNotice
+          coverage={receipt.coverage.filter(({ source }) => source === "events.github_deliveries")}
+        />
         {delivered.reason !== null && (
           <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
             {sentence(
@@ -833,6 +923,7 @@ export function ExperimentPage({
           Graded output
         </h3>
         <Notes texts={ages("grades")} />
+        <ReplicaStatusNotice coverage={gradeCoverage} />
         {gradeMeasures === undefined ? (
           <>
             {graded.reason !== null && (
@@ -843,25 +934,34 @@ export function ExperimentPage({
                 <GradeTable key={repo} repo={repo} grades={grades} />
               ))}
             {scopedGrades &&
+              !gradeUnavailable &&
               graded.reason === null &&
               graded.repositories.every(({ grades }) => grades.length === 0) && (
                 <p className={textSecondaryOnSurface}>{noGradeRuns}</p>
               )}
           </>
         ) : (
-          gradeMeasures.map(({ measure, runs, reason }) => {
+          gradeMeasures.map(({ measure, before, runs, reason }) => {
             const explanation =
               reason ??
               (runs === null
                 ? "Graded runs were not read."
                 : scopedGrades && runs.length === 0
-                  ? noGradeRuns
+                  ? gradeUnavailable
+                    ? "Grades in this window are unknown."
+                    : noGradeRuns
                   : null);
             return (
               <div key={measure}>
                 <h4 className="mt-3 font-medium">{measure}</h4>
                 {explanation !== null && (
                   <p className={textSecondaryOnSurface}>{sentence(explanation)}</p>
+                )}
+                {before !== null && (
+                  <>
+                    <p className={textSecondaryOnSurface}>Baseline</p>
+                    <GradeTable grades={[before]} />
+                  </>
                 )}
                 {scopedGrades && runs !== null && <GradeTable grades={runs} />}
               </div>
@@ -893,10 +993,6 @@ interface ListPage {
   /** The window to read: the first page takes the selection's, a later page the answered bounds. */
   window: Selection["window"];
   offset: number;
-  /** The generation the first page answered, which every later page of that list must match. */
-  generation?: string;
-  /** The generation a stale continuation left, so the restart is a read of its own. */
-  restartedFrom?: string;
 }
 
 const firstPage = (window: Selection["window"]): ListPage => ({
@@ -905,37 +1001,23 @@ const firstPage = (window: Selection["window"]): ListPage => ({
   offset: 0,
 });
 
-/** The paging fields of the list's query key, which a change of window sets back to the first page. */
-const listPaging = [
-  "offset",
-  "generation",
-  "restartedFrom",
-] as const satisfies readonly (keyof ListPage)[];
+/** The paging field of the list's query key, which a change of window sets back to the first page. */
+const listPaging = ["offset"] as const satisfies readonly (keyof ListPage)[];
 
 /**
  * The experiments with sessions in the window, the page's first read when no experiment is chosen:
  * the chooser's query and its read ahead both take these options. The first page sends the paging
  * parameters that `first-read.ts` names, so its address is the one the server starts in the page's
  * HTML answer and the page takes that answer instead of reading again. A later page keeps the
- * bounds the list answered and the generation it named, so the pages cannot come from two windows
- * or two data sets.
+ * bounds the list answered, so the pages cannot come from two windows.
  */
 function experimentListQuery(selection: Selection, readRole: ReadRole, page: ListPage) {
   const read = experimentFirstRead.read({ scope: selection.scope, window: page.window });
   const query: Record<string, string> = { ...read.query };
   query.limit = String(listLimit);
   query.offset = String(page.offset);
-  if (page.generation !== undefined) query.generation = page.generation;
   return queryOptions({
-    queryKey: [
-      "experiment-list",
-      {
-        ...read.selection,
-        offset: page.offset,
-        generation: page.generation,
-        restartedFrom: page.restartedFrom,
-      },
-    ],
+    queryKey: ["experiment-list", { ...read.selection, offset: page.offset }],
     meta: { readRole },
     queryFn: async (context) => {
       const answer = await readActivityResponse(
@@ -987,10 +1069,10 @@ function ExperimentChooser({
   const current = page.of === windowKey(selection.window) ? page : firstPage(selection.window);
   if (current !== page) setPage(current);
   const list = experimentListQuery(selection, role, current);
-  // A change of window reads the new window's first page, and the page the reader was on stays,
-  // marked as old, until it comes. A move to another page, or a restart of a stale list, reads the
-  // same window and shows the loading state.
-  const windowChange = current.generation === undefined && current.restartedFrom === undefined;
+  // A change of window reads the new window's first page, which reads the selected window itself,
+  // and the page the reader was on stays, marked as old, until it comes. A move to another page
+  // reads the bounds the list answered and shows the loading state.
+  const windowChange = current.offset === 0 && windowKey(current.window) === current.of;
   const query = useQuery({
     ...list,
     placeholderData: windowChange ? previousWindow(list.queryKey, listPaging) : undefined,
@@ -1007,22 +1089,10 @@ function ExperimentChooser({
       experimentListQuery(other, "ahead", firstPage(other.window))
     ).subscribe(() => undefined)
   );
-  // A continuation of a replaced generation reads the list again from its first page.
-  const expired = current.generation !== undefined && isStaleGeneration(query.error);
-  useEffect(() => {
-    if (expired) {
-      setPage({
-        of: current.of,
-        window: current.window,
-        offset: 0,
-        restartedFrom: current.generation,
-      });
-    }
-  }, [expired, current]);
-  if (!query.data || expired)
+  if (!query.data)
     return (
       <main>
-        {query.error && !expired ? (
+        {query.error ? (
           <LoadError error={query.error} reload={() => query.refetch()} />
         ) : (
           <p role="status" className={loadingClass}>
@@ -1031,10 +1101,9 @@ function ExperimentChooser({
         )}
       </main>
     );
-  const { items, total, limit, offset, window: answered, generation } = query.data;
-  const lastStart = Math.max(0, Math.floor((total - 1) / limit) * limit);
-  const move = (to: number) =>
-    setPage({ of: current.of, window: answered, offset: to, generation });
+  const { items, total, limit, offset, window: answered, total_unknown } = query.data;
+  const lastStart = total === null ? offset : Math.max(0, Math.floor((total - 1) / limit) * limit);
+  const move = (to: number) => setPage({ of: current.of, window: answered, offset: to });
   return (
     <main
       aria-busy={pending || undefined}
@@ -1055,41 +1124,48 @@ function ExperimentChooser({
         <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
           Experiments with sessions from {between(answered.from, answered.to)}
         </p>
+        {total_unknown !== null && (
+          <p className={textSecondaryOnSurface}>
+            Experiment membership is unknown in this window. {total_unknown.detail}
+          </p>
+        )}
         {total === 0 ? (
           <p className={textSecondaryOnSurface}>No experiment has sessions in this window.</p>
         ) : items.length === 0 ? (
           <p className={textSecondaryOnSurface}>
-            This page starts past the end of the list, which now holds {count.format(total)}{" "}
-            experiments.
+            {total === null
+              ? "No confirmed experiments on this page."
+              : `This page starts past the end of the list, which now holds ${count.format(total)} experiments.`}
           </p>
         ) : (
           <ul className="grid gap-1">
             {items.map((experiment) => (
-              <li key={experiment.id} className="flex items-center gap-3">
+              <li key={experiment.experiment} className="flex items-center gap-3">
                 <button
                   type="button"
                   className={secondaryButtonCompact}
                   onClick={() =>
                     setSelection({
-                      scope: { kind: "experiments", ids: [experiment.id] },
+                      scope: { kind: "experiments", ids: [experiment.experiment] },
                       window: answered,
                     })
                   }
                 >
-                  {experiment.id}
+                  {experiment.experiment}
                 </button>
                 <span className={`text-sm tabular-nums ${textSecondaryOnSurface}`}>
                   {experiment.sessions !== null
                     ? sessionCount(experiment.sessions)
-                    : experiment.sessionsReason
-                      ? sentence(`Sessions unknown: ${experiment.sessionsReason}`)
+                    : experiment.sessions_unknown &&
+                        experiment.sessions_unknown !== total_unknown?.detail
+                      ? sentence(`Sessions unknown: ${experiment.sessions_unknown}`)
                       : "Sessions unknown."}
                 </span>
               </li>
             ))}
           </ul>
         )}
-        {total > 0 && (
+        {(total === null ? offset > 0 || items.length === limit : total > 0) && (
           <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
             <button
               type="button"
@@ -1101,14 +1177,14 @@ function ExperimentChooser({
             </button>
             {items.length > 0 && (
               <span className={`tabular-nums ${textSecondaryOnSurface}`}>
-                {count.format(offset + 1)}–{count.format(offset + items.length)} of{" "}
-                {count.format(total)}
+                {count.format(offset + 1)}–{count.format(offset + items.length)}
+                {total !== null && ` of ${count.format(total)}`}
               </span>
             )}
             <button
               type="button"
               className={secondaryButtonCompact}
-              disabled={offset + limit >= total}
+              disabled={total === null ? items.length < limit : offset + limit >= total}
               onClick={() => move(offset + limit)}
             >
               Next

@@ -9,17 +9,15 @@ import { processRow } from "./process-row";
 import { startReadPool } from "./read-pool";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
-import { storeAnswer } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
 const temp = temporaryDirectories("activity-store-retry");
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
-// The children get this file's store. A shell's TRANSCRIPT_STORE_URL would win over it (store.ts),
-// and a shell's token file would send that store's credential to this file's server.
 const {
-  TRANSCRIPT_STORE_URL: _shellStore,
-  TRANSCRIPT_STORE_TOKEN_FILE: _shellToken,
+  TRANSCRIPT_STORE_URL: _deploymentStore,
+  TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,
   ...inherited
 } = process.env;
 
@@ -27,12 +25,13 @@ const {
 // every query with no rows.
 function restartingStore() {
   let requests = 0;
+  const healthy = withReplicaFixture(() => storeAnswer(""));
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch() {
+    fetch(request) {
       requests++;
-      return requests === 1 ? new Response("", { status: 503 }) : storeAnswer("");
+      return requests === 1 ? new Response("", { status: 503 }) : healthy(request);
     },
   });
   return { server, requests: () => requests };
@@ -62,7 +61,9 @@ test("a refresh retries a store read the door refused at its start, and the gene
           () => undefined,
           (error: Error) => error
         );
-        expect(failure?.message).toBe("Activity refresh failed while reading issues.");
+        expect(failure?.message).toBe(
+          "The transcript store did not prove a replica at the cut, so the activity data refresh failed."
+        );
         expect(store.requests()).toBe(1);
         expect(writer.current()).toBeNull();
       }

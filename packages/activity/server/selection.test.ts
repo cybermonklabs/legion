@@ -4,14 +4,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { type Coverage, pageSize, type Selection } from "../shared/contract";
-import {
-  openModel,
-  openReadModel,
-  readFailureCause,
-  type SurfacePreparation,
-  stageMarksMissingDetail,
-  surfacePreparation,
-} from "./model";
+import { openModel, openReadModel, type SurfacePreparation, surfacePreparation } from "./model";
 import { StaleSessionSpansError } from "./model/session-spans";
 import { withPage } from "./pages";
 import {
@@ -122,7 +115,8 @@ for (const kind of ["selection", "page"]) {
         host: "worker",
         through: null,
         state: "unknown",
-        detail: null,
+        detail: "No coverage record for this host.",
+        code: "no_coverage_record",
       });
       expect(result.receipt.coverage.find((row) => row.source === "read model")).not.toHaveProperty(
         "classifierVersions"
@@ -140,7 +134,8 @@ for (const kind of ["selection", "page"]) {
         host: "later-worker",
         through: null,
         state: "unknown",
-        detail: null,
+        detail: "No coverage record for this host.",
+        code: "no_coverage_record",
       });
     } finally {
       close();
@@ -241,7 +236,14 @@ test("a host interval receipt counts each member session once, by cause, activit
         }
       );
     const transcripts: Coverage[] = [
-      { source: "transcripts", host: "bare", through: null, state: "unknown", detail: null },
+      {
+        source: "transcripts",
+        host: "bare",
+        through: null,
+        state: "unknown",
+        detail: "No coverage record for this host.",
+        code: "no_coverage_record",
+      },
       {
         source: "transcripts",
         host: "covered",
@@ -256,7 +258,8 @@ test("a host interval receipt counts each member session once, by cause, activit
         host: "bare",
         through: null,
         state: "unknown",
-        detail: "1 session waiting for the classifier.",
+        detail: "1 session waiting for the classifier. No coverage record for this host.",
+        code: "no_coverage_record",
       },
       {
         source: "intervals",
@@ -274,7 +277,14 @@ test("a host interval receipt counts each member session once, by cause, activit
     );
     const unknown = "Sessions without counted work are not known for this generation.";
     expect(read()).toEqual([
-      { source: "intervals", host: "bare", through: null, state: "unknown", detail: unknown },
+      {
+        source: "intervals",
+        host: "bare",
+        through: null,
+        state: "unknown",
+        detail: `${unknown} No coverage record for this host.`,
+        code: "no_coverage_record",
+      },
       {
         source: "intervals",
         host: "covered",
@@ -597,27 +607,33 @@ test("a project's missing stage marks show only in a selection that can hold its
   // The store's answer to a read past its per-query memory limit.
   const refused = () => new StoreResponseError(500, 241);
   try {
-    // INFRA's and DEMO's stage marks reads fail; OPS's works.
+    // STARLING's and DEMO's stage marks reads fail; WILLOW's works.
     await model.refresh(
       {
         async *issues() {
-          yield { key: "INFRA-1", project: "INFRA", title: null, status: null, ancestors: [] };
           yield {
-            key: "INFRA-2",
-            project: "INFRA",
+            key: "STARLING-3",
+            project: "STARLING",
             title: null,
             status: null,
-            ancestors: ["INFRA-1"],
+            ancestors: [],
+          };
+          yield {
+            key: "STARLING-4",
+            project: "STARLING",
+            title: null,
+            status: null,
+            ancestors: ["STARLING-3"],
           };
           yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
-          yield { key: "OPS-1", project: "OPS", title: null, status: null, ancestors: [] };
+          yield { key: "WILLOW-1", project: "WILLOW", title: null, status: null, ancestors: [] };
         },
         async *memberships() {},
         async *activity() {},
         async *intervals() {},
         async *markers() {},
         async *stageMarkers(_cut, project) {
-          if (project !== "OPS") throw refused();
+          if (project !== "WILLOW") throw refused();
           yield* [];
         },
         async coverage() {
@@ -630,23 +646,22 @@ test("a project's missing stage marks show only in a selection that can hold its
       { from: 0, to: 100, observedAt: 100 },
       new AbortController().signal
     );
-    const notes = (scope: Selection["scope"]) =>
+    const missingProjects = (scope: Selection["scope"]) =>
       withSelection(model, { ...selection, scope }, ({ receipt }) =>
         receipt.coverage
           .filter(({ source }) => source === "stage marks")
-          .map(({ detail }) => detail)
+          .map(({ detail }) => detail?.match(/\b(?:DEMO|STARLING|WILLOW)\b/)?.[0])
           .sort()
       );
-    const cause = readFailureCause(refused());
-    const demo = stageMarksMissingDetail("DEMO", 100, cause);
-    const infra = stageMarksMissingDetail("INFRA", 100, cause);
-    expect(notes({ kind: "project", project: "INFRA" })).toEqual([infra]);
-    expect(notes({ kind: "roots", roots: ["INFRA-2"] })).toEqual([infra]);
-    expect(notes({ kind: "roots", roots: ["INFRA-1", "OPS-1"] })).toEqual([infra]);
-    expect(notes({ kind: "all" })).toEqual([demo, infra]);
-    expect(notes({ kind: "project", project: "OPS" })).toEqual([]);
-    expect(notes({ kind: "roots", roots: ["OPS-1"] })).toEqual([]);
-    expect(notes(experimentScope)).toEqual([]);
+    expect(missingProjects({ kind: "project", project: "STARLING" })).toEqual(["STARLING"]);
+    expect(missingProjects({ kind: "roots", roots: ["STARLING-4"] })).toEqual(["STARLING"]);
+    expect(missingProjects({ kind: "roots", roots: ["STARLING-3", "WILLOW-1"] })).toEqual([
+      "STARLING",
+    ]);
+    expect(missingProjects({ kind: "all" })).toEqual(["DEMO", "STARLING"]);
+    expect(missingProjects({ kind: "project", project: "WILLOW" })).toEqual([]);
+    expect(missingProjects({ kind: "roots", roots: ["WILLOW-1"] })).toEqual([]);
+    expect(missingProjects(experimentScope)).toEqual([]);
   } finally {
     errors.mockRestore();
     model.close();

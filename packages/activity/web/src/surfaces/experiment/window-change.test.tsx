@@ -108,12 +108,12 @@ function list(hours: number, offset: number): ExperimentList {
   const answered = receipt({ kind: "all" }, hours);
   const id = offset === 0 ? `listed-${hours}` : `listed-${hours}-later`;
   return {
-    items: [{ id, sessions: hours, sessionsReason: null }],
+    items: [{ label: id, experiment: id, sessions: hours, sessions_unknown: null }],
     total: experimentListLimit + 1,
     limit: experimentListLimit,
     offset,
     window: answered.window,
-    generation: answered.generation,
+    total_unknown: null,
   };
 }
 

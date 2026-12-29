@@ -91,7 +91,11 @@ async function answer(url: URL): Promise<Response> {
   if (url.pathname === timelineFirstRead.read(selection).path)
     return Response.json(timelineAnswer(receipt, count, true));
   if (url.pathname.endsWith("/roles"))
-    return Response.json({ receipt, roles: [{ ...measures, role: "builder", sessions: 1 }] });
+    return Response.json({
+      receipt,
+      roles: { rows: [{ ...measures, role: "builder", sessions: 1 }], next: null },
+      total: 1,
+    });
   if (url.pathname.endsWith("/sessions")) {
     return Response.json({
       receipt,

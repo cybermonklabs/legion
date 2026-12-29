@@ -42,7 +42,7 @@ import {
 const clock = (time: string, date = "2026-12-23") => Date.parse(`${date}T${time}Z`);
 const fixtureCuts = {
   first: { from: clock("00:00:00.000"), to: clock("21:00:00.000") },
-  second: { from: clock("00:00:00.000"), to: clock("21:03:41.187") },
+  second: { from: clock("00:00:00.000"), to: clock("21:03:51.187") },
 };
 const run = "9007199254740993";
 const runJob = "9007199254740994";
@@ -56,8 +56,8 @@ const fixtureRun = (id: string, rank: number, received: Time, rest: Partial<RunR
     rank,
     status: "completed",
     pulls: [],
-    created: clock("16:10:16.400"),
-    started: clock("16:10:16.400"),
+    created: clock("16:10:36.400"),
+    started: clock("16:10:36.400"),
     ...rest,
   });
 
@@ -101,16 +101,16 @@ function fixtureRows(): StoreRows {
         { ...draft, action: "dequeued", head_sha: "d4e5f6", reason: "CI_FAILURE" },
         clock("16:20:00.000")
       ),
-      pull(7, clock("16:10:10.000"), draft, clock("16:10:09.000")),
+      pull(7, clock("16:10:30.000"), draft, clock("16:10:29.000")),
       review(7, "104", day22("20:00:01.000"), "changes_requested", day22("20:00:00.000")),
       review(7, "104", day22("21:00:00.000"), "dismissed", day22("20:00:00.000"), "dismissed"),
-      review(7, "102", clock("16:10:19.827"), "approved", clock("16:10:15.000")),
-      review(7, "102", clock("17:00:00.000"), "approved", clock("16:10:15.000"), "edited"),
+      review(7, "102", clock("16:10:39.827"), "approved", clock("16:10:35.000")),
+      review(7, "102", clock("17:00:00.000"), "approved", clock("16:10:35.000"), "edited"),
       review(7, "105", clock("16:30:01.000"), "commented", clock("16:30:00.000")),
       review(7, "103", clock("21:30:00.000"), "changes_requested", clock("21:29:59.000")),
       checksDelivery(
         7,
-        clock("16:10:19.827"),
+        clock("16:10:39.827"),
         [
           [checkJob, "Example job", "failure"],
           ["555", "Other repository job", "failure"],
@@ -119,7 +119,7 @@ function fixtureRows(): StoreRows {
       ),
       checksDelivery(
         7,
-        clock("16:10:30.000"),
+        clock("16:10:50.000"),
         [
           [checkJob, "Example job", "failure"],
           ["555", "Other repository job", "success"],
@@ -144,53 +144,53 @@ function fixtureRows(): StoreRows {
       pull(99, clock("16:00:00.000"), { action: "opened" }, clock("16:00:00.000")),
     ],
     runs: [
-      fixtureRun(run, 1, clock("16:10:16.500"), {
+      fixtureRun(run, 1, clock("16:10:36.500"), {
         status: "queued",
         pulls: [7],
-        written: clock("16:10:17.000"),
+        written: clock("16:10:37.000"),
       }),
-      fixtureRun(run, 2, clock("16:10:18.000"), {
+      fixtureRun(run, 2, clock("16:10:38.000"), {
         status: "in_progress",
         pulls: [7],
-        written: clock("16:10:18.500"),
+        written: clock("16:10:38.500"),
       }),
-      fixtureRun(run, 3, clock("16:10:20.000"), {
+      fixtureRun(run, 3, clock("16:10:40.000"), {
         conclusion: "failure",
         pulls: [7],
-        written: clock("16:10:20.500"),
+        written: clock("16:10:40.500"),
       }),
-      fixtureRun("9007199254740997", 3, clock("16:10:22.000"), {
+      fixtureRun("9007199254740997", 3, clock("16:10:42.000"), {
         conclusion: "success",
         label: "Same head without a link",
         event: "push",
-        written: clock("16:10:22.500"),
+        written: clock("16:10:42.500"),
       }),
-      fixtureRun(checkRun, 3, clock("16:10:21.000"), {
+      fixtureRun(checkRun, 3, clock("16:10:41.000"), {
         conclusion: "failure",
         label: "Merge queue",
         event: "merge_group",
-        written: clock("16:10:21.500"),
+        written: clock("16:10:41.500"),
       }),
     ],
     jobs: [
-      jobRow(runJob, run, clock("16:10:19.000"), {
+      jobRow(runJob, run, clock("16:10:39.000"), {
         ...onFixture,
         label: "Linked job",
-        started: clock("16:10:18.700"),
-        written: clock("16:10:19.500"),
+        started: clock("16:10:38.700"),
+        written: clock("16:10:39.500"),
       }),
-      jobRow(checkJob, checkRun, clock("16:10:21.000"), {
+      jobRow(checkJob, checkRun, clock("16:10:41.000"), {
         ...onFixture,
         label: "Example job",
         conclusion: "failure",
-        started: clock("16:10:20.900"),
+        started: clock("16:10:40.900"),
         written: clock("21:01:00.000"),
       }),
-      jobRow("9007199254740999", "9007199254740997", clock("16:10:23.000"), {
+      jobRow("9007199254740999", "9007199254740997", clock("16:10:43.000"), {
         ...onFixture,
         label: "Unlinked job",
-        started: clock("16:10:22.900"),
-        written: clock("16:10:23.500"),
+        started: clock("16:10:42.900"),
+        written: clock("16:10:43.500"),
       }),
       jobRow(otherPullJob, "9007199254741002", clock("16:12:00.000"), {
         ...onFixture,
@@ -198,12 +198,12 @@ function fixtureRows(): StoreRows {
         started: clock("16:11:59.000"),
         written: clock("16:12:00.500"),
       }),
-      jobRow("555", "556", clock("16:10:24.000"), {
+      jobRow("555", "556", clock("16:10:44.000"), {
         repo: "demo/other-repo",
         label: "Other repository job",
         conclusion: "failure",
-        started: clock("16:10:23.900"),
-        written: clock("16:10:24.500"),
+        started: clock("16:10:43.900"),
+        written: clock("16:10:44.500"),
       }),
     ],
   };
@@ -319,17 +319,17 @@ const version = (
 export function checkRefresh({ db, listed }: PullsFixture) {
   assert.deepEqual(listed, [7, 8, 10, 11]);
   const attempt = `attempt:${run}:1`;
-  const started = clock("16:10:16.400");
+  const started = clock("16:10:36.400");
   const day22 = (time: string) => clock(time, "2026-12-22");
   assert.deepEqual(eventsOf(db, 7), [
-    version(attempt, "attempt", "failure", started, clock("16:10:20.000"), {
+    version(attempt, "attempt", "failure", started, clock("16:10:40.000"), {
       unknownFrom: started,
     }),
-    version("check:555", "unresolved", "failure", null, clock("16:10:19.827")),
-    version(`check:${checkJob}`, "unresolved", "failure", null, clock("16:10:19.827"), {
-      until: clock("16:10:20.900"),
+    version("check:555", "unresolved", "failure", null, clock("16:10:39.827")),
+    version(`check:${checkJob}`, "unresolved", "failure", null, clock("16:10:39.827"), {
+      until: clock("16:10:40.900"),
     }),
-    version("decision:102", "decision", "approved", clock("16:10:15.000"), clock("16:10:19.827")),
+    version("decision:102", "decision", "approved", clock("16:10:35.000"), clock("16:10:39.827")),
     version(
       "decision:104",
       "decision",
@@ -338,13 +338,13 @@ export function checkRefresh({ db, listed }: PullsFixture) {
       day22("20:00:01.000")
     ),
     version("dismissal:104", "decision", "dismissed", null, day22("21:00:00.000")),
-    version(`job:${runJob}`, "job", "success", clock("16:10:18.700"), clock("16:10:19.000"), {
-      unknownFrom: clock("16:10:18.700"),
+    version(`job:${runJob}`, "job", "success", clock("16:10:38.700"), clock("16:10:39.000"), {
+      unknownFrom: clock("16:10:38.700"),
     }),
-    version(`job:${checkJob}`, "job", "failure", clock("16:10:20.900"), clock("16:10:21.000"), {
-      unknownFrom: clock("16:10:20.900"),
+    version(`job:${checkJob}`, "job", "failure", clock("16:10:40.900"), clock("16:10:41.000"), {
+      unknownFrom: clock("16:10:40.900"),
     }),
-    version("review:102", "review", "approved", clock("16:10:15.000"), clock("16:10:19.827")),
+    version("review:102", "review", "approved", clock("16:10:35.000"), clock("16:10:39.827")),
     version(
       "review:104",
       "review",
@@ -386,7 +386,7 @@ export function checkRefresh({ db, listed }: PullsFixture) {
     [
       { number: 7, state: "draft", received: day22("22:30:00.000"), head_sha: "a1b2c3" },
       { number: 7, state: "draft", received: day22("23:00:00.000"), head_sha: "a1b2c3" },
-      { number: 7, state: "draft", received: clock("16:10:10.000"), head_sha: "a1b2c3" },
+      { number: 7, state: "draft", received: clock("16:10:30.000"), head_sha: "a1b2c3" },
       { number: 7, state: "draft", received: clock("16:20:00.000"), head_sha: "a1b2c3" },
       { number: 7, state: "draft", received: clock("21:01:00.000"), head_sha: "d4e5f6" },
       { number: 8, state: "closed", received: clock("15:00:01.000"), head_sha: "a1b2c3" },
@@ -451,8 +451,8 @@ export async function checkRoutes({ fetch, generation }: PullsFixture) {
   async function get(path: string, params: Record<string, string>) {
     const query = new URLSearchParams({
       root: "DEMO-1",
-      from: new Date(clock("16:10:14.000")).toISOString(),
-      to: new Date(clock("16:10:17.000")).toISOString(),
+      from: new Date(clock("16:10:34.000")).toISOString(),
+      to: new Date(clock("16:10:37.000")).toISOString(),
       ...params,
     });
     const response = await fetch(
@@ -483,8 +483,8 @@ export async function checkRoutes({ fetch, generation }: PullsFixture) {
         })
       )
       .events.map(({ id }) => id);
-  assert(!(await detail("16:10:19.826")).includes("review:102"));
-  assert((await detail("16:10:19.827")).includes("review:102"));
+  assert(!(await detail("16:10:39.826")).includes("review:102"));
+  assert((await detail("16:10:39.827")).includes("review:102"));
 }
 
 const loadedOf = (writer: PullsWriter) =>
@@ -659,8 +659,8 @@ export const historyFills = {
     }
   },
   /**
-   * One part that loads every pull request with a receipt in the window, so its checkpoint falls
-   * before the window start, then a refresh, then the wait that loads the rest.
+   * A part loads every pull request with a receipt in the window, leaving one earlier pull
+   * for a wait after the next foreground refresh.
    */
   async pastWindow(states: States) {
     const writer = pullsWriter(states, undefined, {
@@ -720,8 +720,9 @@ export const historyFills = {
 };
 
 async function readClickHouse(tq: string, sql: string) {
+  const settings = /\n\s+SETTINGS\b/.test(sql) ? ", " : "\nSETTINGS ";
   const child = Bun.spawn([tq, "sql", "--format", "JSONEachRow", "-"], {
-    stdin: new Blob([`${sql}\nSETTINGS max_execution_time = 30, max_memory_usage = 1500000000`]),
+    stdin: new Blob([`${sql}${settings}max_execution_time = 30, max_memory_usage = 1503238553`]),
     stdout: "pipe",
     stderr: "pipe",
     timeout: 60_000,
@@ -742,18 +743,14 @@ function stateRows(state: string) {
   return rows();
 }
 
-if (import.meta.main) {
-  const tq = Bun.which("tq");
-  assert(
-    tq,
-    "Install tq and sign in to the transcript store, then run `bun server/surfaces/pulls/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
-  );
+/** Record the exact SQL of each Pulls scenario against a ClickHouse fixture runner. */
+export async function recordPullsSql(run: (sql: string) => Promise<string>) {
   const recorders = new Map<string, ReturnType<typeof recordSql>>();
   const live: States = (state) => {
     let recorder = recorders.get(state);
     if (!recorder) {
       const rows = stateRows(state);
-      recorder = recordSql((sql, params) => readClickHouse(tq, syntheticQuery(sql, params, rows)));
+      recorder = recordSql((sql, params) => run(syntheticQuery(sql, params, rows)));
       recorders.set(state, recorder);
     }
     return recorder.read;
@@ -774,6 +771,13 @@ if (import.meta.main) {
           pullsPerRead: fillPullsPerRead,
         })
     ),
+    () =>
+      publishSteps(
+        live,
+        storageSequences["new credits beyond one budget"],
+        () => undefined,
+        fillSizes
+      ),
     ...Object.values(historyFills).map((fill) => () => fill(live)),
   ];
   await Promise.all(
@@ -781,9 +785,18 @@ if (import.meta.main) {
       for (let task = tasks.shift(); task; task = tasks.shift()) await task();
     })
   );
-  const recorded = Object.fromEntries(
+  return Object.fromEntries(
     [...recorders].sort(([a], [b]) => (a < b ? -1 : 1)).map(([state, r]) => [state, r.recordings()])
   );
+}
+
+if (import.meta.main) {
+  const tq = Bun.which("tq");
+  assert(
+    tq,
+    "Install tq and sign in to the transcript store, then run `bun server/surfaces/pulls/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
+  );
+  const recorded = await recordPullsSql((sql) => readClickHouse(tq, sql));
   await Bun.write(
     new URL("./recorded-sql.json", import.meta.url),
     `${JSON.stringify(recorded, null, 2)}\n`

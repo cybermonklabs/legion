@@ -93,6 +93,37 @@ test("an HTTP error is not sent again", async () => {
   }
 });
 
+test.each([null, "1"])(
+  "a store refusal retries only when it gives a delay (%s)",
+  async (retry) => {
+    const message = "The selected replica has a hold.";
+    const outcome = Response.json(
+      { error: { code: "unavailable", message } },
+      {
+        status: 503,
+        headers: retry === null ? {} : { "Retry-After": retry },
+      }
+    );
+    const fetch = answers(outcome);
+    try {
+      const read = readActivity(
+        "/api/timeline/transcript",
+        schema,
+        selection,
+        new AbortController().signal,
+        {},
+        tag
+      );
+      if (retry === null) await expect(read).rejects.toThrow(message);
+      else expect(await read).toEqual({ receipt, readFor });
+      expect(fetch).toHaveBeenCalledTimes(retry === null ? 1 : 2);
+    } finally {
+      fetch.mockRestore();
+    }
+  },
+  8_000
+);
+
 test("a request other than GET that got no answer is not sent again", async () => {
   const fetch = answers(new TypeError("Failed to fetch"));
   try {

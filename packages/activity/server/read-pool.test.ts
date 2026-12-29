@@ -7,6 +7,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { createHandler, healthPath, previewPath, routeRunner } from "./http";
 import { runService, start } from "./index";
 import { openModel } from "./model";
+import { holdIssueTimelineVisibility } from "./model/issue-timeline";
 import { processRow } from "./process-row";
 import { restartDelayMs, startReadPool } from "./read-pool";
 import {
@@ -18,7 +19,7 @@ import {
 } from "./read-pool.fixture";
 import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
 import { createReader } from "./sources/store";
-import { storeAnswer } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
 import {
   loadSurfaceModules,
@@ -142,6 +143,15 @@ processRow(
 
 test("main routes take no read model, sources or store in their dependency type", () => {
   const deps: MainRouteDependencies = {
+    issueTimelineVisibility: () => ({
+      held: false,
+      revision: "unused",
+      witnesses: null,
+      generation: null,
+      needsRevalidation: false,
+      withdrawalSequence: 0,
+      witnessesMatch: false,
+    }),
     spawnSurface() {
       throw new Error("Not used");
     },
@@ -155,15 +165,47 @@ test("main routes take no read model, sources or store in their dependency type"
 });
 
 processRow(
-  "the service serves main routes from its own process with only the Dispatch origin and spawnSurface",
+  "the service gives main routes only their configured origin, visibility lookup and child launcher",
   async () => {
-    const service = await startService(temp());
+    const directory = temp();
+    mkdirSync(join(directory, "data"), { recursive: true });
+    const writer = openModel(join(directory, "data", "model.sqlite"));
     try {
-      const main = await service.get("/api/probe/main");
-      expect(await main.json()).toEqual({
+      const to = Date.now();
+      const saved = await writer.refresh(
+        {
+          ...empty,
+          async visibleProjects() {
+            return [
+              { project: "DEMO", issueKey: "DEMO-1" },
+              { project: "OPEN", issueKey: "OPEN-1" },
+            ];
+          },
+        },
+        { from: to - 3_600_000, to, observedAt: to },
+        new AbortController().signal
+      );
+      holdIssueTimelineVisibility(writer.db, saved.id, ["DEMO"]);
+    } finally {
+      writer.close();
+    }
+    const service = await startService(directory);
+    try {
+      const expected = {
         pid: process.pid,
-        dependencies: ["dispatchOrigin", "spawnSurface"],
-      });
+        originConfigured: true,
+        canLaunchChild: true,
+        extraDependencies: [],
+      };
+      for (const project of ["DEMO", "OPEN"]) {
+        const main = await service.get(`/api/probe/main?project=${project}`);
+        expect(main.status).toBe(200);
+        expect(await main.json()).toEqual({
+          ...expected,
+          held: project === "DEMO",
+          witnessIssue: project === "OPEN" ? "OPEN-1" : null,
+        });
+      }
     } finally {
       await service.stop();
     }
@@ -812,7 +854,11 @@ processRow(
     const directory = temp();
     const web = join(directory, "web");
     await Bun.write(join(web, "index.html"), "<!doctype html>");
-    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
+    const store = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: withReplicaFixture(() => storeAnswer("")),
+    });
     const database = join(directory, "data", "model.sqlite");
     mkdirSync(join(directory, "data"), { mode: 0o700 });
     const writer = registerSurfaces(
@@ -941,7 +987,11 @@ if (process.argv[2] === "--read") process.exit(3);
 await runService({ ...(await serviceEntry()), path: import.meta.path });
 `
     );
-    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
+    const store = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: withReplicaFixture(() => storeAnswer("")),
+    });
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
     const service = await start(await serviceSettings(directory, store.url), {
       ...(await serviceEntry()),

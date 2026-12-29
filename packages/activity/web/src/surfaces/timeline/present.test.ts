@@ -102,18 +102,18 @@ test("a row's effort says Unknown, not zero hours, when its work is not fully me
 });
 
 test("a narrow cell shows whole hours from 100 h and compact counts from 1,000", () => {
-  expect([99.94, 100, 2_169.8, 21_698.3].map((h) => cellHours(h * 3_600_000))).toEqual([
+  expect([99.94, 100, 3_584.6, 35_846.3].map((h) => cellHours(h * 3_600_000))).toEqual([
     "99.9 h",
     "100 h",
-    "2,170 h",
-    "21,698 h",
+    "3,585 h",
+    "35,846 h",
   ]);
-  expect(roundedHoursTitle(2_169.8 * 3_600_000)).toBe("2,169.8 h");
-  expect(roundedHoursTitle(12.3 * 3_600_000)).toBeUndefined();
-  expect([cellCount(1, 2), cellCount(1, 2_682), cellCount(1_244, 2_682)]).toEqual([
+  expect(roundedHoursTitle(3_584.6 * 3_600_000)).toBe("3,584.6 h");
+  expect(roundedHoursTitle(15.7 * 3_600_000)).toBeUndefined();
+  expect([cellCount(1, 2), cellCount(1, 2_896), cellCount(1_354, 2_896)]).toEqual([
     "1/2",
-    "1/2.7K",
-    "1.2K/2.7K",
+    "1/2.9K",
+    "1.4K/2.9K",
   ]);
 });
 
@@ -244,9 +244,9 @@ test("Timeline keeps detailed work coverage out of the active effort header", ()
       totals
     );
   const multiDay = withComparison(
-    "Working hours in TEST fell by 2,610.07 hours across 7 closed UTC days since the last update. The comparison uses sessions in both updates."
+    "Working hours in TEST fell by 3,745.62 hours across 7 closed UTC days since the last update. The comparison uses sessions in both updates."
   );
-  expect(multiDay.alarm).toBe("TEST's hours fell by 2,610.07 h since the last update.");
+  expect(multiDay.alarm).toBe("TEST's hours fell by 3,745.62 h since the last update.");
   expect(multiDay.notices).toContain(
     "The decrease covers 7 closed UTC days. The app counts sessions that both updates hold."
   );

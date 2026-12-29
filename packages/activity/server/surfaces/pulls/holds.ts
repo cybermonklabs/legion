@@ -187,12 +187,12 @@ function continuation<T>(
 }
 
 /**
- * The open credited pull requests in the selection at cutoff `observedAt`, each with the one
- * recorded thing that holds it, and those merged in `[since, window end)`; `since` defaults to the
- * window start. Call inside the caller's `withSelection` transaction. It reads the state and the
- * hold records visible at the cutoff, by the rules of `pullsAt` and `holdsSql`: a pull request
- * with no record received or superseded after the cutoff has the hold `preparePulls` prepared at
- * the generation cutoff, and only the others read their records.
+ * The open credited pull requests in the selection, each with the one recorded thing that holds
+ * it, and those merged in `[since, window end)`; `since` defaults to the window start. Call inside
+ * the caller's `withSelection` transaction. It reads the state and hold records visible at
+ * `observedAt`, limited to the last saved Pulls observation. A pull request with no record
+ * received or superseded after the cutoff uses its prepared hold. Only the others read their
+ * records at the cutoff with `pullsAt` and `holdsSql`.
  *
  * The data is that of the Pulls surface's last kept preparation (`surfacePreparation(db, "pulls")`):
  * after a failed Pulls refresh it is older than the receipt's generation, and while a fill is not
@@ -209,9 +209,9 @@ function continuation<T>(
  * 400 `invalid_cursor`.
  */
 export function readPullHolds(db: Database, read: SelectionRead, options: Options): PullHolds {
-  const { observedAt, openAfter, mergedAfter } = options;
-  if (!Number.isFinite(observedAt)) throw invalidParameter("observedAt");
-  if (observedAt > read.observedAt)
+  const { observedAt: requested, openAfter, mergedAfter } = options;
+  if (!Number.isFinite(requested)) throw invalidParameter("observedAt");
+  if (requested > read.observedAt)
     throw new HttpError(
       400,
       "invalid_observation",
@@ -223,11 +223,13 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
   if (!Number.isInteger(limit) || limit < 1) throw invalidParameter("limit");
   const size = limit;
   const cut = pulledCut(db);
+  const observedAt = Math.min(requested, cut.observedAt);
+  const preparedRead = { ...read, observedAt: cut.observedAt };
   const { generation, scope } = read.receipt;
   if (openAfter !== undefined && mergedAfter !== undefined)
     throw new HttpError(400, "invalid_cursor", "Continue one list at a time.");
   const selection = (list: List) =>
-    JSON.stringify(["pulls/holds", list, scope, read.from, read.to, observedAt, since]);
+    JSON.stringify(["pulls/holds", list, scope, read.from, read.to, requested, since]);
   const token = (list: List, position: unknown) =>
     Buffer.from(JSON.stringify([generation, selection(list), position])).toString("base64url");
   const openAfterPosition =
@@ -239,7 +241,7 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
       ? null
       : continuation(mergedAfter, mergedPosition, generation, selection("merged"));
   const behind = behindIn(db, read);
-  const atCutoff = pullsAt(db, read, observedAt, { merged: true });
+  const atCutoff = pullsAt(db, preparedRead, observedAt, { merged: true });
   const open = atCutoff.filter((pull) => pull.state === "open" || pull.state === "draft");
   const moved = holdsAt(
     db,
@@ -357,6 +359,6 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
       total: mergedRows.length,
     },
     behind: behind.summary,
-    coverage: pullsCoverage(db, read, observedAt, cut, atCutoff),
+    coverage: pullsCoverage(db, preparedRead, observedAt, cut, atCutoff),
   };
 }

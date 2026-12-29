@@ -89,6 +89,38 @@ function changed(change: (rows: StoreRows) => void) {
   return rows;
 }
 
+const gadgets = "example/gadgets";
+
+function secondRepository(): StoreRows {
+  const rows = history();
+  for (const number of [50, 51]) {
+    const run = `${200 + number}`;
+    rows.credits.push(credit(number, { repo: gadgets, ...(number === 51 && { merged: at(70) }) }));
+    rows.deliveries.push(
+      pullDelivery(number, at(number - 40), {}, { repo: gadgets }),
+      reviewDelivery(number, `${6000 + number}`, at(number), "approved", { repo: gadgets }),
+      checksDelivery(number, at(number + 5), [[`${8000 + number}`, `job ${8000 + number}`, ""]], {
+        repo: gadgets,
+      })
+    );
+    rows.runs.push(
+      runRow(run, at(number + 6), {
+        repo: gadgets,
+        rank: 3,
+        status: "completed",
+        conclusion: "success",
+        pulls: [number],
+        created: at(number + 2),
+        started: at(number + 3),
+      })
+    );
+    rows.jobs.push(
+      jobRow(`${8000 + number}`, run, at(number + 7), { repo: gadgets, started: at(number + 4) })
+    );
+  }
+  return rows;
+}
+
 function headHistory(): StoreRows {
   const rows = history();
   rows.credits.push(credit(40));
@@ -192,11 +224,74 @@ export const historyCut: TimeRange = { from: at(-60), to: at(120) };
 const next: TimeRange = { from: at(-60), to: at(125) };
 const oneRefresh: TimeRange = { from: at(0), to: at(60) };
 
+function eightReceiptRows(): StoreRows {
+  const receiptAt = (minute: number) => at(1350 + minute);
+  const numbers = [71, 72, 73, 74, 75, 76, 77, 78];
+  const checkReceipts = [
+    [71, -10],
+    [72, 25],
+    [73, 10],
+    [74, 100],
+    [76, 185],
+    [77, 105],
+    [78, 10],
+  ] as const;
+  const jobs = [
+    [71, 159, 115],
+    [72, 160, 115],
+    [73, 119, 100],
+    [74, 161, 115],
+    [75, 162, 115],
+    [76, 163, 115],
+    [77, 186, 115],
+    [78, 110, 95],
+  ] as const;
+  return {
+    credits: numbers.map((number) => credit(number)),
+    deliveries: [
+      ...numbers.map((number) =>
+        pullDelivery(number, receiptAt(number === 78 ? 115 : number === 75 ? 100 : 30))
+      ),
+      ...checkReceipts.map(([number, received]) =>
+        checksDelivery(number, receiptAt(received), [
+          [String(90100 + number), `only-check-${number}`, "failure"],
+        ])
+      ),
+    ],
+    runs: [
+      runRow("8123", receiptAt(5), {
+        rank: 3,
+        status: "completed",
+        conclusion: "failure",
+        pulls: [],
+        event: "merge_group",
+        head: "different-sha",
+      }),
+    ],
+    jobs: jobs.map(([number, received, created]) =>
+      jobRow(String(90100 + number), "8123", receiptAt(received), {
+        conclusion: "failure",
+        created: receiptAt(created),
+        started: receiptAt(created + 1),
+        label: `only-check-${number}`,
+      })
+    ),
+  };
+}
+
+/** The source rows and rolled cut for the eight-pull newest receipt comparison. */
+export const eightReceiptStep = {
+  state: "eight newest receipts",
+  cut: { from: at(1370), to: at(1530), observedAt: at(1530) },
+} as const satisfies Step;
+
 /**
  * The store rows of each state the storage scenarios read. A state's name says how it differs
  * from `history`, the state the first refresh of each incremental case reads.
  */
 export const storageStates: Record<string, () => StoreRows> = {
+  "second repository": secondRepository,
+  [eightReceiptStep.state]: eightReceiptRows,
   snapshots: () => ({
     credits: [credit(1), credit(2)],
     deliveries: [
@@ -339,6 +434,7 @@ export const storageStates: Record<string, () => StoreRows> = {
       checksDelivery(6, at(12), [["9002", "job 9002", "failure"]]),
       checksDelivery(7, at(13), [["9003", "job 9003", "success"]]),
       checksDelivery(6, at(14), [["9005", "job 9005", ""]]),
+      checksDelivery(7, at(61), [["9004", "job 9004", "success"]]),
     ],
     runs: [
       runRow("800", at(10), { rank: 2, status: "in_progress", pulls: [6], created: at(9) }),
@@ -349,7 +445,25 @@ export const storageStates: Record<string, () => StoreRows> = {
       jobRow("9001", "800", at(11), { started: at(10) }),
       jobRow("9002", "801", at(15), { conclusion: "failure", created: at(11) }),
       jobRow("9003", "802", at(16), { completed: at(15) }),
-      jobRow("9004", "802", at(16)),
+      jobRow("9004", "802", at(17), { completed: at(16) }),
+      jobRow("9003", "802", at(61), { rank: 1, status: "queued", conclusion: "" }),
+    ],
+  }),
+  "same-observation window change": () => ({
+    credits: [credit(73), credit(78), credit(79)],
+    deliveries: [
+      pullDelivery(73, at(30)),
+      pullDelivery(78, at(115)),
+      pullDelivery(79, at(115)),
+      checksDelivery(73, at(10), [["90173", "only-check-73", "failure"]]),
+      checksDelivery(78, at(10), [["90178", "only-check-78", "failure"]]),
+    ],
+    runs: [
+      runRow("8123", at(5), { rank: 3, status: "completed", event: "merge_group", pulls: [] }),
+    ],
+    jobs: [
+      jobRow("90173", "8123", at(119), { created: at(100), conclusion: "failure" }),
+      jobRow("90178", "8123", at(110), { created: at(95), conclusion: "failure" }),
     ],
   }),
   queue: () => ({
@@ -560,6 +674,15 @@ export const incrementalCases: Record<string, { state: string; cut: TimeRange; f
   },
   "a new run linking two pull requests": { state: "new run links two", cut: next },
   "a pull request losing its credit": { state: "lost credit", cut: next },
+  "a repository made private, with nothing else changing": {
+    first: "second repository",
+    state: "history",
+    cut: next,
+  },
+  "a repository made public, with nothing else changing": {
+    state: "second repository",
+    cut: next,
+  },
   "the census recording a merge": { state: "census merge", cut: next },
   "the window start moving past a pull request's receipts": {
     state: "history",
@@ -632,6 +755,11 @@ export const storageSequences = {
   "waiting and pending": [{ state: "waiting and pending", cut: oneRefresh }],
   workflow: [{ state: "workflow", cut: oneRefresh }],
   links: [{ state: "links", cut: oneRefresh }],
+  [eightReceiptStep.state]: [eightReceiptStep],
+  "same-observation window change": [0, 20, 0].map((from) => ({
+    state: "same-observation window change",
+    cut: { from: at(from), to: at(180) },
+  })),
   queue: [{ state: "queue", cut: oneRefresh }],
   heads: [{ state: "heads", cut: oneRefresh }],
   "a failed refresh": [

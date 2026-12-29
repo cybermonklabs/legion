@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { type Ref, useEffect, useState } from "react";
-import type { Coverage, Receipt } from "../../shared/contract";
+import { type Coverage, type Receipt, replicaStatusUnavailable } from "../../shared/contract";
 import { coverageClass, loadErrorClass } from "../../shared/page-markers";
 import { dataAge } from "./data-age";
 
@@ -88,6 +88,18 @@ function DataAge({ receipt }: { receipt: Receipt }) {
   );
 }
 
+export function ReplicaStatusNotice({ coverage }: Pick<Receipt, "coverage">) {
+  const unchecked = coverage.filter(
+    ({ detail, state }) => state === "unknown" && detail === replicaStatusUnavailable
+  );
+  if (unchecked.length === 0) return null;
+  return (
+    <span>
+      {[...new Set(unchecked.map(({ source }) => source))].join(", ")}. {replicaStatusUnavailable}
+    </span>
+  );
+}
+
 export function CoverageNotice({
   receipt,
   selectionIncomplete,
@@ -129,6 +141,7 @@ export function CoverageNotice({
         )}
         {surface.loading && <span className="surface-loading">{surface.loading}</span>}
         <DataAge receipt={receipt} />
+        <ReplicaStatusNotice coverage={receipt.coverage} />
       </summary>
       <div className="coverage-detail">
         {receipt.refreshError && (

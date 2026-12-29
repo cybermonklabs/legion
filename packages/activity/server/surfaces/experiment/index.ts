@@ -1,6 +1,5 @@
 import { parseExperimentWindow } from "../../../shared/experiment-window";
 import { defineRoute, HttpError } from "../../http";
-import { identifier, param } from "../../pages";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListParameters, experimentListSchema, experimentSchema } from "./contract";
@@ -76,15 +75,12 @@ export function routes({ model }: SurfaceDependencies) {
       experiments: true,
       fixedWindow: parseExperimentWindow,
       summary:
-        "Read one page of the experiments with sessions in the selected window, most sessions first, then by ID, with the exact number of such experiments. The window includes its start and excludes its end, and spans at most 168 hours.",
+        "Read one page of the confirmed experiments with sessions in the selected window, most sessions first, then by ID. The total is unknown if membership is incomplete. The window includes its start and excludes its end, and spans at most 168 hours.",
       parameters: experimentListParameters,
       handle({ selection, url }) {
         const page = { limit: pageNumber(url, "limit"), offset: pageNumber(url, "offset") };
-        return withExperimentSelection(
-          model,
-          selection,
-          (read) => readExperimentList(model.db, read, page),
-          param(url, "generation", identifier)
+        return withExperimentSelection(model, selection, (read) =>
+          readExperimentList(model.db, read, page)
         );
       },
     }),

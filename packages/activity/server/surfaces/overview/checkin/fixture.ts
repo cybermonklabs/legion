@@ -31,6 +31,7 @@ export async function prepared(
 ) {
   const result = await step.prepare(cut, AbortSignal.timeout(timeoutMs), {
     db,
+    generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
     last,
     budgetEndsAt: Date.now() + timeoutMs,
   });
@@ -41,7 +42,7 @@ export const epoch = Date.parse("2026-12-23T00:00:00Z");
 export const iso = (offset: number) => new Date(epoch + offset).toISOString();
 export const bounds = { from: iso(0), to: iso(200) };
 export const selection: Selection = {
-  scope: { kind: "roots", roots: ["VLX-5003", "VLX-5011"] },
+  scope: { kind: "roots", roots: ["MAPLE-3001", "MAPLE-3002"] },
   window: bounds,
 };
 export const caller = "reader@example.org";
@@ -71,7 +72,7 @@ export const dispatch = (
 ) => ({
   id,
   kind: type,
-  issueKey: options.issueKey ?? "VLX-5003",
+  issueKey: options.issueKey ?? "MAPLE-3001",
   at: epoch + n,
   observedAt: epoch + (options.observed ?? n + 1),
   actor: options.actor ?? "session-1",
@@ -139,8 +140,8 @@ export async function fixture(
       session_spans_generation_id = 'first'`
   ).run(cut.from, cut.to, cut.observedAt, cut.observedAt);
   db.run(`INSERT INTO issues (issue_key, project, title, status) VALUES
-    ('VLX-5003', 'VLX', 'Root A', 'todo'), ('VLX-5011', 'VLX', 'Root B', 'todo'),
-    ('VLX-5500', 'VLX', 'Outside', 'todo')`);
+    ('MAPLE-3001', 'MAPLE', 'Root A', 'todo'), ('MAPLE-3002', 'MAPLE', 'Root B', 'todo'),
+    ('MAPLE-3013', 'MAPLE', 'Outside', 'todo')`);
   const started = performance.now();
   for (const step of checkinRefresh(sourceReader(dispatchRows))) {
     const write = await prepared(step, { ...cut, previous: null }, db);

@@ -2,14 +2,14 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { errorSchema } from "../shared/contract";
+import { summarySchema } from "../shared/timeline";
 import { healthPath } from "./http";
 import { start } from "./index";
-import { refreshOperations } from "./model";
 import { serviceEntry, serviceSettings } from "./service.fixture";
-import { storeAnswer } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 
 // One real service, with its read workers and writer, on an empty read model. Its store holds the
-// writer's first query until `failFirst`, then refuses it, so the first refresh fails; the next
+// writer's first data query until `failFirst`, then refuses it, so the first refresh fails; the next
 // try's queries wait for `answerRest`, then get no rows, so the first generation publishes. The
 // rows below follow that one read model in order.
 const caller = { "Tailscale-User-Login": "operator@example.com" };
@@ -19,7 +19,7 @@ let queries = 0;
 const store = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
-  async fetch() {
+  fetch: withReplicaFixture(async () => {
     queries++;
     if (queries === 1) {
       await failFirst.promise;
@@ -28,7 +28,7 @@ const store = Bun.serve({
     }
     await answerRest.promise;
     return storeAnswer("");
-  },
+  }),
 });
 let service: { url: URL; stop(): Promise<void> } | undefined;
 
@@ -63,10 +63,10 @@ const startIdentity = (body: unknown) => (body as { started?: unknown } | null)?
 let serviceStart: unknown;
 
 test("while the first refresh runs, health and data reads say warming with the writer's stage", async () => {
-  const step = `Step ${refreshOperations.indexOf("reading issues") + 1} of ${refreshOperations.length}: reading issues.`;
+  const step = /Step [1-9]\d* of [1-9]\d*: reading project visibility\./;
   const warming = await until("health to name the writer's stage", async () => {
     const answer = await health();
-    return detail(answer.body).includes(step) && answer;
+    return step.test(detail(answer.body)) && answer;
   });
   expect([warming.status, state(warming.body)]).toEqual([503, "warming"]);
   serviceStart = startIdentity(warming.body);
@@ -82,12 +82,12 @@ test("while the first refresh runs, health and data reads say warming with the w
 test("once the first refresh fails, health and data reads say so, with the reason and the next try", async () => {
   failFirst.resolve();
   const reason =
-    "Activity could not prepare its first data set. Activity refresh failed while reading issues.";
+    "Activity could not prepare its first data set. Activity refresh failed while reading project visibility.";
   // The read model records the reason before the writer's report of the next try arrives, so the
   // words gain the next try a moment later. The next try starts 1 s after the failure, so they
   // name its time or say that it runs.
   const words =
-    /^Activity could not prepare its first data set\. Activity refresh failed while reading issues\. (The next try starts at \d\d:\d\d UTC|A new try is running: step \d+ of \d+: [a-z ]+)\.$/;
+    /^Activity could not prepare its first data set\. Activity refresh failed while reading project visibility\. (The next try starts at \d\d:\d\d UTC|A new try is running: step \d+ of \d+: [a-z ]+)\.$/;
   const failed = await until(
     "health to say the refresh failed and when it runs again",
     async () => {
@@ -111,5 +111,10 @@ test("once the first generation is published, health says ready and data reads a
   });
   expect(state(ready.body)).toBe("ready");
   expect(startIdentity(ready.body)).toBe(serviceStart);
-  expect((await read()).status).toBe(200);
+  const data = await read();
+  expect(data.status).toBe(200);
+  const { receipt } = summarySchema.parse(data.body);
+  expect(receipt.refreshError).toBeNull();
+  expect(Date.parse(receipt.window.to) - Date.parse(receipt.window.from)).toBe(24 * 60 * 60_000);
+  expect(Date.parse(receipt.publishedAt)).toBeGreaterThanOrEqual(Date.parse(receipt.window.to));
 });
