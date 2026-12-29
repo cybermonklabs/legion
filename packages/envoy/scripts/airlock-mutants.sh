@@ -97,8 +97,8 @@ ENVOY_TEST_BINARIES manifest.
                             byte order of the names (1 <= i <= n), and print `part <i> of <n>: <k>
                             of the <all> mutants`
   <name>                    a patch's file name, with or without the .patch suffix (for example
-                            go-carries-value or proxy-connect-carried); with no name, every
-                            mutant of the four directories and every nats-*.patch
+                            policy-block-not-in-digest or proxy-connect-carried); with no name,
+                            every mutant of the four directories and every nats-*.patch
 
 No patch is ever applied to this repository. It prints one PASS:, FAIL:, UNKNOWN: or SKIPPED:
 line per mutant (APPLIES: or FAIL: with --apply-only) and a summary naming each mutant that was
