@@ -70,6 +70,21 @@ The longest write request in a sample of production's access log took 46,578 ms,
 The sample contains 20,000 write requests lasting at least one second, from 2026-11-16 00:55Z to 2026-11-19 21:22Z; it does not bound every production write.
 In the event log on 2026-11-19, an event was up to 249 s older than an event with a lower id, and up to 8.9 s older than an event with a lower sequence within one issue.
 
+**What a read at a cut builds.**
+A shadow gives every row its table held at the cut, so a statement that keeps few of them can first pick those by a test of the present rows, and then read only the picked rows at the cut.
+The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
+`GET /api/v1/asks/open` picks, of the asks of its project or its session that the caller may see, those that are open now or that closed after the cut by their row's own time (`asof.OpenAskCandidates`).
+With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
+A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
+`GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
+The text of a document picks the asks whose block stands in it now, and every ask of its issue, since an ask block can move to another document of its issue (`asof.BlockAskCandidates`).
+A block with no ask of its own can be a copy, and the read that looks for its source picks the asks of the issue's documents, or of the project's documents where the text is on no issue.
+The state of a delivery attempt comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
+So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
+Each pick is joined by a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents, issues or attempts, and write what does not fit in memory to disk.
+A post kept for a role with no holder has a receipt that names no agent.
+From the reply that answers it on, a read at a cut names the agent that its row names.
+
 **What a read at a cut costs.**
 On a copy of 1,307,926 production events in a gVisor pod, the first issue listing took 2.9 s for 1,410 issues, 4.9 s for 5,465 issues and 12.7 s for 14,289 issues at the newest event.
 The time grows with the issues at the cut, because the listing names `issues` in several places and PostgreSQL rebuilds the issues from their events at each one.

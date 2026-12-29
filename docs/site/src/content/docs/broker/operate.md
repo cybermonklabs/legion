@@ -970,9 +970,11 @@ session or thumbprint and a negative generation among them; a machine the list d
 `403 PANE_REGISTRAR_NOT_LISTED`, naming it, the one `403` of the route that the Legion daemon's
 renewal tries again; a machine whose exchange entry names no person or gives a job list
 `403 MACHINE_REFUSED`, since a pane's token acts for that entry's person; and a session that is
-another caller's own, a `legion-daemon:` name, a person's pod's name or the session the
-machine's own entry fixes, `400 SESSION_INVALID`, since a pane that traded under it would act as
-that caller.
+another caller's own, a `legion-daemon:` name, a person's pod's name or a session any exchange
+entry fixes (the machine's own, another machine's or the actor pilot's), `400 SESSION_INVALID`,
+since a pane that traded under it would act as that caller. The route reads who holds a name, for
+the `409` below, only after these checks, so a name an exchange entry fixes is refused `400` and
+never `409`.
 
 A session name belongs, for good, to the person the machine that first registered it acts for: the
 person its exchange entry names (the table `pane_session_registrars`, migrations 0070 and 0073,
@@ -1012,35 +1014,34 @@ it replaced where it put another key on a live registration.
 The pane trades with `subject_token_type` `urn:envoy:params:oauth:token-type:pane-session`, the
 registration's `machine` as its `subject_token`, its `session` and a DPoP proof of the registered
 key. The exchange admits that trade only under a live, unreleased registration of that machine and
-session bound to that key, and only while an exchange entry lists the machine, names a person, gives
-no job list and fixes a session other than the pane's, and that person is the one the name belongs
-to, so a registration a machine wrote while its entry named another person admits nothing once the
-entry changes. The trade then claims the name as every trade does, under the machine's principal;
-where another machine holds the name and last claimed it through a pane's trade (the column `pane`
-of `oauth_session_bindings`, migration 0074, which each trade that makes or keeps its own principal
-the holder sets), the trade takes it from that machine when the name belongs to the pane's person
-(the person its registration records or, where it records none, the one its first machine's entry
-names now), whatever the holding machine's entry names now, and logs `broker: the token exchange
-took a session name for a pane from another machine of the pane's person` at INFO, so the panes of
-two machines of one person trade under one name in turn, and a machine whose entry an operator
-moves to another person leaves the names its panes held to the first person's other machines. A
-name that machine holds
-through any other trade, its pods' among them, stays with it until it trades under the name
-through a pane again, as does a name another person's identity holds or one the configuration
-fixes, and the trade is refused with the held-name `invalid_grant`. A binding written before
-migration 0074 counts as held through a pane's trade where its holder is the machine that first
-registered the name's panes and no pod-session registration names it. The token is that session's
-own, built from the entry as a registered pod's trade is: the entry's person and project under the
-named scope, and never `legion-status`, the `issue-create` scope or a launcher credential. So a pane
-holds neither the machine's token nor any way to mint the daemon's own session's token. Every other
-pane trade is refused `400 invalid_grant`, in one sentence that names the session alone, so a caller
-cannot tell an unregistered session from a released one, a registration bound to another key, an
-entry that no longer qualifies or names another person than the name's, the entry's own fixed
-session or a `legion-daemon:` name. A trade proved with a key other than the registration's also
-logs `broker: the token exchange refused a pane's trade proved with a key other than the one its
-registration is bound to` at WARN, naming the machine, the session and both thumbprints. A pane
-trade that asks for `read` narrows as every other trade does, and one that asks for projects the
-entry does not give is refused as the entry's own trade refuses it.
+session bound to that key, only while an exchange entry lists the machine, names a person and gives
+no job list, only when no exchange entry fixes the pane's session, and only while that person is
+the one the name belongs to, so a registration a machine wrote while its entry named another person
+admits nothing once the entry changes. The trade then claims the name as every trade does, under
+the machine's principal; where another machine holds the name and last claimed it through a pane's
+trade (the column `pane` of `oauth_session_bindings`, migration 0074, which each trade that makes
+or keeps its own principal the holder sets), the trade takes it from that machine when the name
+belongs to the pane's person (the person its registration records or, where it records none, the
+one its first machine's entry names now), whatever the holding machine's entry names now, and logs
+`broker: the token exchange took a session name for a pane from another machine of the pane's
+person` at INFO, so the panes of two machines of one person trade under one name in turn, and a
+machine whose entry an operator moves to another person leaves the names its panes held to the
+first person's other machines. A name that machine holds through any other trade, its pods' among
+them, stays with it until it trades under the name through a pane again, as does a name another
+person's identity holds, and the trade is refused with the held-name `invalid_grant`. A binding
+written before migration 0074 counts as held through a pane's trade where its holder is the machine
+that first registered the name's panes and no pod-session registration names it. The token is that
+session's own, built from the entry as a registered pod's trade is: the entry's person and project
+under the named scope, and never `legion-status`, the `issue-create` scope or a launcher
+credential. So a pane holds neither the machine's token nor any way to mint the daemon's own
+session's token. A pane trade is refused `400 invalid_grant`, with the same description, for an
+unregistered session, a released one, a registration bound to another key, an entry that no
+longer qualifies or names another person than the name's, a session an exchange entry fixes or a
+`legion-daemon:` name. A trade proved with a key other than the registration's also logs `broker:
+the token exchange refused a pane's trade proved with a key other than the one its registration is
+bound to` at WARN, naming the machine, the session and both thumbprints. A pane trade that asks for
+`read` narrows as every other trade does, and one that asks for projects the entry does not give
+is refused as the entry's own trade refuses it.
 
 The daemon releases a pane's registration as the pane ends, at
 `POST /v1/oauth/exchange/pane-sessions/release`, authenticated as at the registration. The body is
@@ -1724,10 +1725,10 @@ entry that names a project and no person: an entry that names a project names it
 account entry's token that names a project is personless. A broker of a build older than the entry
 naming no person refuses to start on one, and an Envoy listener or a Dispatch of a build older than
 it answers such a token `401`, so deploy the broker, Dispatch and every Envoy listener before you
-write one. For the same reason, before you roll the broker, Dispatch or an Envoy listener back to a
+write one. For the same reason, before you roll the broker or an Envoy listener back to a
 build older than this release, remove every entry that names no person and redeploy the broker: an
-older broker refuses to start on such an entry and restarts in a loop, and an older Dispatch or
-listener answers the account's tokens `401`. Bring the session images' pi-envoy and claude-envoy
+older broker refuses to start on such an entry and restarts in a loop, and an older listener
+answers the account's tokens `401`. Bring the session images' pi-envoy and claude-envoy
 builds that carry the same release's `dispatch` command there first too: an older `dispatch whoami`
 ignores Dispatch's `sign_in_required` and tells such a session that its writes are refused, though
 they succeed.
@@ -2135,11 +2136,17 @@ The setting names what the registrar may grant the dedicated account: the person
 Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
 Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_NATS_HOLD_READERS` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
 The broker refuses a pane session registration or a pane's trade for the pilot account, also when a registration row already exists.
+The broker also refuses pane registrations and trades under the pilot's session, even if no live
+hold exists or an older pane registration still exists.
 If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
 
 The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation`, `thumbprint` and the grant: `person`, `project_scope` and `projects`.
 The grant must be the setting's person and project, with `project_scope` `named`. The broker refuses a grant of another person, another or a second project, or another scope with `403 ACTOR_GRANT_BEYOND_AUTHORITY`.
 The binding stores the grant, and each token that the binding issues or renews carries that grant.
+In the same transaction, the broker holds the session name for the pilot account alone, including
+on a retry of a valid registration. It refuses other identities' trades under that name and logs
+when registration takes the name from a live holder. Tokens already issued to that holder keep
+their expiry (`BROKER_ACCESS_TOKEN_SECONDS`).
 The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
 The answer carries `binding_id`, `owner` and `binding_generation`.
 To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.
@@ -2630,8 +2637,7 @@ stop the broker. The check does not print response content. Remove the setting a
 collecting the result.
 
 Deploy Dispatch's route restriction before adding the `dispatch-judge` exchange entry.
-If rolling back Dispatch after adding the entry, remove the entry first. Before removing
-the route restriction, wait for any issued judge tokens to expire or revoke them.
+Before removing the route restriction, wait for any issued judge tokens to expire or revoke them.
 
 ## Moving the store to another prefix
 
@@ -5243,7 +5249,7 @@ the release before ignores them.
 The refusal names the version, what the database records and what the image's file is:
 
 ```text
-migrations refused, none applied: version 32 is recorded as 0032_another_branch.up.sql sha256:<recorded>, and this build's file of version 32 is 0032_oauth_pod_sessions_binding.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead), add this line to 0032_oauth_pod_sessions_binding.up.sql, after the replaces lines it has (its first replaces line names the identity version 32 first shipped with): -- replaces: 0032_another_branch.up.sql sha256:<recorded>
+migrations refused, none applied: version 32 is recorded as 0032_another_branch.up.sql sha256:<recorded>, and this build's file of version 32 is 0032_oauth_pod_sessions_binding.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, and need not keep its data, reset it (drop it, create it empty and let the server migrate it); otherwise start again the release that last ran on it, unless a migration was applied since; if the edit is intended (a replaces line is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's tests show; otherwise put the landed file back, or reset a database that need not keep its data), add this line to 0032_oauth_pod_sessions_binding.up.sql, after the replaces lines it has (its first replaces line names the identity version 32 first shipped with): -- replaces: 0032_another_branch.up.sql sha256:<recorded>
 ```
 
 A refusal of the applied text says so instead (`the text applied under it has sha256 …`), and

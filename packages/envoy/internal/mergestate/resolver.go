@@ -10,9 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// ErrNoInstalledRepository is a topic's resolution that no installation of the App names: only an
-// installation of the App on the repository changes it, so the reader waits UnresolvedWait before
-// it resolves the topic again.
+// ErrNoInstalledRepository is a topic's resolution that no installation of the App names, and a pull
+// request's lookup or token that none covers: only an installation of the App on the repository
+// changes it, so the reader waits UnresolvedWait before it tries again.
 var ErrNoInstalledRepository = errors.New("no installed repository")
 
 type Installation struct {

@@ -12,7 +12,7 @@ body: |-
     which lists only its tree's repositories, so a private repository of another owner that the
     push could write read as unknown, and the push to it was scanned as a push to a public
     repository. Where that read gives no answer, gh reads as before, and the refusal of a
-    theorem-labs destination whose visibility stays unknown, or the summary line of a push scanned
+    destination in the deployment's organization whose visibility stays unknown, or the summary line of a push scanned
     as public for that reason, also says why the push's own read failed. Every other read is
     unchanged: the held fuzz target list, another remote's visibility, the gh guard's reads, and
     every read of a push made outside such a profile.

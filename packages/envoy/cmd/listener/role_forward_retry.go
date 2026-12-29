@@ -43,7 +43,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, stored.Keep)
 	switch {
 	case err != nil:
-		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
+		s.maybeStored(fmt.Errorf("%w: %v, and its withdrawal could not be confirmed: %v", errLateFrameUnsettled, late, err))
 		return true, nil
 	case withdrawn:
 		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: bus.ForwardKeep(s.item.Topic, stored.Keep)}
@@ -76,9 +76,11 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)
 	if errors.Is(err, errLateFrameKeyConflict) {
-		s.record.holder = s.holder
-		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
-		s.settle(sendDeliveryFailed)
+		s.refuse(nil, func() {
+			s.record.holder = s.holder
+			s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
+			s.settle(sendDeliveryFailed)
+		})
 		return held, stored, false, true
 	}
 	if err != nil {
