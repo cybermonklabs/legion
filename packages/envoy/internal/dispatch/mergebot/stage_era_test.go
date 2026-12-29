@@ -52,9 +52,7 @@ func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
 			r.g.mu.Lock()
 			delete(r.g.jobs, 100)
 			r.g.mu.Unlock()
-			for range 4 {
-				r.step(t)
-			}
+			r.landSteps(t, g, 4)
 
 			all := r.all(t)
 			if len(all) != 2 {
@@ -62,7 +60,7 @@ func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
 			}
 			stage, land := all[0], all[1]
 			finish(land, nil)
-			r.step(t)
+			r.landSteps(t, g, 2)
 			land = r.all(t)[1]
 			var journalled int
 			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1 and staging=$2`, stagingRepo, stage.ID).Scan(&journalled); err != nil {
@@ -133,7 +131,7 @@ func TestMergeBotLandsDirectSettlesStageEraHalves(t *testing.T) {
 		if ok, err := r.s.StartStaging(t.Context(), stalled, nil); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
-		if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, stalled.ID, stalled.Progress(), "temporary worker outage", mergebot.ModeStage); err != nil || !ok {
+		if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, stalled.ID, stalled.Progress(), "temporary worker outage", mergebot.ModeStage, nil); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 

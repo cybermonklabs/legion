@@ -120,18 +120,21 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	r.issue("ACME-2", "ACME", 2, bRank)
 	r.a = h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "#1\n"})
 	h.OpenLinked(1, "ACME-1", r.a, "b1", "main")
-	decision := opts.decision
-	if decision == "" {
-		decision = mergewindow.ReviewDecisionApproved
-	}
-	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable, p.ReviewDecision = mergewindow.MergeableYes, decision })
+	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
+		p.Mergeable = mergewindow.MergeableYes
+		if opts.decision != "" {
+			p.ReviewDecision = opts.decision
+		}
+	})
 	first := holderStart()
 	if opts.first != nil {
 		first = *opts.first
 	}
 	r.firstRead = h.Clock.Now()
 	r.read(1, r.a, first)
-	h.Approve(1, r.a)
+	if opts.decision == "" {
+		h.Approve(1, r.a)
+	}
 	r.b = r.open(2, "ACME-2", true, "s.txt")
 	if opts.bInFlight {
 		r.read(2, r.b, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "failure", holderActions)}})
@@ -308,7 +311,7 @@ func (r *holderRig) wouldTake() mergewindow.BotTake {
 	if i < 0 {
 		r.t.Fatal("#1 is not in the last pass's snapshot")
 	}
-	return r.h.Evaluator.Bot.WouldTake(r.t.Context(), s, s.PullRequests[i])
+	return r.h.Evaluator.Bot.WouldTake(r.t.Context(), s, s.PullRequests[i], mergewindow.BaseHeads(s)[s.PullRequests[i].BaseRef])
 }
 
 func (r *holderRig) mergeMain(head string) string {
@@ -419,7 +422,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 	}{
 		{"failed_frees", []string{"failure"}},
 		{"cancelled_frees", []string{"cancelled"}},
-		{"ended_without_pass_frees", []string{"neutral", "skipped"}},
+		{"ended_without_pass_frees", []string{"timed_out", "action_required"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -438,13 +441,13 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		})
 	}
 
-	t.Run("unpinned_neutral_beside_pending_frees", func(t *testing.T) {
+	t.Run("unpinned_failure_beside_pending_frees", func(t *testing.T) {
 		t.Parallel()
-		first := holderStart(completedRun("legacy", "neutral", holderOther))
+		first := holderStart(completedRun("legacy", "failure", holderOther))
 		first.statuses = map[string]string{"legacy": "pending"}
 		r := newHolderRig(t, holderOptions{unpinned: true, first: &first})
 		r.pass(false)
-		r.requireFreed("legacy, pinned to no App, neutral beside a pending legacy status")
+		r.requireFreed("legacy, pinned to no App, failed beside a pending legacy status")
 	})
 
 	t.Run("status_only_starts_limit", func(t *testing.T) {
@@ -522,6 +525,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r.read(1, merge, holderStart())
 		r.h.Approve(1, merge)
 		r.a = merge
+		r.h.ReadGitHub(2)
 		r.at(start, 80*time.Minute)
 		r.pass(false)
 		restart := r.requireHolds("the merge of main at 80 minutes", "ci-ok shows it", merge)
@@ -567,7 +571,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 			admission = e.Admissions[k]
 		}
 		results := mergebot.IssueResults{Read: true}
-		ready := mergebot.Ready(s.PullRequests[i], admission, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
+		ready := mergebot.Ready(s.PullRequests[i], admission, results, s.DefaultBranch, mergewindow.BaseHeads(s)[s.PullRequests[i].BaseRef], s.Producer.DispatchApp)
 		if ready.Ready || ready.Reason != mergebot.LeftOutCIOKNotPassed {
 			t.Fatalf("the bot's readiness of #1, a running holder, is %+v; want it refused for ci-ok", ready)
 		}
@@ -770,6 +774,7 @@ func TestARepinMovesNoRunningHolderLimit(t *testing.T) {
 	r.at(r.firstRead, time.Hour)
 	r.read(1, r.a, holderRead{runs: []holderRun{queuedRun("ci-ok", appX), queuedRun("ci-ok", appY), completedRun("pr-title", "success", holderActions)}})
 	r.h.PinChecks(appY, "ci-ok")
+	r.h.ReadGitHub(1, 2)
 	r.pass(false)
 	r.requireHeld(t, "the rules take ci-ok from App Y at T+60m, whose run is queued", 2, 1)
 	r.at(r.firstRead, holderLimit+time.Minute)

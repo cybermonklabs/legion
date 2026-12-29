@@ -137,13 +137,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "300000")
 		},
-		"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{
-				"DISPATCH_MERGE_WINDOW_REPOS":          "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":     "http://merge-window.example:8780",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval",
-			}), "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID", "123456")
-		},
 		"DISPATCH_APP_ID": func(t *testing.T) {
 			load := func(value string) (*auth.AppConfig, error) {
 				app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": value}), t.TempDir())

@@ -213,7 +213,6 @@
 ["TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket"]	120
 ["TestMaxConnAgeHandlerPassesARequestWithNoAcceptTime"]	120
 ["TestMaxConnAgeKeepsAYoungConnection"]	120
-["TestMergeBotBootBarrierIsScopedToEnabledModes"]	120
 ["TestMergeBotBrokerSettings"]	120
 ["TestMergeBotGroupSizesSetting"]	120
 ["TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos"]	120
@@ -233,7 +232,6 @@
 ["TestMergeGroupCancelsSetting"]	120
 ["TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache"]	120
 ["TestMergeStateQueryReadsEveryRepositoryOfTheBatch"]	120
-["TestMergeWindowApprovalCheckSetting"]	120
 ["TestMergeWindowQueueCapsSetting"]	120
 ["TestMergeWindowRepositoriesSetting"]	120
 ["TestMergeWindowRepositoryRule"]	120

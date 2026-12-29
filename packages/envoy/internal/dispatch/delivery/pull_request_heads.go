@@ -1624,6 +1624,12 @@ func (a HeadAnswers) args() []any {
 	}
 }
 
+// CIRecordRepo is, for a pull_request_heads row h, the repository whose CI record and CI checks map
+// the results read at its head: the repository Dispatch read the pull request through
+// (read_via), else its own. The merge bot's landing guard reads the same expression
+// (mergebotstore.Store.CIRecordRevisions).
+const CIRecordRepo = `coalesce(h.read_via, h.repo)`
+
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
@@ -1631,7 +1637,7 @@ var headsAttributedQuery = `
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
 			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, ci_read_whole_sha, ci_read_whole_asks
 		from (
-			select coalesce(h.read_via, h.repo) as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
+			select ` + CIRecordRepo + ` as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
 				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks
 			from pull_request_heads h

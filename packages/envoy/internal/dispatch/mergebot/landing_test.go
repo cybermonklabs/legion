@@ -16,10 +16,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type landingGitHub struct {
@@ -141,7 +143,12 @@ func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (me
 	if !ok {
 		return mergebot.PullRequestState{}, fmt.Errorf("no pull request #%d", number)
 	}
-	return mergebot.PullRequestState{Head: p.head, Base: p.base, Merged: p.merged, Closed: p.closed, MergedAt: p.mergedAt, MergeCommit: p.mergeCommit}, nil
+	sha := g.main
+	var lower int
+	if _, err := fmt.Sscanf(p.base, "branch-%d", &lower); err == nil && g.pulls[lower] != nil {
+		sha = g.pulls[lower].head
+	}
+	return mergebot.PullRequestState{Head: p.head, Base: p.base, BaseSHA: sha, Merged: p.merged, Closed: p.closed, MergedAt: p.mergedAt, MergeCommit: p.mergeCommit}, nil
 }
 
 func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebot.HeadCheck, error) {
@@ -183,7 +190,12 @@ func (g *landingGitHub) Commit(_ context.Context, _ string, sha string) (mergebo
 	return c, nil
 }
 
-func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.CheckRunPost) (int64, error) {
+func (g *landingGitHub) PostCheck(ctx context.Context, _ string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	if beforeSend != nil {
+		if err := beforeSend(ctx); err != nil {
+			return 0, err
+		}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if post.Name != "merge-bot" {
@@ -403,6 +415,11 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 		g.pulls[m.Number] = &landingPull{head: m.Head, base: base}
 		r.g.pull[m.Number] = mergebot.PullRequestState{Head: m.Head}
 	}
+	for i := range r.readiness.Snapshot.PullRequests {
+		o := r.readiness.Snapshot.PullRequests[i].GitHubReadiness
+		o.Rules.Required = append(o.Rules.Required, checknames.MergeBotCheck)
+		o.Rules.Checks.CheckApps[checknames.MergeBotCheck] = []int64{mergewindow.MergeBotApp}
+	}
 	g.members = len(r.group.Members)
 	r.b.StagingGitHub, r.b.Writes = g, g
 	r.b.WindowLease = landingLease(r.p)
@@ -418,10 +435,30 @@ func landingLease(p *store.Pool) func(context.Context, func(context.Context) err
 
 func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
-	return landingRigOn(t, newStagingRig(t), layers...)
+	return newLandingRigWithSize(t, 4, layers...)
+}
+
+func newLandingRigWithSize(t *testing.T, size int, layers ...int) (*stagingRig, *landingGitHub) {
+	t.Helper()
+	return finishLandingRig(t, newStagingRig(t), size, layers...)
+}
+
+func finishLandingRig(t *testing.T, r *stagingRig, size int, layers ...int) (*stagingRig, *landingGitHub) {
+	t.Helper()
+	if size != len(r.group.Members) {
+		r.group.Members = r.group.Members[:size]
+		r.group.Size = size
+		r.recordGroup(t)
+	}
+	return startLandingRig(t, r, layers...)
 }
 
 func landingRigOn(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *landingGitHub) {
+	t.Helper()
+	return startLandingRig(t, r, layers...)
+}
+
+func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
 	var stacks [][]int
 	if len(layers) > 1 {
@@ -430,12 +467,16 @@ func landingRigOn(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *lan
 				r.group.Members[i].Lower = r.group.Members[i-1].Number
 			}
 		}
+		base := r.group.BaseSHA
 		for i, n := range layers {
 			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
 			pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
 			if i > 0 {
 				pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
 			}
+			setStagingGitHubInputs(pr, base)
+			pr.GitHubReadiness.Rules.Ref = botBranch
+			base = pr.Head
 		}
 		stacks = append(stacks, layers)
 		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
@@ -472,6 +513,38 @@ func useBuildTesterForLanding(t *testing.T, r *stagingRig) func(mergebot.Staging
 	return finish
 }
 
+func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
+	t.Helper()
+	for range n {
+		s := &r.readiness.Snapshot
+		if s.BaseSHA != g.main {
+			s.BaseSHA = g.main
+			stamp := time.Now().UTC()
+			for i := range s.PullRequests {
+				p := &s.PullRequests[i]
+				if o := p.GitHubReadiness; o != nil && p.BaseRef == s.DefaultBranch {
+					o.ReadAt = stamp
+					o.Base = g.main
+					if o.MergeChecks != nil {
+						o.MergeChecks.Commit = "test-merge-" + g.main + "-" + p.Head
+					}
+				}
+			}
+			s.GitHubReadinessCompleteAt = &stamp
+			e := &r.readiness.Evaluation
+			e.InputFingerprint = "landing-fixture:" + g.main
+			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set completed=$2 where repo=$1`, r.group.Repo, e.InputFingerprint); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&e.PassAt); err != nil {
+				t.Fatal(err)
+			}
+			e.Judgement = storetest.Judgement(t, r.p, e.PassAt)
+		}
+		r.step(t)
+	}
+}
+
 func landed(t *testing.T, r *stagingRig) bool {
 	t.Helper()
 	s := r.first(t)
@@ -496,7 +569,7 @@ func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	if push := r.first(t).Pushes[0]; push.Run != 0 {
 		t.Fatalf("build-service push carries GitHub run %d", push.Run)
 	}
-	r.step(t)
+	r.landSteps(t, g, 4)
 	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, want) {
 		t.Fatalf("merges = %v, want %v", got, want)
@@ -518,7 +591,7 @@ func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
 		t.Fatalf("want one build-service push without a GitHub run, got %+v", staging.Pushes)
 	}
 	run := fmt.Sprintf("build:%s/%d", staging.ID, staging.Pushes[0].N)
-	r.step(t)
+	r.landSteps(t, g, 4)
 	var want []string
 	for n := 1; n <= 4; n++ {
 		want = append(want, fmt.Sprintf("Train-Run: %s\nTrain-Member: #%d head-%d", run, n, n))
@@ -622,7 +695,7 @@ func TestMergeBotLandsAnUrgentReleaseMemberWithTheReleaseLane(t *testing.T) {
 	run := fmt.Sprintf("build:%s/%d", staging.ID, staging.Pushes[0].N)
 	i := slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })
 	r.readiness.Snapshot.PullRequests[i].Labels = append(r.readiness.Snapshot.PullRequests[i].Labels, "Urgent-Release")
-	r.step(t)
+	r.landSteps(t, g, 4)
 	var want []string
 	for n := 1; n <= 4; n++ {
 		message := fmt.Sprintf("Train-Run: %s\nTrain-Member: #%d head-%d", run, n, n)
@@ -666,7 +739,7 @@ func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 			commit.Message += "\n\nTrain-Run: wrong-run"
 			g.commits[g.main] = commit
 		}
-		r.step(t)
+		r.landSteps(t, g, 2)
 		failure := landingFailure(t, r)
 		if landed(t, r) || !slices.Contains(g.calls, "auto-merge #2") ||
 			!strings.Contains(failure, "#2's squash "+g.pulls[2].mergeCommit+" "+noTrailers+" for run "+run) {
@@ -677,7 +750,7 @@ func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.lose[1] = true
 		r.step(t)
-		r.step(t)
+		r.landSteps(t, g, 3)
 		if !landed(t, r) {
 			t.Fatalf("the lost answer did not land: staging=%+v calls=%v", r.first(t), g.calls)
 		}
@@ -696,7 +769,7 @@ func TestMergeBotLandsDirectSayingASquashHasAMalformedRunTrailer(t *testing.T) {
 			g.commits[g.main] = commit
 		}
 	}
-	r.step(t)
+	r.landSteps(t, g, 2)
 	failure := landingFailure(t, r)
 	if landed(t, r) || !strings.Contains(failure, "#2's squash "+g.pulls[2].mergeCommit+" "+noTrailers) || g.pulls[3].merged {
 		t.Fatalf("the malformed run trailer did not stop landing: failure=%q calls=%v", failure, g.calls)
@@ -720,7 +793,7 @@ func TestMergeBotLandsDirectAfterPeerReadRecovers(t *testing.T) {
 		t.Fatalf("pending read wrote to GitHub or ended the staging: calls=%v staging=%+v", g.calls, st)
 	}
 	r.readiness.Evaluation = original
-	r.step(t)
+	r.landSteps(t, g, 4)
 	if len(g.merges()) != len(r.group.Members) || !landed(t, r) {
 		t.Fatalf("the recovered verdict did not release the tested group: calls=%v staging=%+v", g.calls, r.first(t))
 	}
@@ -747,7 +820,7 @@ func TestMergeBotLandsDirectAfterConflictReadRecovers(t *testing.T) {
 		t.Fatalf("pending conflict wrote to GitHub or ended the tested staging: calls=%v staging=%+v", g.calls, st)
 	}
 	r.readiness.Evaluation = original
-	r.step(t)
+	r.landSteps(t, g, 4)
 	ended := r.first(t)
 	if len(g.merges()) != len(r.group.Members) || !landed(t, r) || ended.ID != started.ID || len(ended.Pushes) != 1 || ended.Pushes[0].Run != started.Pushes[0].Run {
 		t.Fatalf("recovered conflict answer did not release the original staging and run: calls=%v staging=%+v", g.calls, ended)
@@ -781,7 +854,7 @@ func TestMergeBotLandsDirectWaitsForTheBuildTester(t *testing.T) {
 		t.Fatalf("a staging whose build tester is unavailable reached GitHub: calls=%v staging=%+v", g.calls, r.first(t))
 	}
 	r.b.BuildTester = tester
-	r.step(t)
+	r.landSteps(t, g, 4)
 	intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, staging.ID)
 	if err != nil || !landed(t, r) || len(intents) != 1 || intents[0].MainCommit != g.main {
 		t.Fatalf("the recovered landing did not queue the exact main build: landed=%t main=%s intents=%+v err=%v",
@@ -808,6 +881,10 @@ func TestMergeBotLandsDirectOnAMainThatMovedToTheBaseTree(t *testing.T) {
 	g.commits["same-tree"] = mergebot.Commit{Tree: "base-tree", Parents: []string{"base"}}
 	g.main = "same-tree"
 	r.step(t)
+	if len(g.merges()) != 0 || landingFailure(t, r) != "" {
+		t.Fatalf("a same-tree base move must wait for a fresh observation: calls=%v failure=%q", g.calls, landingFailure(t, r))
+	}
+	r.landSteps(t, g, 4)
 	if first := g.commits["squash-1-of-1"]; len(g.merges()) != len(r.group.Members) || !landed(t, r) || len(first.Parents) != 1 || first.Parents[0] != "same-tree" {
 		t.Fatalf("main at the base tree: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
 	}
@@ -854,10 +931,11 @@ func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
 
 func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	r, g := newLandingRig(t)
+	r.step(t)
 	g.editTitle(2)
-	r.step(t)
+	r.landSteps(t, g, 1)
 	holdNewStagings(r)
-	r.step(t)
+	r.landSteps(t, g, 1)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("merges = %v, want #1 merged and #2's merge refused, nothing after", got)
 	}
@@ -878,7 +956,7 @@ func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.lose[1] = true
 		r.step(t)
-		r.step(t)
+		r.landSteps(t, g, 3)
 		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 			t.Fatalf("lost answer: merges=%v want %v staging=%+v failure=%q logs=%s", got, want, r.first(t), landingFailure(t, r), r.logs.String())
@@ -911,7 +989,7 @@ func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 	t.Run("main at the auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.autoMerge[2] = true
-		r.step(t)
+		r.landSteps(t, g, 4)
 		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) ||
 			landingFailure(t, r) != "" || !slices.Contains(g.calls, "auto-merge #2") {
@@ -934,7 +1012,7 @@ func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 				g.main = sha
 			}
 		}
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || landingFailure(t, r) == "" {
 			t.Fatalf("auto-merge then a push: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
 		}
@@ -977,7 +1055,7 @@ func TestMergeBotRetriesUnconfirmedSquashesWhenGitReturns(t *testing.T) {
 					rows, err, g.applied, landingFailure(t, r), g.calls, r.logs.String())
 			}
 			t.Setenv("PATH", path)
-			r.step(t)
+			r.landSteps(t, g, 4-len(tc.applied))
 			if !landed(t, r) || !slices.Equal(g.applied, []int{1, 2, 3, 4}) || landingFailure(t, r) != "" {
 				t.Fatalf("landing did not resume after Git returned: staging=%+v failure=%q calls=%v", r.first(t), landingFailure(t, r), g.calls)
 			}
@@ -989,7 +1067,7 @@ func TestMergeBotCountsAStackFoundDoneWithoutTrainTrailers(t *testing.T) {
 	r, g := newLandingRig(t, 1, 2)
 	g.loseStack = true
 	g.stackMessage = func(int, string) string { return "" }
-	r.step(t)
+	r.landSteps(t, g, 3)
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 	if !landed(t, r) || err != nil || len(rows) != 3 || rows[0].Action != mergebot.MergeFoundDone ||
 		rows[0].ConfirmedAt.IsZero() || rows[0].Layers[0].Commit != "squash-1-of-1" || rows[0].Layers[1].Commit != "squash-2-of-2" {
@@ -1001,7 +1079,7 @@ func TestMergeBotCountsAStackFoundDoneWithoutTrainTrailers(t *testing.T) {
 func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.wrongTree = true
-	r.step(t)
+	r.landSteps(t, g, 4)
 	if len(g.merges()) != len(r.group.Members) || landed(t, r) || !strings.Contains(r.logs.String(), "another-tree") {
 		t.Fatalf("an untested tree on main landed: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
 	}
@@ -1019,7 +1097,7 @@ func TestMergeBotRunsMainAfterItsLastSquashUsesAnUnexpectedParent(t *testing.T) 
 			g.main = outside
 		}
 	}
-	r.step(t)
+	r.landSteps(t, g, 4)
 	if g.main == outside || landed(t, r) || !strings.Contains(landingFailure(t, r), "main moved under the merge") {
 		t.Fatalf("the race did not fail staging: tip=%s verdict=%s failure=%s", g.main, r.first(t).Verdict, landingFailure(t, r))
 	}
@@ -1052,7 +1130,7 @@ func TestMergeBotDoesNotHoldTheStagingSlotForAnUnboundMainIntent(t *testing.T) {
 				}
 			} else {
 				g.lose[last.Number] = true
-				r.step(t)
+				r.landSteps(t, g, 4)
 				tag, err := r.p.Exec(t.Context(), `update merge_bot_merges
 					set action='found_done', confirmed_at=clock_timestamp(),
 						layers=jsonb_set(layers,'{0,commit}',to_jsonb($4::text))
@@ -1062,7 +1140,11 @@ func TestMergeBotDoesNotHoldTheStagingSlotForAnUnboundMainIntent(t *testing.T) {
 					t.Fatalf("the legacy final merge fixture updated %d rows: %v", tag.RowsAffected(), err)
 				}
 			}
-			r.step(t)
+			if tc.name == "direct response was not a squash" {
+				r.landSteps(t, g, 4)
+			} else {
+				r.step(t)
+			}
 			activeStaging, _, active, err := r.s.InFlightStaging(t.Context(), stagingRepo)
 			if err != nil || active && activeStaging.ID == first.ID ||
 				!strings.Contains(landingFailure(t, r), tc.want) || landed(t, r) {
@@ -1095,12 +1177,17 @@ func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 1
 	r.step(t)
-	want := []string{"read main", "post #1 head-1 success", "merge #1 head-1", "read main", "post #2 head-2 success", "post #3 head-3 success", "merge-async #3 head-3"}
+	want := []string{"read main", "post #1 head-1 success", "merge #1 head-1", "read main"}
 	if !slices.Equal(g.calls, want) || landed(t, r) {
 		t.Fatalf("first step calls =\n%s\nwant\n%s", strings.Join(g.calls, "\n"), strings.Join(want, "\n"))
 	}
+	r.landSteps(t, g, 1)
+	want = append(want, "read main", "post #2 head-2 success", "post #3 head-3 success", "merge-async #3 head-3")
+	if !slices.Equal(g.calls, want) || landed(t, r) {
+		t.Fatalf("stack request calls = %v, want %v", g.calls, want)
+	}
 	r.step(t)
-	r.step(t)
+	r.landSteps(t, g, 1)
 	wantMerges := []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, wantMerges) || !landed(t, r) {
 		t.Fatalf("merges=%v want %v staging=%+v failure=%q calls=%v", got, wantMerges, r.first(t), landingFailure(t, r), g.calls)
@@ -1239,9 +1326,7 @@ func TestMergeBotReadsStackTrailersAfterTheirSquashesLand(t *testing.T) {
 			staging := r.first(t)
 			run := fmt.Sprintf("build:%s/%d", staging.ID, staging.Pushes[0].N)
 			g.loseStack = lost
-			r.step(t)
-			r.step(t)
-			r.step(t)
+			r.landSteps(t, g, 3)
 			if !landed(t, r) {
 				t.Fatalf("the stack did not land: staging=%+v failure=%q calls=%v", r.first(t), landingFailure(t, r), g.calls)
 			}
@@ -1280,8 +1365,7 @@ func TestMergeBotRejectsAStackWithUnequalMemberTrailers(t *testing.T) {
 					return strings.Join([]string{lines[0], lines[2], lines[1]}, "\n")
 				}
 			}
-			r.step(t)
-			r.step(t)
+			r.landSteps(t, g, 3)
 			if !g.pulls[2].merged || !g.pulls[3].merged {
 				t.Fatalf("the stack fixture did not apply both squashes: %v", g.calls)
 			}
@@ -1334,8 +1418,9 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 				g.pulls[1].merged, g.pulls[1].closed, g.pulls[1].mergeCommit = true, true, "someone-elses-merge"
 				g.commits["someone-elses-merge"] = mergebot.Commit{Tree: "someone-elses-tree", Parents: []string{"another-parent"}}
 			case "private-names":
-				r.readiness.Snapshot.RequiredChecks = append(r.readiness.Snapshot.RequiredChecks, "private-names")
-				r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
+				o := r.readiness.Snapshot.PullRequests[0].GitHubReadiness
+				o.Rules.Required = append(o.Rules.Required, "private-names")
+				o.HeadChecks.Contexts = slices.DeleteFunc(o.HeadChecks.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == "private-names" })
 			}
 			r.step(t)
 			if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingNotReady {
@@ -1357,7 +1442,7 @@ func TestMergeBotDrainMergesNothingNew(t *testing.T) {
 	t.Run("a stack merge running", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 2
-		r.step(t)
+		r.landSteps(t, g, 2)
 		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-1")
 		r.step(t)
 		if !r.first(t).EndedAt.IsZero() {

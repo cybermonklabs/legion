@@ -2124,7 +2124,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",
 		"TestAPullRequestNoEventReachedGetsItsHeadRow",
-		"TestGitHubReadinessRepairsWhileCensusWaits",
+		"TestGitHubReadinessRepair",
 		"TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage",
 	}},
 	{job: jobMergeWindow, unitTests: []string{

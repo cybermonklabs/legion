@@ -5,12 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -75,7 +72,7 @@ func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string
 	return policies, policyAt, rows.Err()
 }
 
-func (p windowReadinessPolicy) matches(branch string, effective []githubapp.BranchRuleEvidence) bool {
+func (p windowReadinessPolicy) matches(branch string, isDefault bool, effective []githubapp.BranchRuleEvidence) bool {
 	if p.ID <= 0 {
 		return false
 	}
@@ -86,14 +83,16 @@ func (p windowReadinessPolicy) matches(branch string, effective []githubapp.Bran
 		return false
 	}
 	if ref := p.Conditions.RefName; ref != nil {
-		full := "refs/heads/" + branch
-		excluded, excludesKnown := matchesReadinessRefPatterns(ref.Exclude, full)
-		included, includesKnown := matchesReadinessRefPatterns(ref.Include, full)
-		if excluded || ref.Include != nil && includesKnown && !included {
-			return len(effective) == 0
+		condition := *ref
+		if condition.Include == nil {
+			condition.Include = []string{"~ALL"}
 		}
-		if !excludesKnown || !includesKnown {
+		applies, err := condition.MatchesBranch(branch, isDefault)
+		if err != nil {
 			return false
+		}
+		if !applies {
+			return len(effective) == 0
 		}
 	}
 	if len(effective) != len(p.Rules) {
@@ -102,105 +101,6 @@ func (p windowReadinessPolicy) matches(branch string, effective []githubapp.Bran
 	want := readinessRuleValues(p.Rules)
 	got := readinessRuleValues(effective)
 	return want != nil && got != nil && slices.Equal(want, got)
-}
-
-func matchesReadinessRefPatterns(patterns []string, ref string) (matched, known bool) {
-	known = true
-	for _, pattern := range patterns {
-		hit, valid := matchesReadinessRefPattern(pattern, ref)
-		if hit {
-			return true, true
-		}
-		known = known && valid
-	}
-	return false, known
-}
-
-func matchesReadinessRefPattern(pattern, ref string) (matched, known bool) {
-	switch pattern {
-	case "~ALL", "~DEFAULT_BRANCH":
-		return true, true
-	}
-	if strings.HasPrefix(pattern, "~") || strings.ContainsAny(pattern, `\`) || strings.Contains(pattern, "[^") {
-		return false, false
-	}
-	hasSets := strings.Contains(pattern, "[")
-	if hasSets {
-		var valid bool
-		if pattern, valid = readinessRefSetsForPath(pattern); !valid {
-			return false, false
-		}
-	}
-	if !hasSets && !strings.HasPrefix(pattern, "**/") && !strings.Contains(pattern, "/**/") {
-		hit, err := path.Match(pattern, ref)
-		return hit, err == nil
-	}
-	if _, err := path.Match(pattern, ""); err != nil {
-		return false, false
-	}
-	fallbackPattern, fallbackRef := "", ""
-	for {
-		p, patternTail, patternSlash := strings.Cut(pattern, "/")
-		if p == "**" && patternSlash {
-			pattern, fallbackPattern, fallbackRef = patternTail, patternTail, ref
-			continue
-		}
-		part, refTail, refSlash := strings.Cut(ref, "/")
-		if hit, _ := path.Match(p, part); hit && patternSlash == refSlash {
-			if !patternSlash {
-				return true, true
-			}
-			pattern, ref = patternTail, refTail
-			continue
-		}
-		_, tail, more := strings.Cut(fallbackRef, "/")
-		if !more {
-			return false, true
-		}
-		pattern, ref, fallbackRef = fallbackPattern, tail, tail
-	}
-}
-
-func readinessRefSetsForPath(pattern string) (string, bool) {
-	var normalized strings.Builder
-	normalized.Grow(len(pattern))
-	for {
-		prefix, after, hasSet := strings.Cut(pattern, "[")
-		normalized.WriteString(prefix)
-		if !hasSet {
-			return normalized.String(), true
-		}
-		set, rest, closed := strings.Cut(after, "]")
-		if !closed || strings.ContainsAny(set, "/[") {
-			return "", false
-		}
-		normalized.WriteByte('[')
-		if positive, negated := strings.CutPrefix(set, "!"); negated {
-			normalized.WriteByte('^')
-			set = positive
-		}
-		writeMember := func(r rune) {
-			if r == '-' {
-				normalized.WriteByte('\\')
-			}
-			normalized.WriteRune(r)
-		}
-		for set != "" {
-			lo, n := utf8.DecodeRuneInString(set)
-			writeMember(lo)
-			set = set[n:]
-			if len(set) > 1 && set[0] == '-' {
-				hi, n := utf8.DecodeRuneInString(set[1:])
-				if lo <= hi {
-					normalized.WriteByte('-')
-				}
-				writeMember(hi)
-				set = set[1+n:]
-			}
-		}
-		normalized.WriteByte(']')
-		pattern = rest
-	}
 }
 
 func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
@@ -227,11 +127,11 @@ func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
 	return values
 }
 
-func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo windowRepo, rules windowRulesRead,
+func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo windowRepo, rules windowRulesRead, isDefault bool,
 	policies []windowReadinessPolicy) error {
 	for _, p := range policies {
 		actual := rules.byRuleset[p.ID]
-		if p.matches(rules.branch, actual) {
+		if p.matches(rules.branch, isDefault, actual) {
 			continue
 		}
 		if p.ID > 0 && p.Action != "deleted" && p.Rules == nil && !p.UpdatedAt.IsZero() {
@@ -241,7 +141,7 @@ func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo wind
 			}
 			snapshot, err := r.github.BranchRuleset(ctx, token, repo.owner, repo.name, p.ID)
 			if err == nil && !snapshot.UpdatedAt.Before(p.UpdatedAt) &&
-				(windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, actual) {
+				(windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, isDefault, actual) {
 				continue
 			}
 		}

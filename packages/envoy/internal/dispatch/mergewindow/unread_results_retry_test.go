@@ -190,8 +190,8 @@ func TestMergeWindowSetsNoRetryForMergeabilityGitHubHasNotAnswered(t *testing.T)
 	r.h.Reconcile()
 	next := r.h.Pass()
 	_, snapshot := r.last(t)
-	got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, snapshot.PullRequests[0])
-	if got.Unread != mergewindow.PendingMergeability(1) || got.ResultsUnread {
+	got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, snapshot.PullRequests[0], mergewindow.BaseHeads(snapshot)[snapshot.PullRequests[0].BaseRef])
+	if got.Take || got.Unread != "the mergeable of #1" || got.ResultsUnread {
 		t.Fatalf("precondition: WouldTake = %+v, want #1 to wait for its mergeability alone", got)
 	}
 	if !next.IsZero() && next.Sub(r.h.Clock.Now()) <= time.Minute {

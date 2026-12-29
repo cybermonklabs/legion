@@ -200,9 +200,12 @@ func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 			if tc.layered {
 				in.Mode = mergebot.ModeLand
 			}
-			if tc.failed != "" {
-				in.Snapshot.RequiredChecks = []string{tc.failed}
-				in.Snapshot.PullRequests[0].FailedChecks = []string{tc.failed}
+			if p := &in.Snapshot.PullRequests[0]; tc.failed == mergebot.CIOKCheck {
+				observedCheck(p, mergebot.CIOKCheck).Conclusion = "FAILURE"
+			} else if tc.failed != "" {
+				o := p.GitHubReadiness
+				o.Rules.Required = append(o.Rules.Required, tc.failed)
+				o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: tc.failed, Run: 9, App: 99, State: "COMPLETED", Conclusion: "FAILURE"})
 			}
 			in.Snapshot.PullRequests[0].Draft = tc.draft
 			if tc.unreadDefault {
@@ -258,16 +261,19 @@ func TestStagingHalfTellsWhetherALeftOutRowsNamesWereKnown(t *testing.T) {
 			in := r.readiness
 			in.Results = map[int]mergebot.IssueResults{2: {Read: true, CI: row.ci}}
 			if row.required {
-				in.Snapshot.RequiredChecks = append(slices.Clone(in.Snapshot.RequiredChecks), mergebot.CICheck)
 				in.Snapshot.PullRequests = slices.Clone(in.Snapshot.PullRequests)
 				for i := range in.Snapshot.PullRequests {
 					pr := &in.Snapshot.PullRequests[i]
+					o := *pr.GitHubReadiness
+					rules, checks := *o.Rules, *o.HeadChecks
+					rules.Required = append(slices.Clone(rules.Required), mergebot.CICheck)
+					conclusion := "SUCCESS"
 					if pr.Number == 2 {
-						pr.FailedChecks = []string{mergebot.CICheck}
-						continue
+						conclusion = "FAILURE"
 					}
-					pr.PassedChecks = append(slices.Clone(pr.PassedChecks), mergebot.CICheck)
-					pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), mergebot.CICheck)
+					checks.Contexts = append(slices.Clone(checks.Contexts), mergewindow.GitHubCheckEvidence{Name: mergebot.CICheck, Run: 9, App: 99, State: "COMPLETED", Conclusion: conclusion})
+					o.Rules, o.HeadChecks = &rules, &checks
+					pr.GitHubReadiness = &o
 				}
 			}
 			if !recordBuiltGroup(t, r, in) {

@@ -47,12 +47,14 @@ func TestEvaluatorPatchesNoGiveWaySummaryAlone(t *testing.T) {
 	one, two, three := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	const since, later = "GitHub not read since 2026-12-20T10:29:59Z", "GitHub not read since 2026-12-20T11:40:00Z"
 	givesWay := func(unread string, prs ...mergewindow.PullRequest) mergewindow.Snapshot {
-		return mergewindow.Snapshot{Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: h.Origin.SHA("main"),
-			RequiredChecks: []string{"ci-ok"}, Unread: unread, GiveWay: true, PullRequests: prs}
+		s := windowAt(h.Origin.SHA("main"), prs...)
+		s.Repo, s.Unread, s.GiveWay = mergewindowtest.Repo, unread, true
+		return s
 	}
 	before := givesWay(since, pull(1, issueAt("ACME", 30), atHead(one)), pull(2, issueAt("ACME", 20), atHead(two)))
 	after := before
-	after.PullRequests = append(slices.Clone(before.PullRequests), pull(3, issueAt("ACME", 10), atHead(three)))
+	after.PullRequests = windowAt(before.BaseSHA, append(slices.Clone(before.PullRequests),
+		pull(3, issueAt("ACME", 10), atHead(three)))...).PullRequests
 	// The premise: #3 changes #1's and #2's summaries, and neither their conclusion nor their title.
 	for _, n := range []int{1, 2} {
 		was, _ := verdictOf(t, mergewindow.Evaluate(before, nil).Heads, n)
@@ -94,13 +96,13 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	unread := func(n int) mergewindow.DeliveryRank {
 		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
 	}
-	s := mergewindow.Snapshot{Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: h.Origin.SHA("main"), RequiredChecks: []string{"ci-ok"},
-		PullRequests: []mergewindow.PullRequest{
+	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return liveWindow(repo, h.Origin.SHA("main"),
+			now,
 			pull(1, issueAt("ACME", 10), atHead(head("e")), failedChecks), pull(2, issueAt("ACME", 20), atHead(head("d")), failedChecks),
 			pull(3, issueAt("ACME", 30), atHead(head("c")), failedChecks),
-			pull(4, unread(4), atHead(head("a")), failedChecks), pull(5, unread(5), atHead(head("b")), failedChecks),
-		}}
-	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+			pull(4, unread(4), atHead(head("a")), failedChecks), pull(5, unread(5), atHead(head("b")), failedChecks)), nil
+	}
 	spendHourBut(t, h, 2)
 	posts := func() []string {
 		var lines []string
@@ -122,11 +124,11 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 
 // When an installation's hour has fewer check writes left than its changes, a success that clears
 // a failure posted at the same head posts before every other new verdict, whatever the delivery
-// rank of its pull request. #1 has no Dispatch issue, so it ranks below every issue. While its code
-// owners are unread it is Not judged, and that failure posts. Then its code owners are read, which
-// turns its verdict to a success, and #2 opens at place 10 on the board with ci-ok failed, so its
-// new success holds nothing. With one write left the pass posts #1's success; the retry, once the
-// hour frees, posts #2's.
+// rank of its pull request. #1 has no Dispatch issue, so it ranks below every issue. While its
+// required checks are unread it is Not judged, and that failure posts. Then its required checks are
+// read, which turns its verdict to a success, and #2 opens at place 10 on the board with ci-ok
+// failed, so its new success holds nothing. With one write left the pass posts #1's success; the
+// retry, once the hour frees, posts #2's.
 // Negative control: ordering the creates by delivery rank alone, as before, posts #2's success in
 // the one write and leaves #1's failure standing, and the test fails.
 func TestEvaluatorPostsASuccessThatClearsAPostedFailureFirst(t *testing.T) {
@@ -138,13 +140,10 @@ func TestEvaluatorPostsASuccessThatClearsAPostedFailureFirst(t *testing.T) {
 	unranked, ranked := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	label := map[string]string{unranked: "#1 (no Dispatch issue)", ranked: "#2 (place 10)"}
 	noIssue := mergewindow.DeliveryRank{Known: true}
-	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }
-	snapshot := func(prs ...mergewindow.PullRequest) mergewindow.Snapshot {
-		return mergewindow.Snapshot{Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: h.Origin.SHA("main"),
-			RequiredChecks: []string{"ci-ok"}, PullRequests: prs}
+	prs := []mergewindow.PullRequest{pull(1, noIssue, atHead(unranked), unreadChecks)}
+	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return liveWindow(repo, h.Origin.SHA("main"), now, prs...), nil
 	}
-	s := snapshot(pull(1, noIssue, atHead(unranked), codeOwnersUnread))
-	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 	posts := func() []string {
 		var lines []string
 		for _, p := range w.since() {
@@ -163,8 +162,8 @@ func TestEvaluatorPostsASuccessThatClearsAPostedFailureFirst(t *testing.T) {
 		}
 	}
 	h.Pass()
-	requirePosts("the pass while #1's code owners are unread", "POST failure #1 (no Dispatch issue) Not judged: #1 waits for its code owners")
-	s = snapshot(pull(1, noIssue, atHead(unranked)), pull(2, issueAt("ACME", 10), atHead(ranked), failedChecks))
+	requirePosts("the pass while #1's required checks are unread", "POST failure #1 (no Dispatch issue) Not judged: #1 waits for its required checks")
+	prs = []mergewindow.PullRequest{pull(1, noIssue, atHead(unranked)), pull(2, issueAt("ACME", 10), atHead(ranked), failedChecks)}
 	spendHourBut(t, h, 1)
 	h.Pass()
 	requirePosts("the pass with one write left in the hour", "POST success #1 (no Dispatch issue)")
@@ -197,8 +196,8 @@ func TestEvaluatorPostOrderEndsTheInstallationsWritesAtARefusal(t *testing.T) {
 		"o/q": {pull(1, issueAt("ACME", 20), atHead(strings.Repeat("b", 40)), failedChecks)},
 	}
 	h.Evaluator.Repos = []string{"o/q", "o/r", "o/s"}
-	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return liveWindow(repo, base, now, prs[repo]...), nil
 	}
 	spendHourBut(t, h, 1)
 	var logged logtest.Buffer
