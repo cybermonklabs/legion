@@ -201,35 +201,92 @@ func TestAnUploadPastTheBoundByALinkedImagesTitleIsStoredWithoutTheLink(t *testi
 	}
 }
 
-func TestAWriteThatFitsOnlyWithoutImageLinksAndTitleReferencesIsStoredSo(t *testing.T) {
+func TestAWriteTooLargeWithItsImageLinksKeepsItsTitlesLineFeeds(t *testing.T) {
 	t.Parallel()
 	const text = "[![x](i \"a&#10;b\")](https://u.test) and [y](https://u.test \"c&#10;d\")\n\n"
 	const unlinked = "![x](i \"a&#10;b\") and [y](https://u.test \"c&#10;d\")\n\n"
-	raw := strings.ReplaceAll(unlinked, "&#10;", "\n")
-	for _, bound := range []struct{ name, head string }{
-		{"the references fit without the link", unlinked},
-		{"nothing fits but the line feeds without the link", raw},
+	filler := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(unlinked)-1)
+	want := unlinked + filler + "\n"
+	if stored, err := SeedRendering(text + filler + "\n"); err != nil || stored != want {
+		t.Errorf("an upload is stored as %d bytes opening %.80q (%.300v), want %d opening %.80q", len(stored), stored, err, len(want), want)
+	}
+	if _, err := SeedRendering(text + filler + "a\n"); !errors.Is(err, ErrDocumentTooLarge) {
+		t.Errorf("one byte more = %.300v, want ErrDocumentTooLarge", err)
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, text)
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: filler}}, editingSession, nil); err != nil {
+		t.Fatalf("the edit = %.300v, want it taken", err)
+	}
+	if stored := liveMarkdownOf(t, service, artifactID); stored != want {
+		t.Errorf("an edit is stored as %d bytes opening %.80q, want %d opening %.80q", len(stored), stored, len(want), want)
+	}
+}
+
+func TestAnEditBesideALinkedImageCrossesTheBoundBothWays(t *testing.T) {
+	t.Parallel()
+	const prefix = "[![x](i.png)](https://u.test)\n\nsee https://w.test/x now\n\n"
+	const suffix = "\n\nThe end..\n"
+	past := prefix + strings.Repeat("a", pmdoc.MaxDocumentBytes+1-len(prefix)-len(suffix)) + suffix
+	within := strings.TrimSuffix(past, "The end..\n") + "The end.\n"
+	for _, row := range []struct{ name, before, find, with string }{
+		{"back within", past, "The end..", "The end."},
+		{"out past", within, "The end.", "The end.."},
 	} {
-		filler := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(bound.head)-1)
-		want := bound.head + filler + "\n"
-		t.Run(bound.name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if stored, err := SeedRendering(text + filler + "\n"); err != nil || stored != want {
-				t.Errorf("an upload is stored as %d bytes opening %.80q (%.300v), want %d opening %.80q", len(stored), stored, err, len(want), want)
-			}
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, text)
-			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: filler}}, editingSession, nil); err != nil {
-				t.Fatalf("the edit = %.300v, want it taken", err)
+			seedServiceText(t, service, artifactID, row.before)
+			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children[1].Children = []*pmdoc.Node{{Type: "text", Text: "see https://w.test/x now"}}
+				return tree
+			})
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: row.find, With: row.with}}, editingSession, nil); err != nil {
+				t.Fatalf("the edit = %.600v, want it taken", err)
 			}
-			if stored := liveMarkdownOf(t, service, artifactID); stored != want {
-				t.Errorf("an edit is stored as %d bytes opening %.80q, want %d opening %.80q", len(stored), stored, len(want), want)
+			stored, _, err := service.TextWithToken(context.Background(), artifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(stored, row.with+"\n") {
+				t.Errorf("the stored text does not end with %q", row.with)
 			}
 		})
 	}
-	past := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(raw)) + "\n"
-	if _, err := SeedRendering(text + past); !errors.Is(err, ErrDocumentTooLarge) {
-		t.Errorf("one byte more = %.300v, want ErrDocumentTooLarge", err)
+}
+
+func TestAByteMoreInTheOnlyBlockTakesTheLinkOutAtTheBound(t *testing.T) {
+	t.Parallel()
+	const prefix = "[![x](i.png)](https://u.test) "
+	const suffix = " The end.\n"
+	markdown := prefix + strings.Repeat("a", pmdoc.MaxDocumentBytes-len(prefix)-len(suffix)) + suffix
+	for _, method := range []string{"replace", "suggestion"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, markdown)
+			var err error
+			if method == "replace" {
+				_, err = joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "The end.", With: "The end.."}}, editingSession, nil)
+			} else {
+				if _, err = joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "one-byte", By: editingSession}, "The end.", nil); err != nil {
+					t.Fatal(err)
+				}
+				err = joinedAcceptSuggestion(service, artifactID, "one-byte", "The end..", editingSession)
+			}
+			if err != nil {
+				t.Fatalf("the %s = %.600v, want it taken", method, err)
+			}
+			stored, _, err := service.TextWithToken(context.Background(), artifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(stored) > pmdoc.MaxDocumentBytes || !strings.HasSuffix(stored, "The end..\n") || strings.Contains(stored, "https://u.test") {
+				t.Errorf("the %s stores %d bytes with link=%t and ending %.20q, want the edit without the picture's link", method, len(stored), strings.Contains(stored, "https://u.test"), stored[max(0, len(stored)-20):])
+			}
+		})
 	}
 }
