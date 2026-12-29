@@ -30,21 +30,21 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p := newFlowLive(t, url, "FP", "", clock)
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
-		p.move(number, "todo", 2)
+		p.move(number, "todo")
 		key := fmt.Sprintf("FP-%d", number)
 		p.waitSlot(key)
 		initial = append(initial, p.runID(key))
 		p.seedPhase(key, phase.Implementing)
 		p.pull(number, number, record.PullRequestOpen)
 		p.merge(number, number)
-		p.move(number, "done", 20)
+		p.move(number, "done")
 		p.waitStatus(key, "done")
 	}
 	p.wantInFlight("completed setup runs")
 	p.wantDelivered("completed setup runs", initial...)
 	clock.advance(time.Minute)
 	for _, number := range []int{11, 12, 13, 14} {
-		p.move(number, "todo", 2)
+		p.move(number, "todo")
 	}
 	for _, number := range []int{11, 12, 13, 14} {
 		p.waitSlot(fmt.Sprintf("FP-%d", number))
@@ -54,7 +54,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.wantDelivered("admission", initial...)
 
 	q := newFlowLive(t, url, "FQ", p.cfg.PostgresDSN, clock)
-	q.move(1, "todo", 2)
+	q.move(1, "todo")
 	q.waitSlot("FQ-1")
 	q.wantInFlight("other project's admission", q.runID("FQ-1"))
 	p.wantInFlight("other project's admission", r11, r12, r13, r14)
@@ -63,7 +63,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 
 	p.seedPhase("FP-11", phase.Implementing)
 	p.board.place("FP-99", "in_progress", "", false)
-	p.move(11, "in_progress", 10, "FP-99")
+	p.move(11, "in_progress", "FP-99")
 	testwait.Eventually(t, "FP-11 waits on FP-99 with no slot", func() bool {
 		state := p.state()
 		waits, listed := blockedOn(state, "FP-11")
@@ -71,7 +71,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	})
 	p.wantInFlight("slot released for a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot released for a wait", initial...)
-	p.move(11, "in_progress", 11)
+	p.move(11, "in_progress")
 	p.waitSlot("FP-11")
 	p.wantInFlight("slot returned after a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot returned after a wait", initial...)
@@ -95,12 +95,12 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	withEleven := append(slices.Clone(initial), r11)
 	p.wantInFlight("delivery while still running", r11, r12, r13, r14)
 	p.wantDelivered("delivery while still running", withEleven...)
-	p.move(11, "done", 20)
+	p.move(11, "done")
 	p.waitStatus("FP-11", "done")
 	p.wantInFlight("done after delivery", r12, r13, r14)
 	p.wantDelivered("done after delivery", withEleven...)
 
-	p.move(13, "backlog", 20)
+	p.move(13, "backlog")
 	p.waitStatus("FP-13", "backlog")
 	p.wantInFlight("backlog", r12, r14)
 	p.wantDelivered("backlog", withEleven...)
@@ -112,13 +112,13 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	clock.advance(time.Minute)
 	p.seedPhase("FP-12", phase.Implementing)
 	p.merge(12, 112)
-	p.move(12, "done", 20)
+	p.move(12, "done")
 	p.waitStatus("FP-12", "done")
 	withReplacement := append(slices.Clone(withEleven), r12)
 	p.wantInFlight("the replacement's merge and done", r14)
 	p.wantDelivered("the replacement's merge and done", withReplacement...)
 
-	p.move(11, "todo", 30)
+	p.move(11, "todo")
 	p.waitSlot("FP-11")
 	r11b := p.runID("FP-11")
 	if r11b == r11 {
@@ -222,7 +222,7 @@ func (r *flowLive) boot() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 }
 
-func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {
+func (r *flowLive) move(n int, status string, blockers ...string) {
 	r.t.Helper()
 	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
 	moved := r.board.statusOf(key) != status
@@ -230,7 +230,6 @@ func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {
 	if !r.board.feeds(key) {
 		r.board.feed(key, 0)
 	}
-	r.board.sequence(key, "U", seq)
 	if blockers == nil {
 		blockers = []string{}
 	}
@@ -240,22 +239,24 @@ func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {
 	if moved && status == record.DoneStatus {
 		kind = "issue.closed"
 	}
-	payload := map[string]any{
-		"key": key, "title": key, "number": n, "project": r.cfg.Project, "ancestors": []string{},
-		"status": status, "changed": []string{"status", "labels", "blocked_by"}, "rank": "U", "labels": liveDispatchLabels(true),
-		"claim": nil, "blocked_by": blockers, "last_seq": seq, "resolved_repo": liveRepo,
-		"created_at": at, "updated_at": at, "resolved_priority": nil, "priority_from": nil,
-	}
-	if kind == "issue.closed" {
-		payload["closed_at"] = at
-		payload["close"] = map[string]any{"disposition": "ordinary", "request_id": nil,
-			"actor": map[string]string{"kind": "user", "id": "human"}}
-	}
-	r.publishDispatch("notifications.dispatch.issue."+key+"."+kind, map[string]any{
-		"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": kind,
-		"actor": map[string]string{"kind": "user", "id": "human"}, "notify": true, "created_at": at,
-		"payload": payload,
+	actor := map[string]string{"kind": "user", "id": "human"}
+	_, stored, eventID := r.board.storeIssueUpdateNext(key, 0, nil, func(seq int64, _ map[string]any) map[string]any {
+		payload := map[string]any{
+			"key": key, "title": key, "number": n, "project": r.cfg.Project, "ancestors": []string{},
+			"status": status, "changed": []string{"status", "labels", "blocked_by"}, "rank": "U", "labels": liveDispatchLabels(true),
+			"claim": nil, "blocked_by": blockers, "last_seq": seq, "resolved_repo": liveRepo,
+			"created_at": at, "updated_at": at, "resolved_priority": nil, "priority_from": nil,
+		}
+		if kind == "issue.closed" {
+			payload["closed_at"] = at
+			payload["close"] = map[string]any{"disposition": "ordinary", "request_id": nil, "actor": actor}
+		}
+		return map[string]any{
+			"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": kind,
+			"actor": actor, "notify": true, "created_at": at, "payload": payload,
+		}
 	})
+	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", eventID, string(stored))
 }
 
 func (r *flowLive) seedPhase(key string, at phase.Phase) {
