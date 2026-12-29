@@ -1612,7 +1612,7 @@ func main() {
 		shutdownListener(logger, parts, listenerLoops{})
 	}
 	deps.Store(ready)
-	logger.Info("envoy-listener ready (NATS connected)")
+	logger.Info("envoy-listener is ready (NATS connected)")
 	consumerSweep := newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger)
 	relays.setOwned(true)
 
