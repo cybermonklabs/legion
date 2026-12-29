@@ -7,8 +7,10 @@ import { setLiveSessions } from "./agents";
 import {
   answerAsk,
   createAsk,
+  createComment,
   createIssue,
   createProject,
+  createProjectDocument,
   dismissInbox,
   getAsk,
   getIssue,
@@ -311,6 +313,105 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
   await expect(todo.getByRole("article"), "the last page lands").toHaveCount(102);
   await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
   await expectFocusOnACardOf(page, todo.getByRole("article"), "a card in its column");
+});
+
+// SLOW(>=2s): It opens a list of 50 references twice, and reads the rest of it each time.
+test("Show more references near the window's top hands the focus to the first new reference, and the page stays still", async ({
+  page,
+}) => {
+  await seedProject();
+  const issue = await createIssue({ project: "CORE", title: "Referenced issue" });
+  const other = await createIssue({ project: "CORE", title: "Other issue" });
+  await sql(`
+    with cited as (
+      insert into comments (issue_key, author, body)
+      select ${sqlLiteral(other.key)}, '{"kind":"user","id":"alice"}'::jsonb, 'Cited ' || n
+      from generate_series(1, 58) n returning id
+    ), citing as (
+      insert into comments (issue_key, author, body)
+      select ${sqlLiteral(other.key)}, '{"kind":"user","id":"alice"}'::jsonb,
+        'Citing ' || n || ' dispatch://${issue.key}'
+      from generate_series(1, 50) n returning id
+    ), list as (
+      insert into comments (issue_key, author, body)
+      select ${sqlLiteral(issue.key)}, '{"kind":"user","id":"alice"}'::jsonb,
+        string_agg('dispatch://${other.key}/comment/' || id, ' ')
+      from cited returning id
+    ), backlinks as (
+      insert into refs (from_kind, from_id, to_kind, to_id)
+      select 'comment', id::text, 'issue', ${sqlLiteral(issue.key)} from citing
+      on conflict do nothing
+    )
+    insert into refs (from_kind, from_id, to_kind, to_id)
+    select 'comment', list.id::text, 'comment', cited.id::text from list cross join cited
+    on conflict do nothing
+  `);
+  for (const reader of ["the last link out of sight", "the last link half in sight"] as const) {
+    await page.goto(`/issues/${issue.key}/artifacts`);
+    await page.getByText("Referenced by (50)", { exact: true }).click();
+    await page.getByText("References (58)", { exact: true }).click();
+    const rows = page
+      .getByRole("region", { exact: true, name: "References" })
+      .getByRole("listitem");
+    await expect(rows).toHaveCount(50);
+    const more = page.getByRole("button", { exact: true, name: "Show more references" });
+    const last = rows.nth(49).getByRole("link").last();
+    await (reader === "the last link out of sight" ? more : last).evaluate((node, half) => {
+      const { height, top } = node.getBoundingClientRect();
+      window.scrollBy({ behavior: "instant", top: top + (half ? height / 2 : 0) });
+    }, reader === "the last link half in sight");
+    await more.focus();
+    const place = () => last.evaluate((node) => node.getBoundingClientRect().top);
+    const top = await place();
+    await page.keyboard.press("Enter");
+    await expect(rows).toHaveCount(58);
+    await afterPress(page);
+    await expect(
+      rows.nth(50).locator(":focus"),
+      `${reader}: the focus goes to the first new reference`
+    ).toHaveCount(1);
+    expect(await place(), `${reader}: the page stays still`).toBe(top);
+  }
+});
+
+// SLOW(>=2s): The references query must reach its error state before it offers Retry.
+test("Referenced by Retry under a long document with no link hands the focus to the first reference, and the page stays still", async ({
+  page,
+}) => {
+  await seedProject();
+  const { artifact } = await createProjectDocument("CORE", {
+    content: Array.from({ length: 80 }, (_, index) => `Paragraph ${index + 1}.`).join("\n\n"),
+    name: "Long document",
+  });
+  const source = await createIssue({ project: "CORE", title: "Citing issue" });
+  for (const which of ["First", "Second"]) {
+    await createComment(source.key, {
+      body: `${which} comment on dispatch://CORE/artifact/${artifact.slug}.`,
+    });
+  }
+  const read = /\/api\/v1\/references\?/;
+  const refuse = (route: Route) =>
+    route.fulfill({ json: { code: "INTERNAL", error: "Could not read." }, status: 500 });
+  await page.route(read, refuse);
+  await page.goto(`/projects/CORE/documents/${artifact.slug}`);
+  const panel = page.getByRole("region", { name: "Referenced by" });
+  const retry = panel.getByRole("button", { exact: true, name: "Retry" });
+  await expect(retry).toBeVisible();
+  await page.unroute(read, refuse);
+  await retry.focus();
+  const top = await panel.evaluate((node) => node.getBoundingClientRect().top);
+  await page.keyboard.press("Enter");
+  const references = panel.getByRole("listitem");
+  await expect(references.first()).toBeVisible();
+  await afterPress(page);
+  await expect(
+    references.first().locator(":focus"),
+    "the first reference has the focus"
+  ).toHaveCount(1);
+  expect(
+    await panel.evaluate((node) => node.getBoundingClientRect().top),
+    "the page stays still"
+  ).toBe(top);
 });
 
 const inboxWrites = [

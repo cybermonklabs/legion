@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type SyntheticEvent, useEffect, useId, useRef, useState } from "react";
@@ -231,7 +231,7 @@ function GrowingList({
 }: {
   answer: Promise<void>;
   box: "article" | "section";
-  control: "after the rows" | "before the rows";
+  control: "after the rows" | "before the rows" | "before a document" | "under a heading";
   redraws: boolean;
 }): ReactNode {
   const [held, setHeld] = useState(false);
@@ -255,7 +255,9 @@ function GrowingList({
     <main>
       <button type="button">Filter</button>
       <Box>
-        {control === "before the rows" ? more : null}
+        {control === "under a heading" ? <h2>Rows</h2> : null}
+        {control === "after the rows" ? null : more}
+        {control === "before a document" && landed ? <button type="button">Rename</button> : null}
         {names.length === 0 ? null : (
           <ul>
             {names.map((name) => (
@@ -271,33 +273,77 @@ function GrowingList({
   );
 }
 
+async function landingOf(
+  { box, control, redraws }: Omit<Parameters<typeof GrowingList>[0], "answer">,
+  tops: Readonly<Record<string, number>> = {}
+): Promise<string> {
+  const answer = Promise.withResolvers<void>();
+  const user = userEvent.setup();
+  const boxes = spyOn(HTMLButtonElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLButtonElement) {
+      return new DOMRect(0, tops[this.textContent] ?? 200, 200, 40);
+    }
+  );
+  const view = render(
+    <GrowingList answer={answer.promise} box={box} control={control} redraws={redraws} />
+  );
+  try {
+    const more = screen.getByRole("button", { name: "More" });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more).toHaveFocus();
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    expect(more).not.toBeInTheDocument();
+    const focused = document.activeElement;
+    return focused === screen.getByRole("main") ? "the main content" : (focused?.textContent ?? "");
+  } finally {
+    disarm();
+    view.unmount();
+    boxes.mockRestore();
+  }
+}
+
 test.each([
   ["rows arriving above it", "Two", "section", "after the rows", false],
   ["rows arriving below it", "Filter", "section", "before the rows", false],
-  ["rows arriving below it in its own card", "One", "article", "before the rows", false],
+  ["rows arriving below it in its own card", "Filter", "article", "before the rows", false],
   ["every row drawn again", "Four", "section", "after the rows", true],
+  ["a document with rows of its own arriving", "Four", "section", "before a document", false],
 ] as const)(
   "when the landing takes a held press's control away with %s, the focus goes to %s",
   async (_rows, name, box, control, redraws) => {
-    const answer = Promise.withResolvers<void>();
-    const user = userEvent.setup();
-    const view = render(
-      <GrowingList answer={answer.promise} box={box} control={control} redraws={redraws} />
-    );
-    try {
-      const more = screen.getByRole("button", { name: "More" });
-      act(() => more.focus());
-      await user.keyboard("{Enter}");
-      await afterFrameAndTasks();
-      expect(more).toHaveFocus();
-      await act(async () => answer.resolve());
-      await afterFrameAndTasks();
-      expect(more).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name })).toHaveFocus();
-    } finally {
-      disarm();
-      view.unmount();
-    }
+    expect(await landingOf({ box, control, redraws })).toBe(name);
+  }
+);
+
+test.each([
+  ["no row above it in sight", "Three", "after the rows", { Filter: -900, One: -120, Two: -60 }],
+  [
+    "the row above it half in sight",
+    "Three",
+    "after the rows",
+    { Filter: -900, One: -80, Two: -20 },
+  ],
+  [
+    "the row above it half in sight and no new row in sight",
+    "Two",
+    "after the rows",
+    { Filter: -900, Four: 2_060, One: -80, Three: 2_000, Two: -20 },
+  ],
+  ["no control above it in sight", "One", "before the rows", { Filter: -900 }],
+  ["no control above it and its heading in sight", "One", "under a heading", { Filter: -900 }],
+  [
+    "no other control in sight",
+    "the main content",
+    "before the rows",
+    { Filter: -900, Four: 2_180, One: 2_000, Three: 2_120, Two: 2_060 },
+  ],
+] as const)(
+  "when the landing takes a held press's control away with %s, the focus goes to %s",
+  async (_sight, name, control, tops) => {
+    expect(await landingOf({ box: "section", control, redraws: false }, tops)).toBe(name);
   }
 );
 
