@@ -4345,6 +4345,105 @@ test.each(Object.keys(MARGIN_LISTS) as (keyof typeof MARGIN_LISTS)[])(
   }
 );
 
+async function openPinnedComments(user: UserEvent, pinned: readonly string[]) {
+  const whole = openWholePage("the old issue page", {
+    address: buildIssuePath({ key: issue.key, kind: "spec" }),
+    comments: [comment],
+  });
+  const dismissed = pinned.map((pin) => `pinned_items:${pin}`);
+  spyOn(api, "getMyState").mockResolvedValue({
+    [issue.key]: { dismissed, last_read_seq: 0, pinned: false, seq: 0 },
+  });
+  const refused = new ApiError(404, { error: "not yours" });
+  const ownRead = spyOn(api, "getComment").mockRejectedValue(refused);
+  const events = spyOn(api, "getIssueEvents").mockResolvedValue([PINNED_EVENT]);
+  const list = spyOn(api, "listComments");
+  const threads = spyOn(api, "listCommentThreads");
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const readAgain = async (queryKey: readonly string[]) => {
+    await act(() => whole.client.invalidateQueries({ queryKey }));
+    await afterFrameAndTasks();
+  };
+  return {
+    answerComments: () => {
+      list.mockResolvedValue([comment]);
+      threads.mockResolvedValue(commentThreadPage([comment]));
+      return readAgain(["comments"]);
+    },
+    events,
+    open: async (at: number) => {
+      await whole.syncDocuments();
+      await readAgain(["user-state"]);
+      await user.click(screen.getByRole("tab", { name: "Pinned" }));
+      const unpins = await screen.findAllByRole("button", { name: "Unpin" });
+      act(() => unpins[at]?.focus());
+      await savePriority(whole.client);
+      return unpins[at];
+    },
+    ownRead,
+    readAgain,
+    refuseComments: () => {
+      list.mockRejectedValue(refused);
+      threads.mockRejectedValue(refused);
+      return readAgain(["comments"]);
+    },
+    restore: () => {
+      whole.restore();
+      ownRead.mockRestore();
+      stopFocusFixup();
+    },
+  };
+}
+
+const PINNED_ERROR = "Could not load the pinned items.";
+
+test.each(["the comment's own read is refused too", "another pinned read has no answer"] as const)(
+  "the Retry of the pinned comments gives the focus back to a card of the tab once they answer, also while %s",
+  async (beside) => {
+    const page = await openPinnedComments(userEvent.setup(), [`comment:${comment.id}`, "event:7"]);
+    try {
+      const held = await page.open(0);
+      if (beside === "another pinned read has no answer") {
+        page.events.mockRejectedValue(noAnswer());
+        await page.readAgain(["events"]);
+      }
+      await page.refuseComments();
+      expect(held).not.toBeInTheDocument();
+      expect(focusAt(retryBeside(PINNED_ERROR), "Retry")).toBe("Retry");
+
+      await page.answerComments();
+      expect(screen.queryByText(PINNED_ERROR)).toBeNull();
+      expect(screen.getAllByRole("button", { name: "Unpin" })).toContain(document.activeElement);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("a pinned comment of another document, refused after the comments, hands the focus to the Retry that stands by then", async () => {
+  const elsewhere = { ...comment, id: "comment-elsewhere" };
+  const page = await openPinnedComments(userEvent.setup(), [
+    `comment:${comment.id}`,
+    `comment:${elsewhere.id}`,
+  ]);
+  page.ownRead.mockImplementation(async (id) => {
+    if (id !== elsewhere.id) throw new ApiError(404, { error: "not yours" });
+    return { comment: elsewhere } as Awaited<ReturnType<typeof api.getComment>>;
+  });
+  try {
+    const held = await page.open(1);
+    await page.refuseComments();
+    expect(held).toHaveFocus();
+
+    page.ownRead.mockRejectedValue(new ApiError(404, { error: "not yours" }));
+    await page.readAgain(["comment"]);
+    expect(held).not.toBeInTheDocument();
+    expect(focusAt(retryBeside(PINNED_ERROR), "Retry")).toBe("Retry");
+  } finally {
+    page.restore();
+  }
+});
+
 const ASK_READS = {
   document: issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey,
   issue: issueAsksQuery(issue.key).queryKey,
