@@ -1191,11 +1191,12 @@ type Background struct {
 	Wait func()
 	// Stop refuses new work of every kind Wait joins, all at once. Shutdown calls it once HTTP has
 	// drained or once its HTTP drain bound has passed, whichever comes first, so a request still
-	// in flight at that bound starts no more of this work. A request that starts work after its
-	// first commit reserves that work's place before the commit (duty.Work.Reserve), so Stop
-	// refuses it before it commits and never drops what it committed. A socket's handler, which
-	// net/http stops tracking at its upgrade, enters its count before the upgrade, so Wait covers
-	// it.
+	// in flight at that bound starts no more of this work. A request whose answer promises work it
+	// starts after its first commit (a run, a record, an outcome log) reserves that work's place
+	// before the commit (duty.Work.Reserve), so Stop refuses it before it commits and never drops
+	// what it committed. A display-tree store reserves nothing, and Stop can drop it, since the
+	// next read builds the trees again. A socket's handler, which net/http stops tracking at its
+	// upgrade, enters its count before the upgrade, so Wait covers it.
 	Stop func()
 	// Running counts the work still running of each kind Wait joins, leaving out a kind with
 	// none, so shutdown can name what it stopped waiting for.

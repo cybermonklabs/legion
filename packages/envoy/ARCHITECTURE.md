@@ -131,7 +131,7 @@ The three share one module, which pins their dependency versions, and one image;
   A download and an event stream arm a fresh write deadline before each write and each flush, the boundary's last flush included, so a pause between frames cuts nothing and what net/http sends after the handler returns goes out under a deadline that has not passed.
   The unpaged issue listing ends every write at one absolute end, counted from the listing's start.
   It declares that end at its first write, so an error it answers before then is a whole answer.
-  An upgrade's 101 is bounded as a whole answer until its hijack; from there each socket keeps its own protocol's per-write bound.
+  An upgrade is a whole answer until its hijack; each socket then bounds its own writes, its 101 among them (below).
   A deadline ends with its answer and does not reach the next request on the connection.
   A write-deadline cut closes the connection, so a blocked answer cannot hold HTTP drain past its own bound.
   An answer to a request whose body has not reached `io.EOF` carries a read deadline from its commitment on, its own due, so net/http's discard and close of the rest of that body end with the answer; a read that timed out is not the body's end.
@@ -149,7 +149,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The API package starts no bare goroutine: each runs on a count the server owns (`duty.Work`), or on a count that a function owns and joins before it returns (a local `duty.Work` or a `duty.Group`) where shutdown waits for that function.
   The server keeps one list of the kinds it counts, which shutdown's one stop, its one join and its silence WARN all read.
   Shutdown stops admission on every kind at once when HTTP has drained or its drain bound has passed, whichever comes first, since a request may start work until then, and one still in flight at that bound is the one being cut.
-  A request that starts work after its first commit reserves that work's place on its count before the commit (`duty.Work.Reserve`): once admission has stopped the reservation is refused and the request fails before it commits anything, and a start on a held reservation is never refused, so the stop never drops work a committed request owes.
+  A request whose answer promises work it starts after its first commit (a run, a record, an outcome log) reserves that work's place on its count before the commit (`duty.Work.Reserve`): once admission has stopped the reservation is refused and the request fails before it commits anything, and a start on a held reservation is never refused, so the stop never drops work a committed request owes.
+  A display-tree store takes no reservation, and the stop can drop it, since the next read builds the trees again.
   The one join then waits for every kind, and the pools close after it returns.
   Agent subscriptions, counted apart from the event-feed subscriptions, and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so the join waits for them until the exit deadline and then passes them with one WARN that names each with its count; it waits for every other kind with no bound.
   A socket's handler enters its count before the upgrade and leaves it once its credential checks have ended, because net/http stops tracking a connection at its upgrade, so HTTP's drain does not wait for it.
