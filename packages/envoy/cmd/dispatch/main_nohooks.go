@@ -1,0 +1,47 @@
+//go:build !testhooks
+
+package main
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
+
+func testHookAgentStream() agentstream.Source { return nil }
+
+func testHookAgentPublisher() api.AgentPublisher { return nil }
+
+func applyStagedSetting(bootConfig) {}
+
+func applyCoverageSettings(bootConfig) {}
+
+func documentTestHooks(bootConfig, *docs.Deps) {}
+
+func appTestHooks(bootConfig, *routes.AppContextOptions) {}
+
+func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }
+
+func recordRequestStarts(handler http.Handler) http.Handler { return handler }
+
+func repairTestHooks(*api.Deps) {}
+
+func logDeferredIndexBuildDone() {}
+
+func applyMigrateRetryBudget(*store.Store, bootConfig) {}
+
+func testHookIntakeOptions(bootConfig) []delivery.IntakeOption { return nil }
+
+func reserveExtraLeaseCaller(bootConfig, *store.LeaseCallers) {}
+
+func oidcGiveUp(bootConfig) []oidc.LazyOption { return nil }
+
+func oidcGiveUpClock(bootConfig) clock.Timeouts { return nil }
