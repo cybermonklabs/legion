@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,8 +16,9 @@ import (
 )
 
 type GitHubConnections struct {
-	pool *Pool
-	seal githubTokenSeal
+	pool         *Pool
+	seal         githubTokenSeal
+	unlinkFailed sync.Map
 }
 
 func NewGitHubConnections(pool *Pool, keys auth.SigningKeys) *GitHubConnections {
@@ -85,6 +87,13 @@ func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return GitHubConnection{}, fmt.Errorf("read the GitHub connection of the principal: %w", err)
 	}
+	retryKey := struct{ issuer, subject string }{principal.Issuer, principal.Subject}
+	if _, retry := s.unlinkFailed.Load(retryKey); retry {
+		if _, err := tx.Exec(ctx, `update github_connections set connection_generation = connection_generation + 1
+			where issuer = $1 and subject = $2 and state <> 'unlinked'`, principal.Issuer, principal.Subject); err != nil {
+			return GitHubConnection{}, fmt.Errorf("increment the retry's GitHub connection generation: %w", err)
+		}
+	}
 	if _, err := tx.Exec(ctx, `update github_connections set state = 'unlinked', github_user_id = null, github_login = null,
 		access_token = null, refresh_token = null, access_expires_at = null, refresh_expires_at = null,
 		refresh_claimant = null, refresh_claim_until = null,
@@ -96,8 +105,13 @@ func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal
 		return GitHubConnection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
+		var refused *BeforeCommitError
+		if errors.As(err, &refused) {
+			s.unlinkFailed.Store(retryKey, true)
+		}
 		return GitHubConnection{}, fmt.Errorf("commit GitHub disconnect: %w", err)
 	}
+	s.unlinkFailed.Delete(retryKey)
 	s.revoke(ctx, provider, principal, githubUserID, sealed, "an unlinked GitHub account's token")
 	return s.Get(ctx, principal)
 }
