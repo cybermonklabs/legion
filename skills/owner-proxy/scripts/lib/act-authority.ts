@@ -45,14 +45,13 @@ export function sendingAuthority(
     if (!project || !judged)
       throw new ActAuthorityChanged("The verdict has no instruction revision.");
     const current = await readJudgeInstructions(fresh, project, records).catch(() => undefined);
-    if (
-      !current ||
-      current.revision !== judged ||
-      loadConfig(config.path).changed_at !== fresh.changed_at
-    ) {
+    if (!current || loadConfig(config.path).changed_at !== fresh.changed_at) {
       throw new ActAuthorityChanged(
         "The verdict’s current instruction revision could not be confirmed."
       );
+    }
+    if (current.revision !== judged) {
+      throw new ActAuthorityChanged("The verdict’s instruction revision changed before sending.");
     }
   };
 }

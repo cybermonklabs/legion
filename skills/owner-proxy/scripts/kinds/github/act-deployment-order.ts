@@ -64,8 +64,7 @@ export async function readNewerGate(
     if (newest && newerRun(newest, candidate) === true) break;
     const current = await currentRun(api, candidate.id);
     if (current.workflowFile !== bound.workflow || newerRun(current, run) === false) continue;
-    const pending =
-      current.status === "waiting" && (await pendingGate(api, current.id, bound.environment));
+    const pending = await pendingGate(api, current.id, bound.environment);
     if (
       pending &&
       (selection === "approved" || pending.environment.name !== bound.environment.name)
@@ -76,13 +75,21 @@ export async function readNewerGate(
       : approvalState(await gateReviews(api, current.id, bound.environment), current);
     if (!pending && approval === "none") continue;
     const { job } = await packetGateJob(api, current, bound.environment, Boolean(pending));
+    const final = await currentRun(api, current.id);
+    if (
+      final.attempt !== current.attempt ||
+      final.head !== current.head ||
+      final.workflowFile !== current.workflowFile
+    ) {
+      throw new Error("GitHub changed a possible replacement run while its gate was read.");
+    }
     if (job && job.name !== bound.job.name) continue;
     if (!job || approval === "unknown" || newerRun(current, run) === undefined || newest) {
       throw new Error(
         "GitHub could not establish the newest run of the judged job and environment."
       );
     }
-    newest = current;
+    newest = final;
   }
   return newest && deploymentUrl(api.repository, newest.id, bound.environment.id);
 }

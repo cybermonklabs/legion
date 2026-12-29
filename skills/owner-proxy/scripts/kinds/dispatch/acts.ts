@@ -182,7 +182,8 @@ export async function verifyDispatchAct(
       (!expectedToken || tokenId === expectedToken) &&
       ownsAct(ctx, act, tokenId)
     ) {
-      found.set(JSON.stringify([at, tokenId]), { at, answer, tokenId });
+      const key = JSON.stringify([at, tokenId]);
+      if (!found.has(key)) found.set(key, { at, answer, tokenId });
     }
   }
   const [match] = found.values();

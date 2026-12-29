@@ -187,10 +187,13 @@ test("confirmation identifies the original answer after the source changes", asy
 test("a lost write response recovers the exact event from the pre-send horizon", async () => {
   const act = { session: judge, token_id: token };
   const answer = { user: owner, text: words, at, act };
+  const currentAnswer = { ...answer, id: "answer-block" };
   const paths: string[] = [];
   const match = await verifyDispatchAct(fixture({ source_event_head: 2690 }), async (path) => {
     paths.push(path);
-    if (path === readPath) return { ask: { ...waiting, state: "answered", answer } };
+    if (path === readPath) {
+      return { ask: { ...waiting, state: "answered", answer: currentAnswer }, answers: [answer] };
+    }
     if (path.startsWith("/api/v1/events/log?"))
       return [
         { id: 2691, type: "ask.answered", kind: "question", project: "OFF" },
@@ -210,5 +213,8 @@ test("a lost write response recovers the exact event from the pre-send horizon",
     "/api/v1/events/log?view=ids&after=2690&limit=1000",
     "/api/v2/events/2693?assignee=me&kind=ask&project=DEMO",
   ]);
-  expect(match).toMatchObject({ status: "confirmed", receipt: { source_event_id: 2693 } });
+  expect(match).toMatchObject({
+    status: "confirmed",
+    receipt: { source_event_id: 2693, read_back: { answer: currentAnswer } },
+  });
 });

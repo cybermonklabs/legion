@@ -799,6 +799,19 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
+  test("dispatch_api reads the v2 route catalogue without opening other routes", () => {
+    const schema = schemaFor("dispatch_api");
+    expect(schema.safeParse({ path: "/api/v2", expect_owner: "owner@example.org" }).success).toBe(
+      true
+    );
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      expect(schema.safeParse({ path: "/api/v2", method }).success, method).toBe(false);
+    }
+    for (const path of ["/api/v2/asks", "/api/v2?limit=1", "/api/v2/"]) {
+      expect(schema.safeParse({ path }).success, path).toBe(false);
+    }
+  });
+
   test("dispatch_api takes a route under /api/v1, a write method with a body, and refuses the rest by name", () => {
     const schema = schemaFor("dispatch_api");
     const refusals = (args: Record<string, unknown>) =>

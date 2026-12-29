@@ -64,7 +64,7 @@ function launch(session: string, background = true): RunningJudge {
       join(import.meta.dir, "judge-run.ts"),
       session,
     ],
-    { stdout: "ignore", stderr: "inherit", stdin: "ignore" }
+    { env: { ...process.env }, stdout: "ignore", stderr: "inherit", stdin: "ignore" }
   );
   const completion = child.exited.then((exitCode) => ({
     exitCode,

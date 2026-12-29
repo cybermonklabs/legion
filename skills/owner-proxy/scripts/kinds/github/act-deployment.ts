@@ -124,20 +124,34 @@ export async function verifyDeploymentAct(ctx: ActContext, read: GitHubRead): Pr
       return changedDeploymentReceipt(bound, current, (await matchingReviews()).matches, changed);
     return { status: "unknown", reason: "GitHub did not bind the decision to the judged job." };
   }
-  const replacement =
-    bound.state === "approved" ? await readNewerGate(api, run, bound, "approved") : undefined;
-  const live = replacement ? await pendingGate(api, bound.id, bound.environment) : undefined;
-  const liveJob = live
+  let replacement: string | undefined;
+  if (bound.state === "approved") {
+    try {
+      replacement = await readNewerGate(api, run, bound, "approved");
+    } catch (error) {
+      return {
+        status: "unknown",
+        reason: error instanceof Error ? error.message : String(error),
+        read_back: deploymentReceipt(bound, review, run, job).read_back,
+      };
+    }
+  }
+  const pending = replacement ? await pendingGate(api, bound.id, bound.environment) : undefined;
+  const pendingJob = pending
     ? (await packetGateJob(api, run, bound.environment, true).catch(() => undefined))?.job
     : undefined;
+  const live =
+    pendingJob?.id === bound.job.id && pendingJob.name === bound.job.name
+      ? await pendingGate(api, bound.id, bound.environment)
+      : undefined;
   const comment = reversalComment(ctx);
-  const rejected = history.some(
-    (row) =>
-      exactReview(ctx, row, comment, "rejected") &&
-      (row.run_attempt === undefined || row.run_attempt === bound.attempt)
-  );
+  const rejections = history.filter((row) => exactReview(ctx, row, comment, "rejected"));
+  const rejected = rejections.length === 1 && rejections[0]?.run_attempt === bound.attempt;
   const released =
-    replacement && !live && !rejected && (await releasedJob(api, bound).catch(() => undefined));
+    replacement &&
+    !live &&
+    rejections.length === 0 &&
+    (await releasedJob(api, bound).catch(() => undefined));
   const final = await currentRun(api, bound.id);
   const changed = changedRun(final, bound);
   if (changed)
@@ -146,26 +160,24 @@ export async function verifyDeploymentAct(ctx: ActContext, read: GitHubRead): Pr
   if (!replacement) return { status: "confirmed", receipt };
   const reason = `GitHub accepted an approval of a superseded run. The newer run is ${replacement}.`;
   const reviewable =
-    live &&
-    live.environment.name === bound.environment.name &&
-    live.owned &&
-    live.eligible &&
-    liveJob?.id === bound.job.id &&
-    liveJob.name === bound.job.name;
+    live?.environment.name === bound.environment.name && live.owned && live.eligible;
   const outcome = rejected
     ? "rejected"
-    : reviewable
-      ? "pending"
-      : released
-        ? "released"
-        : "unavailable";
+    : rejections.length
+      ? "unconfirmed_rejection"
+      : reviewable
+        ? "pending"
+        : released
+          ? "released"
+          : "unavailable";
   receipt.read_back = {
     ...receipt.read_back,
     replacement,
     outcome,
+    ...(rejections.length > 0 && { observed_rejections: rejections }),
     ...(released && { released_job: released }),
   };
-  if (reviewable && !rejected) {
+  if (reviewable && rejections.length === 0) {
     return {
       status: "stale",
       receipt,
@@ -175,6 +187,7 @@ export async function verifyDeploymentAct(ctx: ActContext, read: GitHubRead): Pr
   }
   const result = {
     rejected: "GitHub recorded the proxy's rejection.",
+    unconfirmed_rejection: "GitHub did not prove a unique rejection of the judged attempt.",
     pending: "The deployment is still pending.",
     unavailable: "GitHub offers no rejection for this gate and did not confirm job release.",
     released: "GitHub shows that the judged job has passed its gate.",
@@ -197,9 +210,7 @@ export async function verifyDeploymentUndo(
   const review = matches.length === 1 ? matches[0] : undefined;
   if (!review) return { confirmed: false };
   return {
-    confirmed:
-      review.run_attempt === bound.attempt ||
-      (review.run_attempt === undefined && !changedRun(run, bound)),
+    confirmed: review.run_attempt === bound.attempt,
     read_back: deploymentReceipt(bound, review, run).read_back,
   };
 }
