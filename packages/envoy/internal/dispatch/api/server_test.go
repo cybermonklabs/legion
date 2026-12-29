@@ -2890,15 +2890,6 @@ func scrape(t *testing.T, registry *metrics.Registry) string {
 	return response.Body.String()
 }
 
-func warningLine(logged, marker string) string {
-	for line := range strings.SplitSeq(logged, "\n") {
-		if strings.Contains(line, marker) {
-			return line
-		}
-	}
-	return ""
-}
-
 func listedForTest(enabled bool, projects ...string) []string {
 	if !enabled {
 		return nil
