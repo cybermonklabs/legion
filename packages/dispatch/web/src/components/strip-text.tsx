@@ -1,4 +1,5 @@
 import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
+import { CardHeaderIssueTitle } from "@legion/design/compositions";
 import type { ReactNode } from "react";
 
 import { TruncatedText } from "./TruncatedText";
@@ -18,9 +19,11 @@ export function StripMeasure({ className, text }: { className: string; text: str
 export function StripText({
   children,
   className = "",
+  cutAtWord = false,
 }: {
   children: string;
   className?: string;
+  cutAtWord?: boolean;
 }): ReactNode {
   const text = children.trim();
   const first = firstGrapheme(text);
@@ -29,7 +32,13 @@ export function StripText({
     <span
       className={`grid max-w-max grow basis-[min-content] *:col-start-1 *:row-start-1 ${className}`}
     >
-      <TruncatedText className="w-0 min-w-full text-start">{children}</TruncatedText>
+      {cutAtWord ? (
+        <span className="flex w-0 min-w-full">
+          <CardHeaderIssueTitle title={text} />
+        </span>
+      ) : (
+        <TruncatedText className="w-0 min-w-full text-start">{children}</TruncatedText>
+      )}
       <StripMeasure className="whitespace-nowrap pe-px" text={minimum} />
       <StripMeasure className="whitespace-normal [overflow-wrap:anywhere]" text={text} />
     </span>

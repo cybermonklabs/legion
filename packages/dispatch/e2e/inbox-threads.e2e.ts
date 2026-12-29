@@ -516,7 +516,7 @@ async function expectWordBoundaryTitle(owner: Locator, issueKey: string, title: 
   await expect(owner).toBeVisible();
   const key = owner.getByText(issueKey, { exact: true });
   await expect(key).toBeVisible();
-  const displayed = owner.locator("span").last();
+  const displayed = owner.locator("[data-card-issue-title]");
   await expect(displayed).toHaveText(/…$/);
   const words = (await displayed.textContent())?.trim().slice(0, -1);
   expect(words).toBeTruthy();

@@ -217,6 +217,7 @@ function IssueTitle({ title }: { title: string }): ReactNode {
   return (
     <span
       className={`w-0 min-w-0 flex-1 overflow-hidden whitespace-nowrap font-medium ${pageInkText}`}
+      data-card-issue-title=""
       ref={ref}
     >
       {shown}
