@@ -1050,3 +1050,178 @@ func TestAPassOwedAtAStopIsRunByTheBootsOwnPasses(t *testing.T) {
 
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
+
+type factPassRule int
+
+const (
+	runsItsPass factPassRule = iota
+	owesItsPass
+	judgesTheBlock
+)
+
+func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		rule    factPassRule
+		arrange func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact
+	}
+	waiting := func(fact intake.Fact) func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact {
+		return func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			oweOnePass(t, pool, a)
+			seedWaiting(t, pool, inventoryRoot, "A")
+			seedNoRankRoute(t, pool)
+			return fact
+		}
+	}
+	rows := map[string]row{
+		"ProjectResumed": {rule: runsItsPass, arrange: waiting(intake.ProjectResumed{})},
+		"CatchUpApplied": {rule: runsItsPass, arrange: waiting(intake.CatchUpApplied{})},
+		"DaemonBooted":   {rule: runsItsPass, arrange: waiting(intake.DaemonBooted{Boot: 1})},
+		"TaskConfirmed":  {rule: owesItsPass, arrange: waiting(intake.TaskConfirmed{})},
+		"ProjectUpdated": {rule: runsItsPass, arrange: waiting(intake.ProjectUpdated{Project: "OTHER", Seq: 1})},
+		"RankOrder":      {rule: runsItsPass, arrange: waiting(intake.RankOrder{Project: testProject, Revision: 1, Keys: []string{inventoryRoot}})},
+		"RankExpired":    {rule: runsItsPass, arrange: waiting(intake.RankExpired{})},
+		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
+		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
+		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
+		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
+
+		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			seedWaiting(t, pool, inventoryRoot, "A")
+			rankBoot(t, pool, a)
+			ask := rankAsk(t, a)
+			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+			oweOnePass(t, pool, a)
+			return intake.RankDecisionRead{Ask: ask, Answer: &answer}
+		}},
+		"DispatchConsumerPosition": {rule: runsItsPass, arrange: waiting(intake.DispatchConsumerPosition{AckFloorStream: 3})},
+		"Handover": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			oweOnePass(t, pool, a)
+			const lingering, child = "LEGION-103", "LEGION-104"
+			until, parent := fixedNow.Add(-time.Minute), lingering
+			inTx(t, pool, func(tx pgx.Tx) {
+				records := record.NewStore()
+				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: lingering, Project: testProject, Title: lingering, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
+					t.Fatalf("seed the lingering root: %v", err)
+				}
+				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: lingering, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "Z",
+					LastDispatchSeq: 1}); err != nil {
+					t.Fatalf("seed the handed child: %v", err)
+				}
+				if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: lingering, Generation: 1}); err != nil {
+					t.Fatalf("seed the hand-over's fence: %v", err)
+				}
+			})
+			seedWaiting(t, pool, inventoryRoot, "A")
+			seedNoRankRoute(t, pool)
+			return intake.Handover{Issue: child, Tree: lingering, Generation: 1}
+		}},
+		"OwedPass": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			oweOnePass(t, pool, a)
+			seedWaiting(t, pool, inventoryRoot, "A")
+			seedNoRankRoute(t, pool)
+			_, _, last := a.OwedPasses()
+			return intake.OwedPass{Since: last.Began}
+		}},
+	}
+	for _, fact := range []intake.Fact{
+		intake.DispatchIssue{Key: "LEGION-105", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "backlog", Title: "LEGION-105"},
+		intake.ForeignIssue{Key: "OTHER-1", Seq: 1, Status: "todo"},
+		intake.DispatchClaim{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
+		intake.ReparentRead{}, intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
+		intake.DispatchApprovalMoved{}, intake.DispatchReport{}, intake.DispatchResultChanged{}, intake.DispatchCheckState{}, intake.ChildAdoption{},
+		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{},
+		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},
+		intake.WaitDeclared{}, intake.WaitDue{}, intake.GoalCheckDue{}, intake.WaitNews{},
+		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},
+		intake.ClaimLaunched{}, intake.OlderPluginTask{},
+		intake.GateRequestFound{}, intake.LingerExpired{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
+		intake.CheckWakeDue{}, intake.CheckWakeRescheduled{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.ListenerWake{},
+		intake.DefectReport{}, intake.DefectWithdrawal{}, intake.KeptNotice{ID: "the-row"}, intake.StopReached{},
+	} {
+		rows[reflect.TypeOf(fact).Name()] = row{rule: owesItsPass, arrange: waiting(fact)}
+	}
+	var kinds []string
+	for _, fact := range intake.Vocabulary() {
+		kinds = append(kinds, reflect.TypeOf(fact).Name())
+	}
+	for kind := range rows {
+		if !slices.Contains(kinds, kind) {
+			t.Fatalf("%s is no fact kind of package intake's source, which names %v", kind, kinds)
+		}
+	}
+	for _, kind := range kinds {
+		tc, ok := rows[kind]
+		if !ok {
+			t.Errorf("the fact kind %s has no row here: say whether the pass rule runs its pass or owes one", kind)
+			continue
+		}
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission, reads := passCounted(t, 1)
+			reads.Store = publishingStore()
+			seedRewritten(t, pool)
+			fact := tc.arrange(t, pool, admission)
+			root := inventoryRoot
+			owed, paid := owedCounts(admission)
+			reads.live = 0
+
+			if kind == "TaskConfirmed" {
+				applyUnsettled(t, pool, "inventory", "the-row", fact, admission)
+			} else {
+				applyUnsettled(t, pool, "inventory", "the-row", fact, rewriteIssue{rewritten}, admission)
+			}
+
+			afterOwed, afterPaid := owedCounts(admission)
+			switch tc.rule {
+			case runsItsPass:
+				if !holdsSlot(t, pool, root) {
+					t.Fatalf("%s left %s waiting with a slot free, want it admitted by the fact's own pass", kind, root)
+				}
+				if reads.live == 0 {
+					t.Fatalf("%s read none of the project's live records, want its own pass's read", kind)
+				}
+				if afterOwed != 1 || afterPaid != 1 {
+					t.Fatalf("%s left the owed count %d and the count paid %d, want 1 and 1: its pass pays the pass the push before it owed",
+						kind, afterOwed, afterPaid)
+				}
+			case owesItsPass:
+				if reads.live != 0 {
+					t.Fatalf("%s read the project's live records %d times, want none: it owes its pass", kind, reads.live)
+				}
+				if holdsSlot(t, pool, root) {
+					t.Fatalf("%s admitted %s in its own transaction, want the owed pass to", kind, root)
+				}
+				if afterOwed != 2 || afterPaid != 0 {
+					t.Fatalf("%s left the owed count %d and the count paid %d, want 2 and 0: it owes one pass more", kind, afterOwed, afterPaid)
+				}
+				_, _, last := admission.OwedPasses()
+				applyOwedPass(t, pool, admission, last.Began)
+				if !holdsSlot(t, pool, root) {
+					t.Fatalf("the owed pass after %s left %s waiting, want it admitted", kind, root)
+				}
+				if owed, paid := owedCounts(admission); owed != 2 || paid != 2 {
+					t.Fatalf("the owed pass after %s left the owed count %d and the count paid %d, want both 2", kind, owed, paid)
+				}
+			case judgesTheBlock:
+				if holdsSlot(t, pool, root) {
+					t.Fatalf("%s admitted %s, want it to promote nothing", kind, root)
+				}
+				if reads.live == 0 {
+					t.Fatalf("%s read none of the project's live records, want its own read", kind)
+				}
+				if afterOwed != owed || afterPaid != paid {
+					t.Fatalf("%s moved the owed count from %d to %d and the count paid from %d to %d, want neither moved: it owes and pays nothing",
+						kind, owed, afterOwed, paid, afterPaid)
+				}
+			}
+		})
+	}
+}
