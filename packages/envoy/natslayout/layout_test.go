@@ -3,6 +3,7 @@ package natslayout
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -861,6 +862,49 @@ func TestMirroredStreamsAreTheAccountsOwn(t *testing.T) {
 		require.Equal(t, want, l.MirroredStreams(account.Name), account.Name)
 	}
 	require.Empty(t, Layout{}.MirroredStreams(SourceGlobal))
+}
+
+// holdBarrierOf is the subject of the hold's barrier on stream, and "" where stream has none, written
+// by hand apart from natsgrant.HoldBarrier.
+func holdBarrierOf(stream string) string {
+	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
+		return "$KV." + bucket + ".hold.barrier"
+	}
+	return map[string]string{
+		"ENVOY_NOTIFICATIONS": "notifications.envoy.hold.barrier",
+		"ENVOY_MAILBOXES":     "notifications.envoy.mailbox.hold.barrier",
+	}[stream]
+}
+
+// Of each store, natsgrant.HoldBarrier says either the subject of its barrier or that it has none: each
+// bucket has the one key hold.barrier, two streams have a subject of their own, and no other stream and
+// no object store has one. A store that it does not know is an error that names it, a bucket too, so a
+// forgotten store never reads as one that has none.
+func TestEachStoreHasItsHoldBarrierOrSaysItHasNone(t *testing.T) {
+	t.Parallel()
+	for _, st := range stores() {
+		want := holdBarrierOf(st.stream)
+		subject, has, err := natsgrant.HoldBarrier(st.stream)
+		require.NoError(t, err)
+		require.Equal(t, want, subject, st.stream)
+		require.Equal(t, want != "", has, st.stream)
+	}
+	for _, unknown := range []string{"KV_envoy_forgotten", "ENVOY_FORGOTTEN", "OBJ_envoy_forgotten", "envoy_interests", ""} {
+		_, _, err := natsgrant.HoldBarrier(unknown)
+		require.ErrorContains(t, err, strconv.Quote(unknown))
+	}
+}
+
+// A declaration that holds a store whose barrier natsgrant.HoldBarrier does not know is refused naming
+// the store, so a new store cannot go without the held operator's right to its barrier.
+func TestALayoutRefusesAStoreWhoseHoldBarrierIsUnknown(t *testing.T) {
+	t.Parallel()
+	l := declared(t, StepContainment, Inputs{})
+	require.NoError(t, validate(l))
+	i := slices.IndexFunc(l.Accounts, func(a Account) bool { return a.Name == StoreAccount })
+	require.GreaterOrEqual(t, i, 0)
+	l.Accounts[i].JetStream.Streams = append(l.Accounts[i].JetStream.Streams, "KV_envoy_forgotten")
+	require.ErrorContains(t, validate(l), "KV_envoy_forgotten")
 }
 
 // A move is refused, naming what is wrong with it, when its store is none the step declares, its
