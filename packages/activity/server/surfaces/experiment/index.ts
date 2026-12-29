@@ -9,6 +9,7 @@ import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
 import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment, readExperimentList } from "./read";
 import { refresh as costAndToolsRefresh, migrations as storageMigrations } from "./storage";
+import { routes as v2Routes } from "./v2";
 import { withExperimentSelection } from "./window";
 
 export const migrations = [
@@ -95,5 +96,6 @@ export function routes({ model }: SurfaceDependencies) {
         );
       },
     }),
-  ];
+    ...v2Routes({ model }),
+  ] as const;
 }
