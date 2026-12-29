@@ -1,6 +1,8 @@
 import {
+  AGENT_STREAM_LIMITS,
   type AgentStreamControlMessage,
   agentStreamFramesSubject,
+  capAgentStreamText,
   type TranscriptSources,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -42,6 +44,11 @@ export interface CodexAgentStreamOptions {
 
 const CODEX_PROVIDER = "openai"
 const UNFAILED_RESULTS_MAX = 512
+
+function retainedOutput(output: string): string {
+  const shown = capAgentStreamText(output, AGENT_STREAM_LIMITS.toolChars)
+  return Buffer.from(shown, "utf16le").toString("utf16le")
+}
 
 export interface CodexRowContext {
   readonly paths: readonly string[]
@@ -344,7 +351,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           place,
         )
         if (event.kind === "tool-result" && !failed) {
-          const drawnResult = { context, event, place: timestamp, read, toolName }
+          const shown = { ...event, output: retainedOutput(event.output) }
+          const drawnResult = { context, event: shown, place: timestamp, read, toolName }
+          unfailedResults.delete(id)
           rememberBoundedEntry(unfailedResults, id, drawnResult, UNFAILED_RESULTS_MAX)
         }
         return

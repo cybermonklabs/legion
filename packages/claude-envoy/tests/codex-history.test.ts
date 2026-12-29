@@ -1,3 +1,4 @@
+import { heapStats } from "bun:jsc"
 import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
@@ -6,11 +7,13 @@ import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  capAgentStreamText,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import {
@@ -489,7 +492,11 @@ test("a call Codex records as failed says failed live and on a page of earlier t
   }
 })
 
-function backgroundCommand(laterCalls: number, sentAgain: boolean): string[] {
+function backgroundCommand(
+  laterCalls: number,
+  sentAgain: boolean,
+  firstOutput = "Process running with session ID 1\nOutput:\n",
+): string[] {
   let index = 0
   const line = (type: string, payload: object): string =>
     JSON.stringify({ payload, timestamp: new Date(AFTER_KINDS + index++).toISOString(), type })
@@ -509,7 +516,7 @@ function backgroundCommand(laterCalls: number, sentAgain: boolean): string[] {
     }).flat()
   return [
     call("background", "make test"),
-    output("background", "Process running with session ID 1\nOutput:\n"),
+    output("background", firstOutput),
     ...quick(laterCalls, 0),
     ...(sentAgain
       ? [
@@ -567,6 +574,107 @@ test.each([
     expect(isErrorOf(live, "t:background")).toBe(failed)
   },
 )
+
+function backgroundDraws(frames: readonly AgentStreamFrame[]) {
+  return frames.flatMap((frame) =>
+    frame.kind === "tool-result" && frame.result.toolCallId === "background" ? [frame.result] : [],
+  )
+}
+
+test("a result drawn again counts the later results from its last draw, not its first", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(backgroundCommand(505, true)))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, join(directory, "inbox"))
+    const drawn = backgroundDraws(host.frames()).map(({ isError }) => isError)
+    expect(drawn).toEqual([false, false, true])
+  } finally {
+    await host.stop()
+  }
+})
+
+test("a result longer than a frame shows is cut the same way when its failure comes later, live and on a page of earlier turns", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const long = `Process running with session ID 1\nOutput:\n${"y".repeat(AGENT_STREAM_LIMITS.toolChars)}`
+  const cut = capAgentStreamText(long, AGENT_STREAM_LIMITS.toolChars)
+  expect(cut.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true)
+  await writeFile(path, rollout(backgroundCommand(300, false, long)))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, join(directory, "inbox"))
+    const live = shownByKey(host.frames())
+    const drawn = backgroundDraws(host.frames()).map(({ isError, output }) => [isError, output])
+    expect(drawn).toEqual([
+      [false, cut],
+      [true, cut],
+    ])
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const pages = await host.pages(replay.earlier)
+    expect(older(pages).map(keyOf)).toContain("t:background")
+    const all = [...older(pages), ...rows(replay.frames)]
+    expect(all.map(keyOf)).toEqual([...live.keys()])
+    expect(all.map(shown)).toEqual([...live.values()])
+    expect(host.warnings).toEqual([])
+  } finally {
+    await host.stop()
+  }
+})
+
+test("the live view keeps no more of a result it may redraw as failed than a frame shows", async () => {
+  const results = 200
+  const chars = 400_000
+  const held = async (failing: boolean): Promise<number> => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    let index = 0
+    const line = (type: string, payload: object): string =>
+      JSON.stringify({ payload, timestamp: new Date(AFTER_KINDS + index++).toISOString(), type })
+    const lines = Array.from({ length: results }, (_, call) => {
+      const callId = `big_${call}`
+      return [
+        line("response_item", {
+          arguments: JSON.stringify({ cmd: "cat big" }),
+          call_id: callId,
+          name: "exec_command",
+          type: "function_call",
+        }),
+        ...(failing
+          ? [
+              line("event_msg", {
+                item: { exit_code: 1, id: callId, status: "failed", type: "CommandExecution" },
+                type: "item_completed",
+              }),
+            ]
+          : []),
+        line("response_item", {
+          call_id: callId,
+          output: `${callId} `.padEnd(chars, "z"),
+          type: "function_call_output",
+        }),
+      ]
+    }).flat()
+    await writeFile(path, rollout(lines))
+    Bun.gc(true)
+    const before = heapStats().heapSize
+    const host = viewer()
+    try {
+      await host.watch()
+      await host.follow(path, join(directory, "inbox"))
+      Bun.gc(true)
+      return heapStats().heapSize - before
+    } finally {
+      await host.stop()
+    }
+  }
+  const remembered = await held(false)
+  const forgotten = await held(true)
+  expect(remembered - forgotten).toBeLessThan((results * chars) / 8)
+})
 
 test("a command's failure among a turn's opening rows draws the turn's rows as they are drawn without it", async () => {
   const stamp = (ms: number): string => new Date(AFTER_KINDS + ms).toISOString()
