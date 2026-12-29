@@ -35,9 +35,7 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 	live.View(func(view *crdt.ApplyView) {
 		point.seq = rendering.seq
 		read.mark = forkReadMark{roomPoint: point}
-		if rendering.rendering != nil {
-			read.markdown = &rendering.rendering.markdown
-		}
+		read.rendering = rendering.rendering
 		take(point, view)
 	})
 	return point, read, s.drainReadPoint(room, rendering, point.seq), nil

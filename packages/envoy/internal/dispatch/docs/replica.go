@@ -93,13 +93,18 @@ type layoutRendering struct {
 	markdown string
 	layout   *pmdoc.Layout
 	offsets  []pmdoc.BlockOffset
+	schema   pmdoc.SchemaMark
 }
 
-func layoutRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *layoutRendering {
+func layoutRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout, schema pmdoc.SchemaMark) *layoutRendering {
 	if offsets == nil {
 		offsets = []pmdoc.BlockOffset{}
 	}
-	return &layoutRendering{markdown: markdown, offsets: offsets, layout: layout}
+	return &layoutRendering{markdown: markdown, offsets: offsets, layout: layout, schema: schema}
+}
+
+func (r *layoutRendering) of(tree *pmdoc.Node) *pmdoc.RenderedDocument {
+	return &pmdoc.RenderedDocument{Tree: tree, Markdown: r.markdown, Offsets: r.offsets, Layout: r.layout, Schema: r.schema}
 }
 
 type renderPathCounts struct {
@@ -592,11 +597,11 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 		}
 		return r.readBlock(view, blocks, index)
 	}
-	markdown, offsets, layout, ok := before.layout.Splice(before.markdown, before.offsets, r.scratch.runs, read)
+	markdown, offsets, layout, ok := before.layout.Splice(before.markdown, before.offsets, r.scratch.runs, read, nil)
 	if !ok {
 		return nil
 	}
-	return layoutRenderingWith(markdown, offsets, layout)
+	return layoutRenderingWith(markdown, offsets, layout, before.schema)
 }
 
 func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering) {
@@ -767,8 +772,8 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 }
 
 type pointRead struct {
-	mark     forkReadMark
-	markdown *string
+	mark      forkReadMark
+	rendering *layoutRendering
 }
 
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error) *roomRendering {

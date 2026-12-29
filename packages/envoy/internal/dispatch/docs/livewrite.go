@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -32,10 +33,9 @@ type liveWrite struct {
 	versions           []persistence.Version
 	flushed            *RoomFlush
 	shadow             *roomShadow
-	tree               *pmdoc.Node
-	markdown           string
-	offsets            []pmdoc.BlockOffset
-	forkMarkdown       *string
+	rendered           *pmdoc.RenderedDocument
+	renderingStored    bool
+	forkRendering      *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
 	readTree           *pmdoc.Node
@@ -221,7 +221,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 		}
 	}
 	write.clientID = fork.ClientID()
-	write.fork, write.forkMarkdown = fork, nil
+	write.fork, write.forkRendering = fork, nil
 	return fork, nil
 }
 
@@ -302,7 +302,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 		write.generation = point.cursor.historyGeneration()
 	}
 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
-	write.forkRead, write.forkMarkdown = read.mark, read.markdown
+	write.forkRead, write.forkRendering = read.mark, read.rendering
 	return fork, nil
 }
 
@@ -334,7 +334,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 	}
 	write.clientID = fork.ClientID()
 	write.fork, write.point, write.forkSeq, write.cold = fork, roomPoint{}, 0, true
-	write.forkRead, write.forkMarkdown = forkReadMark{}, nil
+	write.forkRead, write.forkRendering = forkReadMark{}, nil
 	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
 	write.generation = loaded.Generation
 	return fork, nil
@@ -347,7 +347,7 @@ func (w *liveWrite) reseatRebuilt(seed []byte, generation int64) (*crdt.Doc, err
 	}
 	w.clientID = fork.ClientID()
 	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkRead, w.forkMarkdown = forkReadMark{}, nil
+	w.forkRead, w.forkRendering = forkReadMark{}, nil
 	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	w.generation = generation
 	return fork, nil
@@ -393,15 +393,43 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
-	if w.tree == nil || w.fork != fork {
+	if !w.renderingStored || w.fork != fork {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets}, true
+	return w.storedRendering(), true
+}
+
+func (w *liveWrite) storedRendering() renderedTree {
+	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout}
+}
+
+func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.SchemaMark, startErr error) func() (*pmdoc.RenderedDocument, error) {
+	known, path := write.rendered, &s.renderPaths.beforeFromWrite
+	if write.forkRendering != nil && startErr == nil {
+		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+	}
+	write.forkRendering = nil
+	if write.rendered == nil {
+		write.rendered = known
+	}
+	return sync.OnceValues(func() (*pmdoc.RenderedDocument, error) {
+		if startErr != nil {
+			return nil, startErr
+		}
+		if known != nil {
+			path.Add(1)
+			return known, nil
+		}
+		s.renderPaths.beforeRendered.Add(1)
+		rendered, err := renderedDocumentOf(before, schema)
+		write.rendered = rendered
+		return rendered, err
+	})
 }
 
 func (w *liveWrite) releaseFork() {
-	w.fork = nil
-	w.tree, w.markdown, w.offsets, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil
+	w.fork, w.forkRendering = nil, nil
+	w.rendered, w.renderingStored, w.anchorsTree = nil, false, nil
 }
 
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {

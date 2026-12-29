@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/layout.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout.go
+@@ -226,9 +226,6 @@
+ 			return "", nil, nil, false
+ 		}
+ 	}
+-	if !l.schema.Served() {
+-		return "", nil, nil, false
+-	}
+ 	return spliced.markdown, spliced.offsets, spliced.layout, true
+ }
+ 
