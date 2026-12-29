@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { EnvoyApiError, type Interest, type SubscribeResult } from "@legion/envoy-client/transport"
 import { turn } from "@legion/test-fixtures/fake-clock"
@@ -122,6 +123,7 @@ test("reasserts a restored role after a successful registration heartbeat loses 
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
 
   try {
@@ -173,6 +175,7 @@ test("runs the regain hook once a heartbeat's soft claim takes the held role bac
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
   session.onRoleRegained(async (role, reason) => {
     regains.push(`${role} ${reason}`)
@@ -227,6 +230,7 @@ test("the role read's 404 still means no live holder: the kept lane changed only
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
   session.onRoleRegained(async (role, reason) => {
     regains.push(`${role} ${reason}`)
@@ -279,6 +283,7 @@ test("a soft claim a different live session refuses removes the role record, whi
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
   const regains: string[] = []
   session.onRoleRegained(async (role, reason) => {
@@ -334,6 +339,7 @@ test("a refusal naming this session under another process keeps the record, asks
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
   const regains: string[] = []
   const regained = Promise.withResolvers<void>()
@@ -406,6 +412,7 @@ test("a lookup marked handed back makes the heartbeat claim the role again and k
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
   const regains: string[] = []
   session.onRoleRegained(async (role, reason) => {
@@ -466,6 +473,7 @@ test("the age sweep does not reach the record of a process still pressing its re
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
 
   try {
@@ -534,6 +542,7 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     writePersistedRole: (file, record) => {
       const written = writePersistedRole(file, record)
       if (record.role === NEW) newRoleWriteDone = written
@@ -603,6 +612,7 @@ test("a heartbeat body past its stop check when the shutdown begins makes no rol
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
   const regains: string[] = []
   session.onRoleRegained(async (role, reason) => {
