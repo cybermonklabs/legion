@@ -381,12 +381,35 @@ export function conversationIsTree(search: string): boolean {
   return new URLSearchParams(search).get("conversation") === "tree";
 }
 
-export function routeIsConversationTree(pathname: string, search = ""): boolean {
-  return parseIssuePath(pathname, search)?.kind === "conversation" && conversationIsTree(search);
+const TREE_ROW = "row";
+
+export function treeRowPath(issueKey: string, rowId: string): string {
+  const query = new URLSearchParams({ conversation: "tree", [TREE_ROW]: rowId });
+  return `${buildIssuePath({ key: issueKey, kind: "conversation" })}?${query.toString()}`;
 }
 
-export function routeHasMargin(pathname: string, search = ""): boolean {
-  if (marginlessThreads(pathname) || routeIsConversationTree(pathname, search)) return false;
+export function treeRowOf(search: string): string | null {
+  return conversationIsTree(search) ? new URLSearchParams(search).get(TREE_ROW) : null;
+}
+
+const TREE_MODE_KINDS: ReadonlySet<string> = new Set([
+  "conversation",
+  "spec",
+  "verification",
+  "decisions",
+]);
+
+export function routeIsConversationTree(pathname: string, search = ""): boolean {
+  const kind = parseIssuePath(pathname, search)?.kind;
+  return kind !== undefined && TREE_MODE_KINDS.has(kind) && conversationIsTree(search);
+}
+
+export function routeHasMargin(
+  pathname: string,
+  search = "",
+  conversationTree = routeIsConversationTree(pathname, search)
+): boolean {
+  if (marginlessThreads(pathname) || conversationTree) return false;
   return (
     parseIssuePath(pathname, search) !== undefined ||
     parseProjectPath(pathname, search)?.kind === "document"

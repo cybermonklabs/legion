@@ -465,11 +465,18 @@ html[data-issue-page-drawn] {
     align-items: revert-layer;
   }
 
-  [data-conversation-tree] :is([data-tree-bullet], [data-fold-mark], [data-tree-act]) {
+  [data-conversation-tree]
+    :is(
+      [data-tree-bullet],
+      [data-fold-mark],
+      [data-tree-act],
+      a[data-view-open]:not(.dispatch-inline-link)
+    ) {
     position: relative;
   }
 
-  [data-conversation-tree] :is([data-tree-bullet], [data-fold-mark])::after {
+  [data-conversation-tree]
+    :is([data-tree-bullet], [data-fold-mark], a[data-view-open]:not(.dispatch-inline-link))::after {
     content: "";
     position: absolute;
     inset-inline: 0;

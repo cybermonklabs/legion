@@ -15,7 +15,10 @@ import {
 
 const NEW_PAGE_SRC = "src/features/issue-page/IssueOutlinePage.tsx";
 const DASHBOARD_SRC = "src/features/dashboard/DashboardTab.tsx";
-const TREE_SRCS: readonly string[] = ["src/features/conversation-tree/ConversationTreeTab.tsx"];
+const TREE_SRCS: readonly string[] = [
+  "src/features/conversation-tree/ConversationTreeTab.tsx",
+  "src/features/conversation-tree/TreeViewTab.tsx",
+];
 
 const ISSUE_PAGE_DIR = "/web/src/features/issue-page/";
 

@@ -1,18 +1,24 @@
 import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { issueQuery } from "../../api/queries";
 import { MarginSlotProvider } from "../issue-page/margin-slot";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { useMarginLayout } from "../margin/useMarginLayout";
+import { conversationTreeKey } from "./conversation-wire";
+import { conversationPage, IDS, KEY, sampleNodes, treeNode } from "./tree-fixtures";
 
-function draws(viewport: number, path: string): boolean {
+function draws(viewport: number, path: string, client = new QueryClient()): boolean {
   const restoreViewport = stubViewport(viewport);
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <MemoryRouter initialEntries={[path]}>
-      <MarginSlotProvider drawer={undefined}>{children}</MarginSlotProvider>
-    </MemoryRouter>
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <MarginSlotProvider drawer={undefined}>{children}</MarginSlotProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
   );
   const hook = renderHook(() => useMarginLayout({}).draws, { wrapper });
   try {
@@ -54,4 +60,34 @@ test("at a desktop width the margin is drawn only on issue and document routes, 
   expect(ROUTES.map(([name, path]) => [name, draws(DESKTOP_WIDTH, path)])).toEqual(
     ROUTES.map(([name]) => [name, drawn.includes(name)])
   );
+});
+
+test("on the Spec, Verification and Decisions tabs the switch keeps today's margin unless the tree holds a requirement or the issue has no spec document", () => {
+  const known = (specSize: number, nodes: ReturnType<typeof sampleNodes> | undefined) => {
+    const client = new QueryClient();
+    client.setQueryData(issueQuery(KEY).queryKey, {
+      artifacts: [{ id: "spec-1", versions: [{ number: 1, size: specSize }] }],
+      key: KEY,
+      parent: null,
+      primary_artifact_id: "spec-1",
+    } as never);
+    if (nodes !== undefined) {
+      client.setQueryData(conversationTreeKey(KEY), {
+        pageParams: [null],
+        pages: [conversationPage(nodes)],
+      });
+    }
+    return client;
+  };
+  const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
+  for (const tab of ["spec", "verification", "decisions"]) {
+    const path = `/issues/${KEY}/${tab}?conversation=tree`;
+    expect([
+      draws(DESKTOP_WIDTH, path, known(40, [])),
+      draws(DESKTOP_WIDTH, path, known(40, [post])),
+      draws(DESKTOP_WIDTH, path, known(40, undefined)),
+      draws(DESKTOP_WIDTH, path, known(40, sampleNodes())),
+      draws(DESKTOP_WIDTH, path, known(0, [])),
+    ]).toEqual([true, true, true, false, false]);
+  }
 });
