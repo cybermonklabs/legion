@@ -164,12 +164,8 @@ const gapWords = {
     `${plural(n, "commit", "commits")} whose pull request is not resolved touch${n === 1 ? "es" : ""} a proof file, or may`,
 };
 type Gap = keyof typeof gapWords;
-
-const pushPathsReason = {
-  saved: "a fresh read with declaration evidence is needed to verify this commit's files",
-  declarations: "the merge facts give this commit no declaration evidence to verify its files",
-  comparison_unavailable: "the collector could not compare this commit's files",
-};
+type RevisionGap = Exclude<Gap, "unresolved">;
+type MissingComparison = "saved" | "declarations" | "comparison_unavailable";
 
 const hasLegacyProofFilename = (file: FileRow) =>
   (file.status !== "copied" && legacyProofFilename(file.oldPath)) ||
@@ -218,10 +214,10 @@ const usesDeclarationEvidence = (fact: FactRow) =>
 
 function agreeingEvidence(group: readonly FactRow[]): {
   agreeing: readonly ComparedFact[];
-  gap: "fit" | keyof typeof pushPathsReason | null;
+  gap: "fit" | MissingComparison | null;
 } {
   const compared: ComparedFact[] = [];
-  let missing: keyof typeof pushPathsReason | null = null;
+  let missing: MissingComparison | null = null;
   for (const fact of group) {
     if (hasDeclarationComparison(fact)) {
       compared.push(fact);
@@ -233,11 +229,7 @@ function agreeingEvidence(group: readonly FactRow[]): {
       missing = "saved";
     }
   }
-  if (missing !== null)
-    return {
-      agreeing: [],
-      gap: group.length === 1 && group.every(isDeclarationConflict) ? "fit" : missing,
-    };
+  if (missing !== null) return { agreeing: [], gap: missing };
 
   const sources = new Map<string, ComparedFact[]>();
   for (const fact of compared) {
@@ -260,7 +252,7 @@ function agreeingEvidence(group: readonly FactRow[]): {
   return { agreeing, gap };
 }
 
-function agreedKind(facts: readonly ComparedFact[]): { kind: MergeKind; gap: Gap | null } {
+function agreedKind(facts: readonly ComparedFact[]): { kind: MergeKind; gap: RevisionGap | null } {
   const [first] = facts;
   if (first === undefined || facts.some((fact) => fact.declarationKind !== first.declarationKind))
     return { kind: "unknown", gap: "fit" };
@@ -585,7 +577,11 @@ function compareBytes(left: string, right: string) {
   return Buffer.compare(Buffer.from(left), Buffer.from(right));
 }
 
-function changedPaths(group: readonly ComparedFact[], files: ReadonlyMap<string, FileRow[]>) {
+function changedPaths(
+  group: readonly ComparedFact[],
+  files: ReadonlyMap<string, FileRow[]>,
+  gap: RevisionGap | null
+) {
   const byPath = new Map<string, string>();
   const readPaths = new Set<string>();
   for (const fact of group) {
@@ -603,13 +599,18 @@ function changedPaths(group: readonly ComparedFact[], files: ReadonlyMap<string,
         byPath.set(path, reason ?? "");
     }
   }
-  if (byPath.size === 0) return null;
-  return [...byPath]
-    .sort(([left], [right]) => compareBytes(left, right))
-    .map(([path, reason]) => ({
-      path,
-      reason: readPaths.has(path) ? null : reason || "the merge facts give no reason for this file",
-    }));
+  if (byPath.size === 0)
+    return { changedPaths: null, changedPathsReason: gap ?? "no_proof_paths" } as const;
+  return {
+    changedPaths: [...byPath]
+      .sort(([left], [right]) => compareBytes(left, right))
+      .map(([path, reason]) => ({
+        path,
+        reason: readPaths.has(path)
+          ? null
+          : reason || "the merge facts give no reason for this file",
+      })),
+  };
 }
 
 function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
@@ -801,7 +802,7 @@ export function readMerges(
     .filter(({ mergedAt }) => mergedAt !== null && mergedAt >= firstPoint && mergedAt < to)
     .map(({ group, fact, number, mergedAt, matched }) => {
       const { agreeing, gap: evidenceGap } = agreeingEvidence(group);
-      const issue: Gap | null = matched ? evidenceGap : "attribution";
+      const issue: RevisionGap | null = matched ? evidenceGap : "attribution";
       const { kind, gap } =
         issue === null ? agreedKind(agreeing) : { kind: "unknown" as const, gap: issue };
       counted(gap);
@@ -813,7 +814,7 @@ export function readMerges(
         sha: fact.sha,
         mergedAt: iso(mergedAt ?? 0),
         kind,
-        changedPaths: changedPaths(agreeing, files),
+        ...changedPaths(agreeing, files, evidenceGap ?? gap),
       };
     })
     .sort(
@@ -840,8 +841,9 @@ export function readMerges(
       );
     const [at = null] = !conflict && times.size === 1 ? times : [];
     if (at !== null && (at < firstPoint || at >= to)) continue;
-    const { agreeing, gap } = agreeingEvidence(group);
-    const kind = gap === null ? agreedKind(agreeing).kind : "unknown";
+    const { agreeing, gap: evidenceGap } = agreeingEvidence(group);
+    const { kind, gap } =
+      evidenceGap === null ? agreedKind(agreeing) : { kind: "unknown" as const, gap: evidenceGap };
     if (kind === "other") continue;
     if (group.every((each) => each.prState === "direct")) {
       if (
@@ -850,7 +852,6 @@ export function readMerges(
           !group.some((each) => (files.get(factKey(each)) ?? []).some(hasLegacyProofFilename)))
       )
         continue;
-      const changedPathsReason = gap === null || gap === "fit" ? undefined : pushPathsReason[gap];
       direct.push({
         repo: fact.repo,
         repositoryId: fact.repositoryId,
@@ -858,8 +859,7 @@ export function readMerges(
         sha: fact.sha,
         committedAt: at === null ? null : iso(at),
         kind,
-        changedPaths: changedPaths(agreeing, files),
-        ...(changedPathsReason !== undefined ? { changedPathsReason } : {}),
+        ...changedPaths(agreeing, files, gap),
       });
     } else {
       counted("unresolved");

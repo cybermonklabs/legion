@@ -349,7 +349,13 @@ async function expectItem(model: Model, expected: Expected, ids = [experiment]) 
     repo: expected.repo ?? "example/current",
     repositoryId: 4001,
     runKey: "one-launch-1",
-    changedPaths: expected.changedPaths,
+    ...(expected.changedPaths === null
+      ? ({
+          changedPaths: null,
+          changedPathsReason:
+            expected.withheldFor ?? (expected.kind === "other" ? "no_proof_paths" : "fit"),
+        } as const)
+      : { changedPaths: expected.changedPaths }),
   };
   expect({
     counts: [merges, proofs, proofChanges, unknownMerges],
@@ -402,7 +408,6 @@ async function expectItem(model: Model, expected: Expected, ids = [experiment]) 
               kind: expected.kind,
               sha: "push-a",
               committedAt: "2026-12-26T01:00:00.000Z",
-              ...(expected.withheldFor ? { changedPathsReason: expect.any(String) } : {}),
             },
           ],
   });
@@ -419,8 +424,6 @@ async function expectItem(model: Model, expected: Expected, ids = [experiment]) 
       [expected.withheldFor, 1],
     ]);
     expect(reason).toBe(read.delivered.reason);
-    expect(commits[0]?.changedPathsReason?.trim()).toBeTruthy();
-    expect(commits[0]?.changedPathsReason).toBe(read.delivered.commits[0]?.changedPathsReason);
   }
   if (expected.sourceReason && !expected.noPublication)
     expect(source.reason).toBe(delivered.reason);
@@ -700,6 +703,32 @@ for (const [name, first, second, before, after, singleton] of pooledCases) {
   }
 }
 
+test.each(["push only", "attributed merge", "unattributed merge"] as const)(
+  "a saved conflict without a comparison needs a fresh read: %s",
+  async (selection) => {
+    using model = experimentModel();
+    const pushOnly = selection === "push only";
+    const number = selection === "unattributed merge" ? null : 31;
+    const rows = rowsOf([complete(), { ...complete(proof(2)), measure: "proofs", uncovered: true }])
+      .filter(({ kind }) => !pushOnly || kind !== "merge")
+      .map((row) => (row.kind === "merge" ? { ...row, pr: number } : row));
+    await refresh(model, { [experiment]: rows });
+    clearComparisons(model);
+    const { delivered, sources } = await readItem(model, [experiment]);
+    expect([delivered.merges, delivered.proofs, delivered.proofChanges, delivered.unknown]).toEqual(
+      pushOnly ? [0, 0, 0, 0] : [1, null, null, 1]
+    );
+    expect(delivered.pulls).toMatchObject(
+      pushOnly ? [] : [{ number, kind: "unknown", changedPaths: null, changedPathsReason: "saved" }]
+    );
+    expect(delivered.commits).toMatchObject([
+      { sha: "push-a", kind: "unknown", changedPaths: null, changedPathsReason: "saved" },
+    ]);
+    expect(sources.merges.reason).toBeNull();
+    if (pushOnly) expect(delivered.reason).toBeNull();
+  }
+);
+
 test.each(["saved declarations", "fresh filenames"] as const)(
   "a push with %s explains withheld paths without affecting merge totals",
   async (input) => {
@@ -738,7 +767,7 @@ test.each(["saved declarations", "fresh filenames"] as const)(
           committedAt: "2026-12-26T01:00:00.000Z",
           kind: "unknown",
           changedPaths: null,
-          changedPathsReason: expect.any(String),
+          changedPathsReason: input === "fresh filenames" ? "declarations" : "saved",
         },
       ],
     });

@@ -8,6 +8,7 @@ import {
   textSecondaryOnSurface,
 } from "../../../../../dispatch/web/src/theme/shell-classes";
 import {
+  type ChangedPathsReason,
   type Experiment,
   experimentListSchema,
   experimentSchema,
@@ -129,6 +130,18 @@ const kindLabels: Record<MergeKind, string> = {
   unknown: "Unknown",
 };
 
+const pathsReason: Record<ChangedPathsReason, string> = {
+  attribution: "The facts do not identify the pull request for this merge.",
+  comparison_unavailable: "The collector could not compare the changed files.",
+  count: "The collector could not count placeholders in a proof file or declaration.",
+  declarations: "The file observations contain no declaration evidence.",
+  files: "The collector could not verify that the file list is complete.",
+  fit: "The compared file information is inconsistent.",
+  name: "The collector could not read a proof declaration’s name.",
+  no_proof_paths: "The comparison found no changed proof paths to list.",
+  saved: "A fresh declaration comparison is needed to verify the changed files.",
+};
+
 function Stat({
   label,
   value,
@@ -184,13 +197,22 @@ function Figure({
 }
 
 function ChangedFiles({
-  files,
+  revision,
 }: {
-  files: NonNullable<Experiment["delivered"]["pulls"][number]["changedPaths"]>;
+  revision: Experiment["delivered"]["pulls"][number] | Experiment["delivered"]["commits"][number];
 }) {
+  if (revision.changedPaths === null)
+    return (
+      <span
+        className={`col-start-2 col-end-[-1] text-xs wrap-anywhere ${textSecondaryOnSurface}`}
+        data-changed-paths-reason={revision.changedPathsReason}
+      >
+        {pathsReason[revision.changedPathsReason]}
+      </span>
+    );
   return (
     <span className={`col-start-2 col-end-[-1] text-xs wrap-anywhere ${textSecondaryOnSurface}`}>
-      {files.map(({ path, reason }) => (
+      {revision.changedPaths.map(({ path, reason }) => (
         <span key={path} className="block">
           {path}
           {reason !== null && `: ${reason}`}
@@ -731,7 +753,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   >
                     {clock.format(new Date(pull.mergedAt))} UTC
                   </span>
-                  {pull.changedPaths !== null && <ChangedFiles files={pull.changedPaths} />}
+                  <ChangedFiles revision={pull} />
                 </li>
               ))}
             </ol>
@@ -762,15 +784,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                         : `${clock.format(new Date(commit.committedAt))} UTC`}
                     </span>
                   </span>
-                  {commit.changedPaths === null ? (
-                    <span className={`col-start-2 text-xs ${textSecondaryOnSurface}`}>
-                      {commit.changedPathsReason === undefined
-                        ? "No changed file paths are available for this commit."
-                        : sentence(commit.changedPathsReason)}
-                    </span>
-                  ) : (
-                    <ChangedFiles files={commit.changedPaths} />
-                  )}
+                  <ChangedFiles revision={commit} />
                 </li>
               ))}
             </ol>

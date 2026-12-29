@@ -61,6 +61,46 @@ const changedPathSchema = z.strictObject({
   reason: z.string().min(1).nullable(),
 });
 
+const changedPathsReasonSchema = z.enum([
+  "attribution",
+  "comparison_unavailable",
+  "count",
+  "declarations",
+  "files",
+  "fit",
+  "name",
+  "no_proof_paths",
+  "saved",
+]);
+
+export type ChangedPathsReason = z.infer<typeof changedPathsReasonSchema>;
+
+function revisionListing<Shape extends z.ZodRawShape>(shape: Shape) {
+  return z.union([
+    z.strictObject({
+      ...shape,
+      changedPaths: z.array(changedPathSchema).min(1),
+      changedPathsReason: z.never().optional(),
+    }),
+    z.strictObject({
+      ...shape,
+      changedPaths: z.null(),
+      changedPathsReason: changedPathsReasonSchema,
+    }),
+  ]);
+}
+
+const revisionIdentity = {
+  /** The repository's full name, as the read gives it, for audit only. */
+  repo: z.string().min(1),
+  /** The repository's GitHub ID, as the read gives it, for audit only. */
+  repositoryId: z.int().positive(),
+  /** The run key the read resolved for the experiment, for audit only. */
+  runKey: z.string().min(1),
+  sha: z.string().min(1),
+  kind: z.enum(mergeKinds),
+};
+
 /** One session of the selected experiments, with the issue and role that Legion gives it. */
 const sessionSchema = z.strictObject({
   host: z.string().min(1),
@@ -253,33 +293,24 @@ export const experimentSchema = z.strictObject({
         proofChanges: count.nullable(),
       })
     ),
+    /**
+     * Unread paths and paths where a complete read found a proof declaration. Filename-only
+     * evidence and missing declaration comparisons withhold every path of the revision.
+     * Compared observations that disagree within one repository name and registration
+     * contribute no paths. Other agreeing observations can supply paths for that revision.
+     * An agreeing complete read of a listed path gives a null per-file reason. Otherwise the
+     * path keeps the smallest nonempty provider reason in UTF-8 byte order, or the fallback.
+     * When there are no paths, `changedPaths` is null and `changedPathsReason` identifies why.
+     */
     pulls: z.array(
-      z.strictObject({
-        /** The repository's full name, as the read gives it, for audit only. */
-        repo: z.string().min(1),
-        /** The repository's GitHub ID, as the read gives it, for audit only. */
-        repositoryId: z.int().positive(),
-        /** The run key the read resolved for the merge's experiment, for audit only. */
-        runKey: z.string().min(1),
+      revisionListing({
+        ...revisionIdentity,
         /**
-         * The pull request the facts attribute the merge to; null when they give no positive
-         * number, or two pull requests for its merge commit.
+         * The pull request the facts attribute the merge to. Null when they give no positive
+         * number or give two pull requests for its merge commit.
          */
         number: count.nullable(),
-        /** The exact merge commit. */
-        sha: z.string().min(1),
         mergedAt: timestampSchema,
-        kind: z.enum(mergeKinds),
-        /**
-         * Unread paths and paths where a complete read found a proof declaration. Filename-only
-         * evidence and missing declaration comparisons withhold every path of the revision.
-         * Compared observations that disagree within one repository name and registration
-         * contribute no paths. Other agreeing observations can supply paths for that revision.
-         * An agreeing complete read of a listed path gives a null reason. Otherwise the path
-         * uses the smallest nonempty provider reason in UTF-8 byte order or
-         * `the merge facts give no reason for this file`. The list is null without paths.
-         */
-        changedPaths: z.array(changedPathSchema).nullable(),
       })
     ),
     /**
@@ -288,17 +319,9 @@ export const experimentSchema = z.strictObject({
      * direct pushes with `committedAt` null. Direct pushes add nothing to the merge counts.
      */
     commits: z.array(
-      z.strictObject({
-        repo: z.string().min(1),
-        repositoryId: z.int().positive(),
-        runKey: z.string().min(1),
-        sha: z.string().min(1),
+      revisionListing({
+        ...revisionIdentity,
         committedAt: timestampSchema.nullable(),
-        kind: z.enum(mergeKinds),
-        /** The changed paths and reasons, with the same rule as `pulls`. */
-        changedPaths: z.array(changedPathSchema).nullable(),
-        /** Why a declaration comparison is missing or could not verify this push's files. */
-        changedPathsReason: z.string().min(1).optional(),
       })
     ),
   }),

@@ -1430,7 +1430,7 @@ describe("the merge facts step, through a recording store", () => {
     expect(direct.reason).toBeNull();
     expect(source.reason).toBeNull();
     expect(direct.commits[0]).toMatchObject({ sha: "d2", changedPaths: null });
-    expect(direct.commits[0]?.changedPathsReason?.trim()).toBeTruthy();
+    expect(direct.commits[0]?.changedPathsReason).toBe("declarations");
     expect(
       db.query("SELECT declaration_gap AS gap FROM experiment_merge_facts WHERE sha = 'd2'").get()
     ).toEqual({ gap: "declarations" });
