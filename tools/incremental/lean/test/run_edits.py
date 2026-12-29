@@ -174,7 +174,9 @@ def has(done):
 # The engine has no key for that yet, so all that the import gives is one key, and such a module compiles whenever it changes.
 # Lake looks at each name there too.
 HEADED = re.compile(r"\s*(?:/-.*?-/\s*|--[^\n]*\n\s*)*module\b", re.DOTALL)
-WHOLE = re.compile(r'\{"(?:output":\["[^"]*","qcontrib|own":\["line","[^"]*)"\]\} was \S+ and is \S+ and gives something else$')
+WHOLE = re.compile(
+    r'\{"(?:output":\["[^"]*","qcontrib"\]\} was \S+ and is \S+|own":\["line","[^"]*"\]\} (?:changed|is there now|is no longer there),) and gives something else$'
+)
 # where r27's Lake is wrong itself: it leaves the files of a module that is no longer one of the project where Lean looks for
 # imports, so a compile finds them there
 LAKE_IS_WRONG = {"no-module-of-the-project", "import-by-hand-gone"}
