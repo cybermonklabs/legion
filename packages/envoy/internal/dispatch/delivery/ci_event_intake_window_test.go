@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -55,7 +55,7 @@ func windowLaneEnvelope(t *testing.T, run windowLaneRun, delivery string) contra
 
 func startWindowIntake(r *ciRig, window CIWindow) *CIIntake {
 	r.t.Helper()
-	client, err := bus.Connect([]string{r.url}, bus.WithName(ciIntakeConnectionName))
+	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName))
 	if err != nil {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}
