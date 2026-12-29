@@ -98,8 +98,16 @@ func newPreloadService(t *testing.T, markdown string) (*Service, *store.Store, *
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	loads := &countedLoads{VersionedStore: NewPgVersioned(database), room: artifactID}
+	service := newPreloadServiceOn(t, database, loads)
+	seedServiceText(t, service, artifactID, markdown)
+	closeDocumentRoom(t, service, artifactID)
+	return service, database, loads, artifactID
+}
+
+func newPreloadServiceOn(t *testing.T, database *store.Store, versioned VersionedStore) *Service {
+	t.Helper()
 	deps := testServiceDeps(database)
-	deps.Persistence, deps.Settle, deps.SafeDeleteHooks = loads, time.Hour, &safedeletehooks.Switches{}
+	deps.Persistence, deps.Settle, deps.SafeDeleteHooks = versioned, time.Hour, &safedeletehooks.Switches{}
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
@@ -108,9 +116,7 @@ func newPreloadService(t *testing.T, markdown string) (*Service, *store.Store, *
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
-	seedServiceText(t, service, artifactID, markdown)
-	closeDocumentRoom(t, service, artifactID)
-	return service, database, loads, artifactID
+	return service
 }
 
 func applyLoadedEdit(service *Service, loaded context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, beforeCommit func()) (outcome EditOutcome, ledger *Ledger, err error) {
@@ -515,6 +521,73 @@ func TestALoadBeforeLockFailureKeepsItsRefusalAndReleasesTheTurn(t *testing.T) {
 				release()
 			})
 		}
+	}
+}
+
+func TestALoadBeforeLockPanicKeepsThePanicAndReleasesTheTurn(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conditional=%t", conditional), func(t *testing.T) {
+			t.Parallel()
+			_, database, _, artifactID := newPreloadService(t, preloadedText)
+			service := newPreloadServiceOn(t, database, &panickingRoomLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID})
+			panicked := func() (recovered any) {
+				defer func() { recovered = recover() }()
+				_, release, err := service.LoadBeforeLock(context.Background(), artifactID, conditional)
+				if release != nil {
+					release()
+				}
+				t.Errorf("the preload over a panicking store returned %v, want the store's panic", err)
+				return nil
+			}()
+			if want := "the store's read of this room's history panicked"; panicked != want {
+				t.Fatalf("the preload panicked with %v, want the store's own panic %q", panicked, want)
+			}
+			if _, held := service.editGates.Load(artifactID); held {
+				t.Fatal("the panicking preload kept the document's edit turn")
+			}
+			if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
+				t.Fatalf("the panicking preload left %d conditional edits in %d rows, want none", queued, rows)
+			}
+
+			loaded, release, err := service.LoadBeforeLock(testwait.Context(t), artifactID, conditional)
+			if err != nil {
+				t.Fatalf("the edit after the panicking preload could not take its turn: %v", err)
+			}
+			defer release()
+			var precondition *model.EditPrecondition
+			if conditional {
+				precondition = &model.EditPrecondition{Document: tokenOfStored(t, database, artifactID)}
+			}
+			outcome, _, err := applyLoadedEdit(service, loaded, artifactID, replaceOp("Bravo", "Baker"), precondition, func() {})
+			if err != nil {
+				t.Fatalf("the edit after the panicking preload: %v", err)
+			}
+			requireEditStored(t, database, artifactID, outcome, "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n")
+			value, held := service.editGates.Load(artifactID)
+			if !held {
+				t.Fatal("the edit's turn was released before its caller called release")
+			}
+			gate := value.(*editGate)
+			gate.mu.Lock()
+			users, places := gate.users, gate.queued
+			gate.mu.Unlock()
+			counted := 0
+			if conditional {
+				counted = 1
+			}
+			queued, rows := queuedAcrossProcesses(t, database, artifactID)
+			if users != 1 || places != counted || queued != counted || rows != counted {
+				t.Fatalf("after its commit the edit's gate holds %d users and %d queue places, and the queue %d edits in %d rows, want its own turn and %d of each place", users, places, queued, rows, counted)
+			}
+			release()
+			if _, held := service.editGates.Load(artifactID); held {
+				t.Fatal("the caller's release kept the document's edit turn")
+			}
+			if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
+				t.Fatalf("the caller's release left %d conditional edits in %d rows, want none", queued, rows)
+			}
+		})
 	}
 }
 

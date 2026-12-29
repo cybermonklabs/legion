@@ -17,27 +17,34 @@ type preloadedEditKey struct{}
 
 // LoadBeforeLock takes artifactID's edit turn and loads the stored document before the request
 // opens its transaction. Conditional edits count toward the shared queue; unconditional edits
-// wait without a queue place. The caller releases the turn once its edit commits, before
-// post-commit checks or a response write. A resident room needs no preload. A failed load
-// releases the turn and returns the error; a nil document falls back to the locked load.
+// wait without a queue place. A resident room needs no preload, and a nil document falls back to
+// the locked load. On success the caller owns the turn: it calls the returned release immediately
+// after CommitReading succeeds, which has already published the edit and judged its loss, and on
+// each path that ends without that commit. Release is idempotent. A load that fails or panics
+// releases the turn before its error returns or its panic goes on.
 func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
 	release, err := s.acquireEditTurn(ctx, artifactID, conditional)
 	if err != nil {
 		return nil, nil, err
 	}
+	callerOwns := false
+	defer func() {
+		if !callerOwns {
+			release()
+		}
+	}()
 	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
-	if s.srv.GetDoc(artifactID) != nil {
-		return ctx, release, nil
+	if s.srv.GetDoc(artifactID) == nil {
+		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
+		if err != nil {
+			return nil, nil, editLoadError(err)
+		}
+		if loaded.Doc != nil {
+			ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded})
+		}
 	}
-	loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
-	if err != nil {
-		release()
-		return nil, nil, editLoadError(err)
-	}
-	if loaded.Doc == nil {
-		return ctx, release, nil
-	}
-	return context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded}), release, nil
+	callerOwns = true
+	return ctx, release, nil
 }
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocument, error) {
