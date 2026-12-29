@@ -108,8 +108,7 @@ type Deps struct {
 	KeptLanes KeptLaneReader
 	// RoleSender sends each event's copy for a role through Envoy's role service, a copy that is kept
 	// again among them. Nil leaves them to the forwards and keeps of this package. No copy goes from
-	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
-	// sets either.
+	// one way to the other. cmd/dispatch passes the API server's own (api.Deps.RoleSender).
 	RoleSender rolesend.Sender
 	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
@@ -755,7 +754,9 @@ type outcome struct {
 	// and refused every one NATS refused for good, with its error (sendState refused).
 	reached []string
 	refused []refusedDestination
-	// attempts and failure are the backed-off event's attempt count and why it failed.
+	// attempts is the attempt count of an event that was backed off, or released after a send whose
+	// answer from the role service was lost, and 0 where no attempt counts. failure is why a backed-off
+	// event failed.
 	attempts int
 	failure  string
 	// delay is how long after the record a backed-off event falls due, or a blocked one whose
@@ -884,7 +885,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 	// running controller (sendState waiting): it blocks the event and costs it no attempt.
 	waits, waitsOn := false, "a mention's delivery"
 	blockers := slices.Clone(event.held)
+	answerLost := false
 	for _, send := range event.sends {
+		answerLost = answerLost || send.dest.forward.answerLost()
 		switch send.state {
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
@@ -930,6 +933,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 	case release:
 		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
+		if answerLost {
+			result.attempts = d.countAttempt(event.pendingEvent)
+		}
 		return result
 	case len(failures) > 0:
 		switch cause := errors.Join(failures...); {
@@ -981,16 +987,22 @@ func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleFor
 	return d.backOffAttempt(result, item, cause)
 }
 
+// countAttempt is item's attempts with the one that just failed. Reaching the dead-letter threshold is
+// reported at ERROR however the attempt itself was reported: an event given up on is a failure, one
+// held for a holder that never answered among them.
+func (d Deps) countAttempt(item pendingEvent) int {
+	attempts := item.attempts + 1
+	if attempts == retry.DeadLetterAttempts {
+		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", attempts)
+	}
+	return attempts
+}
+
 // backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
-// record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
-// however the attempt itself was reported: an event given up on is a failure, one held for a
-// holder that never answered among them.
+// record adds to the database's clock.
 func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
 	result.state = backedOff
-	result.attempts = item.attempts + 1
-	if result.attempts == retry.DeadLetterAttempts {
-		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
-	}
+	result.attempts = d.countAttempt(item)
 	result.delay = new(retry.Delay(result.attempts))
 	result.failure = cause.Error()
 	return result
@@ -1090,7 +1102,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // with their errors and kept out of published_destinations, and an event that reached or was
 // refused at every destination is marked published, its publish_error cleared. A back-off
 // (next_attempt_at on the database's clock, the attempt count and publish_error), a hold-back
-// (next_attempt_at alone, the earlier of its delay out and its until), a release, and what the
+// (next_attempt_at alone, the earlier of its delay out and its until), a release (with the attempt
+// count where the role service's answer was lost, since the event's undelivered comment is told from
+// it), and what the
 // event still owes (owed_keys, from outcome.owed, and beside it owed_seq, the owner's last_seq the
 // batch read, from outcome.owedSeq) are written only while the hold is holder's and has not lapsed,
 // checked in the same statement, so a process that lost the hold mid-batch schedules nothing
@@ -1138,8 +1152,11 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		states = append(states, string(result.state))
 		var attempt *int32
 		var failure *string
+		if result.attempts > 0 {
+			attempt = new(int32(result.attempts))
+		}
 		if result.state == backedOff {
-			attempt, failure = new(int32(result.attempts)), new(result.failure)
+			failure = new(result.failure)
 		}
 		attempts = append(attempts, attempt)
 		failures = append(failures, failure)
@@ -1230,7 +1247,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 					when o.state = 'backed_off' and h.mine then o.failure
 					else e.publish_error
 				end,
-				attempt_count = case when o.state = 'backed_off' and h.mine then o.attempts else e.attempt_count end,
+				attempt_count = case when h.mine then coalesce(o.attempts, e.attempt_count) else e.attempt_count end,
 				next_attempt_at = case
 					when o.state = 'published' then null
 					when not h.mine then e.next_attempt_at
