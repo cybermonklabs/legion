@@ -202,7 +202,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				}
 			}
 
-			key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer")
+			key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer", 1)
 			lane := listener.lanes.of(session)
 			// subject is where every copy of the comment bound for the session lands, the mention's
 			// own among them; recorded is what the event's own publish says it reached

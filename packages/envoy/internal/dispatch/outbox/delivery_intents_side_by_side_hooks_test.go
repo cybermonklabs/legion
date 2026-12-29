@@ -418,7 +418,7 @@ func TestDefiniteNoSendKeepsFirstTryEligibilityAcrossClaimRenewal(t *testing.T) 
 			committed := requireCommittedIntents(t, rig.database, post, 1)[0]
 			selectIntent := func() model.DeliveryIntent {
 				t.Helper()
-				selected, err := box.loadDuePassIntents(ctx, true)
+				selected, err := box.loadDuePassIntents(ctx, true, nil)
 				if err != nil || len(selected) != 1 || selected[0].ID != committed.ID {
 					t.Fatalf("the intent pass selected %+v, %v, want the intent for %s", selected, err, post)
 				}
@@ -450,7 +450,7 @@ func TestDefiniteNoSendKeepsFirstTryEligibilityAcrossClaimRenewal(t *testing.T) 
 			if pending.FirstTriedAt != nil {
 				t.Errorf("the definite no-send left a first-try stamp of %v under the same publisher hold", pending.FirstTriedAt)
 			}
-			ageIntent(t, rig.database, intent.ID)
+			ageIntent(t, rig.database, intent.ID, model.IntentMaxRetryAge)
 			aged := selectIntent()
 			outcome, err = relayWithTurn(ctx, box.deps, box.instance, aged, nil)
 			sent := intentByID(t, rig.database, intent.ID)

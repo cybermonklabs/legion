@@ -49,8 +49,8 @@ type DeliveryIntent struct {
 	ConnectedOnly bool
 	// DedupeID is the idempotency key the send carries, the one every sender of the intent's
 	// attempt row sends it under: CommentMentionIdempotencyKey for a mention, and the message's id
-	// and mode for a message or a broadcast's copy. A Retry's attempt repeats the key of the
-	// attempt before it, so two intents can carry one.
+	// and mode for a message or a broadcast's copy. A message's Retry in the mode of an earlier
+	// attempt repeats that attempt's key, so two intents of a message can carry one.
 	DedupeID string
 	// State is where the relay has the intent (IntentPending and the settled states).
 	State string
@@ -62,11 +62,10 @@ type DeliveryIntent struct {
 	// the same value the attempt row's claimed_at carries.
 	ClaimedAt *time.Time
 	// FirstTriedAt is when the relay first tried the intent: the try that finds it null writes it
-	// right before its listener send, and no try writes it again. A try includes looking up the
-	// session, so one that the look-up's answer ends has a first try and no send. It is nil while
-	// no try has come so far, so an intent that ends without one keeps none. The listener
-	// take-over window is counted from it, which an intent held behind an earlier event of its
-	// owner reaches long after its creation.
+	// right before its send. An unsent try clears only the time it wrote while its publisher hold
+	// still stands. A try includes looking up the session, so one that the look-up's answer ends has
+	// a first try and no send. The listener take-over window is counted from it, which an intent
+	// held behind an earlier event of its owner reaches long after its creation.
 	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string
@@ -74,7 +73,9 @@ type DeliveryIntent struct {
 	CreatedAt time.Time
 	SettledAt *time.Time
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
-	// when it selects an intent, and the relay checks the clock again before sending.
+	// when it selects an intent. The relay decides expiry from the first-try time its claim returns,
+	// since an unsent try may have cleared the time the selection read. The relay also sets it when
+	// it cannot decode the intent's post, attempt or event IntentMaxRetryAge after its commit.
 	PastBound bool
 	// ControllerDelivery is the outbox's read-time class for ordering, empty if unclassified.
 	ControllerDelivery string
@@ -84,18 +85,15 @@ type DeliveryIntent struct {
 	OrderTurn *SendTurn
 }
 
-// GivesUp reports whether the intent had reached its bound when the outbox read it.
+// GivesUp reports PastBound; the relay confirms the bound against its claim before ending the intent.
 func (intent DeliveryIntent) GivesUp() bool {
 	return intent.PastBound
 }
 
-// IntentMaxRetryAge bounds retries from the intent's commit. Deliberate work gets its first try
-// even when it waited past this bound, except where an older sender may already have tried it.
-const IntentMaxRetryAge = 24 * time.Hour
-
 // PastRetryBound applies the same expiration rule as IntentPastBoundSQL at send time.
 func (intent DeliveryIntent) PastRetryBound(now time.Time, class string, attemptCreatedAt time.Time) bool {
-	return !now.Before(intent.CreatedAt.Add(IntentMaxRetryAge)) && intent.RetryAgeApplies(class, attemptCreatedAt)
+	return intent.RetryAgeApplies(class, attemptCreatedAt) &&
+		(!now.Before(intent.DayEnd()) || !now.Before(intent.WindowBound(attemptCreatedAt)))
 }
 
 // RetryAgeApplies reports whether commit age may end this delivery. A prior attempt may be
@@ -107,19 +105,21 @@ func (intent DeliveryIntent) RetryAgeApplies(class string, attemptCreatedAt time
 
 // IntentPastBoundSQL tests whether a delivery_intents row has reached the relay's retry bound.
 func IntentPastBoundSQL(row string) string {
-	return fmt.Sprintf(`(%[1]s.created_at <= now() - interval '%[2]d seconds'
+	attemptCreated := fmt.Sprintf(`(case when %[1]s.post_kind = 'comment'
+		then (select original.created_at from comment_deliveries original
+			where original.comment_id = %[1]s.post_id and original.attempt = %[1]s.attempt
+			  and original.target = %[1]s.target)
+		else (select original.created_at from message_deliveries original
+			where original.message_id = %[1]s.post_id and original.attempt = %[1]s.attempt) end)`, row)
+	return fmt.Sprintf(`(
+		(%[1]s.created_at <= now() - interval '%[2]d seconds'
+		 or least(%[1]s.created_at, %[5]s) <= now() - interval '%[6]d seconds')
 		and (%[1]s.first_tried_at is not null
 		     or %[1]s.attempt_count > 0
 		     or %[3]s <> '%[4]s'
-		     or (case when %[1]s.post_kind = 'comment' then exists (
-		         select 1 from comment_deliveries original
-		         where original.comment_id = %[1]s.post_id and original.attempt = %[1]s.attempt
-		           and original.target = %[1]s.target and original.created_at < %[1]s.created_at
-		     ) else exists (
-		         select 1 from message_deliveries original
-		         where original.message_id = %[1]s.post_id and original.attempt = %[1]s.attempt
-		           and original.created_at < %[1]s.created_at
-		     ) end)))`, row, IntentMaxRetryAge/time.Second, IntentDeliveryClassSQL(row), contracts.ControllerDeliveryDeliberate)
+		     or coalesce(%[5]s < %[1]s.created_at, false))
+	)`, row, IntentMaxRetryAge/time.Second, IntentDeliveryClassSQL(row), contracts.ControllerDeliveryDeliberate,
+		attemptCreated, IntentSendWindow/time.Second)
 }
 
 // NewerPendingIntentSQL tests whether a newer pending attempt holds this exact delivery's key.
@@ -129,7 +129,7 @@ func NewerPendingIntentSQL(row string) string {
 		      where newer.post_kind = ` + row + `.post_kind
 		        and newer.post_id = ` + row + `.post_id
 		        and newer.target = ` + row + `.target
-		        and newer.dedupe_id = ` + row + `.dedupe_id
+		        and (newer.post_kind = 'comment' or newer.dedupe_id = ` + row + `.dedupe_id)
 		        and newer.state = 'pending'
 		        and newer.attempt > ` + row + `.attempt
 		  )`
@@ -144,14 +144,67 @@ func EarlierPendingIntentSQL(row, filter string) string {
 		        and %s
 		        and not %s
 		        and earlier.target = %s.target
+		        and not %s
+		        and not (earlier.post_kind = 'comment' and %s)
 		        and %s = %s
 		        and coalesce(earlier.event_owner, '') = coalesce(%s.event_owner, '')
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
 		          < (coalesce(%s.event_seq, 0), coalesce(%s.event_id, 0), %s.created_at, %s.id)
 		        and not %s
-		  )`, filter, IntentPastBoundSQL("earlier"), row, IntentDeliveryClassSQL("earlier"), IntentDeliveryClassSQL(row),
-		row, row, row, row, row, NewerPendingIntentSQL("earlier"))
+		  )`, filter, IntentPastBoundSQL("earlier"), row, LaterReleaseIntentSQL("earlier"),
+		MentionDeliveredAfterSQL("earlier.post_id", "earlier.target", "earlier.attempt"),
+		IntentDeliveryClassSQL("earlier"), IntentDeliveryClassSQL(row), row, row, row, row, row, NewerPendingIntentSQL("earlier"))
 }
+
+// WindowBound is the end of the window in which intent may be sent at all, with attemptCreatedAt
+// its attempt row's creation: IntentSendWindow after the earlier of its commit and its attempt's
+// creation. An adopted intent's commit is its adoption, so its window runs from its attempt's.
+func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
+	from := intent.CreatedAt
+	if !attemptCreatedAt.IsZero() && attemptCreatedAt.Before(from) {
+		from = attemptCreatedAt
+	}
+	return from.Add(IntentSendWindow)
+}
+
+// DayEnd is the end of intent's first day, which bounds an intent first tried inside it
+// (RetryDeadline), one of a message meant only for a session running now, and one whose rows this
+// build cannot decode.
+func (intent DeliveryIntent) DayEnd() time.Time {
+	return intent.CreatedAt.Add(IntentMaxRetryAge)
+}
+
+// RetryDeadline bounds a send at the database clock. A classified intent can use
+// the earlier of its first day and the original attempt's key window once age applies.
+// Its first deliberate send can start beyond its first day. An intent without a
+// selected class uses the first-try and original-window deadlines of older readers.
+func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
+	window := intent.WindowBound(attemptCreatedAt)
+	if intent.ControllerDelivery != "" {
+		if !intent.RetryAgeApplies(intent.ControllerDelivery, attemptCreatedAt) {
+			return now.Add(IntentSendWindow)
+		}
+		if day := intent.DayEnd(); day.Before(window) {
+			return day
+		}
+		return window
+	}
+	firstTried := now
+	if intent.FirstTriedAt != nil {
+		firstTried = *intent.FirstTriedAt
+	}
+	day := intent.DayEnd()
+	if firstTried.Before(day) && day.Before(window) {
+		return day
+	}
+	return window
+}
+
+// IntentMaxRetryAge bounds retries by the intent's commit.
+const IntentMaxRetryAge = 24 * time.Hour
+
+// IntentSendWindow limits retries of an identity that the listener may have already stored.
+const IntentSendWindow = contracts.DeliveryDuplicateWindow
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (
@@ -293,13 +346,16 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // IntentOutcome is what one relay of one delivery intent ended in: the intent's state when the
 // relay settled it (Settled true, State one of the settled Intent* constants), or a retryable
 // failure (Retry true, Error the last error text) that the outbox backs the intent off for and
-// tries again. When Settled and Retry are both false, the intent is waiting on another sender
-// (for example, an attempt another sender claimed after a lapse) and left pending without
-// counting a failure.
+// tries again. When Settled and Retry are both false, the intent is left pending without counting a
+// failure: another sender holds its attempt, such as one that claimed it after a lapse.
+// LeftToLaterRelease means that a later release took the attempt, or it changed hands before the
+// send, whoever took it.
 //
-// AwaitsRoleService says of a retry that the role service did not take the message: a wait, and no
-// failure of the event that carries the intent.
+// AwaitsRoleService says of a retry that no message left: the role service did not take it, or the
+// send window passed before publication. The carrying event backs off and counts another attempt.
 type IntentOutcome struct {
+	LeftToLaterRelease bool
+
 	Settled           bool
 	State             string
 	Retry             bool

@@ -1121,6 +1121,7 @@ go_tagged_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
+    local_tag = True,
     shard_count = 4,
     shared_inner = True,
     tag = "memory",
@@ -1208,6 +1209,7 @@ go_tagged_test(
         "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
+    local_tag = True,
     shard_count = 16,
     tag = "multiprocess",
 )

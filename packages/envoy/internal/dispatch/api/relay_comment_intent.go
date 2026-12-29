@@ -28,6 +28,11 @@ type commentRelay struct {
 	renewed    attemptClaim
 }
 
+var commentAttemptLeftToLaterRelease = `
+	select ` + model.LaterReleaseCommentAttemptSQL("d") + `
+	from comment_deliveries d
+	where d.comment_id = $1 and d.target = $2 and d.attempt = $3`
+
 func (c *commentRelay) load(ctx context.Context) (bool, error) {
 	comment, err := c.s.loadComment(ctx, c.s.deps.Store.Pool, c.intent.PostID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -40,7 +45,6 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// delivered the mention, re-takes the claim and reports refuseReason, in the order the
 func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := c.intent
 	tx, err := c.s.begin(ctx)
@@ -67,10 +71,9 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if requestedBy != nil {
 		c.actor = *requestedBy
 	}
-	if attempt.State != model.DeliveryStatePending {
-		return relayAttemptState{
-			done: true, doneState: attemptStateToIntentState(attempt.State), doneError: attempt.Error,
-		}, nil
+	if state, decided, err := laterReleaseThenDone(ctx, tx, commentAttemptLeftToLaterRelease,
+		[]any{intent.PostID, intent.Target, intent.Attempt}, attempt.State, attempt.Error); err != nil || decided {
+		return state, err
 	}
 
 	var deliveredLater, mentionGone, documentGone, commentDeleted bool
@@ -88,10 +91,11 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	var renewed time.Time
+	var firstTried *time.Time
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries", "",
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 			  and `+intentClaimHeldHere("$4"), "claimed_at", "$4"),
-		intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
+		intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(&renewed, &firstTried); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
 				return relayAttemptState{}, errors.New("held comment attempt has no claim time")
@@ -100,7 +104,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}
 		return relayAttemptState{}, err
 	}
-	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
+	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried}
 	switch {
 	case commentDeleted:
 		state.refuseReason = deletedPostDeliveryError
@@ -109,7 +113,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
 	case deliveredLater:
-		state.refuseReason = mentionSupersededError
+		state.refuseReason = mentionSupersededText(state.firstTried == nil)
 		c.superseded = true
 	default:
 		if intent.ControllerDeliveryRead {
@@ -129,13 +133,13 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	return state, nil
 }
 
-func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
+func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *relaySettle, error) {
 	comment, err := c.s.loadComment(ctx, c.s.deps.Store.Pool, c.intent.PostID)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
 	c.comment = comment
-	classification, refusal := classifyIntentDelivery(c.intent, c.actor, claim)
+	classification, refusal := classifyIntentDelivery(c.intent, c.actor, state.claim)
 	if refusal != nil {
 		return resolvedDelivery{}, refusal, nil
 	}
@@ -149,13 +153,13 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	target, resolveError := c.s.commentMentionResolution(ctx,
 		ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
-	recorded, renewed, held, err := c.s.recordCommentIntentResolution(ctx, c.intent, comment, target, claim, resolveError)
+	recorded, renewed, held, err := c.s.recordCommentIntentResolution(ctx, c.intent, comment, target, state.claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
 	if !held {
 		return resolvedDelivery{}, &relaySettle{
-			claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
+			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
 	c.target, c.recorded, c.renewed = target, recorded, renewed
@@ -183,15 +187,15 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}, nil, nil
 }
 
-func (c *commentRelay) undoStopped(ctx context.Context) error {
-	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
+func (c *commentRelay) undoStopped(ctx context.Context, fence model.Fence) error {
+	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded, fence)
 }
 
-func (c *commentRelay) createdAt() time.Time { return c.recorded.CreatedAt }
+func (c *commentRelay) createdAt() time.Time { return c.read.CreatedAt }
 
 func (c *commentRelay) preparedClaimAt() time.Time { return c.renewed.claimedAt }
 
-func (c *commentRelay) answer(_ context.Context, outcome sendOutcome) (relayAnswer, error) {
+func (c *commentRelay) answer(_ context.Context, outcome sendOutcome, _ relayAttemptState) (relayAnswer, error) {
 	answered := listenerAnswered{sessionID: c.recorded.SessionID, resolveError: c.recorded.ResolveError}
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
 		answered.sessionID, answered.resolveError = answer.SessionID, &answer.ResolveError
@@ -280,6 +284,16 @@ func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledA
 }
 
 func (c *commentRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error) {
+	if err := lockCommentAttemptTx(ctx, tx, c.intent.PostID, c.intent.Target, c.intent.Attempt); err != nil {
+		return "", nil, err
+	}
+	var laterRelease bool
+	if err := tx.QueryRow(ctx, commentAttemptLeftToLaterRelease, c.intent.PostID, c.intent.Target, c.intent.Attempt).Scan(&laterRelease); err != nil {
+		return "", nil, err
+	}
+	if laterRelease {
+		return "", nil, errLeftToLaterRelease
+	}
 	err = tx.QueryRow(ctx, `
 		with ended as (
 			update comment_deliveries
@@ -321,7 +335,7 @@ func (s *server) recordCommentIntentResolution(
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
 		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
-		&renewed.claimedAt)
+		&renewed.claimedAt, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{
 			CommentID: comment.ID, Target: target.Target, Attempt: claim.attempt,
@@ -342,7 +356,7 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 }
 
 func (s *server) undoStoppedMentionResolution(
-	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,
+	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery, fence model.Fence,
 ) error {
 	if read.Delivery == recorded.Delivery && equalStringPointers(read.SessionID, recorded.SessionID) &&
 		equalStringPointers(read.ResolveError, recorded.ResolveError) {
@@ -366,6 +380,9 @@ func (s *server) undoStoppedMentionResolution(
 			intent.PostID, intent.Target, intent.Attempt, read.Delivery, read.SessionID, read.ResolveError,
 			recorded.Delivery, recorded.SessionID, recorded.ResolveError, intent.ID,
 		); err != nil {
+			return err
+		}
+		if err := fence.Lock(ctx, tx); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)

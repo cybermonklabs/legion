@@ -39,8 +39,8 @@ type destination struct {
 	architectReoffer       *architectReoffer
 	controllerDelivery     string
 	controllerReplySession string
-	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
-	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, its
+	// place taken by no later attempt). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
 	intent       *model.DeliveryIntent
 	intentHolder string
@@ -113,8 +113,7 @@ func (d destination) orderKey(event *batchEvent) string {
 
 type batchEvent struct {
 	pendingEvent
-	item          contracts.Envelope
-	reachesNobody bool
+	item contracts.Envelope
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -201,8 +200,9 @@ const (
 	// still being sent to that session, and the copy behind it cannot be decided until that
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
 	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
-	// no attempt or failure is counted. The destination is still owed. Its chain waits except
-	// when the relay found it belongs to a different chain.
+	// no attempt or publish failure is counted. The destination is still owed and holds its
+	// chain unless the relay found it belongs to a different chain. A later release taking the
+	// attempt after the batch read also leaves the send waiting (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -495,7 +495,7 @@ func planMentionCopyOrder(ctx context.Context, deps Deps, events []*batchEvent) 
 			if !ok {
 				continue
 			}
-			copy, _ := decidePostIntentCopy(ctx, deps, dest.postIntentComment, session, dest.postIntentTargets)
+			copy, _ := readPostIntentCopyDecision(ctx, deps, dest.postIntentComment, event.event.ID, session, dest.postIntentTargets)
 			dest.mentionCopyDeliberate = new(copy.deliberate(event.event))
 		}
 	}
@@ -779,13 +779,14 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		orderChange, orderChanged := errors.AsType[*model.IntentOrderChanged](err)
 		switch {
 		case send.state == skipped, send.state == waiting:
-			// No send was made. The copy was suppressed or it waits for a mention.
+			// The mention decision already suppressed the copy or made it wait.
 		case send.dest.intent != nil && orderChanged:
 			// The relay took a value copy and has returned. This pointer is shared with the
 			// event's destinations, so its remaining debt is recorded under the current class.
 			send.dest.intent.ControllerDelivery = orderChange.Class
 			send.state = waiting
-		case errors.Is(err, model.ErrEarlierDeliberateIntent), errors.Is(err, errMentionCopyOrderChanged):
+		case errors.Is(err, model.ErrEarlierDeliberateIntent), errors.Is(err, errMentionCopyOrderChanged),
+			errors.Is(err, errIntentLeftToLaterRelease):
 			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {

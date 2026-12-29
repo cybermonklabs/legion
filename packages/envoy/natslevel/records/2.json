@@ -1,0 +1,4391 @@
+{
+  "level": 2,
+  "denies": [
+    {
+      "subject": "notifications.envoy.mailbox.\u003e",
+      "exempt": [
+        "Operator(held)",
+        "OperatorHeldIn",
+        "kind:fanout",
+        "kind:role-storage"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.agentinput.cut",
+      "exempt": [
+        "Operator(held)",
+        "OperatorHeldIn"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.context.\u003e"
+    },
+    {
+      "subject": "notifications.envoy.retire.\u003e",
+      "exempt": [
+        "kind:fanout"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.list.\u003e",
+      "exempt": [
+        "kind:catchup-store"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.fanout.\u003e",
+      "exempt": [
+        "kind:fanout"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.authority.\u003e",
+      "exempt": [
+        "kind:fanout"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.deadletter.*.*",
+      "exempt": [
+        "kind:catchup-store"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.deadletter.r.*.*"
+    },
+    {
+      "subject": "notifications.envoy.catchup.visibility",
+      "exempt": [
+        "kind:catchup-store"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.catchup.witness",
+      "exempt": [
+        "kind:catchup-store"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.hold.barrier",
+      "exempt": [
+        "Operator(held)",
+        "OperatorHeldIn"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.brokerwake.\u003e",
+      "exempt": [
+        "kind:broker-wake"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.mark.owner.\u003e"
+    },
+    {
+      "subject": "notifications.envoy.mark.*.*"
+    },
+    {
+      "subject": "notifications.envoy.ownerwake.\u003e"
+    },
+    {
+      "subject": "notifications.envoy.control.\u003e",
+      "exempt": [
+        "kind:catchup-store",
+        "kind:fanout"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.kept.session.\u003e"
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.\u003e",
+      "exempt": [
+        "kind:role-storage"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.kept.fence.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.notice.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost",
+        "kind:catchup-store",
+        "kind:role-storage"
+      ]
+    },
+    {
+      "subject": "envoy.dispatch.marked-expiry.v1",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "envoy.controller-feed.receipt.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.kept.delivery-permit.*",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "notifications.envoy.kept.delivery-duplicate.*",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "envoy.dispatch.controller-delivery.*",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "envoy.dispatch.controller-delivery-reply.*",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "envoy.dispatch.edge-controller-claim.*.*",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "envoy.dispatch.edge-controller-claim-reply.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "envoy.controller-feed.intake.*.*",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "envoy.controller-feed.intake-answers.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "notifications.legion.*.wake",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost",
+        "kind:fanout",
+        "kind:role-storage"
+      ]
+    },
+    {
+      "subject": "private.*.notifications.legion.*.wake",
+      "exempt": [
+        "Dispatch",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost",
+        "kind:fanout",
+        "kind:role-storage"
+      ]
+    },
+    {
+      "subject": "$KV.envoy_role_leases.dropped.rebuilt.\u003e",
+      "exempt": [
+        "Operator(held)",
+        "OperatorHeldIn"
+      ]
+    },
+    {
+      "subject": "$KV.envoy_role_leases.hold.barrier",
+      "exempt": [
+        "Operator(held)",
+        "OperatorHeldIn"
+      ]
+    },
+    {
+      "subject": "$KV.envoy_role_leases.accounts.moved",
+      "exempt": [
+        "Operator(held)",
+        "OperatorHeldIn"
+      ]
+    },
+    {
+      "subject": "$JS.FC.KV_envoy_context_records.\u003e"
+    },
+    {
+      "subject": "$JS.FC._.*.KV_envoy_context_records.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.delivery-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.delivery-events"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.delivery-events"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.delivery-events.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events%2.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.delivery-events%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.delivery-events%2"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.delivery-events%2"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events%2.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.delivery-events%2.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-jobs",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.delivery-jobs"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.delivery-jobs"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-jobs",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.delivery-jobs.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs%2.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-jobs%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.delivery-jobs%2"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.delivery-jobs%2"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-jobs%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs%2.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.delivery-jobs%2.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-state-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-state-events"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-state-events"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-state-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-state-events.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events%2.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-state-events%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-state-events%2"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-state-events%2"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-state-events%2",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events%2.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-state-events%2.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
+      "exempt": [
+        "Operator(held)",
+        "OperatorHeldIn"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.dispatch-ci"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.dispatch-ci"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.dispatch-ci.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.dispatch-ci-notifications"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci-notifications.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.dispatch-ci-notifications.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
+      "exempt": [
+        "Topology"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci.\u003e",
+      "exempt": [
+        "Topology"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_COPIES.dispatch-ci",
+      "exempt": [
+        "Topology"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_CI_COPIES.dispatch-ci"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_CI_COPIES.dispatch-ci"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_CI_COPIES.dispatch-ci.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_CI_COPIES.dispatch-ci.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
+      "exempt": [
+        "Topology"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.\u003e",
+      "exempt": [
+        "Topology"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
+      "exempt": [
+        "Topology"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_CI_RECEIPTS.dispatch-ci-receipts"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.merge-bot-runner-events"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.merge-bot-runner-events"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.merge-bot-runner-events"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.merge-bot-runner-events.\u003e",
+      "exempt": [
+        "Dispatch"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+      "exempt": [
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs.\u003e",
+      "exempt": [
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+      "exempt": [
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-ci-repairs"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.listener-ci-repairs"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.listener-ci-repairs"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+      "exempt": [
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.\u003e",
+      "exempt": [
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.listener-ci-repairs.\u003e",
+      "exempt": [
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.clickhouse-notifications"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+      "exempt": [
+        "ClickHouse"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.\u003e",
+      "exempt": [
+        "ClickHouse"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.clickhouse-notifications.\u003e",
+      "exempt": [
+        "ClickHouse"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder",
+      "exempt": [
+        "OSSVFindConsumers"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder.\u003e",
+      "exempt": [
+        "OSSVFindConsumers"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder",
+      "exempt": [
+        "OSSVFindConsumers"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.ossv-find-builder"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.ossv-find-builder"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.ossv-find-builder"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder",
+      "exempt": [
+        "OSSVFind"
+      ]
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.\u003e",
+      "exempt": [
+        "OSSVFind"
+      ]
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.ossv-find-builder.\u003e",
+      "exempt": [
+        "OSSVFind"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-retirements"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-retirements.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.catchup-retirements"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.catchup-retirements"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.catchup-retirements"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-retirements"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.catchup-retirements.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.catchup-retirements.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CATCHUP_REQUESTS.envoy-catchup"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CATCHUP_REQUESTS.envoy-catchup.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CATCHUP_REQUESTS.envoy-catchup"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_CATCHUP_REQUESTS.envoy-catchup"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_CATCHUP_REQUESTS.envoy-catchup"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_CATCHUP_REQUESTS.envoy-catchup"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_CATCHUP_REQUESTS.envoy-catchup.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_CATCHUP_REQUESTS.envoy-catchup.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g1",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g1.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g1",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g1",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g1"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g1"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g1"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g1.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g1.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g2",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g2.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g2",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g2",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g2"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g2"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g2"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g2.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g2.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g3",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g3.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g3",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g3",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g3"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g3"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g3"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g3.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g3.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g4",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g4.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g4",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g4",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g4"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g4"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g4"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g4.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g4.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g5",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g5.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g5",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g5",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g5"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g5"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g5"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g5.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g5.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g6",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g6.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g6",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g6",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g6"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g6"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g6"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g6.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g6.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g7",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g7.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g7",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g7",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g7"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g7"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g7"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g7.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g7.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g8",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g8.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g8",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g8",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g8"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g8"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g8"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g8.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g8.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g9",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g9.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g9",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g9",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g9"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g9"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g9"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g9.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g9.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g10"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g10"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g10"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g10.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g10.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g11",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g11.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g11",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g11",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g11"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g11"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g11"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g11.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g11.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g12",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g12.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g12",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g12",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g12"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g12"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g12"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g12.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g12.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g13",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g13.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g13",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g13",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g13"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g13"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g13"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g13.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g13.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g14",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g14.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g14",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g14",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g14"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g14"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g14"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g14.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g14.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g15",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g15.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g15",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g15",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g15"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g15"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g15"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g15.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g15.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g16",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g16.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g16",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g16",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g16"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g16"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g16"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g16.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g16.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g17",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g17.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g17",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g17",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g17"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g17"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g17"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g17.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g17.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g18",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g18.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g18",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g18",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g18"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g18"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g18"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g18.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g18.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g19",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g19.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g19",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g19",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g19"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g19"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g19"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g19.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g19.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g20",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g20.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g20",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g20",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g20"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g20"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g20"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g20.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g20.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g21",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g21.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g21",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g21",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g21"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g21"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g21"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g21.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g21.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g22",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g22.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g22",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g22",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g22"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g22"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g22"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g22.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g22.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g23",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g23.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g23",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g23",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g23"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g23"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g23"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g23.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g23.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g24",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g24.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g24",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g24",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g24"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g24"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g24"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g24.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g24.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g25",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g25.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g25",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g25",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g25"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g25"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g25"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g25.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g25.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g26",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g26.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g26",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g26",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g26"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g26"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g26"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g26.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g26.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g27",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g27.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g27",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g27",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g27"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g27"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g27"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g27.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g27.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g28",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g28.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g28",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g28",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g28"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g28"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g28"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g28.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g28.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g29",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g29.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g29",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g29",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g29"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g29"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g29"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g29.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g29.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g30",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g30.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g30",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g30",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g30"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g30"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g30"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g30.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g30.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g31",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g31.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g31",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g31",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g31"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g31"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g31"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g31.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g31.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32.\u003e",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32",
+      "exempt": [
+        "Listener",
+        "ListenerHost",
+        "Operator(held)",
+        "OperatorHeldIn",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ]
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.keep-to-max-age-g32"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.keep-to-max-age-g32"
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.keep-to-max-age-g32.\u003e"
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.keep-to-max-age-g32.\u003e"
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-example-machine",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.listener-example-machine",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.listener-example-machine",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-example-machine",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-machine.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.listener-example-machine.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine%2",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine%2.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine%2",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-example-machine%2",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.listener-example-machine%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.listener-example-machine%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-example-machine%2",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-machine%2.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.listener-example-machine%2.\u003e",
+      "exempt": [
+        "Dispatch",
+        "Edge",
+        "Host",
+        "Listener",
+        "ListenerHost",
+        "WebhookListener",
+        "WebhookListenerHost"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-dispatch%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-project%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project-access%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-github%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-kept%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-ready%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-project%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-example-answers",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-example-answers.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-example-answers",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-example-answers",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-example-answers",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-example-answers",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-example-answers",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-example-answers.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-example-answers.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-example-answers%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-example-answers%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.legion-go-example-answers%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-example-answers%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-example-answers%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.legion-go-example-answers%2",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-example-answers%2",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-example-answers%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.legion-go-example-answers%2.\u003e",
+      "exempt": [
+        "Daemon",
+        "WithinProjects(Daemon)"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+      "exempt": [
+        "ProofFrontier"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.\u003e",
+      "exempt": [
+        "ProofFrontier"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+      "exempt": [
+        "ProofFrontier"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+      "example": true
+    },
+    {
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
+      "exempt": [
+        "ProofFrontier"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.\u003e",
+      "exempt": [
+        "ProofFrontier"
+      ],
+      "example": true
+    },
+    {
+      "subject": "$JS.ACK._.*.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.\u003e",
+      "exempt": [
+        "ProofFrontier"
+      ],
+      "example": true
+    }
+  ]
+}

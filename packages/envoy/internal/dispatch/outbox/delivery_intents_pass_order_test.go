@@ -361,7 +361,7 @@ func TestMentionRetryReplansAnIntentSelectedUnderItsOldClass(t *testing.T) {
 			exec(`update comment_deliveries set claimed_at = (select claimed_at from delivery_intents where id = $2)
 			      where comment_id = $1 and target = $3 and attempt = 1`, first.PostID, first.ID, target)
 			if tc.pastBound {
-				ageIntent(t, rig.database, first.ID)
+				ageIntent(t, rig.database, first.ID, model.IntentMaxRetryAge)
 			}
 
 			selected, resume := make(chan model.DeliveryIntent, 1), make(chan struct{})

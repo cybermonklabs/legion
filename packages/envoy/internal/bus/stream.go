@@ -1589,6 +1589,7 @@ func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.Je
 	ctx = withReadLimit(ctx)
 	read := Stream + " STREAM.INFO"
 	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	eventline.APIError("readOperatorMadeStream", "STREAM.INFO", err)
 	switch {
 	case unanswered(err) || ctx.Err() != nil:
 		return nil, namedRequest(read, err)

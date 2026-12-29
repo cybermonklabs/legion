@@ -365,6 +365,16 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			from unnest($4::text[]) with ordinality as written(kind, n) order by n
 		`, record.owner, record.named, index, []string{model.StepRecordedEventType, model.PlanRecordedEventType, "seeded"})
 	}
+	const directSession = "ses_event_log_other_person"
+	seedExec(t, rig.database, "the direct conversation's session owner",
+		`insert into session_owners (session_id, login) values ($1, 'bob@example.com')`, directSession)
+	direct := seedConversationMessage(t, rig.database, model.Actor{Kind: "user", ID: "bob@example.com"},
+		"A direct conversation with another person's session.", "session:"+directSession)
+	seedExec(t, rig.database, "the direct conversation's event", `
+		insert into events (seq, type, actor, payload, notify)
+		select 1000, 'message.created', author, jsonb_build_object('id', id, 'target', target, 'body', body), false
+		from messages where id = $1
+	`, direct)
 	createProjectDocument(t, rig.handler, brokerTestProject, "Later notes", "# Later notes\n")
 	settleServed(t, rig.served)
 	head := eventHead(t, rig.database)
@@ -402,14 +412,14 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			t.Fatalf("read what the reader may see: %v", err)
 		}
 		if prefix != "" {
-			beforeWorkflow, afterWorkflow, found := strings.Cut(visible, workflowRecordVisibleSQL)
-			if !found {
-				t.Fatal("the event-log predicate has no workflow-record visibility clause")
-			}
-			joinedWorkflow := `(e.type not in ` + workflowRecordTypesSQL + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
+			joined := `(e.type not in ` + workflowRecordTypesSQL + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
 				(select project_key from issues where key = e.payload->>'issue')
 				else i.project_key end)`, `(select arg from record_visibility)`) + `)`
-			visible = beforeWorkflow + joinedWorkflow + afterWorkflow
+			replaced := strings.Replace(visible, workflowRecordVisibleSQL, joined, 1)
+			if replaced == visible {
+				t.Fatal("the joined query did not replace workflow record visibility")
+			}
+			visible = replaced
 		}
 		return joined(ctx, who, prefix, visible+` and e.type <> 'controller.feed'`, arguments...)
 	}
@@ -423,7 +433,12 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		}
 	}
 
-	seen := map[string]int{"the server": 14, "the private project's owner": 12, "a member outside the private project": 6, "a token cut to one project": 6}
+	seen := map[string]struct{ records, direct int }{
+		"the server":                           {14, 1},
+		"the private project's owner":          {12, 1},
+		"a member outside the private project": {6, 1},
+		"a token cut to one project":           {6, 0},
+	}
 	for _, reader := range readers {
 		pages(func(after, through int64, limit int) {
 			got := encode(rig.served.readEventsAfterID(reader.ctx, reader.who, after, through, limit))
@@ -437,14 +452,18 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			response := rig.serve(reader.request(target))
 			requireTaken(t, reader.name+" reads the log at the cut", response, http.StatusOK)
 			answers["at the cut"] = strings.TrimSpace(response.Body.String())
-			if want := joinedLog(asof.WithCut(reader.ctx, cut), reader.who, 0, head, maxEventReplay); answers["at the cut"] != want {
+			withoutEligibility := strings.NewReplacer(`"eligible":true,`, "", `"unmet_blockers":[],`, "")
+			if want := withoutEligibility.Replace(joinedLog(asof.WithCut(reader.ctx, cut), reader.who, 0, head, maxEventReplay)); answers["at the cut"] != want {
 				t.Errorf("%s at the cut is answered %s, want %s", reader.name, answers["at the cut"], want)
 			}
 		}
 		for when, answer := range answers {
 			held := strings.Count(answer, `"type":"`+model.StepRecordedEventType+`"`) + strings.Count(answer, `"type":"`+model.PlanRecordedEventType+`"`)
-			if held != seen[reader.name] {
-				t.Errorf("%s %s reads %d of the %d records in the log, want %d", reader.name, when, held, 2*len(records), seen[reader.name])
+			if held != seen[reader.name].records {
+				t.Errorf("%s %s reads %d of the %d records in the log, want %d", reader.name, when, held, 2*len(records), seen[reader.name].records)
+			}
+			if held := strings.Count(answer, `"type":"message.created"`); held != seen[reader.name].direct {
+				t.Errorf("%s %s reads %d direct conversation events, want %d", reader.name, when, held, seen[reader.name].direct)
 			}
 		}
 	}

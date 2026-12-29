@@ -441,7 +441,7 @@ func (c *roleKeepLaneCursor) writeEnd(ctx context.Context, cursor bus.KeptRoleCu
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, bus.ErrCursorMoved) || guarded && keptPermitRefused(err) {
+	if errors.Is(err, bus.ErrCursorMoved) || errors.Is(err, bus.ErrUnreadableSubject) || guarded && keptPermitRefused(err) {
 		return err
 	}
 	stored, _, readErr := c.cfg.client.NextKeptMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, c.role), c.subject, after, bus.KeptSearch{})

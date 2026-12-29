@@ -190,7 +190,7 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 	target := "session:" + payloadSession
 	mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
 	targeted := map[string]any{"attempt": 1, "mode": "steer"}
-	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 
 	type row struct {
 		name string
@@ -337,7 +337,7 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 	target := "session:" + payloadSession
 	targeted := map[string]any{"attempt": 1, "mode": "steer"}
 	mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
-	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	conversation := func(change func(*model.MessageEventPayload)) []byte {
 		payload := message("", "Look at the build.", target)
 		if change != nil {
@@ -453,7 +453,7 @@ func directPost(t *testing.T, changes ...directPostChange) []byte {
 			edit(&event, payload, delivery)
 		}
 	}
-	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	return sent(t, event, delivery, key, "")
 }
 
@@ -544,7 +544,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	unread := frameDrops(withheldDispatchProjectUnread)
 	notHeld := frameDrops(withheldProjectNotHeld)
 	target := "session:" + payloadSession
-	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	sessionID := payloadSession
 	other := "ses_w"
 	issue := "PRIV-1"

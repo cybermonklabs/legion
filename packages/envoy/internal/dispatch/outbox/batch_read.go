@@ -32,6 +32,7 @@ type pendingEvent struct {
 	failureLog                  string
 	record                      *recordIssue
 	asksUnfollow                bool
+	reachesNobody               bool
 	architectOnly               bool
 	architectCustodyUnavailable bool
 	rowVersion                  string

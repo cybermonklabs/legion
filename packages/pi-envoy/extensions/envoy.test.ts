@@ -6655,6 +6655,7 @@ describe("envoy OMP extension", () => {
           host: machineID(),
           plugin: "@sjawhar/pi-envoy",
           plugin_version: packageVersion,
+          transcript_sources: { kind: "incomplete", sessions: [] },
         },
       },
       {
@@ -16928,9 +16929,101 @@ describe("envoy OMP extension", () => {
         host: machineID(),
         plugin: "@sjawhar/pi-envoy",
         plugin_version: packageVersion,
+        transcript_sources: { kind: "incomplete", sessions: [] },
       },
     });
   });
+  describe("the sessions that a transcript comes from", () => {
+    const header = (id: string, parentSession?: unknown) => ({
+      ...{ type: "session", id, timestamp: "2026-12-28T00:00:00.000Z", cwd: "/tmp" },
+      ...(parentSession === undefined ? {} : { parentSession }),
+    });
+
+    async function boot(query: string, first: ReturnType<typeof header>) {
+      const told: { readonly session: unknown; readonly sources: unknown }[] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (
+          new URL(input.toString()).pathname === "/v1/interests/subscribe" &&
+          init?.body != null
+        ) {
+          const body = JSON.parse(init.body.toString());
+          told.push({ session: body.session_id, sources: body.transcript_sources });
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const host = { entries: [] as object[], header: first };
+      const context: SessionContext = {
+        ...sessionContext(),
+        sessionManager: {
+          ...topLevelSession,
+          getEntries: () => host.entries,
+          getHeader: () => host.header,
+          getSessionFile: () => `/none/2026-12-28T00-00-00-000Z_${host.header.id}.jsonl`,
+          getSessionId: () => host.header.id,
+        },
+      };
+      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      return { context, fixture, host, told };
+    }
+
+    test.each([7, null, {}])(
+      "keep no session from being registered: a parent %p",
+      async (parent) => {
+        const { told } = await boot(`sources-parent-${typeof parent}`, header("ses_odd", parent));
+        expect(told.at(-1)).toEqual({
+          session: "ses_odd",
+          sources: { kind: "incomplete", sessions: [] },
+        });
+      }
+    );
+
+    test.each([
+      ["", "sources-plan"],
+      [", also where the live view's connection is closed", "sources-plan-closed"],
+    ])(
+      "are told again at the first message after the host wrote another session's plan%s",
+      async (_, query) => {
+        const { context, fixture, host, told } = await boot(query, header("ses_planner"));
+        expect(told.at(-1)).toEqual({ session: "ses_planner", sources: { kind: "none" } });
+
+        host.header = header("ses_executor");
+        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+        expect(told.at(-1)).toEqual({ session: "ses_executor", sources: { kind: "none" } });
+
+        if (query === "sources-plan-closed") {
+          const frames = "agentstream.ses_executor.frames";
+          natsState.controls
+            .get("agentstream.ses_executor.control")
+            ?.push(JSON.stringify({ type: "watch", v: 1 }));
+          await until("the viewer's first frame", () =>
+            natsState.published.some(({ subject }) => subject === frames)
+          );
+          natsState.onPublish = (subject) => {
+            if (subject === frames) throw new Error("the connection is closed");
+          };
+        }
+        host.entries.push({
+          type: "mode_change",
+          mode: "none",
+          data: { approvedPlanFilePath: "local://case-plan.md" },
+        });
+        const before = told.length;
+        await fixture.handlers.get("message_start")?.(
+          { message: { role: "developer", content: "Plan approved.", timestamp: 1 } },
+          context
+        );
+        await until("the registration after the plan", () => told.length > before);
+        expect(told.at(-1)).toEqual({
+          session: "ses_executor",
+          sources: { kind: "sessions", sessions: ["ses_planner"] },
+        });
+      }
+    );
+  });
+
   test("a session whose launch names a machine label registers with it beside its host", async () => {
     process.env.ENVOY_MACHINE_LABEL = " example-devpods ";
     const bodies: Record<string, unknown>[] = [];
@@ -22467,6 +22560,7 @@ describe("envoy OMP extension", () => {
           kind: "context",
           seq: expect.any(Number),
           tokens: 50_000,
+          transcriptSources: { kind: "incomplete", sessions: [] },
           v: 1,
         },
       ]);
@@ -22593,6 +22687,7 @@ describe("envoy OMP extension", () => {
             seq: expect.any(Number),
             v: 1,
             interval: 1,
+            transcriptSources: { kind: "incomplete", sessions: [] },
             at: expect.any(Number),
             readAt: expect.any(Number),
           },
@@ -22642,7 +22737,10 @@ describe("envoy OMP extension", () => {
       const kinds = replayed.map((frame) => frame.kind);
       expect(kinds.slice(-2)).toEqual(["settings", "context-cleared"]);
       expect(kinds).not.toContain("context");
-      expect(replayed.at(-1)).toEqual(publishedContext().at(-1));
+      expect({
+        ...replayed.at(-1),
+        transcriptSources: { kind: "incomplete", sessions: [] },
+      }).toEqual(publishedContext().at(-1));
     });
 
     test("sends nothing on a host too old to report one, and replays none", async () => {
@@ -22721,9 +22819,10 @@ describe("envoy OMP extension", () => {
       expect(
         answer.frames.map((frame) => frame.kind).filter((kind) => workKinds.has(kind))
       ).toEqual([]);
+      const transcriptSources = { kind: "incomplete", sessions: [] };
       expect(after).toEqual([
-        { entries: [], kind: "plan", seq: expect.any(Number), v: 1 },
-        { kind: "subagents", seq: expect.any(Number), subagents: [], v: 1 },
+        { entries: [], kind: "plan", seq: expect.any(Number), transcriptSources, v: 1 },
+        { kind: "subagents", seq: expect.any(Number), subagents: [], transcriptSources, v: 1 },
       ]);
     });
 

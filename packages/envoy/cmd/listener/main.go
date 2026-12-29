@@ -1285,7 +1285,7 @@ func main() {
 	}
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		options := []store.OpenOption{store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle)}
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithUnreadableSubjects(unreadableSubjects), store.WithInterestScanIdleTimeout(listenerInterestScanIdle)}
 		return store.Open(starting, client.Conn, append(options, controllerClaims...)...)
 	})
 	if err != nil {

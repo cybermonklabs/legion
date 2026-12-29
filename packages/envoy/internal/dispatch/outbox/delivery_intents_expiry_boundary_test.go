@@ -3,6 +3,9 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,22 +18,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each path settles an expired routine intent or a previously tried deliberate intent without
-// sending. A fresh deliberate intent in the same scan or pass proves that the listener can
-// actually send.
+// Both outbox paths settle an expired routine, tried or adopted intent without sending.
+// The failure names the applicable deadline: 24 hours from commit, or 72 hours from
+// the original attempt when that window ends first. A fresh deliberate intent proves
+// that the path under test can send.
 func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"event batch", "intent pass"} {
 		for _, prior := range []struct {
-			name      string
-			tried     bool
-			count     int
-			lastError any
+			name              string
+			tried, routine    bool
+			count             int
+			lastError         any
+			committed, opened int
+			hours             int
 		}{
-			{name: "routine never tried"},
-			{name: "tried without a recorded answer", tried: true},
-			{name: "tried with a recorded failure", tried: true, lastError: "service starting"},
-			{name: "older writer counted a retry", count: 3, lastError: "service starting"},
+			{name: "routine never tried", routine: true, committed: 25, hours: 24},
+			{name: "older attempt adopted without a recorded try", committed: 23, opened: 73, hours: 72},
+			{name: "tried without a recorded answer", tried: true, committed: 73, hours: 24},
+			{name: "tried with a recorded failure", tried: true, lastError: "service starting", committed: 73},
+			{name: "older writer counted a retry", count: 3, lastError: "service starting", committed: 25},
+			{
+				name:  "adopted 50 hours after its attempt opened, tried at its adoption without a recorded answer",
+				tried: true, committed: 23, opened: 73, hours: 72,
+			},
 		} {
 			t.Run(path+"/"+prior.name, func(t *testing.T) {
 				t.Parallel()
@@ -40,7 +51,7 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 				expiredPost := rig.mention(t, "The expired mention.", nil, "session:"+expiredSession)
 				freshPost := rig.mention(t, "The fresh mention.", nil, "session:"+freshSession)
 				expired := requireCommittedIntents(t, rig.database, expiredPost, 1)[0]
-				if !prior.tried && prior.count == 0 {
+				if prior.routine {
 					if _, err := rig.database.Pool.Exec(t.Context(), `
 						update comment_deliveries set requested_by = '{"kind":"system","id":"dispatch"}'
 						where comment_id = $1 and attempt = 1
@@ -51,12 +62,20 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 				fresh := requireCommittedIntents(t, rig.database, freshPost, 1)[0]
 				if _, err := rig.database.Pool.Exec(t.Context(), `
 					update delivery_intents
-					set created_at = now() - interval '73 hours',
-					    first_tried_at = case when $2 then now() - interval '73 hours' else null end,
-					    last_error = $3, attempt_count = $4
+					set created_at = now() - make_interval(hours => $4),
+					    first_tried_at = case when $2 then now() - make_interval(hours => $4) else null end,
+					    last_error = $3, attempt_count = $5
 					where id = $1
-				`, expired.ID, prior.tried, prior.lastError, prior.count); err != nil {
+				`, expired.ID, prior.tried, prior.lastError, prior.committed, prior.count); err != nil {
 					t.Fatalf("age the expired intent: %v", err)
+				}
+				if prior.opened != 0 {
+					if _, err := rig.database.Pool.Exec(t.Context(), `
+						update comment_deliveries set created_at = now() - make_interval(hours => $3)
+						where comment_id = $1 and target = $2 and attempt = 1
+					`, expiredPost, "session:"+expiredSession, prior.opened); err != nil {
+						t.Fatalf("open the adopted intent's attempt before its adoption: %v", err)
+					}
 				}
 				if path == "intent pass" {
 					// A fresh first attempt is eligible for the pass only after its event is published.
@@ -105,6 +124,9 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 				if prior.lastError != nil && *got.LastError != prior.lastError.(string) {
 					t.Fatalf("the expired intent's last error = %q, want %q verbatim", *got.LastError, prior.lastError)
 				}
+				if hours, named := boundHours(*got.LastError); prior.hours != 0 && (!named || hours != prior.hours) {
+					t.Fatalf("the expired intent's failure = %q, want it to name its bound, %d hours", *got.LastError, prior.hours)
+				}
 				if receipts := commentReceipts(t, rig.database, expiredPost, "session:"+expiredSession, 1); receipts != 1 {
 					t.Fatalf("the expired attempt has %d receipts, want one", receipts)
 				}
@@ -113,12 +135,22 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 	}
 }
 
-// A deliberate attempt whose send turn was held past its commit-age bound can still make its
-// first send. The companion arm releases the same turn inside the bound.
-func TestUntriedDeliberateIntentCanSendAfterWaitingForItsTurn(t *testing.T) {
+// Relay checks the deadline again after its send turn opens. A native deliberate intent
+// remains eligible for its first send, including beyond the duplicate window. An adopted
+// attempt settles without sending when the same wait crosses its original window.
+func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 	t.Parallel()
-	for _, crosses := range []bool{false, true} {
-		t.Run(fmt.Sprintf("crosses boundary: %v", crosses), func(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		held    time.Duration
+		adopted bool
+	}{
+		{name: "inside its first day"},
+		{name: "held across its first day", held: model.IntentMaxRetryAge + time.Hour},
+		{name: "native held past the duplicate window", held: model.IntentSendWindow + time.Hour},
+		{name: "adopted held past its window", held: 23 * time.Hour, adopted: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const session = "s-turn-boundary"
 			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
@@ -126,6 +158,12 @@ func TestUntriedDeliberateIntentCanSendAfterWaitingForItsTurn(t *testing.T) {
 			rig := newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = clock })
 			post := rig.mention(t, "A mention waiting for its turn.", nil, "session:"+session)
 			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
+			if row.adopted {
+				execOne(t, rig, "open the older attempt 50 hours before adoption", `
+					update comment_deliveries set created_at = now() - interval '50 hours'
+					where comment_id = $1 and target = $2 and attempt = 1
+				`, post, "session:"+session)
+			}
 			before := model.NewSendTurn(nil)
 			t.Cleanup(func() { before.Release(false) })
 			result := make(chan struct {
@@ -146,9 +184,7 @@ func TestUntriedDeliberateIntentCanSendAfterWaitingForItsTurn(t *testing.T) {
 			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 0 {
 				t.Fatalf("the listener took %v while the turn was held", sends)
 			}
-			if crosses {
-				clock.StepWall(25 * time.Hour)
-			}
+			clock.StepWall(row.held)
 			before.Release(true)
 			answer := testwait.Receive(t, "the relay after its turn opens", result)
 			if answer.err != nil || !answer.outcome.Settled {
@@ -156,8 +192,18 @@ func TestUntriedDeliberateIntentCanSendAfterWaitingForItsTurn(t *testing.T) {
 			}
 			sends := listener.sendsUnder(intent.DedupeID)
 			got := intentByID(t, rig.database, intent.ID)
-			if len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
-				t.Fatalf("after releasing the turn, sends = %v, intent = %+v; want one stored first send", sends, got)
+			if row.adopted {
+				if len(sends) != 0 || got.State != model.IntentFailed {
+					t.Fatalf("past the boundary sends = %v, intent = %+v; want no send and failed", sends, got)
+				}
+				if got.LastError == nil {
+					t.Fatalf("the failed intent records no failure, want one that names its window, 72 hours")
+				}
+				if hours, named := boundHours(*got.LastError); !named || hours != 72 {
+					t.Fatalf("the failure reads %q, want it to name its window, 72 hours", *got.LastError)
+				}
+			} else if len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
+				t.Fatalf("inside the boundary sends = %v, intent = %+v; want one stored send", sends, got)
 			}
 			if receipts := commentReceipts(t, rig.database, post, "session:"+session, 1); receipts != 1 {
 				t.Fatalf("the attempt has %d receipts, want one", receipts)
@@ -230,4 +276,97 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	if receipts != 1 {
 		t.Fatalf("the expired message has %d failed receipts, want one", receipts)
 	}
+}
+
+// A message meant only for a session running now - one that asks for it with connected_only, or a
+// typed model or thinking switch, which carries no mark - is not sent once a day has passed since
+// its write, though no relay tried it: it settles failed, naming those 24 hours. An ordinary
+// message as old beside them is still inside its window and is sent. So is a message with
+// connected_only whose attempt an older build left as long ago: its day counts from its adoption.
+func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
+	t.Parallel()
+	for _, published := range []bool{false, true} {
+		t.Run(fmt.Sprintf("events published before the outbox runs: %t", published), func(t *testing.T) {
+			t.Parallel()
+			const (
+				markedSession, modelSession, effortSession = "s-marked", "s-model", "s-effort"
+				ordinarySession, leftSession               = "s-ordinary", "s-left"
+			)
+			listener := newStandInListener(t, map[string]string{
+				markedSession: answersStored, modelSession: answersStored, effortSession: answersStored, ordinarySession: answersStored,
+				leftSession: answersStored,
+			}, nil)
+			rig := newRelayRig(t, listener)
+			connectedOnly := func(session string) string {
+				return createdID(t, "the message for a running session", dispatchAs(t, rig.handler, http.MethodPost,
+					"/api/v1/agents/"+session+"/messages",
+					map[string]any{"body": "Only if you are running now.", "delivery": "steer", "connected_only": true}))
+			}
+			marked, left := connectedOnly(markedSession), connectedOnly(leftSession)
+			modelSwitch := rig.directMessage(t, modelSession, "/model claude-opus")
+			effortSwitch := rig.directMessage(t, effortSession, "/effort high")
+			ordinary := rig.directMessage(t, ordinarySession, "An ordinary message.")
+			posts := []string{marked, modelSwitch, effortSwitch, ordinary}
+			intents := make([]model.DeliveryIntent, len(posts))
+			for index, post := range posts {
+				intents[index] = requireCommittedIntents(t, rig.database, post, 1)[0]
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					update delivery_intents set created_at = now() - interval '30 hours' where id = $1
+				`, intents[index].ID); err != nil {
+					t.Fatalf("age message %s's intent: %v", post, err)
+				}
+				if published {
+					if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`,
+						eventOfPost(t, rig.database, "message.created", post)); err != nil {
+						t.Fatalf("publish message %s's event: %v", post, err)
+					}
+				}
+			}
+			execOne(t, rig, "take away the intent that an older build does not write",
+				`delete from delivery_intents where id = $1`, requireCommittedIntents(t, rig.database, left, 1)[0].ID)
+			execOne(t, rig, "age the attempt that an older build left", `
+				update message_deliveries set created_at = now() - interval '30 hours', claimed_at = now() - interval '30 hours'
+				where message_id = $1`, left)
+			t.Cleanup(runOn(t, New(rig.deps(t))))
+
+			adopted := testwait.Until(t, "the outbox to adopt the attempt that an older build left", func() (model.DeliveryIntent, bool) {
+				intents := intentsOfPost(t, rig.database, left)
+				if len(intents) == 0 {
+					return model.DeliveryIntent{}, false
+				}
+				return intents[0], true
+			})
+			if got, sends := awaitIntentSettled(t, rig.database, adopted.ID), listener.sendsUnder(adopted.DedupeID); len(sends) != 1 || got.State != model.IntentSent {
+				t.Errorf("the message with connected_only that an older build left 30 hours ago: sends = %v, intent = %+v; want one send", sends, got)
+			}
+			got := awaitIntentSettled(t, rig.database, intents[3].ID)
+			if sends := listener.sendsUnder(intents[3].DedupeID); len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
+				t.Errorf("the ordinary message 30 hours old: sends = %v, intent = %+v; want one stored send", sends, got)
+			}
+			for index, name := range []string{"the message with connected_only", "the typed model switch", "the typed thinking switch"} {
+				got := awaitIntentSettled(t, rig.database, intents[index].ID)
+				sends, attempt := listener.sendsUnder(intents[index].DedupeID), messageAttempt(t, rig.database, posts[index], 1)
+				if len(sends) != 0 || got.State != model.IntentFailed || got.LastError == nil ||
+					attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != *got.LastError {
+					t.Errorf("%s 30 hours old: sends = %v, intent = %+v, attempt = %+v; want no send and both failed with one reason",
+						name, sends, got, attempt)
+					continue
+				}
+				if hours, named := boundHours(*got.LastError); !strings.Contains(*got.LastError, "not sent") || !named || hours != 24 {
+					t.Errorf("%s failed with %q, want it not sent within 24 hours", name, *got.LastError)
+				}
+			}
+		})
+	}
+}
+
+var boundHoursPattern = regexp.MustCompile(`\b(\d+) hours\b`)
+
+func boundHours(failure string) (hours int, named bool) {
+	match := boundHoursPattern.FindStringSubmatch(failure)
+	if match == nil {
+		return 0, false
+	}
+	hours, err := strconv.Atoi(match[1])
+	return hours, err == nil
 }

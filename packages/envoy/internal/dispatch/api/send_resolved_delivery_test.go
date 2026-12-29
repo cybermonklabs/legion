@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,6 +152,7 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 		body        string
 		wantReached string
 		wantQueued  bool
+		limitPassed bool
 	}{
 		{name: "handed to the role's stopped agent", status: http.StatusOK,
 			body: `{"event_id":"handed-off-1","recipient":"stopped-2"}`, wantReached: "stopped-2"},
@@ -160,10 +162,14 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 		{name: "control: kept for a lapsed holder it names", status: http.StatusAccepted,
 			body:       `{"event_id":"kept-1","holder":"s9","holder_state":"unresponsive","kept":true,"kept_reason":"holder_lapsed"}`,
 			wantQueued: true},
+		{name: "limit passed before publish", status: http.StatusOK,
+			body: `{"event_id":"too-late","holder":"s2","holder_state":"live"}`, limitPassed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			var requests atomic.Int32
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
 				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
 					t.Errorf("unexpected request %s %s, want the role publish", r.Method, r.URL.Path)
 				}
@@ -172,7 +178,18 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 			}))
 			testcleanup.Add(t, listener.Close)
 			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
-			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(keptForPlanner(), "role:planner"))
+			delivery := testDelivery(keptForPlanner(), "role:planner")
+			if tc.limitPassed {
+				limit := time.Now().Add(-time.Second)
+				delivery.deadline = func() time.Time { return limit }
+			}
+			outcome := s.sendResolvedDelivery(context.Background(), delivery)
+			if tc.limitPassed {
+				if requests.Load() != 0 || !outcome.leftUnsent() || outcome.failure != "" || outcome.envelopeID != nil || outcome.queued || outcome.reached != "" {
+					t.Fatalf("expired publish made %d requests and answered %+v, want no request and an unsent outcome", requests.Load(), outcome)
+				}
+				return
+			}
 			if outcome.failure != "" || outcome.envelopeID == nil || outcome.queued != tc.wantQueued || outcome.reached != tc.wantReached {
 				t.Fatalf("sendResolvedDelivery = %+v, want an envelope, queued %v and the session %q reached", outcome, tc.wantQueued, tc.wantReached)
 			}
@@ -182,12 +199,12 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 
 var testDeliveredPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
 
-func testDelivery(target ResolvedMention, route string) resolvedDelivery {
-	return resolvedDelivery{
+func testDelivery(target ResolvedMention, route string) preparedDelivery {
+	return preparedDelivery{resolvedDelivery: resolvedDelivery{
 		target: target, route: route, post: testDeliveredPost, body: "body", idempotencyKey: "m1:steer",
 		wanted: contracts.ExpectsReplyOptional, frame: []byte(`{}`),
 		controllerDelivery: contracts.ControllerDeliveryDeliberate,
-	}
+	}}
 }
 
 // If this test fails because it is brittle, delete it.

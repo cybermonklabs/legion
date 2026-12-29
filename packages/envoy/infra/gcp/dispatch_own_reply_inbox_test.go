@@ -21,7 +21,7 @@ func TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox(t *testing.T) {
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			require.Equal(t, "example-dispatch", appEnv(t, m)["ENVOY_MACHINE_ID"])
-			require.Equal(t, listenerEnv(t, unset), listenerEnv(t, m), "the input changes the app alone")
+			requireOnlyTheAppEnvDiffers(t, unset, m, "ENVOY_MACHINE_ID")
 		})
 	}
 }

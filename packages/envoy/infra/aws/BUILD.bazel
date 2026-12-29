@@ -163,6 +163,7 @@ go_tagged_test(
     size = "small",
     of = "aws_test",
     deadline = 60,
+    local_tag = True,
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
     tools = [
