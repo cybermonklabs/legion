@@ -618,19 +618,29 @@ database, and so knows neither the newest hold nor a stored path.
 The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
 session gets its path at its first connection and keeps it, whatever the settings say later. Its
 program learns the path from its token answer, and the hub gives the connection the rights of the
-stored path. A session on `legacy` that has not connected for 33 days counts as new.
+stored path. A session on `legacy` that has not connected for 33 days counts as new. Envoy forgets a
+session 30 days after its last heartbeat, and the noted use can be almost two days older than that: a
+use is noted again only once it is a day old, and a listener says once a day that it serves the session
+(below).
 
-A host whose mail comes over a listener's relay never signs in at the hub. So before a listener
-serves a session on the old path, it says so: `POST /v1/oauth/introspect` with the session's token,
-`envoy_path=stored` and `envoy_serves=legacy`. It says it again each day.
+A host whose mail comes over a listener's relay never signs in at the hub. So a listener that is about
+to serve a session on the old path can say so, and again each day: `POST /v1/oauth/introspect` with the
+session's token, `envoy_path=stored` and `envoy_serves=legacy`. The listener of this repository does not
+say it yet.
 
 | The session | What is stored | What the listener is told |
 | --- | --- | --- |
 | No path, and the hub would store `legacy` at a sign-in with this token | `legacy`, as a first sign-in stores it | `legacy`: it serves the session |
-| No path, and the hub would store `native` or refuse the token | nothing | `none` and the problem `try_again`: it does not serve |
+| No path, and the hub would store `native` or refuse the token, for example because Dispatch holds its person | nothing | `none` and the problem `try_again`: it does not serve |
 | On `legacy` | the day of its last use | `legacy`: it serves |
 | On `native` | nothing | `native`: it does not serve |
-| A path that cannot be told, also during a restore | nothing | `unknown` |
+| A path that cannot be told, also during a restore | nothing | `unknown` and the problem `try_again` |
+
+The hub also refuses a token whose entry in `BROKER_EXCHANGE_INTROSPECTORS` leaves out `nats`. That
+alone does not count here: where the entry names the listener, the session gets `legacy` as in the
+first row, since the listener is the only one that serves it. For the same reason such a token is never
+told `native` for a session without a path, whatever the setting for new sessions says. If the entry
+names `nats` later, the session is on `legacy` at the hub too, until someone moves it.
 
 Only a caller with the name `listener` in `BROKER_API_ACCOUNTS` may say it. The name `token-reader` is
 for every other service that reads tokens back.
@@ -739,12 +749,12 @@ and for secrets.
    on every auth pod, and from then on the broker is never rolled back below it: an older one lets a
    second list in. Each program that says it can run `native` then has the client of that release. An
    older client ends its own running connection when its token names `another_list`.
-7. Before the first agent that is not a test session, and before new sessions get `native`, this
-   release runs on every auth pod, and every replica of each listener says which session it serves.
-   Then point 3's request has been sent once more for each session without a path. From then on the
-   broker is never rolled back below this release, and no listener below the one that says it. Else a
-   session that only a listener serves has no path, and an update of its program takes it to `native`
-   without a move, away from its unread mail.
+7. Before the first agent that is not a test session, and before new sessions get `native`, the release
+   that takes a listener's word runs on every auth pod, and every replica of each listener says which
+   session it serves. Then point 3's request has been sent once more for each session without a path.
+   From then on the broker is never rolled back below that release, and no listener below the one that
+   says it. Else a session that only a listener serves has no path, and an update of its program takes
+   it to `native` without a move, away from its unread mail.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
