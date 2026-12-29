@@ -16976,7 +16976,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_13","go",["TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationAllowedOperations"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationAttributionConsumers"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_47","go",["TestDelegationAttributionConsumers"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationForbiddenOperations"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_48","go",["TestDelegationForbiddenOperations"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationPolicyHoldsRowReadsToComputations"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_3","go",["TestDelegationPolicyHoldsRowReadsToComputations"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationPolicyInventory"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestDelegationPolicyInventory"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDelegationReplayIsolation"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_4","go",["TestDelegationReplayIsolation"]]
@@ -25361,8 +25360,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_test	go	["TestTheProveRefusesItsInputs"]	300	-
 //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_test	go	["TestTheRecomputeStatementsFollowTheRunOfIndexes"]	300	-
 //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_test	go	["TestTheSourceDriverReadsAppliedTextsAtACommit"]	300	-
-//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test	go	["TestAColdMigrationAboveTheBoundFailsNamingTheBlocksAndTheBound"]	180	-
-//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test	go	["TestAColdMigrationOfTheWholeSetStaysUnderTheBound"]	180	-
 //packages/envoy/internal/dispatch/store/dpopreplay:dpopreplay_test	go	["TestADPoPProofIsUsedOncePerTargetURI"]	300	-
 //packages/envoy/internal/dispatch/store/dpopreplay:dpopreplay_test	go	["TestAnExpiredRecordIsTakenOver"]	300	-
 //packages/envoy/internal/dispatch/store/dpopreplay:dpopreplay_test	go	["TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented"]	300	-
