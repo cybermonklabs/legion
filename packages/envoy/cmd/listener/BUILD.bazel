@@ -1307,6 +1307,18 @@ go_tagged_test(
 )
 
 # keep
+go_tagged_test(
+    name = "listener_observation_control_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    deadline = 60,
+    services = [],
+    tag = "envoy_observation_test",
+    tags = [],
+)
+
+# keep
 listener_test_parts(
     name = "listener_group1_test",
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
