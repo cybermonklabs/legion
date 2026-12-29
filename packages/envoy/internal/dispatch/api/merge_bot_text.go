@@ -64,15 +64,12 @@ func mergeBotStagingText(report *mergeBotStagingsV2) []*string {
 	return texts
 }
 
-func mergeBotStagingCauses(report *mergeBotStagingsV2, named map[mergeBotDeparture][]int) []*string {
+func mergeBotStagingCauses(report *mergeBotStagingsV2) []*string {
 	var texts []*string
 	for i := range report.Stagings {
 		row := &report.Stagings[i]
 		for j := range row.Left {
-			left := &row.Left[j]
-			if _, may := named[mergeBotDeparture{row.ID, left.Number, left.Head}]; may {
-				texts = append(texts, &left.Test)
-			}
+			texts = append(texts, &row.Left[j].Test)
 		}
 	}
 	return texts

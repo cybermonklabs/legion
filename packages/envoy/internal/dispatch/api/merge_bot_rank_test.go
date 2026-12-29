@@ -31,9 +31,10 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 		},
 		LeftOut: []mergebot.LeftOut{
 			{Number: 10, Rank: own, Reason: mergebot.LeftOutCheckNotPassed, Check: "e2e PRIV-10"},
-			{Number: 11, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutCheckNotPassed, Check: "lint"},
+			{Number: 11, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutCheckNotPassed, Check: "Compatibility with PR #7007"},
 			{Number: 12, Rank: private, Reason: mergebot.LeftOutWaitsForLayer, Behind: 7},
 			{Number: 13, Rank: private, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactReviews},
+			{Number: 14, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutCheckNotPassed, Check: mergebot.CICheck},
 		},
 		Size: 10, Mode: mergebot.ModePrint,
 	}
@@ -45,8 +46,9 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 		{Number: 9, Head: "head-9", Rank: mergeBotRankV2{Unread: "the Dispatch issue of #9"}},
 	}
 	seen := []mergeBotLeftOutV2{
-		{Number: 10, Rank: mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV", ResolvedPriority: &low, BoardRank: "a1"}, Reason: "check_not_passed", Check: "e2e PRIV-10"}, {Number: 11, Rank: mergeBotRankV2{Known: true}, Reason: "check_not_passed", Check: "lint"},
+		{Number: 10, Rank: mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV", ResolvedPriority: &low, BoardRank: "a1"}, Reason: "check_not_passed", Check: "e2e PRIV-10"}, {Number: 11, Rank: mergeBotRankV2{Known: true}, Reason: "check_not_passed", Check: "Compatibility with PR #7007"},
 		{Number: 12, Rank: whole, Reason: "waits_for_layer", Behind: 7}, {Number: 13, Rank: whole, Reason: "fact_not_read", Fact: "reviews"},
+		{Number: 14, Rank: mergeBotRankV2{Known: true}, Reason: "check_not_passed", Check: "ci"},
 	}
 	for _, test := range []struct {
 		name    string
@@ -54,12 +56,13 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 		rank    mergeBotRankV2
 		leftOut []mergeBotLeftOutV2
 	}{
-		{"a caller who sees PRIV", model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}, whole, seen},
+		{"a caller who sees PRIV", model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PRIV", "PUB"}, EveryProject: true, AnyPrivate: true}, whole, seen},
 		{"the server's own viewer", *model.ServerViewer, whole, seen},
 		{"a caller who does not see PRIV", model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}, mergeBotRankV2{Known: true, HasIssue: true},
 			[]mergeBotLeftOutV2{
-				{Number: 10, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "check_not_passed"}, {Number: 11, Rank: mergeBotRankV2{Known: true}, Reason: "check_not_passed", Check: "lint"},
+				{Number: 10, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "check_not_passed"}, {Number: 11, Rank: mergeBotRankV2{Known: true}, Reason: "check_not_passed"},
 				{Number: 12, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "waits_for_layer", Behind: 7}, {Number: 13, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "fact_not_read", Fact: "reviews"},
+				{Number: 14, Rank: mergeBotRankV2{Known: true}, Reason: "check_not_passed", Check: "ci"},
 			}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

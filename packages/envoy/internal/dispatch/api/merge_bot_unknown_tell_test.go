@@ -11,7 +11,7 @@ func TestMergeBotTellerExplainsUnknownUnitsWithoutBlame(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{1, 3} {
 		t.Run(string(rune('0'+count)), func(t *testing.T) {
-			teller, database, notice := newTellerCase(t, mergebot.ModeStage)
+			teller, database, notice := newOpenTellerCase(t, mergebot.ModeStage)
 			if _, err := database.Pool.Exec(t.Context(), `delete from merge_bot_staging_left where repo=$1 and staging=$2`, notice.Repo, notice.Staging); err != nil {
 				t.Fatal(err)
 			}

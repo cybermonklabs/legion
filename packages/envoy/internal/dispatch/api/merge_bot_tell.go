@@ -101,17 +101,9 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 }
 
 func (s *server) speakableCause(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (mergebot.StagingLeft, bool, error) {
-	names := mergebot.NamesOthers(left.Reason)
-	if !names && left.Log == "" {
-		return left, false, nil
-	}
 	limited, err := access.RecipientAccessRequired(ctx, tx)
 	if err != nil || !limited {
 		return left, false, err
-	}
-	left.Log = ""
-	if !names {
-		return left, false, nil
 	}
 	project, _, err := issueProject(ctx, tx, left.IssueKey)
 	if err != nil {

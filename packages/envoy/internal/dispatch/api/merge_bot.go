@@ -151,7 +151,8 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 	for _, left := range group.LeftOut {
 		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Rank, viewer),
 			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact, OwnReadiness: left.OwnReadiness}
-		if mergeBotSees(viewer, left.Rank) {
+		known := left.Check == mergebot.CIOKCheck || left.Check == mergebot.CICheck
+		if mergeBotSees(viewer, left.Rank) && (known || mergeBotReadsEveryProject(viewer)) {
 			answer.Check = left.Check
 		}
 		leftOut = append(leftOut, answer)

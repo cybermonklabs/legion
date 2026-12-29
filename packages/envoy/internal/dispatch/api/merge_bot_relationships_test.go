@@ -61,7 +61,7 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 			{Number: 8, Head: "visible-member-head", Rank: mergewindow.DeliveryRank{Known: true, Unread: "waiting on dispatch://PRIV-7007/spec"}},
 		},
 		LeftOut: []mergebot.LeftOut{
-			{Number: 9, Head: "visible-left-head", Check: "visible check citing PRIV-7010", Reason: mergebot.LeftOutCheckNotPassed,
+			{Number: 9, Head: "visible-left-head", Check: "visible check citing #7007 and PRIV-7010", Reason: mergebot.LeftOutCheckNotPassed,
 				Rank: mergewindow.DeliveryRank{Known: true}},
 		},
 	}
@@ -351,18 +351,40 @@ func TestTheShadowReportHoldsNoQueueReadOfAHiddenPullRequest(t *testing.T) {
 	}
 }
 
-func TestAQueueBranchNamesItsPullRequestInEachFormThatGitHubGives(t *testing.T) {
+func TestTheShadowReportGivesTheNamesItCopiesOnlyToAReaderOfEveryProject(t *testing.T) {
 	t.Parallel()
-	for branch, want := range map[string]int{
-		"gh-readonly-queue/main/pr-14413-2e5cc830ca047193073b0fc0d6cacd3f490c4c23":             14413,
-		"refs/heads/gh-readonly-queue/main/pr-14413-2e5cc830ca047193073b0fc0d6cacd3f490c4c23":  14413,
-		"refs/heads/gh-readonly-queue/release/2/pr-7-2e5cc830ca047193073b0fc0d6cacd3f490c4c23": 7,
-		"refs/heads/main": 0,
-		"refs/heads/work/gh-readonly-queue/main/pr-7-a": 0,
-		"": 0,
+	report := func(named bool) mergeBotShadowV2 {
+		outcome := mergeBotOutcomeV2{Number: 8, Head: "h8", Kind: mergebot.OutcomeLeftOwnFailure}
+		run := mergeBotShadowRunV2{Cause: &mergeBotShadowCauseV2{Known: true, Verdict: "leaves", Named: []int{8}, Tests: []string{}}}
+		bot := mergeBotRunV2{ID: 2}
+		if named {
+			outcome.Test = new("//pkg:pr-#7007_test")
+			run.HeadBranch, run.Cause.Tests = "gh-readonly-queue/release-#7007/pr-8-base", []string{"//pkg:pr-#7007_test"}
+			bot.HeadBranch = mergeBotStagingBranches + "pr-#7007"
+		}
+		member := outcome
+		run.Members = []mergeBotShadowMemberV2{{Number: 8, Head: "h8", Outcome: &member}}
+		return mergeBotShadowV2{Outcomes: []mergeBotOutcomeV2{outcome}, Runs: []mergeBotShadowRunV2{run}, BotRuns: []mergeBotRunV2{bot}}
+	}
+	for reader, tc := range map[string]struct {
+		visible mergeBotVisibility
+		named   bool
+	}{
+		"every project": {mergeBotVisibility{all: true}, true},
+		"some projects": {mergeBotVisibility{numbers: map[int]bool{8: true}, observed: map[int]bool{8: true}}, false},
 	} {
-		if got := mergeBotBranchNumber(branch); got != want {
-			t.Errorf("the branch %q names pull request %d, want %d", branch, got, want)
+		answer := report(true)
+		tc.visible.shadow(&answer)
+		got, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(report(tc.named))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("a reader of %s reads\n%s\nwant\n%s", reader, got, want)
 		}
 	}
 }

@@ -14,8 +14,10 @@ type mergeBotVisibility struct {
 	numbers, observed map[int]bool
 }
 
+func mergeBotReadsEveryProject(viewer model.Viewer) bool { return viewer.All || viewer.EveryProject }
+
 func (s *server) readMergeBotVisibility(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, numbers []int) (mergeBotVisibility, error) {
-	visible := mergeBotVisibility{all: viewer.All || viewer.EveryProject}
+	visible := mergeBotVisibility{all: mergeBotReadsEveryProject(viewer)}
 	if visible.all {
 		return visible, nil
 	}

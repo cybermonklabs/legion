@@ -422,8 +422,10 @@ The comment on the issue is stored once for all its readers. While a project is 
 is limited, it names another pull request only where each issue of that pull request belongs to the
 told issue's project and Dispatch has read its title, body and commits. Otherwise the comment keeps
 its reason: a cause that waits for a layer stands without that layer's number, and every other cause
-that names such a pull request is left out. The log line of a failed test is left out as well, since
-nobody can say for certain what it names. A comment that stands already does not change.
+that names such a pull request is left out. A cause that copies a name which others choose is left
+out as well, since nobody can say for certain what it names: the label or the log line of a test, a
+file's path, or the name of a check, a job or a branch. A comment that stands already does not
+change.
 
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),
@@ -830,8 +832,7 @@ from the operation descriptions and response schemas:
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details
-  and issue comment links require visibility of the linked project; this is not a blanket
-  redaction of retry target/key fields. The operator's
+  and issue comment links require visibility of the linked project. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
 - `GET /api/v2/merge-bot/tree-checks` reads stored tested-tree check intents created on that day,
   including later phase updates. The bot creates no tree check; the route returns an empty list
@@ -859,6 +860,18 @@ from the operation descriptions and response schemas:
   it once the bot records the layer's `landed_at`. A
   time a release before it did not record is null, also once this release records the same refusal
   again. A Dispatch without merge bot records answers 404 `FEATURE_OFF`.
+
+The answers copy names that others choose: the names of checks, jobs and branches, the labels of
+tests, the paths of files and the words of GitHub. Such a name can hold the number of any pull
+request, and nobody can say for certain which. So only a caller who can read every project gets
+them. Another caller gets these fields empty:
+
+- in `groups` and `shadow`, a left-out pull request's `check`, unless it is `ci` or `ci-ok`;
+- in `shadow`, the `test` of an outcome, the `tests` of a cause and each `head_branch`;
+- in `staging`, `retried`, `cancels`, the `retry` of a push, and a departure's `test`, unless the
+  record says which pull requests that text names and the caller can read each one;
+- in `tree-checks`, `head_ref`;
+- in `journal`, `refused_reason`, unless `refused_kind` is `merged_outside_landing`.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical
