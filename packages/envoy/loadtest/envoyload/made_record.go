@@ -186,15 +186,7 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 	}
 	listeners := m.listeners()
 	for n := range madeSessions {
-		r := m.registration(madeSession(n), listeners[n%len(listeners)], started, started)
-		if index > 0 {
-			for _, f := range m.phases[index-1].Frames {
-				if f.SessionID == r.SessionID {
-					r.ResumePresent, r.ResumeSeq, r.ResumeStreamID = true, f.StreamSeq, f.StreamID
-				}
-			}
-		}
-		p.Registrations = append(p.Registrations, r)
+		p.Registrations = append(p.Registrations, m.registration(madeSession(n), listeners[n%len(listeners)], started, started))
 	}
 	if index == 0 {
 		r, stopped := m.registration(madeAbsent, listeners[0], started, started), StopAnswer{Status: http.StatusOK, AnsweredAt: started.Add(time.Second), TookMS: 1}
@@ -262,8 +254,30 @@ func (m *madeRecord) answers(p *PhaseRecord) {
 }
 
 func (m *madeRecord) registration(session, listener string, sent, answered time.Time) RegistrationTranscript {
-	return RegistrationTranscript{SessionID: session, ListenerInstance: listener, ListenerAddr: "http://" + m.address(listener), At: answered, SentAt: sent,
-		Topics: []string{"notifications.team." + session}, Status: http.StatusOK, RequestRecorded: true, ConsumerStart: 1, ClientInstanceID: session + "-made", DeliveryEpoch: session + "-made"}
+	return m.resumed(RegistrationTranscript{SessionID: session, ListenerInstance: listener, ListenerAddr: "http://" + m.address(listener), At: answered, SentAt: sent,
+		Topics: []string{"notifications.team." + session}, Status: http.StatusOK, RequestRecorded: true, ConsumerStart: 1, ClientInstanceID: session + "-made", DeliveryEpoch: session + "-made"})
+}
+
+// resumed has the client of the registration resume where it was: after the last message that it has
+// answered so far, or before the start of its consumer, which it keeps.
+func (m *madeRecord) resumed(r RegistrationTranscript) RegistrationTranscript {
+	was := uint64(0)
+	for _, p := range m.phases {
+		for _, before := range p.Registrations {
+			if before.SessionID == r.SessionID && before.SentAt.Before(r.SentAt) {
+				r.ConsumerStart, was = before.ConsumerStart, max(was, before.ConsumerStart-1)
+			}
+		}
+		for _, f := range p.Frames {
+			if f.SessionID == r.SessionID && !f.AnsweredAt.After(r.SentAt) {
+				was = max(was, f.StreamSeq)
+			}
+		}
+	}
+	if was > 0 {
+		r.ResumePresent, r.ResumeSeq, r.ResumeStreamID = true, was, madeStreamID
+	}
+	return r
 }
 
 func (m *madeRecord) connectionNames(program RunProgram, generation RunGeneration) []string {

@@ -586,10 +586,28 @@ type placedMessage struct {
 }
 
 type clientStart struct {
-	start  uint64
-	read   uint64
-	last   time.Time // when its last accepted registration was sent
-	topics []string
+	start    uint64
+	read     uint64
+	answered uint64    // the last message that it answered, or the one before its consumer's start
+	first    time.Time // when its first accepted registration was sent
+	last     time.Time // when its last accepted registration was sent
+	topics   []string
+}
+
+// resumes says that the registration resumes where its client was: after the last message that it had
+// answered by then. An answer of the last millisecond may have come after the client read its place.
+func (c *clientStart) resumes(r RegistrationTranscript, frames []FrameTranscript) bool {
+	most := c.answered
+	for _, f := range frames {
+		if f.AnswerWord != bus.RelayReplyDone || f.AnswerErr != "" || f.ReceivedAt.Before(c.first) || f.AnsweredAt.After(r.SentAt) {
+			continue
+		}
+		most = max(most, f.StreamSeq)
+		if f.AnsweredAt.Before(r.SentAt.Add(-time.Millisecond)) {
+			c.answered = max(c.answered, f.StreamSeq)
+		}
+	}
+	return r.ResumeSeq >= c.answered && r.ResumeSeq <= most && r.ResumePresent == (r.ResumeSeq > 0)
 }
 
 // readPositions is what the judge says of where each session's consumer started and each client
@@ -685,7 +703,7 @@ func (in *JudgeInput) newReadPositions(ctx context.Context, v *judgeView) *readP
 		key := sessionClient{r.SessionID, r.ClientInstanceID}
 		client, known := clients[key]
 		if !known {
-			client = &clientStart{start: r.ConsumerStart, read: r.ResumeSeq}
+			client = &clientStart{start: r.ConsumerStart, read: r.ResumeSeq, first: r.SentAt}
 			clients[key] = client
 			before, after := order.around(r.SentAt, r.At)
 			// The listener starts a session that comes back after a stop where its own record of the session's reads ends.
@@ -693,17 +711,16 @@ func (in *JudgeInput) newReadPositions(ctx context.Context, v *judgeView) *readP
 				before = min(before, start-1)
 			}
 			starts[r.SessionID] = r.ConsumerStart
-			wrong.note(quiet && r.ResumePresent, "first registrations of a client that resume", r.SessionID, r.SentAt)
 			wrong.note(quiet && (r.ConsumerStart <= before || r.ConsumerStart > after), "consumers that start elsewhere than at their client's first registration", r.SessionID, r.SentAt)
 		}
 		all := received[r.SessionID]
+		wrong.note(!client.resumes(r, all), "registrations that resume elsewhere than after the last message that their client answered", r.SessionID, r.SentAt)
 		read := client.read
 		for _, f := range all[:sort.Search(len(all), func(i int) bool { return all[i].ReceivedAt.After(r.SentAt) })] {
 			read = max(read, f.StreamSeq)
 		}
 		if known {
 			read = max(read, client.start-1)
-			wrong.note(quiet && r.ResumeSeq != read, "registrations that resume elsewhere than after the last message that their session read", r.SessionID, r.SentAt)
 			if quiet && r.ConsumerStart != client.start {
 				var madeAt time.Time
 				moved := slices.ContainsFunc(made(), func(line DriveLogLine) bool {
@@ -726,6 +743,7 @@ func (in *JudgeInput) newReadPositions(ctx context.Context, v *judgeView) *readP
 			}
 		}
 		client.read, client.last, client.topics = max(client.read, r.ResumeSeq), r.SentAt, r.Topics
+		client.answered = max(client.answered, r.ResumeSeq, r.ConsumerStart-1)
 	}
 	for _, what := range slices.Sorted(maps.Keys(wrong)) {
 		issues.addf("the record holds %d %s, the first of %s", wrong[what].count, what, wrong[what].first)

@@ -576,6 +576,7 @@ func madeStoreFaults() *madeCase {
 	for i := range c.phases {
 		p := &c.phases[i]
 		for n := range p.Registrations {
+			p.Registrations[n] = c.resumed(p.Registrations[n]) // the phases before it have their messages now
 			if topics := follows[p.Registrations[n].SessionID]; topics != nil {
 				p.Registrations[n].Topics = topics
 			}
@@ -600,7 +601,7 @@ func madeStoreFaults() *madeCase {
 		}
 		act := StoreFaultAct{Marker: faultMarker(*p.Fault, c.run.Run.Seed, begun), ActedAt: begun, Target: madeSession(former),
 			Fence: uint64(madeUnfollowedSeq + madeUnfollowedGap*i)}
-		last, seq := p.Frames[len(p.Frames)-1].StreamSeq, act.Fence+1
+		seq := act.Fence + 1
 		committed := StoreFaultCommitted{At: p.ComparisonCutAt.Add(time.Second)}
 		told := func(seq uint64, subject string, ms int) StoredMessage {
 			return StoredMessage{StreamSeq: seq, Subject: subject, Family: eventline.SubjectFamily(subject), EventID: event, SenderSession: madeSession(sender), StoredAt: at(ms), Bytes: madeMessageBytes, Control: true}
@@ -656,11 +657,11 @@ func madeStoreFaults() *madeCase {
 			stored = []StoredMessage{told(seq, direct, 3)}
 			lowered := int((faultExpiryAge + time.Second) / time.Millisecond)
 			act.DisconnectedAt, act.ReconnectedAt = new(at(2)), new(at(lowered+4))
-			act.Resume = &FaultResume{StreamID: madeStreamID, Seq: last}
 			act.Expiry = &StreamExpiryRead{MaxAgeBefore: madeStreamAge, DuplicatesBefore: madeStreamAge, FirstSeqBefore: madeFirstSeq, MaxAgeSet: faultExpiryAge, DuplicatesSet: faultExpiryAge,
 				FirstSeqAfter: seq + 1, Gone: []uint64{seq}, Remaining: []uint64{}, LoweredAt: at(lowered), ReadAt: at(lowered + 1)}
 			answer := register(former, lowered+3)
-			answer.GapAnswer, answer.ResumePresent, answer.ResumeSeq, answer.ResumeStreamID = true, true, act.Resume.Seq, act.Resume.StreamID
+			answer.GapAnswer = true
+			act.Resume = &FaultResume{StreamID: answer.ResumeStreamID, Seq: answer.ResumeSeq}
 			committed.MaxAge = &MaxAgeRestoreRead{Restored: true, BeforeS: madeStreamAge.Seconds(), ReadS: madeStreamAge.Seconds(), Reads: 1, At: committed.At}
 		}
 		act.Sends = []FaultSend{send}

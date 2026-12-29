@@ -1134,6 +1134,53 @@ func TestAConsumerMadeAgainMovesTheStartOfItsSession(t *testing.T) {
 	}
 }
 
+// An event disconnects sessions and has their consumers made again, but it moves no client: each still
+// resumes after the last message that it answered.
+func TestAClientResumesWhereItWasBesideAnEvent(t *testing.T) {
+	t.Parallel()
+	const session, client, next = "load-session-00000001", "first", "next"
+	const resumes = "registrations that resume elsewhere"
+	at := func(ms int) time.Time { return judgeT0.Add(time.Duration(ms) * time.Millisecond) }
+	registration := func(client string, ms int, resume, start uint64) RegistrationTranscript {
+		return RegistrationTranscript{SessionID: session, ClientInstanceID: client, ListenerInstance: "a", SentAt: at(ms), At: at(ms + 1), Status: http.StatusOK, ResumeSeq: resume, ResumePresent: resume > 0, ConsumerStart: start}
+	}
+	frame := func(seq uint64, received, answered int) FrameTranscript {
+		return FrameTranscript{SessionID: session, ListenerInstance: "a", StreamSeq: seq, ReceivedAt: at(received), AnswerWord: bus.RelayReplyDone, AnsweredAt: at(answered)}
+	}
+	first := registration(client, 1000, 0, 100)
+	for name, row := range map[string]struct {
+		frames        []FrameTranscript
+		registrations []RegistrationTranscript
+		says          string
+	}{
+		"after the last message that it answered":          {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 150, 100)}, ""},
+		"before its consumer's start, having read nothing": {nil, []RegistrationTranscript{first, registration(client, 5000, 99, 100)}, ""},
+		"before the start of a consumer that was made again": {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 150, 300),
+			registration(client, 6000, 299, 300)}, ""},
+		"before a message that it had not answered yet": {[]FrameTranscript{frame(150, 2000, 2001), frame(160, 4000, 9000)}, []RegistrationTranscript{first, registration(client, 5000, 150, 100)}, ""},
+		"after a message that it had not answered yet":  {[]FrameTranscript{frame(150, 2000, 2001), frame(160, 4000, 9000)}, []RegistrationTranscript{first, registration(client, 5000, 160, 100)}, resumes},
+		"before a message that it answered at that moment": {[]FrameTranscript{frame(150, 2000, 2001), frame(160, 4999, 5000)}, []RegistrationTranscript{first, registration(client, 5000, 150, 100),
+			registration(client, 7000, 160, 100)}, ""},
+		"before a message that it had answered":      {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 149, 100)}, resumes},
+		"after a message that it never had":          {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 170, 100)}, resumes},
+		"nowhere, though it had answered a message":  {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 0, 100)}, resumes},
+		"nowhere, as the next client of its session": {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(next, 5000, 0, 100)}, ""},
+		"as the next client, where the last one was": {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(next, 5000, 150, 100)}, resumes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "one-times", Step: new(0), PreparedAt: at(0), StartedAt: at(1), RampEndAt: at(2), EndedAt: at(60_000), Events: []string{"reconnect_all"}, RequestAnswers: &ObservationParts{}},
+				Frames: workloadRaw(row.frames), Stops: json.RawMessage("[]"), Registrations: workloadRaw(row.registrations),
+				StoredMessages: []StoredMessage{{StreamSeq: 99, StoredAt: at(500)}, {StreamSeq: 200, StoredAt: at(1500)}, {StreamSeq: 600, StoredAt: at(5500)}, {StreamSeq: 650, StoredAt: at(9000)}}}
+			in := &JudgeInput{Record: &EndRecord{}, Attempt: keptParts{}}
+			said := strings.Join(in.newReadPositions(t.Context(), &judgeView{rec: in.Record, phases: []jvPhase{p}}).issues, "; ")
+			if (said == "") != (row.says == "") || !strings.Contains(said, row.says) {
+				t.Errorf("the client reads %q, want it to say %q", said, row.says)
+			}
+		})
+	}
+}
+
 // A step counts each keep-alive that was not accepted since the last step's record, and stores a line
 // for it. The harness's own end of a session's call is no refusal.
 func TestAKeepAliveThatWasNotAcceptedCountsInItsStep(t *testing.T) {
