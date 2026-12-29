@@ -24,14 +24,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const lostEndHarness = `dir=$LEGION_TEST_HARNESS
-answer() { printf '{"type":"response","id":"%s","command":"%s","success":true%s}\n' "$1" "$2" "$3"; }
-(
+const lostEndTurn = `
 	until [ -e "$dir/start" ]; do sleep 0.02; done
 	printf '{"type":"agent_start"}\n'
 	until [ -e "$dir/end" ]; do sleep 0.02; done
 	printf '{"type":"agent_end"}\n'
-) &
+`
+
+const retriedTurn = `
+	until [ -e "$dir/start" ]; do sleep 0.02; done
+	printf '{"type":"agent_start"}\n'
+	until [ -e "$dir/agent-end" ]; do sleep 0.02; done
+	printf '{"type":"agent_end","messages":[],"isTerminal":false,"yielded":false}\n'
+	printf '{"type":"agent_start"}\n'
+	printf '{"type":"tool_execution_start","toolCallId":"in-the-retry","toolName":"read","args":{}}\n'
+	until [ -e "$dir/end" ]; do sleep 0.02; done
+	printf '{"type":"agent_end","messages":[],"isTerminal":true,"yielded":true}\n'
+`
+
+const waitingTurn = `
+	until [ -e "$dir/start" ]; do sleep 0.02; done
+	printf '{"type":"agent_start"}\n'
+	until [ -e "$dir/agent-end" ]; do sleep 0.02; done
+	printf '{"type":"agent_end","messages":[],"isTerminal":false,"yielded":true,"awaitingAsyncWork":true}\n'
+`
+
+func turnHarness(turn string) string {
+	return `dir=$LEGION_TEST_HARNESS
+answer() { printf '{"type":"response","id":"%s","command":"%s","success":true%s}\n' "$1" "$2" "$3"; }
+(` + turn + `) &
 while IFS= read -r line; do
 	printf '%s\n' "$line" >>"$dir/stdin"
 	id=$(printf '%s\n' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -44,6 +65,7 @@ while IFS= read -r line; do
 		answer "$id" get_state ",\"data\":{\"isStreaming\":$streaming}" ;;
 	esac
 done`
+}
 
 const lostEndBound = 20 * time.Second
 
@@ -60,7 +82,7 @@ func TestATaskHeldByATurnEndTheSocketLostReachesItsWorkerOnceTheShimReconnects(t
 
 	relay := newLostEndRelay(t, rec.address)
 	harness := t.TempDir()
-	shimLog := runLostEndShim(t, relay.address, lastLaunch(t, rt, token).BootToken, harness)
+	shimLog := runTurnShim(t, relay.address, lastLaunch(t, rt, token).BootToken, harness, lostEndTurn)
 	testwait.Eventually(t, "the shim's hello to reach the claim's machine", func() bool {
 		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
 	})
@@ -108,7 +130,69 @@ func TestATaskHeldByATurnEndTheSocketLostReachesItsWorkerOnceTheShimReconnects(t
 	})
 }
 
-func runLostEndShim(t *testing.T, address, bootToken, harness string) *syncBuffer {
+func TestARetrysAgentEndLeavesTheTurnOpenAndTheTaskHeldBehindIt(t *testing.T) {
+	t.Parallel()
+	d, token, harness, task := taskHeldBehindATurn(t, retriedTurn)
+
+	touchHarness(t, filepath.Join(harness, "agent-end"))
+	var retried api.OperatorClaim
+	testwait.Eventually(t, "the daemon to read the tool call that follows the retry's agent_end", func() bool {
+		retried = d.claim(token)
+		return retried.Step != nil && retried.Step.CallID == "in-the-retry"
+	})
+	if prompted := harnessPrompted(t, harness, task); !retried.InTurn || retried.LastTurnEnd != nil || retried.Pending == nil || retried.Pending.DeliveredAt != nil || prompted {
+		t.Fatalf("while the agent retries the claim is %s (inTurn %t, last turn end %v) holding %+v, and the agent read a prompt of the task: %t; want the turn open and the task unsent",
+			retried.State, retried.InTurn, retried.LastTurnEnd, retried.Pending, prompted)
+	}
+
+	touchHarness(t, filepath.Join(harness, "end"))
+	testwait.Eventually(t, "the turn's own end to send the task", func() bool { return harnessPrompted(t, harness, task) })
+}
+
+func TestTheAgentEndOfAnAgentThatWaitsForABackgroundJobSendsTheHeldTask(t *testing.T) {
+	t.Parallel()
+	_, _, harness, task := taskHeldBehindATurn(t, waitingTurn)
+
+	touchHarness(t, filepath.Join(harness, "agent-end"))
+	testwait.Eventually(t, "the task to reach the agent while its background job runs", func() bool { return harnessPrompted(t, harness, task) })
+}
+
+func taskHeldBehindATurn(t *testing.T, turn string) (d *daemon, token claim.Token, harness, task string) {
+	t.Helper()
+	cfg := testConfig(t)
+	rt := fake.NewRuntime()
+	rec := &built{}
+	d = startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(&syncBuffer{}, nil)))
+	spawn := architect()
+	token = d.spawn(spawn)
+	admitIssue(t, cfg, spawn.Issue, claim.RoleArchitect, token)
+	harness = t.TempDir()
+	runTurnShim(t, rec.address, lastLaunch(t, rt, token).BootToken, harness, turn)
+	testwait.Eventually(t, "the shim's hello to reach the claim's machine", func() bool {
+		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
+	})
+	readyClaim(t, d, rt, token)
+
+	touchHarness(t, filepath.Join(harness, "start"))
+	testwait.Eventually(t, "the agent's own turn to start", func() bool {
+		return claimHeldIn(d.claim(token), supervise.StateWorking, nil)
+	})
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+		api.DeliverRequest{Task: "the task held behind the turn"}, true); status != http.StatusOK {
+		t.Fatalf("deliver = %d; body %s", status, body)
+	}
+	var held api.OperatorClaim
+	testwait.Eventually(t, "the task to be held behind the turn", func() bool {
+		held = d.claim(token)
+		return held.Pending != nil
+	})
+	if !held.InTurn || held.Pending.DeliveredAt != nil || harnessPrompted(t, harness, held.Pending.ID) {
+		t.Fatalf("the claim is %s (inTurn %t) holding %+v; want the task held, unsent, behind the turn", held.State, held.InTurn, held.Pending)
+	}
+	return d, token, harness, held.Pending.ID
+}
+
+func runTurnShim(t *testing.T, address, bootToken, harness, turn string) *syncBuffer {
 	t.Helper()
 	network, path, err := workershim.ParseAddress(address)
 	if err != nil {
@@ -121,7 +205,7 @@ func runLostEndShim(t *testing.T, address, bootToken, harness string) *syncBuffe
 		defer close(ended)
 		_, _ = workershim.Run(ctx, workershim.Config{
 			Network: network, Address: path, BootToken: bootToken,
-			Argv: []string{"/bin/sh", "-c", lostEndHarness},
+			Argv: []string{"/bin/sh", "-c", turnHarness(turn)},
 			Env:  append(os.Environ(), "LEGION_TEST_HARNESS="+harness),
 			Log:  log,
 		})
