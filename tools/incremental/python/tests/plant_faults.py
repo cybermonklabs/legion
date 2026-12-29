@@ -236,7 +236,7 @@ FAULTS = {
     ),
     "a path that was there before is not noted again": (
         "    if (size >= 0) forget_the_other_side(kind, whole, (size_t)size);\n",
-        "",
+        "    (void)forget_the_other_side;\n",
         "made_again",
     ),
 }
