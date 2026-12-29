@@ -342,6 +342,7 @@ type LauncherStart struct {
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
 	ResumeFile       string                    `json:"resumeFile,omitempty"`
+	ResumeSessionID  string                    `json:"resumeSessionId,omitempty"`
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
