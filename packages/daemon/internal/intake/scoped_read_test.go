@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/types"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -153,17 +154,22 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	}
 }
 
-// The daemon's STREAM.INFO reads stay behind two functions, one for the stream and one for the count of a
-// filter's messages, so a later server-derived read replaces one call.
-func TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions(t *testing.T) {
+// Each of the daemon's STREAM.INFO reads stays behind a function of its own, for the stream, its deleted
+// sequences and the count of a filter's messages, so a later server-derived read replaces one call.
+func TestTheIntakeReadsTheStreamsInfoOnlyInItsThreeFunctions(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)
-	sites := streamReadSites(t, dir, nil)
-	if len(sites.inside) != len(streamInfoReaders) {
-		t.Fatalf("UNKNOWN: the walk found %v in %v, want one stream read in each", sites.inside, streamInfoReaders)
+	wantCounts := map[string]int{
+		"readNotificationStream": 1,
+		"readDeletedSequences":   1,
+		"holdsNone":              1,
+	}
+	sites := streamReadSites(t, dir, nil, wantCounts)
+	if !maps.Equal(sites.counts, wantCounts) {
+		t.Fatalf("stream reads by function = %v, want %v", sites.counts, wantCounts)
 	}
 	if len(sites.outside) != 0 {
-		t.Fatalf("intake code reads stream info outside %v: %v", streamInfoReaders, sites.outside)
+		t.Fatalf("intake code reads stream info outside the three readers: %v", sites.outside)
 	}
 	planted := filepath.Join(dir, "planted_stream_read.go")
 	source := []byte(`package intake
@@ -184,7 +190,7 @@ var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
 	_, _ = js.Stream(ctx, notificationStream)
 }
 `)
-	got := streamReadSites(t, dir, map[string][]byte{planted: source}).outside
+	got := streamReadSites(t, dir, map[string][]byte{planted: source}, wantCounts).outside
 	want := []string{
 		"planted_stream_read.go:10 (github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
 		"planted_stream_read.go:11 (github.com/nats-io/nats.go/jetstream.Stream).Info",
@@ -195,11 +201,12 @@ var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
 	}
 }
 
-var streamInfoReaders = []string{"readNotificationStream", "holdsNone"}
+type streamReads struct {
+	counts  map[string]int
+	outside []string
+}
 
-type streamReads struct{ inside, outside []string }
-
-func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) streamReads {
+func streamReadSites(t *testing.T, dir string, overlay map[string][]byte, allowed map[string]int) streamReads {
 	t.Helper()
 	loaded, err := packages.Load(&packages.Config{
 		Dir: dir, Overlay: overlay,
@@ -213,11 +220,11 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 		t.Fatalf("UNKNOWN: cannot load the intake package's types: %d packages", len(loaded))
 	}
 	pkg := loaded[0]
-	var sites streamReads
+	sites := streamReads{counts: make(map[string]int)}
 	for _, file := range pkg.Syntax {
 		for _, decl := range file.Decls {
 			fn, isFunc := decl.(*ast.FuncDecl)
-			inside := isFunc && fn.Recv == nil && slices.Contains(streamInfoReaders, fn.Name.Name)
+			inside := isFunc && fn.Recv == nil && allowed[fn.Name.Name] != 0
 			ast.Inspect(decl, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)
 				if !ok {
@@ -234,7 +241,7 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 				at := pkg.Fset.Position(call.Pos())
 				site := fmt.Sprintf("%s:%d %s", filepath.Base(at.Filename), at.Line, method.FullName())
 				if inside {
-					sites.inside = append(sites.inside, site)
+					sites.counts[fn.Name.Name]++
 				} else {
 					sites.outside = append(sites.outside, site)
 				}

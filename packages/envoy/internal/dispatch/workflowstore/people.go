@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore/reviewbasis"
 )
 
 // WorkflowPeople is the people, waits and outstanding notices in one issue snapshot.
@@ -149,8 +149,8 @@ func workflowApprovalsOf(ctx context.Context, q store.Queryer, issue string) ([]
 		left join lateral (
 			select id, artifact_id, version, state, kind, actor, reason, ask_id, created_at,
 			       event_seq, carries_version, content_sha256, content_sha256_source, parent_issue_key
-			from artifact_reviews where artifact_id = a.id and `+reviewbasis.CurrentReviewAuthoritySQL+`
-			order by `+reviewbasis.ReviewOrder+` limit 1
+			from artifact_reviews where artifact_id = a.id and `+docs.CurrentReviewAuthoritySQL+`
+			order by `+docs.ReviewOrder+` limit 1
 		) review on true
 		where a.issue_key = $1 and a.kind = 'doc' and a.session_id is null
 		  and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)

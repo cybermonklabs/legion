@@ -3,11 +3,14 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testing.T) {
@@ -21,7 +24,7 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
 				bClaiming := gates.hold(raceClaiming, raceB)
 				aClaimed := gates.hold(raceClaimed, raceA)
-				bAnswer := rig.start(t, raceRead(t.Context(), raceB), b)
+				bAnswer := rig.startClaimDiscovery(t, raceRead(t.Context(), raceB), b)
 				testwait.Receive(t, "B to reach the claim of the commit", bClaiming.arrived)
 				aAnswer := rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)
 				testwait.Receive(t, "A to take the claim of the commit", aClaimed.arrived)
@@ -37,7 +40,7 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
 				bClaiming := gates.hold(raceClaiming, raceB)
 				aClaimed := gates.hold(raceClaimed, raceA)
-				bAnswer := rig.start(t, raceRead(t.Context(), raceB), b)
+				bAnswer := rig.startClaimDiscovery(t, raceRead(t.Context(), raceB), b)
 				testwait.Receive(t, "B to reach the claim of the commit", bClaiming.arrived)
 				aAnswer := rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)
 				testwait.Receive(t, "A to take the claim of the commit", aClaimed.arrived)
@@ -52,7 +55,7 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			name: "B's stored-heads check finds the head A stored after B read its bases",
 			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
 				bReading := gates.hold(raceReadingThrough, raceB)
-				bAnswer := rig.start(t, raceRead(t.Context(), raceB), b)
+				bAnswer := rig.startClaimDiscovery(t, raceRead(t.Context(), raceB), b)
 				testwait.Receive(t, "B to reach the stored-heads check of the commit", bReading.arrived)
 				aAnswer := rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)
 				rig.finish(t, testwait.Receive(t, "A's answer", aAnswer), discoveryWriter, "A's read")
@@ -68,7 +71,7 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 				aAnswer := rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)
 				testwait.Receive(t, "A to take the claim of the commit", aClaimed.arrived)
 				before := rig.github.snapshot()
-				read := rig.finish(t, testwait.Receive(t, "B's answer", rig.start(t, raceRead(t.Context(), raceB), b)), b, "B's read")
+				read := rig.finish(t, testwait.Receive(t, "B's answer", rig.startClaimDiscovery(t, raceRead(t.Context(), raceB), b)), b, "B's read")
 				asked := rig.github.since(before)
 				t.Logf("B, while A held the claim, asked GitHub %v", asked)
 				if stored := learnedHeadRows(t, rig); stored != 0 {
@@ -109,6 +112,29 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			})
 		})
 	}
+}
+
+// The route queues same-issue writers before prefetch. Exercise the lower-level
+// claim races with a writer that enters discovery directly, as internal callers still do.
+func (r *discoveryRig) startClaimDiscovery(t *testing.T, ctx context.Context, caller discoveryCaller) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	if caller == discoveryReadOnly {
+		return r.start(t, ctx, caller)
+	}
+	settleAndQuiesce(t, r.stack.rig, r.stack.documentClock)
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answer := httptest.NewRecorder()
+		body, _, err := r.served.readIssueChecks(poolguard.WithTransactionTracking(ctx), r.issue, noCommitNamed, false, nil, nil)
+		if err != nil {
+			http.Error(answer, err.Error(), http.StatusInternalServerError)
+		} else {
+			answerCompatibilityCurrency(body.Checks, noCommitNamed)
+			WriteJSON(answer, http.StatusOK, body)
+		}
+		response <- answer
+	}()
+	return response
 }
 
 func wantLearnedHead(t *testing.T, rig *discoveryRig, read issueResults, head string) {

@@ -561,6 +561,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
+	t.Run("workflow_question_trees", world.requireWorkflowQuestionTrees)
 }
 
 func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []string, body any, paths []storedTextPath, document map[string]any, cut string) int {
@@ -627,6 +628,65 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 		}
 	}
 	return readings
+}
+
+func (w *driveWorld) requireWorkflowQuestionTrees(t *testing.T) {
+	target := w.fill(t, "/api/v2/issues/$workflowIssue/workflow")
+	read := func(trees bool) map[string]any {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodGet, target, nil, drivePerson)
+		if trees {
+			request.Header.Set(displayTreesHeader, "1")
+		}
+		response := wantStatus(t, fmt.Sprintf("GET %s (trees=%t)", target, trees), w.rig.serve(request), http.StatusOK)
+		return decodeBody[map[string]any](t, response)
+	}
+	plain, shaped := read(false), read(true)
+	const question = "Which **branch** should ship?"
+	want := sameShape(t, json.RawMessage(`{
+		"type": "doc",
+		"content": [{"type": "paragraph", "content": [
+			{"type": "text", "text": "Which "},
+			{"type": "text", "text": "branch", "marks": [{"type": "strong", "attrs": {"marker": "*"}}]},
+			{"type": "text", "text": " should ship?"}
+		]}]
+	}`))
+	for _, variant := range []struct {
+		name  string
+		steps []string
+		wait  bool
+	}{
+		{"people_ask", []string{"people", "asks", listStep}, false},
+		{"scoped_issue_ask", []string{"asks", listStep}, true},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			path := strings.Join(variant.steps, ".")
+			ask := func(answer map[string]any) map[string]any {
+				t.Helper()
+				var matches []map[string]any
+				eachPlace(answer, variant.steps, 0, nil, nil, func(_, _ map[string]any, value any) {
+					row, _ := value.(map[string]any)
+					if memberString(row, "question") == question {
+						matches = append(matches, row)
+					}
+				})
+				if len(matches) != 1 {
+					t.Fatalf("%s contains %d asks with question %q, want one", path, len(matches), question)
+				}
+				return matches[0]
+			}
+			plainAsk, shapedAsk := ask(plain), ask(shaped)
+			if _, held := plainAsk["question_tree"]; held {
+				t.Errorf("%s.question_tree is present without Dispatch-Trees: 1", path)
+			}
+			if got := mustEncode(t, shapedAsk["question_tree"]); !bytes.Equal(got, want) {
+				t.Errorf("%s.question_tree = %s, want %s", path, got, want)
+			}
+			if wait, held := shapedAsk["wait"]; held != variant.wait || variant.wait && wait == nil {
+				t.Errorf("%s.wait = %v (present: %t), want a declared wait only on the scoped issue ask", path, wait, held)
+			}
+		})
+	}
 }
 
 func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRecorder, paths []storedTextPath) {

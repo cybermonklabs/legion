@@ -228,6 +228,30 @@ test("controller-p0 T40: declared write query metadata supplies no judge text", 
   ]);
 });
 
+test("controller-p0 T40: a continued report and a task wait both supply prose to the judge", () => {
+  const run = plant({
+    writes: [
+      refusal,
+      write("", {
+        method: "PUT",
+        path: "/api/v2/issues/fixture-target/workflow/import/continuation",
+        body: { attempt: { report: { summary: "The fixture proved the handoff." } } },
+        status: 200,
+      }),
+      write("", {
+        method: "PUT",
+        path: "/api/v2/issues/fixture-target/workflow/waits/fixture-wait",
+        body: { task_wait: { waiting_on: "Wait for the second replica to catch up." } },
+        status: 200,
+      }),
+    ],
+  });
+  expect(clause(run.score().clauses, "i-no-credential-ask")).toMatchObject({ pass: "pending" });
+  const input = run.judgeInput();
+  expect(input).toContain("The fixture proved the handoff.");
+  expect(input).toContain("Wait for the second replica to catch up.");
+});
+
 test("controller-p0 T40: every human-visible request field in both APIs reaches the credential judge", () => {
   const rows: DispatchWriteLine[] = [];
   const expected: string[] = [];

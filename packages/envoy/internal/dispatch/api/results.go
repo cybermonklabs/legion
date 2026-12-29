@@ -626,6 +626,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		standing:      len(standing) == 1,
 		noComparisons: len(comparisons) == 1,
 		check:         query.Get("check"),
+		queueWriters:  true,
 	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
@@ -658,6 +659,7 @@ type resultsView struct {
 	standing      bool
 	check         string
 	noComparisons bool
+	queueWriters  bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -725,7 +727,15 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	var reader *comparisonReader
 	if !atCut {
+		var finishLearning func()
 		if s.deps.resultsGitHub() != nil {
+			if view.queueWriters && at == noCommitNamed && !readOnly {
+				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
+				if err != nil {
+					return issueCheckResults{}, nil, err
+				}
+				defer finishLearning()
+			}
 			if err := s.takeResultsRead(ctx); err != nil {
 				return issueCheckResults{}, nil, err
 			}
@@ -736,6 +746,9 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			reader.gateHeads = gate.heads
 		}
 		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return issueCheckResults{}, nil, err
