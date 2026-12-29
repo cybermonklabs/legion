@@ -277,8 +277,13 @@ test("settle-unknown --made records the act Dispatch holds, so the next wake wri
     act: { url: MADE, tracked_by: MADE },
     sha_expected: null,
   });
-  const bad = await cli(["settle-unknown", "--entry", "e1", "--made", "ACME-12"], ctx);
+  const bad = await cli(
+    ["settle-unknown", "--entry", "e1", "--made", "ACME-12"],
+    fakeCtx({ "q/a.md": RECORD }, {}, { entries: [unconfirmed] })
+  );
   expect(bad).toMatchObject({ code: 2, json: { result: "usage" } });
+  expect(String(bad.json.error)).toContain("--made takes");
+  expect(bad.appended).toEqual([]);
 });
 
 test("settle-unknown --not-made judges the item again with no act", async () => {
@@ -311,6 +316,27 @@ test("settle-unknown --not-made judges the item again with no act", async () => 
     state: "in_progress",
     act: { ask_id: "01930000-0000-7000-8000-000000000001", tracked_by: ASK },
   });
+});
+
+test("settle-unknown --not-made refuses a parked entry, whose act Dispatch is known to hold", async () => {
+  const parked = unknownEntry({
+    revision: H,
+    sha_expected: H,
+    verdict: "hand_on",
+    act: { type: "hand_on", via: "issue", url: MADE, to: "legion", tracked_by: MADE },
+    reason: "the graph refused the write: bad status; the act Dispatch holds waits for a person",
+  });
+  const ctx = fakeCtx({ "q/a.md": RECORD }, {}, { entries: [parked] });
+  const r = await cli(["settle-unknown", "--entry", "e1", "--not-made"], ctx);
+  expect(r).toMatchObject({ code: 2, json: { result: "usage" } });
+  expect(String(r.json.error)).toContain("--made");
+  expect(ctx.appended).toEqual([]);
+  const asked = await cli(["settle-unknown", "--entry", "e1"], ctx);
+  expect(asked).toMatchObject({ code: 2, json: { result: "usage" } });
+  expect(String(asked.json.error)).toContain("--not-made would lose that act");
+  expect(String(asked.json.error)).not.toContain("or --not-made");
+  const made = await cli(["settle-unknown", "--entry", "e1", "--made", MADE], ctx);
+  expect(made).toMatchObject({ code: 0, json: { result: "made" } });
 });
 
 test("settle-unknown refuses an entry that is not unknown", async () => {

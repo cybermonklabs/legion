@@ -24,18 +24,22 @@ async function dispatched(
 ): Promise<string> {
   const { code, stdout } = await deps.dispatch(argv, stdin);
   const said = stdout.trim().slice(0, MAX_SAID);
-  const found = made.exec(stdout);
+  const command = `dispatch ${argv[0]}`;
+  if (code === 2) {
+    throw new ActRefused(`${command} exited 2, a usage error, so it made nothing: ${said}`);
+  }
+  const found = code === 0 || made !== ANY ? made.exec(stdout) : null;
   if (found !== null && code === 0) return found.at(-1) as string;
   if (found !== null) {
-    throw new ActUnconfirmed(`dispatch ${argv[0]} named what it made and exited ${code}: ${said}`);
-  }
-  if (said === "") {
-    throw new ActUnconfirmed(`dispatch ${argv[0]} exited ${code} and said nothing`);
+    throw new ActUnconfirmed(`${command} named what it made and exited ${code}: ${said}`);
   }
   if (code === 0) {
-    throw new ActUnconfirmed(`dispatch ${argv[0]} exited 0 and named nothing it made: ${said}`);
+    throw new ActUnconfirmed(`${command} exited 0 and named nothing it made: ${said}`);
   }
-  throw new ActRefused(`dispatch ${argv[0]} refused the act (exit ${code}): ${said}`);
+  const what = said === "" ? "and said nothing" : `: ${said}`;
+  throw new ActUnconfirmed(
+    `${command} exited ${code}, which Dispatch gives when it refused, failed or was not reached, ${what}`
+  );
 }
 
 export async function handOn(
@@ -44,7 +48,8 @@ export async function handOn(
   item: GraphWorkItem,
   project: string,
   config: GraphConfig,
-  deps: ActDeps
+  deps: ActDeps,
+  calling: () => Promise<unknown>
 ): Promise<GraphAct> {
   if (answer.state === "in_progress" && act.url !== "") return act;
   const body = [
@@ -57,11 +62,13 @@ export async function handOn(
     if (key === undefined) {
       throw new ActRefused(`the comment's url names no Dispatch issue: ${act.url}`);
     }
+    await calling();
     await dispatched(deps, ["comment", "--issue", key, "--body-file", "-"], body, ANY);
     return { ...act, tracked_by: act.url };
   }
   const title = item.title.replace(/\s+/g, " ").trim() || item.item;
   const holder = act.to === "legion" ? ["--label", "legion"] : ["--assignee", act.to];
+  await calling();
   const url = await dispatched(
     deps,
     ["issue", "--project", project, "--title", title, ...holder, "--spec-file", "-"],
@@ -76,7 +83,8 @@ export async function ask(
   item: GraphWorkItem,
   config: GraphConfig,
   deps: ActDeps,
-  dryRun: boolean
+  dryRun: boolean,
+  calling: () => Promise<unknown>
 ): Promise<GraphAct> {
   if (act.ask_id !== null) return act;
   const project = config.recordsProject;
@@ -87,9 +95,12 @@ export async function ask(
   const place = ["--project", project, "--artifact", slug, "--question-file", "-"];
   const argv = ["ask", ...place, "--options-json", JSON.stringify(act.options)];
   if (dryRun) {
-    await dispatched(deps, [...argv, "--dry-run"], question, ANY);
+    const { code, stdout } = await deps.dispatch([...argv, "--dry-run"], question);
+    const said = stdout.trim().slice(0, MAX_SAID);
+    if (code !== 0) throw new ActRefused(`dispatch ask --dry-run exited ${code}: ${said}`);
     return act;
   }
+  await calling();
   const id = await dispatched(deps, argv, question, ASKED);
   return { ...act, ask_id: id, tracked_by: `dispatch://${project}/artifact/${slug}/ask/${id}` };
 }

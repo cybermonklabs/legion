@@ -1,14 +1,7 @@
-import { isDispatchAct } from "./act.ts";
-import { ArgsError, type Flags, parseFlags, shellArg, TRACKED_BY } from "./args.ts";
-import { graphAskLine } from "../../lib/ask-marker.ts";
-import type { GraphConfig, Mode } from "../../lib/graph-config.ts";
-import { CoverageUnreadable, type GhGet, type PullRequest, reviewCoverage } from "./coverage.ts";
-import type { RunCtx } from "./ctx.ts";
-import type { GraphAct, GraphEntry } from "./entry.ts";
-import { recordFacts } from "./frontmatter.ts";
-import type { RecordChange } from "./record-edit.ts";
-import type { DispatchGet } from "../../lib/commands.ts";
-import { runWrite, type ShownRecord, showRecord, type WriteResult } from "./writer.ts";
+import { isDispatchAct, PARKED } from "./act.ts";
+import { ArgsError, parseFlags, TRACKED_BY } from "./args.ts";
+import type { GraphAct } from "./entry.ts";
+import { showRecord } from "./writer.ts";
 import { answer, EXIT, type GraphCliDeps, usage } from "./cli.ts";
 
 const CONFIRMED = "write confirmed by settle-unknown";
@@ -49,9 +42,14 @@ export async function settleCommand(argv: string[], deps: GraphCliDeps): Promise
   if (!unwritten && (where !== undefined || notMade)) {
     return usage(`entry ${id} holds a write to confirm, not an act: give --entry alone`);
   }
+  if (unwritten && last.reason.endsWith(PARKED) && where === undefined) {
+    return usage(
+      `entry ${id} holds an act Dispatch made and the graph did not take its write, so --not-made would lose that act: give --made <its url or ask reference>, and the next wake writes its link again`
+    );
+  }
   if (unwritten && where === undefined && !notMade) {
     return usage(
-      `entry ${id} holds an act Dispatch did not confirm: give --made <url or ask reference> or --not-made`
+      `entry ${id} holds an act whose dispatch answer is not known: find it in Dispatch, then give --made <url or ask reference> if it exists, or --not-made if it does not`
     );
   }
   if (where !== undefined) {

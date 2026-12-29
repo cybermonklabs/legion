@@ -14,6 +14,9 @@ export interface ActDeps {
   repoProjects: ReadonlyMap<string, string>;
 }
 
+export const PARKED = "the act Dispatch holds waits for a person";
+const CALLED = "dispatch was called and its answer is not recorded";
+
 export function isDispatchAct(act: GraphAct | null): boolean {
   return act !== null && (act.type === "hand_on" || act.type === "ask");
 }
@@ -73,7 +76,7 @@ export async function performAct(
           verdict: made.type,
           act: made,
           sha_expected: item.revision,
-          reason: `${reason}; the act Dispatch holds waits for a person`,
+          reason: `${reason}; ${PARKED}`,
         });
 
   const read = await deps.graph(["read", "--path", item.item]);
@@ -82,6 +85,8 @@ export async function performAct(
     return unfinished("the record changed after it was listed");
   }
 
+  const calling = () =>
+    record({ state: "unknown", act: judged, sha_expected: item.revision, reason: CALLED });
   let act = judged;
   try {
     const project = itemProjectOf(
@@ -90,9 +95,11 @@ export async function performAct(
       config.recordsProject
     );
     if (judged.type === "hand_on") {
-      act = await handOn(judged, answer, item, project, config, deps);
+      act = await handOn(judged, answer, item, project, config, deps, calling);
     }
-    if (judged.type === "ask") act = await ask(judged, item, config, deps, options.dryRunAsks);
+    if (judged.type === "ask") {
+      act = await ask(judged, item, config, deps, options.dryRunAsks, calling);
+    }
   } catch (error) {
     if (error instanceof ActUnconfirmed) {
       return record({

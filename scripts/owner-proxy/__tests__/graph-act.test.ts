@@ -31,7 +31,7 @@ const ASK = {
   drafts: ["Hi Grace.\nOwner proxy graph item: questions/b.md"],
 };
 const ASKED = { ...ASK, ask_id: ASK_ID, tracked_by: ASK_REF };
-const making = (run: string) => ["read", run, "in_progress", "write", "final"];
+const making = (run: string) => ["read", "unknown", run, "in_progress", "write", "final"];
 
 interface Stub {
   begun?: boolean;
@@ -39,7 +39,10 @@ interface Stub {
   write?: { code: number; json: Record<string, unknown> };
   dispatch?: { code: number; stdout: string };
   dryRunAsks?: boolean;
+  killed?: boolean;
 }
+
+let appended: GraphEntry[] = [];
 
 async function perform(given: unknown, stub: Stub = {}) {
   const act = given as GraphAct;
@@ -47,6 +50,7 @@ async function perform(given: unknown, stub: Stub = {}) {
   const state = stub.begun ? "in_progress" : "final";
   const order: string[] = [];
   const entries: GraphEntry[] = [];
+  appended = entries;
   const sent = { write: [] as string[], dispatch: [] as string[], stdin: "" };
   const last = await performAct(
     entry({ id: ITEM.entry_id, mode: "decide", state, ...judged }),
@@ -63,6 +67,7 @@ async function perform(given: unknown, stub: Stub = {}) {
       dispatch: async (argv, stdin = "") => {
         order.push(String(argv[0]));
         Object.assign(sent, { dispatch: argv, stdin });
+        if (stub.killed) throw new Error("the dispatch process was killed");
         return stub.dispatch ?? { code: 0, stdout: SAID[String(argv[0])] ?? "" };
       },
       appendEntry: async (e) => {
@@ -75,7 +80,12 @@ async function perform(given: unknown, stub: Stub = {}) {
     { dryRunAsks: stub.dryRunAsks ?? false }
   );
   expect(entries.at(-1)).toEqual(last);
-  return { ...sent, last, order, first: entries[0]?.act as unknown };
+  return {
+    ...sent,
+    last,
+    order,
+    first: entries.find((e) => e.state === "in_progress")?.act as unknown,
+  };
 }
 
 test("a link act writes its URLs with the judged hash and adds a final entry", async () => {
@@ -166,15 +176,15 @@ test("dryRunAsks runs dispatch ask with --dry-run", async () => {
   expect(r.last).toMatchObject({ act: ASK, sha_after: null });
 });
 
-test("a dispatch issue that exits non-zero gives a retry entry", async () => {
-  const r = await perform(HAND_ON, { dispatch: { code: 1, stdout: "a near copy\n" } });
-  expect(r.order).toEqual(["read", "issue", "retry"]);
+test("a dispatch issue that exits 2 gives a retry entry", async () => {
+  const r = await perform(HAND_ON, { dispatch: { code: 2, stdout: "a near copy\n" } });
+  expect(r.order).toEqual(["read", "unknown", "issue", "retry"]);
   expect(r.last.reason).toContain("a near copy");
 });
 
 test("a dispatch issue that exits 0 and names nothing it made gives an unknown entry", async () => {
   const r = await perform(HAND_ON, { dispatch: { code: 0, stdout: "a near copy\n" } });
-  expect(r.order).toEqual(["read", "issue", "unknown"]);
+  expect(r.order).toEqual(["read", "unknown", "issue", "unknown"]);
   expect(r.last).toMatchObject({ state: "unknown", sha_expected: ITEM.revision });
   expect(r.last.reason).toContain("a near copy");
   expect(r.write).toEqual([]);
@@ -233,19 +243,19 @@ test("a dispatch command that names what it made and exits non-zero is unknown, 
   const r = await perform(HAND_ON, {
     dispatch: { code: 1, stdout: `${SAID.issue as string}; the assignment failed\n` },
   });
-  expect(r.order).toEqual(["read", "issue", "unknown"]);
+  expect(r.order).toEqual(["read", "unknown", "issue", "unknown"]);
   expect(r.last).toMatchObject({ state: "unknown", sha_expected: ITEM.revision });
 });
 
 test("a dispatch command that says nothing at all is unknown, not a retry", async () => {
   const r = await perform(HAND_ON, { dispatch: { code: 1, stdout: "" } });
-  expect(r.order).toEqual(["read", "issue", "unknown"]);
+  expect(r.order).toEqual(["read", "unknown", "issue", "unknown"]);
 });
 
 test("a created issue whose URL the writer would refuse is not taken as made", async () => {
   const said = "Created REC-9: About a → http://dispatch.internal/issues/REC-9\n";
   const r = await perform(HAND_ON, { dispatch: { code: 0, stdout: said } });
-  expect(r.order).toEqual(["read", "issue", "unknown"]);
+  expect(r.order).toEqual(["read", "unknown", "issue", "unknown"]);
   expect(r.write).toEqual([]);
 });
 
@@ -253,4 +263,62 @@ test("a comment whose url is no https or dispatch reference is refused before th
   const r = await perform({ ...COMMENT, url: "http://dispatch.internal/issues/ACME-3" });
   expect(r.order).toEqual(["read", "retry"]);
   expect(r.dispatch).toEqual([]);
+});
+
+const CALLED = "dispatch was called and its answer is not recorded";
+
+test.each([
+  ["issue", HAND_ON],
+  ["comment", COMMENT],
+  ["ask", ASK],
+])(
+  "an unknown entry naming the act is appended just before the dispatch %s call, so a lost answer never repeats the act",
+  async (run, act) => {
+    const r = await perform(act);
+    expect(r.order.slice(0, 3)).toEqual(["read", "unknown", run]);
+    await expect(perform(act, { killed: true })).rejects.toThrow("was killed");
+    expect(appended.at(-1)).toMatchObject({
+      state: "unknown",
+      act,
+      sha_expected: ITEM.revision,
+      reason: CALLED,
+    });
+  }
+);
+
+test("a dry-run ask appends nothing before its call", async () => {
+  const r = await perform(ASK, { dryRunAsks: true });
+  expect(r.order).toEqual(["read", "ask", "final"]);
+});
+
+test.each([
+  ["a refusal", "a near copy\n"],
+  ["a timeout", "request timed out\n"],
+  ["no connection", "could not reach Dispatch\n"],
+  ["a made issue", `${SAID.issue as string}; the assignment failed\n`],
+])("exit 1 with %s is unknown: Dispatch exits 1 when it refused, failed or was not reached", async (_, stdout) => {
+  const r = await perform(HAND_ON, { dispatch: { code: 1, stdout } });
+  expect(r.order).toEqual(["read", "unknown", "issue", "unknown"]);
+  expect(r.last).toMatchObject({ state: "unknown", sha_expected: ITEM.revision, act: HAND_ON });
+});
+
+test("exit 2 is a usage error, which made nothing, so the item is judged again", async () => {
+  const r = await perform(HAND_ON, { dispatch: { code: 2, stdout: "unknown flag --spec-file\n" } });
+  expect(r.order).toEqual(["read", "unknown", "issue", "retry"]);
+  expect(r.last).toMatchObject({ state: "retry", act: null, verdict: null });
+  expect(r.last.reason).toContain("unknown flag");
+});
+
+test("a dry-run ask that exits non-zero made nothing and is a retry", async () => {
+  const r = await perform(ASK, { dryRunAsks: true, dispatch: { code: 1, stdout: "too long\n" } });
+  expect(r.order).toEqual(["read", "ask", "retry"]);
+  expect(r.last).toMatchObject({ state: "retry", act: null });
+});
+
+test("a comment that fails is not said to have named what it made", async () => {
+  const said = "NOT_FOUND: issue not found\n";
+  const r = await perform(COMMENT, { dispatch: { code: 1, stdout: said } });
+  expect(r.last.state).toBe("unknown");
+  expect(r.last.reason).not.toContain("named what it made");
+  expect(r.last.reason).toContain("issue not found");
 });
