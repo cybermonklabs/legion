@@ -203,7 +203,7 @@ The three share one module, which pins their dependency versions, and one image;
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
   Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
-  Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
+  Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle.
 
 - Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `cmd/dispatch/doc.go` leaves out.
   No other work runs on it.

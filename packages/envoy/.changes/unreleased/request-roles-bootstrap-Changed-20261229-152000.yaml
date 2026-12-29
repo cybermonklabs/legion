@@ -5,7 +5,7 @@ body: |-
   them. A later release needs both roles before its migrations run where the server's login may not
   create roles, so apply this component before you move `image` to it. The bootstrap stops where a role
   `dispatch_app` already holds, or can switch into, `SUPERUSER`, `CREATEROLE`, `REPLICATION` or
-  `BYPASSRLS`. `packages/envoy/infra/docs/gcp-dispatch.md` has the statements for a PostgreSQL instance
+  `BYPASSRLS`. `packages/envoy/infra/docs/gcp-dispatch-inputs.md` has the statements for a PostgreSQL instance
   of your own.
   The AWS and GCP `Dispatch` components refuse `dispatch_app`, `dispatch_row_limited` and
   `dispatch_reader` as `databaseUser`.
