@@ -121,7 +121,7 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	match, named := ifMatchOf(r)
