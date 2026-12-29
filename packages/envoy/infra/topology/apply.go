@@ -54,11 +54,6 @@ func (a applyRun) run(ctx context.Context) int {
 	printOutputError(a.stderr, a.program, "the changes it made", printErr)
 	a.printFindings(err)
 	ended := outcomeOf(changes, err)
-	if record != nil && len(a.pod.generations) == 0 && a.pod.generationsDue {
-		noGenerations := fmt.Errorf("%s names no auth-service Deployment, so the run writes no %s", generationsEnv, jobHoldKey)
-		stderrf(a.stderr, "%s: %v\n", a.program, noGenerations)
-		ended.failure = append(ended.failure, noGenerations)
-	}
 	code := 0
 	if len(ended.failure) > 0 || len(ended.missing) > 0 || len(ended.refused) > 0 && !a.pod.hold {
 		code = 1
@@ -81,7 +76,7 @@ func (a applyRun) expectedGrant(held *attempt) error {
 	if err != nil {
 		return err
 	}
-	if shown != a.pod.expect {
+	if !a.pod.expect.admits(shown) {
 		return fmt.Errorf("the probe shows the %s (%s), and the pod input expects the %s", shown, evidence, a.pod.expect)
 	}
 	return nil
@@ -89,18 +84,11 @@ func (a applyRun) expectedGrant(held *attempt) error {
 
 func (a applyRun) startRecord(ctx context.Context) (*runRecord, error) {
 	record := &runRecord{maps: a.configMap(*a.pod.report), runID: newRunID()}
-	var hold *jobHold
-	if len(a.pod.generations) > 0 {
-		hold = &jobHold{Hold: a.pod.holdValue, RunID: record.runID, Generations: map[string]int64{}}
-		for _, each := range a.pod.generations {
-			hold.Generations[each.deployment] = each.value
-		}
-	}
 	digest, err := listingDigest()
 	if err != nil {
 		return nil, err
 	}
-	if err := record.start(ctx, digest, hold); err != nil {
+	if err := record.start(ctx, digest, a.pod.holdValue); err != nil {
 		return nil, err
 	}
 	return record, nil

@@ -86,7 +86,9 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	seed, public := testnats.User(t)
 	postCutSeed, postCutPublic := testnats.User(t)
 	grant := natsgrant.Topology()
-	postCut := slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return subject == command.ProbeSubject })
+	postCut := slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool {
+		return strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(subject, "$JS.API.STREAM.UPDATE.")
+	})
 	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe},
@@ -191,6 +193,10 @@ func (h *commandHub) settle(t *testing.T) {
 
 func (h *commandHub) args(word string, extra ...string) []string {
 	return append([]string{word, "--servers", h.url, "--token-file", h.tokenFile}, extra...)
+}
+
+func (h *commandHub) postCutArgs() []string {
+	return []string{"apply", "--servers", h.url, "--seed-file", h.postCutSeedFile}
 }
 
 func owedReason(store topology.Store) string {

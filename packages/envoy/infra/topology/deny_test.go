@@ -175,7 +175,7 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 		unsetenv(t, "ENVOY_TOPOLOGY_CUT_STATE")
 		code, stdout, stderr := check(t, denyFixture())
 		require.Equal(t, 0, code, stderr)
-		require.Equal(t, []string{"the topology Job exits without acting, so the run adds no capture: the pod input passes no switch value, stand-up value or cut state, so its render predates them"}, stdout)
+		require.Equal(t, []string{"the topology Job exits without acting, so the run adds no capture: the pod input passes no cut state, so its render predates it"}, stdout)
 		require.Empty(t, stderr)
 	})
 	require.Empty(t, watch.take(t), "deny-check sent a write")

@@ -97,9 +97,8 @@ type owedEntry struct {
 }
 
 type jobHold struct {
-	Hold        string           `json:"hold"`
-	RunID       string           `json:"runId"`
-	Generations map[string]int64 `json:"generations"`
+	Hold  string `json:"hold"`
+	RunID string `json:"runId"`
 }
 
 type outcome struct {
@@ -182,7 +181,7 @@ func compactJSON(value any) string {
 	return strings.TrimSuffix(buffer.String(), "\n")
 }
 
-func startData(data map[string]string, runID, digest string, hold *jobHold) map[string]string {
+func startData(data map[string]string, runID, digest, hold string) map[string]string {
 	data = maps.Clone(data)
 	if data == nil {
 		data = map[string]string{}
@@ -191,9 +190,7 @@ func startData(data map[string]string, runID, digest string, hold *jobHold) map[
 	for _, key := range []string{resultKey, refusedKey, owedKey, failureKey} {
 		delete(data, key)
 	}
-	if hold != nil {
-		data[jobHoldKey] = compactJSON(hold)
-	}
+	data[jobHoldKey] = compactJSON(jobHold{Hold: hold, RunID: runID})
 	return data
 }
 
@@ -248,7 +245,7 @@ type runRecord struct {
 	runID string
 }
 
-func (r runRecord) start(ctx context.Context, digest string, hold *jobHold) error {
+func (r runRecord) start(ctx context.Context, digest, hold string) error {
 	object, err := r.maps.read(ctx)
 	if err != nil {
 		return err
