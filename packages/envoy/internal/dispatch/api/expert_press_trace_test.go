@@ -58,8 +58,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		snapshotViewerRoundTrips     = 2
 	)
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             16 + timeoutBookkeepingStatements + 3*viewerStatement,
-		"bearer-get-ask":             14 + timeoutBookkeepingStatements + 2*viewerStatement,
+		"cookie-get-ask":             17 + timeoutBookkeepingStatements + 3*viewerStatement,
+		"bearer-get-ask":             15 + timeoutBookkeepingStatements + 2*viewerStatement,
 		expertPressColdComments:      6 + 4*viewerStatement,
 		expertPressKeptComments:      9 + 2*viewerStatement + snapshotViewerStatements,
 		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + 3*viewerStatement,

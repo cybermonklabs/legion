@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -190,7 +191,7 @@ func TestAnIssueReadAfterTheTTLAsksTheListenerAgain(t *testing.T) {
 	var batch pgx.Batch
 	batch.Queue(`select now() from pg_sleep(0.001)`).QueryRow(func(row pgx.Row) error { return row.Scan(&began) })
 	read := served.queueRouteRoster(&batch)
-	if err := served.deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+	if err := served.deps.Store.Pool.SendBatchInOneTrip(store.WithSystemWork(t.Context()), &batch).Close(); err != nil {
 		t.Fatalf("read the stored answer behind another statement of its batch: %v", err)
 	}
 	if !read.now.After(began) {
