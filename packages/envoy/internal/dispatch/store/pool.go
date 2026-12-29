@@ -1090,7 +1090,9 @@ const HealthRetirementConnections = healthRetirementAllowance
 // demand of other role sets and sizes. A test process given DISPATCH_TEST_POOL_BUDGET opens at
 // most that budget instead (ScaledPoolSizes). The server's start check multiplies ConnectionsFor
 // of its roles at its pool sizes by DISPATCH_CONNECTION_PROCESSES and refuses to start when the
-// product passes DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). A connection whose
+// product passes DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Four kinds of
+// connection are outside this count. One whose statement still runs 15 s after its connection
+// closes leaves its pool then, so the pool can open another. A connection whose
 // session-level advisory lock could not be released leaves its pool and is closed within 15 s
 // (duty.FreeSessionLock), and until then the pool can open another. The connection of an index
 // build that still runs when its server stops leaves the shared pool (buildOutlivingContext), and

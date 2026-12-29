@@ -312,7 +312,7 @@ Four negative controls show what the rows can and cannot see:
    It fails at `first-read-holds` (`held`: that build keeps an hour and five minutes), `no-pull-request-past-the-claim`, `head-write-ends-the-hold` (`ended` and `asked-once-more`: that build deletes no hold, and its hour still holds), `head-at-commit-is-a-basis` (`ended`) and `deploy-repeat`.
    It is `ok` at `other-process-asks-nothing`, `fork-keeps-the-span` and `restart-asks-nothing`; the last passes within that build's hour, so it guards and does not discriminate.
 
-2. ME2: this tree's server with no `endCommitPullReads` call in `upsertPullRequestHeadInTx`.
+2. ME2: this tree's server with no `endCommitPullReads` call in `upsertPullRequestHeadLocked`.
    It fails at `head-write-ends-the-hold` and `head-at-commit-is-a-basis` (`ended`).
 
 3. ME3: this tree's server with `holdsUntilHeadMoves` taking `PullRequestEventsArrive` as false.
