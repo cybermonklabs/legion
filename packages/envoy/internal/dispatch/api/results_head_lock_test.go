@@ -16,8 +16,18 @@ import (
 func TestEachRouteThatStoresHeadsHasItsLockBudget(t *testing.T) {
 	t.Parallel()
 	budgets := map[time.Duration]int{}
+	unbudgetedPlans := 0
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		budget, stores := headLockBudget(route.Method, route.OwnerRules)
+		budget, stores := headLockBudget(route)
+		plan := route.Method == http.MethodPut && (route.Pattern == "/api/v1/issues/{key}/plans/{id}" ||
+			route.Pattern == "/api/v2/issues/{key}/plans/{id}")
+		if plan {
+			unbudgetedPlans++
+			if stores || budget != 0 {
+				t.Errorf("%s %s has budget %v: a plan cannot omit its binding", route.Method, route.Pattern, budget)
+			}
+			continue
+		}
 		if stores != slices.Contains(route.OwnerRules, store.OwnerStoresPullRequestHeads) {
 			t.Errorf("%s %s has a lock budget: %t, against its rule to store heads", route.Method, route.Pattern, stores)
 		}
@@ -36,9 +46,13 @@ func TestEachRouteThatStoresHeadsHasItsLockBudget(t *testing.T) {
 	if len(budgets) != 2 {
 		t.Errorf("the lock budgets of the routes are %v, want some reads and some saves", budgets)
 	}
+	if unbudgetedPlans != 2 {
+		t.Errorf("%d plan routes are exempt from the optional-head budget, want two", unbudgetedPlans)
+	}
 }
 
-// holdHead holds pull request 61's own lock, as an open store of its head does, until release.
+// holdHead holds pull request 61's own lock, as an open store of its head does, until release. PostgreSQL ends the hold
+// after 5 s, so that a request which waits without a bound fails its test in seconds.
 func holdHead(t *testing.T, rig *discoveryRig) (release func()) {
 	t.Helper()
 	holder, err := rig.stack.rig.database.Pool.Begin(t.Context())
@@ -46,6 +60,9 @@ func holdHead(t *testing.T, rig *discoveryRig) (release func()) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `set local idle_in_transaction_session_timeout = '5s'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := delivery.LockPullRequestHead(t.Context(), holder, parityRepo, 61); err != nil {
 		t.Fatal(err)
 	}

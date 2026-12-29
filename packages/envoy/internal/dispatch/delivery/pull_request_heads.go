@@ -441,13 +441,18 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	return written, err
 }
 
-func upsertPullRequestHeadAttempt(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead, ahead []store.Owner) (headWritten, error) {
+func upsertPullRequestHeadAttempt(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead, ahead []store.Owner) (_ headWritten, attemptErr error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return headWritten{}, fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+	budget := lockBudgetOf(ctx)
+	if budget != nil {
+		left, began := budget.remaining(), time.Now()
+		defer func() { budget.finishAttempt(left, time.Since(began), attemptErr) }()
+	}
+	if err := budget.wait(ctx, tx, func() error { return store.LockDeliveryEvidence(ctx, tx) }); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
@@ -463,7 +468,6 @@ func upsertPullRequestHeadAttempt(ctx context.Context, pool *store.Pool, broker 
 		return err
 	})
 	if err != nil {
-		lockBudgetOf(ctx).endWith(err)
 		if !errors.Is(err, ErrHeadNotStored) {
 			err = markHeadNotStored(err)
 		}
@@ -1054,20 +1058,22 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return lockHeadWith(ctx, tx, refs.PullRequestHeadLock, repo, number)
+}
+
+func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return lockHeadWith(ctx, tx, pullRequestHeadWriteLocks, repo, number)
+}
+
+func lockHeadWith(ctx context.Context, tx pgx.Tx, statement, repo string, number int) error {
 	batch, budget := &pgx.Batch{}, lockBudgetOf(ctx)
-	budget.queueWait(batch, func() { store.QueueLockWait(batch, "", refs.PullRequestHeadLock, repo, number) })
+	budget.queueWait(batch, func() { store.QueueLockWait(batch, "", statement, repo, number) })
 	batch.Queue(refs.PullRequestWritersMark, []string{repo}, []int64{int64(number)})
 	began := time.Now()
 	err := tx.SendBatch(ctx, batch).Close()
 	budget.spend(time.Since(began))
+	budget.endWith(err)
 	return err
-}
-
-func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	batch := &pgx.Batch{}
-	store.QueueLockWait(batch, "", pullRequestHeadWriteLocks, repo, number)
-	batch.Queue(refs.PullRequestWritersMark, []string{repo}, []int64{int64(number)})
-	return tx.SendBatch(ctx, batch).Close()
 }
 
 var pullRequestHeadWriteLocks = `

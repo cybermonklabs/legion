@@ -22,7 +22,7 @@ func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
 func (s *server) withRouteOwnerRules(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	rules := append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...)
-	budget, storesHeads := headLockBudget(route.Method, route.OwnerRules)
+	budget, storesHeads := headLockBudget(route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := store.WithOwnerRules(r.Context(), name, rules)
 		if storesHeads {
@@ -32,12 +32,13 @@ func (s *server) withRouteOwnerRules(route apiRoute, handler http.HandlerFunc) h
 	}
 }
 
-// headLockBudget is how long a route waits for locks to store the heads that GitHub names beside its answer.
-func headLockBudget(method string, rules []store.OwnerRule) (budget time.Duration, storesHeads bool) {
-	if !slices.Contains(rules, store.OwnerStoresPullRequestHeads) {
+// headLockBudget is how long a route waits for locks to store the heads that GitHub names beside its answer. The save of
+// a plan has none, since it cannot go on without the pull request that it binds.
+func headLockBudget(route apiRoute) (budget time.Duration, storesHeads bool) {
+	if !slices.Contains(route.OwnerRules, store.OwnerStoresPullRequestHeads) || route.Caller.Kind == callerIssuePlan {
 		return 0, false
 	}
-	if method == http.MethodGet {
+	if route.Method == http.MethodGet {
 		return 100 * time.Millisecond, true
 	}
 	return time.Second, true

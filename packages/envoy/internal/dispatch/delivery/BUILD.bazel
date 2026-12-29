@@ -322,6 +322,7 @@ go_test(
         "merge_group_ci_order_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
+        "observed_head_order_test.go",
         "open_head_marks_test.go",
         "p_first_lock_order_test.go",
         "parent_agent_test.go",
