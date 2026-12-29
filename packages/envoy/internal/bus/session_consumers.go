@@ -458,14 +458,30 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
 // or while the filter changes.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, false)
+	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
 
 // RestartAtFloorDroppingRequests is RestartAtFloor for a relay whose own pull ended: it also creates
 // the consumer again where only a pull request waits on it.
 func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, true)
+	return s.restartAtFloor(ctx, sessionID, subjects, dropRequests)
 }
+
+// RestartAtFloorDroppingUnfollowed is RestartAtFloorDroppingRequests for a relay that found an
+// unconfirmed message outside the session's filter: it also creates the consumer again where any
+// message awaits an acknowledgement. The server does not filter the messages it puts back, so a
+// kept consumer would deliver that one again at each restart, all the others with it.
+func (s *SessionConsumers) RestartAtFloorDroppingUnfollowed(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+	return s.restartAtFloor(ctx, sessionID, subjects, dropUnfollowed)
+}
+
+type restartDrops uint8
+
+const (
+	dropNothing restartDrops = iota
+	dropRequests
+	dropUnfollowed
+)
 
 type recreateCause string
 
@@ -476,12 +492,12 @@ const (
 	recreateConsumerGone   recreateCause = "consumer_gone"
 )
 
-func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filters []string, dropRequests bool) recreateCause {
-	if info.NumWaiting > 0 && (dropRequests || info.NumAckPending > 0) {
+func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filters []string, drops restartDrops) recreateCause {
+	if info.NumWaiting > 0 && (drops >= dropRequests || info.NumAckPending > 0) {
 		return recreateWaitingRequest
 	}
 	next, _ := s.updated(info.Config, filters)
-	if info.NumAckPending > 0 && (next.FilterSubject != info.Config.FilterSubject || !slices.Equal(next.FilterSubjects, info.Config.FilterSubjects)) {
+	if info.NumAckPending > 0 && (drops == dropUnfollowed || next.FilterSubject != info.Config.FilterSubject || !slices.Equal(next.FilterSubjects, info.Config.FilterSubjects)) {
 		return recreateFilterChanged
 	}
 	return ""
@@ -537,9 +553,9 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	return restored, nil
 }
 
-func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
 	if s.fresh != nil {
-		return s.freshRestartAtFloor(ctx, sessionID, subjects, dropRequests)
+		return s.freshRestartAtFloor(ctx, sessionID, subjects, drops)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -549,7 +565,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
 	if err == nil {
-		cause := s.recreateBeforeKeep(info, filters, dropRequests)
+		cause := s.recreateBeforeKeep(info, filters, drops)
 		if cause == "" {
 			var start SessionConsumerStart
 			if start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || cause == "" {
