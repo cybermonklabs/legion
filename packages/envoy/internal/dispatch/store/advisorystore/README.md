@@ -60,8 +60,8 @@ A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the c
 An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
 The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
 
-A close takes its deploy advisory keys before any owner or row lock and locks no deploy row.
-This holds for a verified close, for a PATCH that closes an issue and for each step of a status change, which takes the keys of its own issue's checks in its own transaction and gives them back at its commit.
+A close that reads live checks takes its deploy advisory keys before any owner or row lock and locks no deploy row.
+Each step of a status change closes one issue in a transaction of its own, so it takes the keys of that issue's checks and gives them back at its commit.
 Where every live check of a repository names its program, the close takes the shared key of each, in Go string order.
 Where one names no program, the close takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
 Such a check has no standing pass when the repository has no program or several programs.

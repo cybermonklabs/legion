@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -407,126 +408,106 @@ func TestACloseWhoseDeployChangesAtEachTryStopsAfterThree(t *testing.T) {
 	}
 }
 
-func TestAnOrdinaryCloseRechecksADeployRecordedWhileItsProjectIsHeld(t *testing.T) {
+type deployAhead struct {
+	project  *lockstep.Hold
+	recorded <-chan error
+}
+
+func (rig closeDeployRig) holdDeployAhead(t *testing.T) deployAhead {
+	t.Helper()
+	project := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: afterMergeProject + "'s owner lock"}, store.ProjectOwner(afterMergeProject))
+	recorder, pid := oneConnectionStoreOn(t, rig.database.Pool.Config())
+	recorded := make(chan error, 1)
+	go func() {
+		_, _, err := delivery.RecordDeploy(context.Background(), recorder.Pool, events.NewBroker(), displaymodel.Deploy{
+			Repo: closeRepo, Program: closeDeployProgram, Commit: afterMergeC2, DeployedAt: time.Now(),
+			RecordedBy: model.Actor{Kind: "system", ID: "deploy-recorder"},
+		})
+		recorded <- err
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, project.Tx, pid, recorded); early {
+		t.Fatalf("the recorder ended (%v) before it waited for its project's owner", err)
+	}
+	return deployAhead{project: project, recorded: recorded}
+}
+
+func (rig closeDeployRig) answerBehind(t *testing.T, deploy deployAhead, pid uint32, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	if response, early := storetest.WaitForQueuedBehind(t, deploy.project.Tx, pid, answered); early {
+		t.Fatalf("the close answered %d %s before the deploy ahead of it was recorded", response.Code, response.Body)
+	}
+	if holds, err := storetest.HoldsTransactionID(t.Context(), rig.database, pid); err != nil || holds {
+		t.Errorf("while the close waits behind the deploy, its backend holds a transaction id: %t, %v; want none", holds, err)
+	}
+	deploy.project.Release()
+	if err := testwait.Receive(t, "the recorder once its project is free", deploy.recorded); err != nil {
+		t.Fatal(err)
+	}
+	return testwait.Receive(t, "the close once the deploy ahead of it is recorded", answered)
+}
+
+func TestAPatchDoesNotCloseOnTheDeployBeforeOneThatIsBeingRecorded(t *testing.T) {
 	t.Parallel()
-	for _, program := range []string{closeDeployProgram, ""} {
-		t.Run("program="+program, func(t *testing.T) {
+	for _, tc := range []struct{ name, program string }{
+		{"its check names its program", closeDeployProgram},
+		{"its check names no program", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCloseDeployRig(t, program, true, false)
-			_, handler, closePID := rig.serve(t, nil)
-			holder, err := rig.database.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer holder.Rollback(context.Background())
-			if err := store.LockOwner(t.Context(), holder, store.ProjectOwner(afterMergeProject)); err != nil {
-				t.Fatal(err)
-			}
-			recorder, recorderPID := oneConnectionStoreOn(t, rig.database.Pool.Config())
-			recorded := make(chan error, 1)
-			go func() {
-				_, _, err := delivery.RecordDeploy(t.Context(), recorder.Pool, events.NewBroker(), displaymodel.Deploy{
-					Repo: closeRepo, Program: closeDeployProgram, Commit: afterMergeC2, DeployedAt: time.Now(),
-					RecordedBy: model.Actor{Kind: "system", ID: "deploy-test"},
-				})
-				recorded <- err
-			}()
-			if err, early := storetest.WaitForQueuedBehind(t, holder, recorderPID, recorded); early {
-				t.Fatalf("the recorder answered %v before it waited for the project's owner", err)
-			}
+			rig := newCloseDeployRig(t, tc.program, true, false)
+			_, handler, pid := rig.serve(t, nil)
+			deploy := rig.holdDeployAhead(t)
 			answered := startJSONRequest(t, t.Context(), handler, http.MethodPatch, "/api/v1/issues/"+rig.issue, map[string]any{"status": "done"})
-			if response, early := storetest.WaitForQueuedBehind(t, holder, closePID, answered); early {
-				t.Fatalf("the close answered %d %s before the project was released", response.Code, response.Body)
-			}
-			if holds, err := storetest.HoldsTransactionID(t.Context(), rig.database, closePID); err != nil || holds {
-				t.Errorf("the waiting close holds a transaction id: %t, %v; want none", holds, err)
-			}
-			if err := holder.Rollback(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if err := testwait.Receive(t, "the recorder after the project is free", recorded); err != nil {
-				t.Fatal(err)
-			}
-			response := testwait.Receive(t, "the ordinary close after the deploy commits", answered)
+			response := rig.answerBehind(t, deploy, pid, answered)
 			closeCheckStatus(t, rig.database, rig.issue, "triage", false)
 			closeCheckRefusal(t, response, http.StatusConflict, closeCheckNotPassing, "live")
+
 			rig.record(t, rig.issue, "live", "tester", "pass", afterMergeC2)
-			requireTaken(t, "close after the new deploy passes", closeCheckPatch(t, handler, rig.issue, "done"), http.StatusOK)
+			requireTaken(t, "close once the check passes at the new deploy", closeCheckPatch(t, handler, rig.issue, "done"), http.StatusOK)
 			closeCheckStatus(t, rig.database, rig.issue, "done", true)
 		})
 	}
 }
 
-func TestAStatusChangeRechecksEachIssuesDeployAfterItsEarlierStepCommits(t *testing.T) {
+func TestAStatusChangeStepDoesNotCloseOnADeployReadBeforeAnEarlierStep(t *testing.T) {
 	t.Parallel()
 	rig := newCloseDeployRig(t, "", true, false)
-	parent := issueOfProject(t, rig.handler, afterMergeProject, "Parent closed with its children", "Context\n")
-	first := issueOfProject(t, rig.handler, afterMergeProject, "Child closed before the deploy", "Context\n")
-	for _, link := range []struct{ child, parent string }{{rig.issue, parent}, {first, rig.issue}} {
-		requireTaken(t, "put the issues in a chain", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+link.child,
-			map[string]any{"parent": link.parent}, "alice"), http.StatusOK)
+	parent := issueOfProject(t, rig.handler, afterMergeProject, "Closed with the issues under it", "No check.\n")
+	child := issueOfProject(t, rig.handler, afterMergeProject, "Closed before the deploy", "No check.\n")
+	for key, above := range map[string]string{rig.issue: parent, child: rig.issue} {
+		requireTaken(t, "put "+key+" under "+above, dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key,
+			map[string]any{"parent": above}, "alice"), http.StatusOK)
 	}
-	served, handler, closePID := rig.serve(t, nil)
-	firstCommitted, resumed := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(resumed) })
-	defer release()
+	served, handler, pid := rig.serve(t, nil)
+	stepped, resumed := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(resumed) })
+	t.Cleanup(resume)
 	served.statusChangeAfterStep = func(_ context.Context, step int) {
 		if step == 0 {
-			close(firstCommitted)
+			close(stepped)
 			<-resumed
 		}
 	}
-	path := "/api/v1/issues/" + parent + "/status-change"
-	body := map[string]any{"status": "done", "include_children": true}
+	path, body := "/api/v1/issues/"+parent+"/status-change", map[string]any{"status": "done", "include_children": true}
 	answered := startJSONRequest(t, t.Context(), handler, http.MethodPost, path, body)
-	testwait.Receive(t, "the first issue to close", firstCommitted)
-	closeCheckStatus(t, rig.database, first, "done", true)
-	holder, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(context.Background())
-	if err := store.LockOwner(t.Context(), holder, store.ProjectOwner(afterMergeProject)); err != nil {
-		t.Fatal(err)
-	}
-	recorder, recorderPID := oneConnectionStoreOn(t, rig.database.Pool.Config())
-	recorded := make(chan error, 1)
-	go func() {
-		_, _, err := delivery.RecordDeploy(t.Context(), recorder.Pool, events.NewBroker(), displaymodel.Deploy{
-			Repo: closeRepo, Program: closeDeployProgram, Commit: afterMergeC2, DeployedAt: time.Now(),
-			RecordedBy: model.Actor{Kind: "system", ID: "deploy-test"},
-		})
-		recorded <- err
-	}()
-	if err, early := storetest.WaitForQueuedBehind(t, holder, recorderPID, recorded); early {
-		t.Fatalf("the recorder answered %v before it waited for the project's owner", err)
-	}
-	release()
-	if response, early := storetest.WaitForQueuedBehind(t, holder, closePID, answered); early {
-		t.Fatalf("the status change answered %d %s before the project was released", response.Code, response.Body)
-	}
-	if holds, err := storetest.HoldsTransactionID(t.Context(), rig.database, closePID); err != nil || holds {
-		t.Errorf("the next step holds a transaction id while waiting: %t, %v; want none", holds, err)
-	}
-	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the recorder after the project is free", recorded); err != nil {
-		t.Fatal(err)
-	}
-	response := testwait.Receive(t, "the status change after the deploy commits", answered)
+	testwait.Receive(t, "the first step to commit", stepped)
+	deploy := rig.holdDeployAhead(t)
+	resume()
+	response := rig.answerBehind(t, deploy, pid, answered)
+	closeCheckStatus(t, rig.database, child, "done", true)
 	closeCheckStatus(t, rig.database, rig.issue, "triage", false)
 	closeCheckStatus(t, rig.database, parent, "triage", false)
 	closeCheckRefusal(t, response, http.StatusConflict, closeCheckNotPassing, "live")
-	if got, want := changedOf(t, response), []string{first + " done under " + rig.issue}; !slices.Equal(got, want) {
-		t.Errorf("the refused status change names %v, want exactly %v", got, want)
+	if got, want := changedOf(t, response), []string{child + " done under " + rig.issue}; !slices.Equal(got, want) {
+		t.Errorf("the refusal names the changes %v, want %v", got, want)
 	}
+
 	served.statusChangeAfterStep = nil
 	rig.record(t, rig.issue, "live", "tester", "pass", afterMergeC2)
-	response = dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
-	requireTaken(t, "repeat the status change after the new deploy passes", response, http.StatusOK)
-	if got, want := changedOf(t, response), []string{rig.issue + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
-		t.Errorf("the repeated status change names %v, want exactly %v", got, want)
+	repeated := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+	requireTaken(t, "repeat the status change once the check passes at the new deploy", repeated, http.StatusOK)
+	if got, want := changedOf(t, repeated), []string{rig.issue + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
+		t.Errorf("the repeat changed %v, want %v", got, want)
 	}
 	closeCheckStatus(t, rig.database, rig.issue, "done", true)
 	closeCheckStatus(t, rig.database, parent, "done", true)
