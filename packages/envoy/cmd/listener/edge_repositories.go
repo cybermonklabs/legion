@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -82,7 +83,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 
 func newEdgeWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_edge_github_withheld_total",
-		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, another_session_form, shown_form_subject and scope_subject acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
+		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, another_session_form, session_list, shown_form_subject and scope_subject acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
 }
 
 func (e *edgeRepositories) read(ctx context.Context, project string) ([]string, error) {
@@ -245,18 +246,14 @@ func (e *edgeRepositories) standing(projects []string) (repositories []string, c
 	return repositories, complete
 }
 
-func (e *edgeRepositories) relayVerdict(projects []string, subject string, data []byte) frameVerdict {
-	repoSubject := subject
-	if contracts.IsGithubCIKindSubject(subject) {
-		repoSubject = e.renames.CanonicalTopic(subject)
+func (e *edgeRepositories) ruleVerdict(projects []string, rule session.ExpiryAccessRule) frameVerdict {
+	switch {
+	case e == nil:
+		return frameAnswerUnknownVerdict()
+	case rule.Reason != "":
+		return frameDrops(rule.Reason)
 	}
-	owner, name, named, err := eventRepository(repoSubject, data)
-	if err != nil {
-		return frameUnread(err)
-	}
-	if !named {
-		return frameDrops(withheldNotInProject)
-	}
+	owner, name, _ := strings.Cut(rule.Repository, "/")
 	repositories, complete := e.standing(projects)
 	if repositoryNamed(repositories, owner, name) {
 		return frameVerdict{action: framePass, answered: true}

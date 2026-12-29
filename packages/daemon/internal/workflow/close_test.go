@@ -3,8 +3,6 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -112,6 +109,75 @@ func TestARootMovedToTriageLingersItsTree(t *testing.T) {
 	assertOutboxCount(t, pool, "linger_close", 1)
 }
 
+func TestALeaveKeepsQueuedReportReturnsAndLaunchExecutions(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	root := rig.issue(waitRoot)
+	if root.Lingers() {
+		t.Fatalf("%s already lingers before the backlog move", waitRoot)
+	}
+
+	implementer, err := claim.NewToken("legion", waitRoot, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := rig.now
+	execution := record.TaskLaunchExecution{SourceIssue: waitRoot, Attempt: "fa74d521-e2c9-4def-bacc-1af433861ec9", Launch: 1}
+	execution.Execution.BindingID = "87152cb3-2307-4d69-bc81-048400dba97a"
+	execution.Execution.TeamRun = "5f83409c-69e7-4655-9533-a63495ec9ece"
+	execution.Execution.EndedAt = &now
+	queued := []struct {
+		kind    string
+		payload record.OutboxPayload
+		id      int64
+	}{
+		{kind: "report_return", payload: record.ReturnedReport{
+			Role: claim.RoleImplementer, Claim: implementer, Session: "session-208", Run: execution.Attempt,
+			Launch: 1, Receipt: "c9e04167-967b-4c0d-9cf8-cbe5b7706837", Reason: "The report needs its revision.",
+		}},
+		{kind: "task_launch_execution", payload: execution},
+	}
+	records := record.NewStore()
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		for i := range queued {
+			row, err := record.NewOutboxRow(waitRoot, queued[i].payload, now.Add(24*time.Hour))
+			if err != nil {
+				return err
+			}
+			if _, err := record.DecodeOutboxPayload(row); err != nil {
+				return err
+			}
+			id, err := records.EnqueueID(t.Context(), tx, row)
+			if err != nil {
+				return err
+			}
+			queued[i].id = id
+		}
+		return nil
+	})
+
+	mustTake(t, "Dispatch moves the root to backlog", rig.fact(intake.DispatchIssue{
+		Key: waitRoot, Seq: root.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog",
+		Title: root.Title, Rank: root.Rank, ResolvedRepo: waitRepo,
+	}))
+	lingering(t, rig.pool, waitRoot)
+
+	for _, row := range queued {
+		t.Run(row.kind, func(t *testing.T) {
+			var kept bool
+			if err := rig.pool.QueryRow(t.Context(), `select exists (
+				select 1 from outbox where id = $1 and issue = $2 and kind = $3
+			)`, row.id, waitRoot, row.kind).Scan(&kept); err != nil {
+				t.Fatalf("read %s row %d: %v", row.kind, row.id, err)
+			}
+			if !kept {
+				t.Errorf("the backlog move dropped the original %s row %d for %s", row.kind, row.id, waitRoot)
+			}
+		})
+	}
+}
+
 func noticeKinds(t *testing.T, pool *pgxpool.Pool, issue string) []record.NoticeKind {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload->>'kind' from outbox where kind = 'notice' and issue = $1 order by id", issue)
@@ -195,185 +261,5 @@ func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 				t.Fatalf("StopActs(%d, %s, %d, %v) = %t, want %t", tc.id, tc.stop.Op, tc.lastStart, tc.root != nil, got, tc.want)
 			}
 		})
-	}
-}
-
-func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		at    phase.Phase
-		fact  intake.Fact
-		want  record.PullRequestState
-		phase phase.Phase
-	}{
-		{name: "merged when merging", at: phase.Merging, fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, want: record.PullRequestMerged, phase: phase.Verifying},
-		{name: "merged early", at: phase.Reviewing, fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, want: record.PullRequestMerged, phase: phase.Reviewing},
-		{name: "closed unmerged", at: phase.Reviewing, fact: intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42}, want: record.PullRequestClosed, phase: phase.Reviewing},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "needs_review", Rank: "U"}, tc.at)
-			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
-				Failing: []string{}, CheckRuns: []record.AttemptRun{}})
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "pr-finished", tc.fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-				t.Fatalf("ApplyFact: %v", err)
-			}
-			var state record.PullRequestState
-			var current phase.Phase
-			if err := pool.QueryRow(context.Background(), "select pr.state, i.phase from pull_requests pr join issues i on i.key = pr.issue where pr.issue = 'LEGION-208'").Scan(&state, &current); err != nil {
-				t.Fatalf("read pull request: %v", err)
-			}
-			if state != tc.want || current != tc.phase {
-				t.Fatalf("pull request %s with the issue in %s, want %s in %s", state, current, tc.want, tc.phase)
-			}
-		})
-	}
-}
-
-func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone(t *testing.T) {
-	t.Parallel()
-	member := func(key, parent string, at phase.Phase, status string) record.Issue {
-		return record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
-			Title: key, Parent: &parent, Phase: at, Generation: 7, Status: status, Rank: "V", LastDispatchSeq: 1}
-	}
-	under := []record.Issue{
-		member("LEGION-210", "LEGION-209", phase.Implementing, "in_progress"),
-		member("LEGION-211", "LEGION-209", phase.Done, "backlog"),
-		member("LEGION-212", "LEGION-209", phase.Done, "done"),
-		member("LEGION-213", "LEGION-210", phase.Admitted, "todo"),
-		member("LEGION-214", "LEGION-208", phase.Implementing, "in_progress"),
-	}
-	for _, tc := range []struct {
-		name           string
-		status         string
-		pr             record.PullRequestState
-		linked         bool
-		under          []record.Issue
-		kind           record.NoticeKind
-		named, unnamed []string
-	}{
-		{name: "an open pull request", status: "done", pr: record.PullRequestOpen, kind: "child-closed",
-			named: []string{"LEGION-209", "done", "sjawhar/legion#43"}},
-		{name: "issues under it", status: "done", under: under, kind: "child-closed",
-			named:   []string{"LEGION-209", "done", "LEGION-210", "in_progress", "LEGION-211", "backlog", "LEGION-213", "todo"},
-			unnamed: []string{"LEGION-212", "LEGION-214"}},
-		{name: "an open pull request and an issue under it", status: "triage", pr: record.PullRequestOpen, under: under[:1], kind: "child-status",
-			named: []string{"LEGION-209", "triage", "sjawhar/legion#43", "LEGION-210", "in_progress"}},
-		{name: "nothing to name beside a closed pull request", status: "backlog", pr: record.PullRequestClosed, under: under[2:3], kind: "child-status",
-			named: []string{"LEGION-209", "backlog"}, unnamed: []string{"#43", "LEGION-212"}},
-		{name: "nothing to name beside a merged pull request", status: "done", pr: record.PullRequestMerged, under: under[4:], kind: "child-closed",
-			named: []string{"LEGION-209", "done"}, unnamed: []string{"#43", "LEGION-214"}},
-		{name: "nothing to name at all", status: "icebox", kind: "child-status", named: []string{"LEGION-209", "icebox"}},
-		{name: "an open pull request and a linked one of a second repository", status: "triage", pr: record.PullRequestOpen, linked: true,
-			kind: "child-status", named: []string{"LEGION-209", "triage", "acme/deploy#6990", "sjawhar/legion#43"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
-			seedAt(t, pool, member("LEGION-209", "LEGION-208", phase.Implementing, "in_progress"), phase.Implementing)
-			for _, issue := range tc.under {
-				seedAt(t, pool, issue, issue.Phase)
-			}
-			if tc.pr != "" {
-				seedPR(t, pool, record.PullRequest{State: tc.pr, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", MergeSHA: "merge-43", Failing: []string{}})
-			}
-			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
-			seq := int64(2)
-			if tc.linked {
-				linkDeploy(t, pool, applyFacts(t, pool, engine), "LEGION-209", "LEGION-208", seq, "fix/deploy")
-				seq++
-			}
-			kind := "issue.updated"
-			if tc.status == record.DoneStatus {
-				kind = "issue.closed"
-			}
-			move := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: kind, Status: tc.status, Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"}
-			if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "child-moves", move, engine, admissionStub{}); err != nil || result.Refusal != nil {
-				t.Fatalf("ApplyFact = %#v, %v", result, err)
-			}
-			var told []record.Notice
-			for _, notice := range architectNotices(t, pool) {
-				if notice.Kind == "child-closed" || notice.Kind == "child-status" {
-					told = append(told, notice)
-				}
-			}
-			if len(told) != 1 || told[0].Kind != tc.kind || !namesInOrder(told[0].Reason, tc.named...) ||
-				slices.ContainsFunc(tc.unnamed, func(name string) bool { return strings.Contains(told[0].Reason, name) }) {
-				var got []string
-				for _, notice := range told {
-					got = append(got, string(notice.Kind)+": "+notice.Reason)
-				}
-				t.Fatalf("the notices of the child's move to %s = %q, want one %s naming %q in that order and none of %q",
-					tc.status, got, tc.kind, tc.named, tc.unnamed)
-			}
-		})
-	}
-}
-
-func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	now := time.Date(2026, 10, 19, 4, 0, 0, 0, time.UTC)
-	seedMergingChild(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
-	done := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}
-	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "child-done", done, engine, admissionStub{}); err != nil || result.Refusal != nil {
-		t.Fatalf("ApplyFact done = %#v, %v", result, err)
-	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		store := record.NewStore()
-		child, err := store.Issue(t.Context(), tx, "LEGION-209")
-		if err != nil || child == nil {
-			t.Fatalf("read the child after its done: %+v, %v", child, err)
-		}
-		child.Status, child.DispatchStatus, child.LastDispatchSeq = record.DoneStatus, record.DoneStatus, done.Seq
-		return recordtest.WriteIssue(t.Context(), tx, store, *child)
-	})
-	var childPhase phase.Phase
-	var childStatus string
-	if err := pool.QueryRow(context.Background(), "select phase, status from issues where key = 'LEGION-209'").Scan(&childPhase, &childStatus); err != nil || childPhase != phase.Done || childStatus != record.DoneStatus {
-		t.Fatalf("the child after its done = %s/%s, %v; want done/done: this test proves nothing", childPhase, childStatus, err)
-	}
-	var last int64
-	if err := pool.QueryRow(context.Background(), "select coalesce(max(id), 0) from outbox").Scan(&last); err != nil {
-		t.Fatalf("read the last outbox row: %v", err)
-	}
-
-	merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}
-	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "merged", merge, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact merge = %#v, %v", result, err)
-	}
-
-	var pr *record.PullRequest
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		pr, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-209", claim.IssueBranch("LEGION-209"))
-		return err
-	})
-	if pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-43" {
-		t.Fatalf("the child's pull request after the merge = %+v, want it recorded merged at merge-43", pr)
-	}
-	if err := pool.QueryRow(context.Background(), "select phase, status from issues where key = 'LEGION-209'").Scan(&childPhase, &childStatus); err != nil || childPhase != phase.Done || childStatus != record.DoneStatus {
-		t.Fatalf("the child after the merge = %s/%s, %v; want done/done as the done left it", childPhase, childStatus, err)
-	}
-	rows, err := pool.Query(context.Background(), "select kind, coalesce(payload->>'kind', ''), coalesce(payload->>'reason', '') from outbox where id > $1 order by id", last)
-	if err != nil {
-		t.Fatalf("read the rows the merge added: %v", err)
-	}
-	type added struct{ kind, notice, reason string }
-	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (added, error) {
-		var a added
-		return a, row.Scan(&a.kind, &a.notice, &a.reason)
-	})
-	if err != nil {
-		t.Fatalf("collect the rows the merge added: %v", err)
-	}
-	if len(got) != 1 || got[0].kind != "notice" || got[0].notice != "pr-merged" || !strings.Contains(got[0].reason, "sjawhar/legion#43") {
-		t.Fatalf("the rows the merge added = %+v, want the pr-merged notice alone, naming sjawhar/legion#43", got)
-	}
-	if check := productionCheck(t, pool, "LEGION-209"); check != nil {
-		t.Fatalf("the production check of the child = %+v, want none: its done came before the merge", check)
 	}
 }

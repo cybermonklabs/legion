@@ -82,7 +82,7 @@ download "fetch main's history" fetch history --filter=tree:0 "$remote" refs/hea
 "$git" -C "$work/history" merge-base --is-ancestor "$commit" refs/heads/main ||
   { echo "dispatch_release_source: $commit is no commit of main at $remote; a pin names a release of main" >&2; exit 1; }
 "$git" -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
-  { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest build a two-build test may run beside this tree" >&2; exit 1; }
+  { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest release that a pin may name" >&2; exit 1; }
 "$git" -C "$work/repo" archive --format=tar "$commit" >"$out/source.tar"
 
 filters=(--filter '!./packages/pi-envoy' --filter '!./plugins/pi-dispatch' --filter '!./packages/pi-legion')
