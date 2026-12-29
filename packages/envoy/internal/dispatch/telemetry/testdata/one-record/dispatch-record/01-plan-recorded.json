@@ -20,8 +20,10 @@
       "tasks": [
         {
           "attesters": null,
+          "guidance": { "docs": "", "skills": "" },
           "id": "default",
           "needs": null,
+          "role_prompt": null,
           "steps": ["planner", "implementer", "tester", "reviewer"]
         }
       ],
