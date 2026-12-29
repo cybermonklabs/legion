@@ -1,0 +1,16 @@
+# nats-backlog-joins-over-jump: a session joins after its number was skipped by a pending read.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayJoins
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -91,5 +91,8 @@
+ 	if next-way.position > m.ahead {
+-		way.position = next
++		work.From = next
+ 	}
+-	work.way, work.Mailbox, work.From = way, m.mailbox, way.position
++	work.way, work.Mailbox = way, m.mailbox
++	if work.From == 0 {
++		work.From = way.position
++	}
+ 	work.Until = m.wantedTo(way, next, work.From+uint64(room)-1)

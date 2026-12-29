@@ -1,0 +1,10 @@
+# nats-backlog-trusts-below-newest-damage: the list is trusted below a damaged newest copy.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayRow
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -391,3 +391,3 @@
+ 		}
+-	case !w.read:
++	case false:
+ 		m.distrusts(w)

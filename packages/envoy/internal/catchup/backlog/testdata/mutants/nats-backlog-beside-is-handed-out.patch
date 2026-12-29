@@ -1,0 +1,10 @@
+# nats-backlog-beside-is-handed-out: a copy beside the chain is handed out.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayBeside
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -251,3 +251,3 @@
+ 		return
+-	case before < last && w.taken:
++	case false && w.taken:
+ 		w.aside = append(w.aside, heldCopy[T]{text: text, Number: number, Before: before, at: now})

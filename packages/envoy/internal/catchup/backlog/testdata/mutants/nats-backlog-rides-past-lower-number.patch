@@ -1,0 +1,10 @@
+# nats-backlog-rides-past-lower-number: a session rides although its lower number was passed.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlay/an_hour_and_a_tenth_comes_later
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -48,3 +48,3 @@
+ 	way := m.wayOf(w)
+-	w.rides = way.position != 0 && w.needs() >= way.position
++	w.rides = way.position != 0
+ }

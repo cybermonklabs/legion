@@ -1,0 +1,10 @@
+# nats-backlog-loss-only-page-stays: a page naming only ended copies never goes out.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayEnded
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -423,3 +423,3 @@
+ 	}
+-	if lost == 0 && !GoesOut(count, now.Sub(proven[0].at), last) || !m.hasRoomFor(count-lost) {
++	if count == lost || lost == 0 && !GoesOut(count, now.Sub(proven[0].at), last) || !m.hasRoomFor(count-lost) {
+ 		return

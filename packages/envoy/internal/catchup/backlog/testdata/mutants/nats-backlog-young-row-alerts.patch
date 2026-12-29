@@ -1,0 +1,10 @@
+# nats-backlog-young-row-alerts: a young row above the mailbox end raises an alert.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayNewest
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -387,3 +387,3 @@
+ 		w.shown++
+-		if !w.told && w.shown > 1 && (found == FoundOther || now.Sub(time.Unix(0, w.rowed)) > RowAge) {
++		if !w.told && w.shown > 1 && (found == FoundOther || now.Sub(time.Unix(0, w.rowed)) > 0) {
+ 			w.told = true
