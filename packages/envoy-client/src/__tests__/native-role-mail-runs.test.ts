@@ -9,12 +9,14 @@ import {
   readRuns,
   singleRuns,
   stuckRuns,
+  wordsRuns,
 } from "../../test/native/role-mail-runs/data";
 import { type Outcome, play } from "../../test/native/role-mail-runs/world";
 import { END_MS } from "../native/role";
 
 const runs = readRuns();
-const singles = process.env.LEGION_TEST_EVERY_CALL === "1" ? everyRun : singleRuns;
+const isEvery = process.env.LEGION_TEST_EVERY_CALL === "1";
+const singles = isEvery ? everyRun : singleRuns;
 
 async function plainOf(name: string): Promise<Outcome> {
   const [run] = asTheyStand(runs).filter(({ script }) => script.name === name);
@@ -74,6 +76,20 @@ for (const { name } of runs.scripts) {
 test("a kind of call that is never answered", async () => {
   expect(await faultsOf(stuckRuns(runs))).toEqual([]);
 });
+
+const { starts, plays, every } = runs.words;
+for (const start of starts) {
+  for (const one of isEvery ? [...plays, ...every] : plays) {
+    test(`${start.name}: ${one.words} words and ${one.events} events in every order`, async () => {
+      const list = await wordsRuns(runs, one, start, async (script) => {
+        const { calls } = await play(runs, { script, faults: [] }, END_MS, startRoleMail);
+        return calls;
+      });
+      expect(list.length).toBeGreaterThan(0);
+      expect(await faultsOf(list)).toEqual([]);
+    });
+  }
+}
 
 const MIXED_IN_A_TEST = 100;
 for (let from = 0; from < runs.mixed.runs; from += MIXED_IN_A_TEST) {

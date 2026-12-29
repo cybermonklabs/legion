@@ -196,7 +196,8 @@ export function nextCall(
 }
 
 function release(lease: Lease, epoch: bigint): LeaseCall {
-  return { verb: "release", epoch, mode: lease.isRefused ? "release" : wordOn(lease, epoch) };
+  const isBarred = lease.isRefused && lease.host.kind === "wish";
+  return { verb: "release", epoch, mode: isBarred ? "release" : wordOn(lease, epoch) };
 }
 
 function wordOn(
@@ -537,9 +538,12 @@ function heldByOther(
 }
 
 function deny(lease: Lease, readDue: boolean): LeaseChange {
+  const { lastRelease } = lease;
   return change(
     {
       ...withoutHold(withWish(lease, "answered")),
+      ...(lease.host.kind === "none" ? { host: NO_WISH } : {}),
+      lastRelease: lastRelease && { ...lastRelease, mode: "release" },
       over: lease.epoch ?? lease.over,
       isRefused: true,
       claim: undefined,

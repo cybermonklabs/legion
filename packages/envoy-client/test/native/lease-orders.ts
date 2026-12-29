@@ -288,13 +288,14 @@ function sentCall(library: LeaseLibrary, before: LeaseWorld, call: LeaseCall): L
     if (Number(call.epoch) === world.passedEpoch) {
       world = failed(world, "a release goes for an epoch that another holder has ended");
     }
-    const wanted = world.isRefused ? "release" : world.mode;
-    if (call.mode !== wanted && !isWish(word)) {
-      world = failed(world, `the role goes by ${call.mode} and not by ${wanted}`);
+    if (call.mode !== world.mode && !isWish(word)) {
+      world = failed(world, `the role goes by ${call.mode} and not by ${world.mode}`);
     }
   }
   return world;
 }
+
+const REFUSED = { isRefused: true, mode: "release" } as const;
 
 const isWish = (word: Word | undefined) => word?.kind === "want" || word?.kind === "take";
 
@@ -361,7 +362,7 @@ function heard(library: LeaseLibrary, world: LeaseWorld, flight: Flight): LeaseW
     const claim = answer as Exclude<RoleClaimAnswer, { result: "unavailable" }>;
     const isRefused = claim.result === "refused" && claim.reason === "not_allowed";
     const heardHold = next.heardHold || claim.result === "held";
-    const known = { ...next, heardHold, isRefused: next.isRefused || isRefused };
+    const known = { ...next, heardHold, ...(isRefused ? REFUSED : {}) };
     const isOfWish = flight.word === world.words;
     const change = library.claimAnswered(lease, claim, now, least);
     const other =
@@ -392,7 +393,7 @@ function heard(library: LeaseLibrary, world: LeaseWorld, flight: Flight): LeaseW
     const known = {
       ...next,
       heardHold: next.heardHold || isMine,
-      isRefused: next.isRefused || read.result === "not_allowed",
+      ...(read.result === "not_allowed" ? REFUSED : {}),
       lostEpoch: read.result === "no_lease" ? numberOf(lease.epoch) : next.lostEpoch,
       namedEpoch: isMine ? Number(read.holder_epoch) : undefined,
     };
@@ -430,7 +431,7 @@ function paged(library: LeaseLibrary, world: LeaseWorld): LeaseWorld {
   if (epoch === undefined || lease.standing !== "held" || lease.leaving !== undefined) return world;
   if (!world.isAllowed) {
     const over = Number(epoch);
-    return changed({ ...world, isRefused: true, over }, library.notAllowed(lease));
+    return changed({ ...world, ...REFUSED, over }, library.notAllowed(lease));
   }
   const mine = ours(hold);
   const isMine = mine !== undefined && !mine.handedBack && BigInt(mine.epoch) === epoch;

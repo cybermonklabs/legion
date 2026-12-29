@@ -953,7 +953,7 @@ describe("the host's request", () => {
     desk.take(notAllowed(desk.lease)).silent();
     if (open !== undefined) desk.answer(open);
     desk.lease = giveUp(desk.lease, "hand_back");
-    expect(desk.run().since()).toEqual(["claim soft", "claim soft", "release 1", "read"]);
+    expect(desk.run().since()).toEqual(["claim soft", "claim soft", "hand_back 1", "read"]);
     expect(desk.told).toEqual(["held", "not-allowed"]);
   });
 

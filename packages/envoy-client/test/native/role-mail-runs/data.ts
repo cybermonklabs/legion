@@ -43,6 +43,23 @@ export interface Fault {
   readonly times?: number;
 }
 
+export interface WordsPlay {
+  readonly words: number;
+  readonly events: number;
+  readonly apart: readonly number[];
+  readonly calls: number;
+}
+
+export interface Words {
+  readonly role: Letter;
+  readonly starts: readonly Pick<Script, "name" | "steps">[];
+  readonly says: readonly Omit<Step, "at">[];
+  readonly events: readonly Omit<Step, "at">[];
+  readonly faults: readonly string[];
+  readonly plays: readonly WordsPlay[];
+  readonly every: readonly WordsPlay[];
+}
+
 export interface Runs {
   readonly world: {
     readonly roles: Record<Letter, { readonly project: string; readonly role: string }>;
@@ -61,6 +78,7 @@ export interface Runs {
   readonly faults: readonly Fault[];
   readonly mixed: { readonly runs: number; readonly faults: number };
   readonly quiet_for: number;
+  readonly words: Words;
 }
 
 export interface FaultAt {
@@ -70,6 +88,7 @@ export interface FaultAt {
 
 export interface Went {
   readonly call: string;
+  readonly at: number;
   readonly can: ReadonlySet<string>;
 }
 
@@ -146,6 +165,72 @@ export function stuckRuns(runs: Runs): Run[] {
       .filter((kind) => kind !== "end" && !kind.startsWith("push"))
       .map((stuck) => ({ script, faults: [], stuck }));
   });
+}
+
+function sequences<T>(says: readonly T[], events: readonly T[], left: WordsPlay): T[][] {
+  const { words, events: more } = left;
+  if (words === 0 && more === 0) return [[]];
+  const after = (first: readonly T[], rest: WordsPlay) =>
+    first.flatMap((step) => sequences(says, events, rest).map((others) => [step, ...others]));
+  return [
+    ...(words > 0 ? after(says, { ...left, words: words - 1 }) : []),
+    ...(more > 0 ? after(events, { ...left, events: more - 1 }) : []),
+  ];
+}
+
+function wordsScript(
+  { role }: Words,
+  start: Words["starts"][number],
+  sequence: readonly Omit<Step, "at">[],
+  apart: number
+): Script {
+  const begins = (start.steps.at(-1)?.at ?? 0) + 3;
+  let present: Rights = "full";
+  const said: string[] = [];
+  const steps = sequence.map((step, i): Step => {
+    const at = begins + i * apart;
+    if (step.do === "rights") {
+      present = step.rights === present ? "full" : (step.rights ?? "full");
+      said.push(`rights ${present}`);
+      return { ...step, at, rights: present };
+    }
+    said.push(step.do.replace("host_", "") + (step.by_force ? " by force" : ""));
+    return step.do === "break" ? { ...step, at } : { ...step, at, role };
+  });
+  return {
+    name: `${start.name}: ${said.join(", ")}, ${apart}s apart`,
+    steps: [...start.steps, ...steps],
+    hit: [],
+  };
+}
+
+const ASKS_WHO = ["claim", "read", "release"];
+
+export async function wordsRuns(
+  runs: Runs,
+  one: WordsPlay,
+  start: Words["starts"][number],
+  callsOf: (script: Script) => Promise<readonly Went[]>
+): Promise<Run[]> {
+  const { words } = runs;
+  const kinds = ASKS_WHO.map((verb) => `${verb} ${words.role}`);
+  const all: Run[] = [];
+  for (const sequence of sequences(words.says, words.events, one)) {
+    for (const apart of one.apart) {
+      const script = wordsScript(words, start, sequence, apart);
+      const begins = (script.steps[start.steps.length]?.at ?? 0) * 1_000;
+      const went = await callsOf(script);
+      const first = went
+        .filter(({ call, at }) => at >= begins && kinds.includes(kindOf(call)))
+        .slice(0, one.calls);
+      all.push({ script, faults: [] });
+      for (const { call } of first) {
+        const due = faultsAt(runs, call).filter(({ name }) => words.faults.includes(name));
+        all.push(...due.map((fault) => ({ script, faults: [{ call, fault }] })));
+      }
+    }
+  }
+  return all;
 }
 
 export function mixedRuns(runs: Runs): Run[] {
