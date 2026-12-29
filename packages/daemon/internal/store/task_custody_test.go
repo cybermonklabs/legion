@@ -335,7 +335,15 @@ func TestClearingAnUnstartedTaskProcessNamesItsExactLaunch(t *testing.T) {
 	cut := bind("work")
 	other := bind("another-task")
 	if err := st.ClearUnstartedTaskProcess(ctx, cut.Claim, worker.Generation+1); !errors.Is(err, ErrTaskCustodyChanged) {
-		t.Fatalf("the clear of a generation this launch never ran = %v, want ErrTaskCustodyChanged", err)
+		t.Errorf("the clear of a generation this launch never ran = %v, want ErrTaskCustodyChanged", err)
+	}
+	stale := cut
+	stale.BindingID = uuid.NewString()
+	if err := st.ClearUnstartedTaskProcess(ctx, stale.Claim, worker.Generation); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Errorf("the clear of another binding of the launch = %v, want ErrTaskCustodyChanged", err)
+	}
+	if bound, err := st.ReadTaskLaunch(ctx, cut.TaskLaunch, cut.TeamRun); err != nil || bound.ProcessGeneration != worker.Generation {
+		t.Fatalf("the clears naming another generation or binding left the launch at process generation %d, %v, want %d", bound.ProcessGeneration, err, worker.Generation)
 	}
 	if err := st.ClearUnstartedTaskProcess(ctx, cut.Claim, worker.Generation); err != nil {
 		t.Fatalf("clear the exact unstarted launch: %v", err)
