@@ -142,6 +142,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.MeaningSlots, err = meaningSlots(env)
 	problems.invalid(meaningSlotsSetting, err)
 	checkMeaningSlotConnections(boot, problems)
+	boot.KeywordHelperConnections, err = keywordHelperConnections(env)
+	problems.invalid(keywordHelpersSetting, err)
 	boot.IssueStreamBound, err = issueStreamBound(env)
 	problems.invalid("DISPATCH_ISSUE_STREAM_BOUND", err)
 	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")

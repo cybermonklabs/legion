@@ -75,6 +75,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
 			"is the sum of the time those that opened were held, which can pass the search's own time. It is there when the search fails " +
 			"too, and names no kind and no project. statement_round_1 leaves out what the helpers do before the join. " +
+			"A wide keyword read with helpers enabled also holds bm25_helpers with helpers {asked, opened} and us, " +
+			"the summed connection holds. Opened 0 with asked 2 means it took the one statement because both helpers " +
+			"were unavailable or could not import the snapshot; asked 0 means the process's helper limit admitted none. " +
+			"Opened 1 means the other helper was unavailable and the search released the first and took the one statement. " +
+			"It appears on failure too, names no kind or project, and overlaps bm25_read, so do not sum it into total_us. " +
 			"Completed steps are appended as they end, except embed, whose place is reserved at its start; total_us, " +
 			"embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +

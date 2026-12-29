@@ -942,6 +942,11 @@ const MinMeaningSlots = 2
 // slot has at once: a search's own and those of its helpers.
 const MeaningSlotConnections = 1 + meaningQueueHelpers
 
+// KeywordSearchConnections bounds one wide keyword read's connections, including its own.
+// pg_textsearch takes index statistics at each statement's start, outside the snapshot, so writes
+// between the parts can change the order of equally scored items of different kinds.
+const KeywordSearchConnections = 3
+
 const searchBusyRetryAfterSeconds = 1
 
 // meaningSlotWait is how long an interactive search waits in line for a meaning slot before it
