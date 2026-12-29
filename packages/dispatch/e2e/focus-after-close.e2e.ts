@@ -1,9 +1,12 @@
 /**
  * @stack real rows read where focus goes as an editor closes or an Inbox write removes its control,
- * including a held refusal that restores the last thread
+ * including a held refusal that restores the last thread, and how far the editors' Save and Cancel
+ * stand apart
  */
 import { inboxThreadRow } from "@legion/contracts";
 
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
 import { tabTo } from "./focus";
@@ -19,6 +22,8 @@ import {
 } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
+import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -92,6 +97,96 @@ for (const editor of ["route", "parent"] as const) {
       }
     });
   }
+}
+
+const FIELD_WORDS = {
+  parent: { box: PROPERTY_LABELS.parent, save: CONTROL_LABELS.save_parent },
+  route: { box: PROPERTY_LABELS.route, save: CONTROL_LABELS.save_route },
+} as const;
+
+async function openFieldEditor(page: Page, key: string, field: "parent" | "route") {
+  await withIssuePage(page.context(), "alice");
+  await gotoIssue(page, `/issues/${key}`);
+  await openDetails(page);
+  const row = marginShell(page).locator(`[data-details-row="${field}"]`);
+  const opener = row.locator('[data-details-opener="control"]');
+  await expect(opener, `the ${field} row draws no control to open its editor`).toBeVisible();
+  await opener.press("Enter");
+  const box = row.getByRole("textbox", { exact: true, name: FIELD_WORDS[field].box });
+  await expect(box, `opening the ${field} editor left the caret off its box`).toBeFocused();
+  return { box, opener, row };
+}
+
+for (const field of ["route", "parent"] as const) {
+  for (const action of ["Save", "Cancel", "Escape"] as const) {
+    const label = `${action} in the ${field} editor of the new issue page`;
+    test(`${label} returns focus to its opener`, async ({ page }) => {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Configure routing" });
+      const parent =
+        field === "parent" && action === "Save"
+          ? await createIssue({ project: "CORE", title: "Parent issue" })
+          : undefined;
+      const { box, opener, row } = await openFieldEditor(page, issue.key, field);
+      if (action === "Save") {
+        const route = "role:legion-controller-core";
+        await box.fill(parent?.key ?? route);
+        const held = await holdRequests(page, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`));
+        try {
+          await row
+            .getByRole("button", { exact: true, name: FIELD_WORDS[field].save })
+            .press("Enter");
+          await expect.poll(held.count, { message: `${label}: Save sends one request` }).toBe(1);
+          await expect(box, `${label}: the editor closes before the response`).toBeHidden();
+          await expectHandoff(page, opener, label);
+        } finally {
+          await held.release();
+        }
+        if (parent !== undefined) {
+          await expect(
+            row.getByRole("link", { name: parent.key }),
+            `${label}: saved parent link`
+          ).toBeVisible();
+        }
+      } else {
+        if (action === "Cancel") {
+          await row
+            .getByRole("button", { exact: true, name: CONTROL_LABELS.cancel })
+            .press("Enter");
+        } else {
+          await page.keyboard.press("Escape");
+        }
+        await expect(box, `${label}: the editor closes`).toBeHidden();
+        await expectHandoff(page, opener, label);
+      }
+    });
+  }
+}
+
+for (const [pointer, hasTouch, apart] of [
+  ["a mouse", false, 8],
+  ["a touch screen", true, 16],
+] as const) {
+  test.describe(`at 1280 px with ${pointer}`, () => {
+    test.use({ hasTouch });
+
+    test(`the route editor's Save and Cancel stand ${apart} px apart`, async ({ page }) => {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Configure routing" });
+      const { row } = await openFieldEditor(page, issue.key, "route");
+      expect(
+        await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+        `UNKNOWN: with ${pointer}, (any-pointer: coarse) does not say what this reads`
+      ).toBe(hasTouch);
+      const boxes = await row
+        .getByRole("button", {
+          name: new RegExp(`^(${CONTROL_LABELS.save_route}|${CONTROL_LABELS.cancel})$`),
+        })
+        .evaluateAll((controls) => controls.map((control) => control.getBoundingClientRect()));
+      expect(boxes.length, "the route editor draws other than Save and Cancel").toBe(2);
+      expect(Math.round((boxes[1]?.left ?? 0) - (boxes[0]?.right ?? 0))).toBe(apart);
+    });
+  });
 }
 
 const dismissPath = "/api/v1/me/inbox/dismiss";
