@@ -653,7 +653,9 @@ test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, 
   await expect(rowOf(page, nodeRow(proposal.address))).toBeVisible();
   const row = rowOf(page, `comment/${post}`);
   await row.locator("[data-tree-bullet]").click();
-  const menu = row.locator("[data-tree-menu]");
+  /** The menu is drawn in the page itself, not inside the row, so that nothing around the row
+      can cut it off. */
+  const menu = page.locator("[data-tree-menu]");
   await expect(menu).toBeVisible();
   const items = menu.getByRole("menuitem");
   expect(await items.count(), "the menu offers its acts").toBeGreaterThanOrEqual(3);
