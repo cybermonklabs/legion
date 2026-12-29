@@ -11,7 +11,7 @@ if o.returncode: sys.exit('PROVES NOTHING: '+o.stderr[:400])
 got={l.split()[0]:list(map(int,l.split()[1:])) for l in o.stdout.splitlines()}
 if set(got)!=set(R) or set(S)!=set(R) or not R or len(o.stdout.splitlines())!=len(R) or any(len(g)!=12 for g in got.values()): sys.exit(f'PROVES NOTHING: {len(R)} rows wanted, {len(S)} planted, {len(got)} counted, not counted {sorted(set(R)-set(got))[:9]}, of another length {[n for n,g in got.items() if len(g)!=12][:9]}')
 first=f'{D}/counted-planted.json'
-if phase=='padded' and set(json.load(open(first)))!=set(R): sys.exit('PROVES NOTHING: the count before the padding is not of these rows')
+if phase!='planted' and set(json.load(open(first)))!=set(R): sys.exit('PROVES NOTHING: the count before the padding is not of these rows')
 json.dump(got,open(f'{D}/counted-{phase}.json','w')); off=collections.defaultdict(list)
 for n,g in got.items():
     w=same.get(n,n)
@@ -26,11 +26,12 @@ for n,g in got.items():
         if g[5+i]<far[w][2+i]: off[f'reached {k}s below production'].append((n,g[5+i],far[w][2+i]))
 print(f'COUNTED {phase} DIAGNOSTIC, of this database alone, since production\'s was not measured: texts of a row\'s kinds that stood at its past time and that the index reaches, then those of them that the whole query refuses:', ' '.join(f"{n}:{g[9]}/{g[10]}" for n,g in got.items() if far[same.get(n,n)][0]>far[same.get(n,n)][1]))
 print(f'COUNTED {phase}: {len(got)} rows;','; '.join(f'{k}: {len(v)} {v[:4]}' for k,v in sorted(off.items())) or 'every count is production\'s')
-if phase=='padded':
-    before=json.load(open(f'{D}/counted-planted.json')); print('COUNTED in scope, changed by the padding:',[n for n in got if got[n][0]!=before[n][0]])
+if phase!='planted':
+    before=json.load(open(f'{D}/counted-planted.json')); print('COUNTED in scope, changed since the planting:',[n for n in got if got[n][0]!=before[n][0]])
     L=[(g,x,a) for g,o_ in owed.items() for x,(a,b) in o_['lists'].items()]; o=subprocess.run(['psql',dsn,'-qXAt','-F',' ','-v','ON_ERROR_STOP=1'],input="set statement_timeout = 0;\n"+'\n'.join(f"select '{g}', '{x}', {a}, count(*) from public.search_text_versions where search @@ '{x}'::tsquery;" for g,x,a in L),capture_output=True,text=True); T=[l.split() for l in o.stdout.splitlines()]
     if o.returncode or [(t[0],t[1]) for t in T if len(t)==4]!=[(str(g),x) for g,x,a in L] or not L: sys.exit(f'PROVES NOTHING: {len(L)} words wanted, {len(T)} counted, psql ended {o.returncode}: {o.stderr[:200]}')
     low=[(t[0],int(t[2]),int(t[3])) for t in T if int(t[3])<int(t[2])]; high=[(t[0],int(t[2]),int(t[3])) for t in T if int(t[3])>int(t[2])]; print(f'COUNTED words of their own: {len(T)}; in fewer texts than in production: {len(low)} {low[:6]}; in more: {len(high)} {sorted(high,key=lambda x:x[1]-x[2])[:6]}')
-bad = [k for k in off if 'above' not in k]; bad += ['in scope, changed by the padding'] if phase == 'padded' and any(got[n][0] != before[n][0] for n in got) else []; bad += ['a word in fewer texts than in production'] if phase == 'padded' and low else []
-if phase != 'padded': bad = [k for k in bad if 'comments below' not in k and k not in ('reached below production', 'matching below production')]  # the padding brings the comments that are still owed
+bad = [k for k in off if 'above' not in k]; bad += ['in scope, changed since the planting'] if phase != 'planted' and any(got[n][0] != before[n][0] for n in got) else []; bad += ['a word in fewer texts than in production'] if phase != 'planted' and low else []
+if phase != 'filled': bad = [k for k in bad if k not in ('documents reached below production', 'documents matching below production')]  # the fill brings the documents that are still owed
+if phase == 'planted': bad = [k for k in bad if 'comments below' not in k and k not in ('reached below production', 'matching below production')]  # the padding brings the comments that are still owed
 print(f'COUNTED {phase} VERDICT:', 'fail: ' + '; '.join(bad) if bad else 'pass'); sys.exit(3 if bad else 0)

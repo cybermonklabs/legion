@@ -41,7 +41,7 @@ migrate() { local tree=$1 dir=packages/envoy/internal/dispatch/store/migrations 
     grep -qx "$f" $S/applied 2>/dev/null && continue; q z_kept_$N -f /work/tmp/$tree/$dir/$f > /dev/null && echo "$f" >> $S/applied && echo "NAMED migration $f of $tree is applied" || { echo "PROVES NOTHING: migration $f"; return 1; }; done; }
 current() { [ -z "$PINS" ] || return 0; local now=$(tip $BRANCH); [ ${#now} != 40 ] || [ "$now" = "$H" ] || { echo "NAMED MOVED: $BRANCH stands at $now, so the round of $H ends"; exit 0; }; }
 stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $(mark $s) ] && return 0; current; echo "NAMED STAGE $s of $T starts $(date -u +%T)"; local was=$rc; rc=0; do_$s; local c=$?
-  [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $(mark $s); [ $s = trees ] || [ $s = equal ] || [ $s = load ] && exit 0; rc=1; return 1; }
+  [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $(mark $s); [ $s = trees ] || [ $s = equal ] || [ $s = truth ] || [ $s = load ] && exit 0; rc=1; return 1; }
   touch $(mark $s); echo "NAMED STAGE $s of $T is done $(date -u +%T)"; rc=$was; }
 R=Z_REPLAY=$RP
 do_trees() { true; }
@@ -61,7 +61,8 @@ queries() { local name=$1; shift; run $name base TestTesterReplayBuild Z_DB=z_ke
   grep -a '^ZZROW\|^ZZREPLAY\|_test.go:[0-9]*:\|^panic' $O/$name.log | grep -av 'cloned from' | say "$name"; return $c; }
 REACH=1; SHORT=; [ $N != Rs ] || { REACH=0.02; SHORT=1; }
 counted() { local d=$O/count-$N-f$F c; mkdir -p $d; ln -sf $RP $d/r.json; ln -sf $O/planted-$N-f$F.json $d/s.json; ln -sf $O/planted-$N-f$F.json.owed $d/s.json.owed; DSN="$(dsn)" REACH_SCALE=$REACH python3 $L/countback4.py $d $1 2>&1 | tr ';' '\n' | say $T-counted; c=${PIPESTATUS[0]}; [ $c = 0 ] || { [ $c = 3 ] && [ $N = Rs ]; }; }  # the small database may be short of texts, the measured one may not
-exactly() { serve exact exact 18204 $R || return 1; rm -f $O/$T-exact-$1.jsonl; TOGETHER=4 TURNS=1 python3 $L/replay.py time $RP $O/$T-exact-$1.jsonl exact=18204 > $O/$T-exact-$1.txt 2>&1; local c=$?; down; [ $c = 0 ] || tail -3 $O/$T-exact-$1.txt | say $T-exact-$1; return $c; }
+asked() { local side=$1 name=$2; serve $side $side 18204 $R || return 1; rm -f $O/$T-$name.jsonl; TOGETHER=4 TURNS=1 python3 $L/replay.py time $RP $O/$T-$name.jsonl $side=18204 > $O/$T-$name.txt 2>&1; local c=$?; down; [ $c = 0 ] || tail -3 $O/$T-$name.txt | say $T-$name; return $c; }  # the 168 once, for the answers alone
+exactly() { asked exact exact-$1; }
 marked() { q $1 -c 'create schema if not exists corpus' -c 'create table if not exists corpus.thread_was (id uuid primary key, issue_key text)' -c 'create table if not exists corpus.touched (tab text, id text, primary key (tab, id))' > /dev/null && q $1 -c "\\copy corpus.touched from '$2'" > /dev/null; }
 at_db() { python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' $1; }
 do_det() { [ $N = Rs ] || return 1; local d=z_kept_R2; q postgres -c "drop database if exists $d with (force)" > /dev/null 2>&1; run R2-build base TestTesterBuildS ZZ_SCALE=$SCALE Z_DB=$d Z_PLACES=$O/places-R2.json > /dev/null || { tail -5 $O/R2-build.log; return 1; }
@@ -72,20 +73,20 @@ do_equal() { marked z_kept_$N $L/old-touched.tsv && psql "$(dsn)" -XAtq -F ' ' -
 answers() { local c; serve exact exact 18204 || return 1; rm -f $O/$T-equal.jsonl; AT="early,middle,recent,8 minutes" QUERIES=2 python3 $L/turns3.py same $O/places-$N.json $O/$T-equal.jsonl exact=18204 > $O/$T-equal.txt 2>&1; c=$?; down; [ $c = 0 ] || { tail -3 $O/$T-equal.txt | say $T-equal; return 1; }
   python3 $L/equal.py $L/old-pairs.json $O/$T-equal.jsonl 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ]; }  # the old database's 368 answers to searches of real words, with the documents in
 alike() { python3 $L/replay.py oracle $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl 2>&1 | sed "s/as main made exact/with $3 as without/" | say $T-$2; [ ${PIPESTATUS[0]} = 0 ] || return 1; emit $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl; }
-documents() { REACH_SCALE=$REACH python3 $L/documents.py "$(dsn)" 2>&1 | say $T-documents; return ${PIPESTATUS[0]}; }
+fill() { REACH_SCALE=$REACH python3 $L/plant4.py fill "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-fill; return ${PIPESTATUS[0]}; }
 do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ] || { echo "PROVES NOTHING: this kit measures a numbered fixture alone"; return 1; }
   if [ "$(cat $S/fixture 2>/dev/null)" != "$F" ]; then echo "NAMED FIXTURE $F of $N begins $(date -u +%T): what was measured before it is of another epoch"
     serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18203 $SCALE 2>&1 | say $T-fixture; c=${PIPESTATUS[0]}; down; [ $c = 0 ] || return 1
     [ -s $O/replay-$N.json ] || { Z_RAISE=/none queries $T-first Z_REPLAY=$O/replay-$N.json || return 1; }
     tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
-    exactly unfilled || return 1; documents || return 1; exactly filled && alike unfilled filled 'the added documents' || return 1; [ $N != Rp ] || answers || return 1; REACH_SCALE=$REACH ALLOW_SHORT=$SHORT python3 $L/plant4.py plant "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-plant; [ ${PIPESTATUS[0]} = 0 ] || return 1; counted planted || return 1
+    REACH_SCALE=$REACH ALLOW_SHORT=$SHORT python3 $L/plant4.py plant "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-plant; [ ${PIPESTATUS[0]} = 0 ] || return 1; counted planted || return 1
     for try in $(seq ${TRIES:-6}); do
       queries $T-queries$try Z_REPLAY=$RP Z_PLANTED=$O/planted-$N-f$F.json || return 1
       tally $T-tally$try $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/$T-tally$try.jsonl $O/$T-tally.jsonl; cp $O/$T-tally$try.txt $O/$T-tally.txt; [ $c = 0 ] && break
       [ $try -ge 3 ] && cmp -s $O/$T-tally$try.txt $O/$T-tally$((try - 1)).txt && { echo "NAMED LOAD $T: try $try found what try $((try - 1)) did, so no further try"; break; }; done
     exactly before || return 1; REACH_SCALE=$REACH python3 $L/plant4.py pad "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-pad; [ ${PIPESTATUS[0]} = 0 ] || return 1; counted padded || return 1; exactly after || return 1
-    alike before after 'the padding' || return 1
-    q z_kept_$N -c 'vacuum analyze public.events' -c 'vacuum analyze public.comments' -c 'vacuum analyze public.messages' -c 'vacuum analyze public.asks' > /dev/null; echo $F > $S/fixture
+    alike before after 'the padding' || return 1; fill && exactly filled && alike after filled 'the added documents' || return 1; [ $N != Rp ] || answers || return 1
+    q z_kept_$N -c 'vacuum analyze public.events' -c 'vacuum analyze public.comments' -c 'vacuum analyze public.messages' -c 'vacuum analyze public.asks' -c 'vacuum analyze public.artifacts' -c 'vacuum analyze public.artifact_versions' > /dev/null; counted filled || return 1; echo $F > $S/fixture
     grep -a '^COUNT\|^MISS' $O/$T-tally.txt | say "$T load"; emit $O/planted-$N-f$F.json; fi
   tally $T-count $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; grep -a '^MISS' $O/$T-count.txt | say "$T last"; if [ $c = 0 ]; then echo "NAMED LOAD $T: every row holds its load"; elif [ $N = Rs ]; then echo "NAMED LOAD $T: SHORT, rows miss their load, so nothing measured here qualifies"; else echo "PROVES NOTHING: rows of $T miss their load"; return 1; fi
   python3 -c "import json,sys; json.dump([{k: v for k, v in r.items() if k != 'vector'} for r in json.load(open(sys.argv[1]))], open(sys.argv[2], 'w'))" $RP $O/$T-rows.json; emit $O/$T-rows.json $O/$T-count.jsonl; }
@@ -121,8 +122,11 @@ do_lanes() { local k; twice $CAND $CPORT || return 1; for k in 2 4; do lane $k $
 do_slow() { decided $CAND $CPORT $T-$CAND-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }
 do_five() { local miss=0; decide5 rank 18203 $T-rank || return 1; [ -z "$P" ] || decide5 par 18202 $T-par || return 1; grep -q 'DECIDES' $O/$T-rank-verdict5.txt && grep -q '^VERDICT pass' $O/$T-*-verdict5.txt || miss=1; [ $miss = 0 ] || inner; }  # the head, then the other form, on one database
+do_truth() { local two= heads=rank:$O/$T-rank-asked.jsonl old=none; asked rank rank-asked || return 1; [ -z "$P" ] || { two=par=18202; heads="$heads par:$O/$T-par-asked.jsonl"; asked par par-asked && serve par par 18202 || return 1; }; [ $N != Rp ] || old=$L/old-pairs.json; serve rank rank 18203 && serve exact exact 18204 || return 1; rm -f $O/$T-truth.jsonl
+  AT="early,middle,recent,8 minutes" QUERIES=2 python3 $L/turns3.py same $O/places-$N.json $O/$T-truth.jsonl rank=18203 $two exact=18204 > $O/$T-truth.txt 2>&1; local c=$?; down; [ $c = 0 ] || { tail -3 $O/$T-truth.txt | say $T-truth; return 1; }; emit $O/$T-truth.jsonl
+  python3 $L/truth.py $O/$T-truth.jsonl $old $O/$T-exact-filled.jsonl $heads 2>&1 | say $T-truth; [ ${PIPESTATUS[0]} = 0 ]; }  # on the filled database both heads against the reference build: this decides the answers
 inner() { python3 $L/inner.py $RP > $O/inner.sql && psql "$(dsn)" -XAtq -v ON_ERROR_STOP=1 -f $O/inner.sql > $O/$T-inner.txt 2>&1; grep -aoE 'Workers (Planned|Launched): [0-9]+|"Workers (Planned|Launched)": [0-9]+|duration: [0-9.]+ ms' $O/$T-inner.txt | paste -sd' ' | cut -c1-600 | sed "s/^/NAMED $T INNER /"; emit $O/$T-inner.txt; true; }
-decide5() { twice $1 $2 || return 1; lane 5 $3-at5 3 $1=$(ports $2); judge $1 $3-at5 5:$O/$3-at5.jsonl; python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl $1 5:$O/$3-at5.jsonl > $O/$3-verdict5.txt 2>&1; q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$3-five-records.tsv; down; true; }
+decide5() { twice $1 $2 || return 1; lane 5 $3-at5 3 $1=$(ports $2); judge $1 $3-at5 5:$O/$3-at5.jsonl; again $3-at5-right oracle $O/$3-at5.jsonl $O/$T-exact-filled.jsonl; python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl $1 5:$O/$3-at5.jsonl > $O/$3-verdict5.txt 2>&1; q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$3-five-records.tsv; down; true; }
 do_hand() { plans
   python3 $L/aggregates.py $RP $MIX $L/ages.txt $L/aggregates.sql > $O/aggregates.sql && psql "$(dsn)" -XAtq -F ' ' -v ON_ERROR_STOP=1 -f $O/aggregates.sql 2>&1 | sed "s/^/NAMED OF $N /"
   tr '\n' ' ' < $O/cpu-stat.txt | cut -c1-300 | sed 's/^/NAMED CPU COUNTER: /'; echo
@@ -134,5 +138,5 @@ do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $
   echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$3} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in det equal load five eight one same matrix lanes slow hand base lists prev; do stage $s; done
+for s in det equal load truth five eight one same matrix lanes slow hand base lists prev; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0

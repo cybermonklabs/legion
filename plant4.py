@@ -1,10 +1,10 @@
-"""plant4.py plant|pad <dsn> <replay.json> <planted.json> <number of the fixture> <directory of postings.tsv, deep.tsv and alias.tsv>
+"""plant4.py plant|pad|fill <dsn> <replay.json> <planted.json> <number of the fixture> <directory of postings.tsv, deep.tsv and alias.tsv>
 Gives each captured search the work that production's keyword index and table give it. Every query keeps production's shape: each word with its own number, so a repeated word stays one word, its phrases with their gaps, AND, OR, NOT, and its number of words.
 
 plant, on the texts that the past times can read:
 1. in scope and matching: as many standing texts of the row's kinds and project as it matched;
 2. outside the scope and matching the whole query; 3. reached by the index and refused by the query: as many of each kind of item as production's index reaches. Only a phrase or a NOT can refuse; the refused texts hold the phrase out of order, or the word that the NOT names. They are taken first from texts that the row's kinds, past time and scope let through, so that the server does read them and test the whole query.
-A document that documents.py added is never a match in a row's scope: it matches a row of another project alone, or is refused.
+fill, last of all, adds documents up to production's number by documents.sql. A row's documents that the database cannot supply are owed to it: as matches where the row searches another project, else as refused ones alone, so none of them is a match in a scope.
 Never planted: an issue with a vector of its own in search_text_versions_spec, and what was deleted. A kind with too few texts ends the run, unless ALLOW_SHORT is set.
 pad, inserts alone: later versions of existing comments, after every past time that a row reads, until the table has production's number of rows.
 4. each word of a query that is rare in production, and the two rarest of each branch of an OR, stand in as many texts as in production. Of those two a padding text holds only one, so it matches nothing.
@@ -84,6 +84,21 @@ for key, some in groups.items():
     t = searches[key].text
     if len(t) > 1000 or len(t.split()) != key[5]: sys.exit(f"PROVES NOTHING: row {some[0]['n']} would have {len(t.split())} words and {len(t)} characters, not {key[5]} words")
 BASE = APART.join(FILL + reserved) + APART; gin = "select indexdef from pg_indexes where schemaname = 'public' and indexdef ilike '%using gin%' and tablename in ('search_text_versions', 'document_search')"
+if phase == 'fill':
+    have, given = int(sql("select count(*) from public.document_search")[0][0]), json.load(open(out + '.owed')); extra = part(158_715) - have; index = [i[0] for i in sql(gin) if 'document_search' in i[0]]; spans = []
+    if extra <= 0: print(f'DOCUMENTS {have}, nothing to add'); sys.exit(0)
+    for g, o in given.items():
+        at = int(g) * 7919 % extra
+        for n, texts in ((o['papers']['right'], o['words']), (o['papers']['wrong'], o['refused'])):
+            if n > extra: sys.exit(f'PROVES NOTHING: row {g} is owed {n} documents of {extra}')
+            for i, t in enumerate(texts):
+                m = n // len(texts) + (i < n % len(texts))
+                if m > 0: spans.append((at % extra, m, BASE + t + APART)); at += m
+    sql("drop table if exists corpus.papers", "create unlogged table corpus.papers (first integer, many integer, words text)", *[f"insert into corpus.papers values {', '.join(f'({a}, {n}, {quote(t)})' for a, n, t in spans[i:i + 400])}" for i in range(0, len(spans), 400)])
+    text = open(f'{K}/documents.sql').read()
+    for name, value in dict(extra=str(extra), drop=' '.join(f'drop index public.{i.split()[2]};' for i in index), create='; '.join(index)).items(): text = text.replace('{' + name + '}', value)
+    for line in sql(text): print('DOCUMENTS', *line)
+    print(f"DOCUMENTS owed to rows and given: {sum(n for _, n, _ in spans)} places in {len(spans)} spans"); sys.exit(0)
 if phase == 'plant':
     if os.path.exists(out): print('PLANTED before, nothing to do'); sys.exit(0)
     have = {k: int(n) for k, n in sql("select kind, count(*) from public.search_text_versions group by 1")}; sql("drop table if exists corpus.adds, corpus.branches", "create unlogged table corpus.adds (grp integer, source text, kind text, id text, event_seq integer, what integer, place integer)", "create unlogged table corpus.branches (grp integer, source text, first integer, many integer, reached integer, whole integer, words text, refused text)"); state, owed, short = {}, {}, []
@@ -91,7 +106,7 @@ if phase == 'plant':
         query, project, kinds, want, mode, size, f, d, text, count, known = key; s = searches[key]; g = int(some[0]['n']); reached, whole, *by = f; by = dict(zip(('comment', 'issue', 'ask', 'message'), by)); quota = measured[known] if known else {}; declared, want = want, max(want, sum(quota.values())); inside = lambda k: kinds == 'all' or k in kinds.split(',')
         first = min(some, key=lambda r: r['as_of']); cuts = {r['as_of']: r for r in some}.values(); order = lambda k, i="id || event_seq": f"hashtextextended({i}, {g * 10 + k})"; last = max(r['as_of'] for r in some)
         where = ' or '.join(f"kind = '{k}' and by_kind <= {n}" for k, n in quota.items() if n) or 'true'
-        one = {x[1]: int(x[2]) for x in sql("begin", f"insert into corpus.adds select {g}, source, kind, id, event_seq, 1, row_number() over (partition by source order by nth) from (select *, row_number() over (order by ({where}) desc, place) as nth from (select s.*, row_number() over (order by {order(1)}) as place, row_number() over (partition by kind order by {order(1)}) as by_kind from ({scope(first)}) s where not (s.source = 'd' and exists (select from public.artifacts f where f.id = s.id::uuid and f.project_key = 'PADDOC'))) t) t where nth <= {want}", f"select 'ONE', source, count(*) from corpus.adds where grp = {g} group by 2", "commit")}
+        one = {x[1]: int(x[2]) for x in sql("begin", f"insert into corpus.adds select {g}, source, kind, id, event_seq, 1, row_number() over (partition by source order by nth) from (select *, row_number() over (order by ({where}) desc, place) as nth from (select s.*, row_number() over (order by {order(1)}) as place, row_number() over (partition by kind order by {order(1)}) as by_kind from ({scope(first)}) s) t) t where nth <= {want}", f"select 'ONE', source, count(*) from corpus.adds where grp = {g} group by 2", "commit")}
         v1, d1 = one.get('v', 0), one.get('d', 0); whole, dwhole = max(whole, v1), max(d[1], d1); reached, dreached = max(reached, whole), max(d[0], dwhole); refuses = any(b['wrong'] for b in s.branches)
         if not refuses: whole, dwhole = reached, dreached
         mine = collections.Counter({x[0]: int(x[1]) for x in sql(f"select kind, count(*) from corpus.adds where grp = {g} and source = 'v' group by 1")}); goal = {k: max(by[k], mine[k]) for k in by}
@@ -112,7 +127,8 @@ if phase == 'plant':
                 f"insert into corpus.adds select {g}, 'd', 'document', id, 0, 2, {d1} + nth from (select id, row_number() over (order by h) as nth from freed where not inside) t where nth <= {dwhole - d1}",
                 f"insert into corpus.adds select {g}, 'd', 'document', id, 0, 3, (select count(*) from corpus.adds where grp = {g} and source = 'd') + nth from (select id, row_number() over (order by inside desc, h) as nth from freed f where not exists (select from corpus.adds x where x.grp = {g} and x.source = 'd' and x.id = f.id)) t where nth <= {dreached - dwhole}", "commit")
         did = collections.Counter({(x[0], x[1]): int(x[2]) for x in sql(f"select kind, what, count(*) from corpus.adds where grp = {g} group by 1, 2")}); lack = {(k, what): q[k] - did[k, what] for what, q in (('2', match), ('3', refuse)) for k in by if q[k] > did[k, what]}; pads = dict(right=lack.pop(('comment', '2'), 0), wrong=lack.pop(('comment', '3'), 0))
-        lost = [f'{n} {k} {"matching" if what == "2" else "refused"}' for (k, what), n in lack.items()] + ([f'{want - v1 - d1} in scope'] if v1 + d1 < want else []) + ([f"{dwhole - d1 - did['document', '2']} documents matching"] if dwhole - d1 > did['document', '2'] else []) + ([f"{dreached - dwhole - did['document', '3']} documents refused"] if dreached - dwhole > did['document', '3'] else [])
+        lost = [f'{n} {k} {"matching" if what == "2" else "refused"}' for (k, what), n in lack.items()] + ([f'{want - v1 - d1} in scope'] if v1 + d1 < want else []) + ([f"{dwhole - d1 - did['document', '2']} documents matching"] if dwhole - d1 > did['document', '2'] and 'project=' not in first['target'] else [])
+        papers = dict(right=max(0, dwhole - d1 - did['document', '2']) if 'project=' in first['target'] else 0, wrong=max(0, dreached - dwhole - did['document', '3']))
         got = {x[0]: int(x[1]) for x in sql(f"select source, count(*) from corpus.adds where grp = {g} group by 1")}; r_, dr = got.get('v', 0), got.get('d', 0); w, dw = v1 + sum(n for (k, what), n in did.items() if what == '2' and k != 'document'), d1 + did['document', '2']; lists = collections.defaultdict(set)
         for source, reach, match in (('v', r_, w), ('d', dr, dw)):
             for a, n, b in s.places(reach, match) if reach else []:
@@ -120,7 +136,7 @@ if phase == 'plant':
                 if source == 'v':
                     for x in b['held']:
                         if x in s.own: lists[x].update((a + i) % reach for i in range(n))
-        owed[g] = dict(reached=pads['right'] + pads['wrong'], whole=pads['right'], goal=goal, kinds=kinds, lists={s.lex[x]: [s.own[x], len(lists[x])] for x in s.own}, pairs=[[s.lex[x] for x in b['held'][:2]] for b in s.branches], words=[b['right'] for b in s.branches], refused=[b['wrong'] or b['right'] for b in s.branches])
+        owed[g] = dict(papers=papers, reached=pads['right'] + pads['wrong'], whole=pads['right'], goal=goal, kinds=kinds, lists={s.lex[x]: [s.own[x], len(lists[x])] for x in s.own}, pairs=[[s.lex[x] for x in b['held'][:2]] for b in s.branches], words=[b['right'] for b in s.branches], refused=[b['wrong'] or b['right'] for b in s.branches])
         if lost: short.append((some[0]['n'], lost))
         for r in some: state[r['n']] = dict(query=s.text, found=v1 + d1, word=text)
         print(f"PLANT4 rows {','.join(r['n'] for r in some)}, {mode} {project} {kinds}, {size} words, {text[:70]}: in scope {v1 + d1} of {want}{f' (measured, declared {declared})' if known else ''}; matching {w} of {whole}, reached {r_} of {reached}{f' and {pads}' + ' comments in the padding' if any(pads.values()) else ''}; documents matching {dw} of {dwhole}, reached {dr} of {dreached}", flush=True)
