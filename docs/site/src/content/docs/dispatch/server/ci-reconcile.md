@@ -31,10 +31,20 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - **A suite that counts more check runs than the record holds.**
   A completed GitHub Actions suite that counts more check runs than the record holds of it has lost a job's `check_run` deliveries, so the listener asks one read of the suite's newest attempt 2 minutes after that attempt's run ended (`suite_short`).
-  A completion that arrives after the ask and moves that time asks no second read of the same attempt, but a re-run is a new attempt and asks its own read, and a listener that starts again has forgotten its asks and can ask one more.
-  A job that GitHub counts and lists no run of leaves the record short after each read, and the listener's doubling wait would otherwise ask a read every 6 hours for as long as the record lives.
+  A completion that arrives after the ask and moves that time asks no second read of the same attempt at that time, but a re-run is a new attempt and asks its own read, and a listener that starts again has forgotten its asks and can ask one more.
+  GitHub can list a job's check run some time after the suite completed, so a read can leave a first attempt short.
+  Dispatch then keeps the read request and reads the head again 1, 2 and 4 minutes later, with no webhook needed between.
+  A head still short after those 3 reads more is logged with a WARN `ci verify read a head GitHub still lists short of a suite's runs; it leaves the head to the listener's asks`, and Dispatch deletes the request.
+  Dispatch remembers those reads by head for 24 hours, so each later ask of the head costs one read; a restart of Dispatch forgets them.
+  The listener then asks on the doubling wait, 20, 40, 80 and 160 minutes after its asks, until 6 hours after the record's last event (`rerunAskFor`), as it does for a re-run.
+  So a job that GitHub counts and never lists costs at most 4 whole reads at the first due and 4 more asks of one read each, not a read every 6 hours for as long as the record lives.
   A record whose only holds are short suites, one of them at a later attempt, is a re-run and asks as the next item says.
-  A short first attempt asks the same one read, which writes the missing job, so the head settles; it lists no jobs, since every run of a first attempt counts toward it.
+  A short first attempt lists no jobs, since every run of a first attempt counts toward it.
+
+- **A backlog of requests.**
+  Every request to GitHub of a verify pass but the pass's first waits 500 ms (`cireconcile.RequestPace`) after the one before, whatever installation it reads and whichever request it answers, a page of a re-run's job list included.
+  One verify pass runs at a time across Dispatch processes (the CI verify lease), and each process starts a pass at most every 5 seconds, so in any 60 seconds the verify loop sends at most 121 paced requests (the first one's wait can start in the half second before) and one unpaced request for each pass that starts: at most 133 with one process, on one installation or on all of them together, and at most 12 more for each other process.
+  The token lookups of a read go to the App's own budget, not an installation's.
 
 - **A re-run of only the failed jobs.**
   GitHub gives each job that such a re-run keeps a new id in the new attempt and sends no webhook of it.
