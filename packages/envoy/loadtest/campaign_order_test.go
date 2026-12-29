@@ -74,10 +74,11 @@ func TestCampaignRunsTheFirstShapeAloneUntilItsWord(t *testing.T) {
 	}
 }
 
+// A dry run judges a run as soon as its mark is fetched.
 func TestCampaignJudgesARunOnceItsJudgesInputIsFetched(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"input-after-mark"}})
-	if err := tc.run(tc.start...); err != nil {
-		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
+		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
 	}
 }
