@@ -1,38 +1,16 @@
 kind: Fixed
 body: |-
-  A listener start now aims at one merge-state read of each subscribed pull request, and its scans
-  no longer owe a second read of a record the start wrote: on 2026-12-28 one start cost 2.7 reads
-  of each record. In any order of events no subscriber goes without a read, and a race adds at most
-  one more read or topic lookup of a record for a start. The start owes each record it listed a read
-  at a new sequence once, also a record that already owed a read, so a query sent before the
-  listener could record webhooks cannot settle it with a head older than a push the listener
-  acknowledged with no debt; a record owed by any writer since that listing is not owed again, also
-  by a retried start. The first scan sends each topic to discovery once more, also one whose
-  discovery was pending at the start, so a repository added behind a topic while the listener was
-  down is found and read once. Discovery sets sessions and lease only on a record it creates, so it
-  cannot hide a new session or a session that returns after its topic record was removed. A scan
-  writes the topic record first, as before, and a scan that makes a missing topic record owes each
-  record of the topic one return read, also while the record's lease is live, as discovery did
-  before; the start's first scan owes it only to a record whose lease lapsed or that the start has
-  not yet read. The topic record keeps that read owed until a scan writes the record, also after a
-  failed write or a lookup of sessions that found none, and the record keeps the incarnation of
-  each spelling's topic record whose return it was owed, so no failed update of a topic record
-  repeats the read. A refused topic record owes no return read until a scan makes it, but a record
-  that the start did not list and no scan wrote, such as one discovery made, gets the read a first
-  scan owed before. A retained record the start missed, because the listener did not yet
-  see its subscriber, gets one read at the first scan that sees it, also when it holds a confirmed
-  conflict. A read that found the pull request closed no longer makes the next scan read it again,
-  and a NATS reconnect adds no debt of its own. Races that add one read or lookup: a read owed at
-  the start whose query was in flight across it, a join while an older discovery is in flight, a
-  topic whose discovery was pending at the start, a start with no topic record whose first scan
-  runs after the 90-second lease, could not make the topic record, or did not yet list the topic,
-  and a conflict confirmation in flight at the start. The listener now groups a topic's records and finds a record's
-  sessions without regard to letter case, as discovery matches them, so a session whose topic
-  spells the owner or name in another case gets its reads. A discovery that outlived its topic
-  record no longer settles or delays the record a new session made again. A new session, a
-  conflict's confirmation, retries and each further start still add reads. At its first query sent
-  to GitHub 10 minutes or more after its window began, the merge-state reader logs
-  `merge state read counts`: its queries and reads, split by record and by what GitHub answered.
+  A listener start's refresh, its first scan and topic discovery no longer owe a merge-state record
+  a new read sequence when the record already owes a read that no claim holds at its sequence: the
+  reader claims a record before it asks GitHub, so that read goes to GitHub after the write. A claim
+  at the owed sequence, live or run out, still gets a new sequence, so the answer of a query that
+  left before the start cannot settle the record. A start sends no more reads than before, and
+  fewer when its writes reach a record before the reader claims its read. Topic records always owe
+  their discovery again. Discovery marks a topic record resolved only while it holds the incarnation
+  discovery listed, so a discovery whose topic record was removed and made again looks the topic up
+  once more and finds a repository added since. At its first query sent to GitHub 10 minutes or more
+  after the last such line, the merge-state reader logs `merge state read counts`: its queries and
+  reads, split by record and by what GitHub answered.
 time: 2026-12-28T19:13:15Z
 custom:
   Issue: INFRA-3663
