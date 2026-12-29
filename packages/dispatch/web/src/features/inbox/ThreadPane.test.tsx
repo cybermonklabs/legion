@@ -246,7 +246,9 @@ for (const { closed, name, read, status } of [
       } as unknown as IssueDetails);
     }
     const thread: MyReplyThreadRow =
-      status === undefined ? subjectThread(false) : { ...subjectThread(false), issue_status: status };
+      status === undefined
+        ? subjectThread(false)
+        : { ...subjectThread(false), issue_status: status };
     const { view } = renderThread(<ThreadPane thread={thread} />);
     try {
       const pane = await screen.findByTestId("inbox-pane");

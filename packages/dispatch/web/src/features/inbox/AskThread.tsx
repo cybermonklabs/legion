@@ -133,9 +133,7 @@ const AskReply = memo(function AskReply({
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
             <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
           </span>
-          {reference === undefined ? null : (
-            <CopyRefButton className="ml-auto" route={reference} />
-          )}
+          {reference === undefined ? null : <CopyRefButton className="ml-auto" route={reference} />}
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
           {words}

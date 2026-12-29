@@ -400,9 +400,7 @@ function AnsweredAsk({
             <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
           )}
           {inBlock || documentPanel !== undefined ? null : (
-            <div
-              className={`font-medium ${framed ? tones.ink : tones.answeredInk}`}
-            >
+            <div className={`font-medium ${framed ? tones.ink : tones.answeredInk}`}>
               {renderText({
                 markdown: ask.question,
                 source,
