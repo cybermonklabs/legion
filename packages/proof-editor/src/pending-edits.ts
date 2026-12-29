@@ -275,7 +275,7 @@ export async function openPendingEdits(
               throw error;
             }
             const held = await heldSeq(update);
-            if (held !== undefined) return held;
+            if (held !== undefined && held < 0) return held;
             seq = Math.max(seq, await lastSeq());
             writing = nextRow(update, undefined, at);
           }
