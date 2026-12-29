@@ -182,3 +182,46 @@ test("stalled replay recovers waiting work and resumes at its saved cursor", asy
     records.filter(({ type, event_id }) => type === "owner_answer" && event_id === 12)
   ).toHaveLength(1);
 });
+
+test("a blocked discovery append does not delay another source's waiting read", async () => {
+  const { runtime, records, calls, questions } = fixture();
+  records.push(start, { type: "wake", kind: "proxy", id: "previous-wake", at, full: true });
+  runtime.dispatch = undefined;
+  questions.waiting = async () => ({ ok: true, count: 1, items: [question] });
+  runtime.sources = [
+    questions,
+    {
+      kind: "deployments",
+      mode: () => "shadow",
+      waiting: async () => {
+        calls.push("waiting:deployments");
+        return { ok: true, count: 1, items: [deployment] };
+      },
+      full: async () => ({ ok: true, count: 0, items: [] }),
+    },
+  ];
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const append = runtime.append;
+  runtime.append = async (fields) => {
+    if (fields.type === "found" && fields.item === question.item) {
+      entered.resolve();
+      await release.promise;
+    }
+    return append(fields);
+  };
+  const wake = runWake(runtime);
+  try {
+    await entered.promise;
+    expect(calls).toContain("waiting:deployments");
+    expect(records.filter(({ type }) => type === "found")).toHaveLength(0);
+  } finally {
+    release.resolve();
+    await wake;
+  }
+  expect(records.filter(({ type }) => type === "found").map(({ item }) => item)).toEqual([
+    question.item,
+    deployment.item,
+  ]);
+  expect((await wake).work.map(({ item }) => item)).toEqual([deployment.item, question.item]);
+});
