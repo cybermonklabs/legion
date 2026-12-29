@@ -101,11 +101,11 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 	}
 }
 
-// The writers wait past the longest wait and the longest queue that a request may be refused for
-// once each write waits here. Until then none is refused.
+// The writers fill the queue of the busy issue, and wait for longer than the time after which each
+// of them keeps its place at that issue alone.
 func TestOneWriterOfAProcessStandsAtALockAnotherProcessHolds(t *testing.T) {
 	t.Parallel()
-	const writers, longestWait = turnQueue + 8, 10 * time.Second
+	const writers = turnQueue
 	database := storetest.Open(t)
 	process := newTurnProcess(t, database, "turn-one", writers+turnPoolSize)
 	turnProject(t, process.handler, "TEST")
@@ -128,8 +128,9 @@ func TestOneWriterOfAProcessStandsAtALockAnotherProcessHolds(t *testing.T) {
 		}
 	}
 	requireOneStands("at once")
-	testwait.Span(t, longestWait+time.Second, "the wait is the one that no writer may be refused for")
-	requireOneStands(fmt.Sprintf("after more than %s", longestWait))
+	release := process.store.Pool.TurnLimits().Release
+	testwait.Span(t, release+time.Second, "each writer waits past the release of what is free")
+	requireOneStands(fmt.Sprintf("after more than %s", release))
 	other.Release()
 	requireTurnsSucceed(t, waiting...)
 	for _, call := range waiting {
@@ -267,9 +268,6 @@ func (p *turnProcess) requireToldToTryAgain(t *testing.T, call *turnCall, names 
 func TestTheWriterPastTheQueuesLengthIsToldToTryAgain(t *testing.T) {
 	t.Parallel()
 	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	limits := process.store.Pool.TurnLimits()
-	limits.Requests = turnQueue
-	process.store.Pool.SetTurnLimitsForTest(limits)
 	turnProject(t, process.handler, "TEST")
 	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
 	holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))
@@ -315,7 +313,7 @@ func commentsNamed(t *testing.T, database *store.Store, issue, body string) int 
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAWriterThatWaitsPastTheLimitIsToldToTryAgain(t *testing.T) {
+func TestAWriterIsNeverRefusedForTheTimeThatItWaits(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name string
@@ -327,32 +325,43 @@ func TestAWriterThatWaitsPastTheLimitIsToldToTryAgain(t *testing.T) {
 		{"in line, behind another process", func(t *testing.T, process *turnProcess, issue string) func() {
 			return holdIssueElsewhere(t, process.seen, issue).Release
 		}},
+		{"with no place in line, behind another process", func(t *testing.T, process *turnProcess, issue string) func() {
+			keys := make([]string, turnPlaces)
+			for index := range keys {
+				keys[index] = turnIssue(t, process.handler, "TEST", fmt.Sprintf("Busy too %d", index), "alpha\n").Key
+			}
+			other := holdIssueElsewhere(t, process.seen, append(slices.Clone(keys), issue)...)
+			standing := process.sendAll(t, turnRequests(turnPlaces, func(i int) turnRequest { return turnComment(keys[i], fmt.Sprintf("comment %d", i)) }))
+			testwait.Until(t, "the writers of the other issues to take each place in line", func() (int, bool) {
+				taken := lockWaitersOf(t, other, process)
+				return taken, taken == turnPlaces
+			})
+			return func() {
+				other.Release()
+				requireTurnsSucceed(t, standing...)
+			}
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
 			limits := process.store.Pool.TurnLimits()
-			limits.Wait = time.Second
+			limits.Release = 200 * time.Millisecond
 			process.store.Pool.SetTurnLimitsForTest(limits)
 			turnProject(t, process.handler, "TEST")
 			issue := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
 			release := test.hold(t, process, issue)
 			waits := turnComment(issue, "the comment that waits")
-			waits.key = "waits-past-the-limit"
-			began := time.Now()
-			refused := process.send(t, waits)
-			testwait.Receive(t, "the writer past the limit to be refused", refused.done)
-			if waited := time.Since(began); waited < limits.Wait {
-				t.Errorf("%s was refused after %s, before its limit of %s", waits.name, waited, limits.Wait)
-			}
-			process.requireToldToTryAgain(t, refused, "issue "+issue)
-			if stored := commentsNamed(t, process.seen, issue, waits.name); stored != 0 {
-				t.Errorf("a refused comment is stored %d times", stored)
+			waits.key = "waits-past-the-release"
+			waiting := process.send(t, waits)
+			process.awaitPlaces(t, "the writer to wait", waiting)
+			testwait.Span(t, 3*limits.Release, "the writer waits past the release of what is free")
+			if waiting.answered() {
+				t.Fatalf("%s answered %s while its issue was busy", waits.name, waiting.answer())
 			}
 			release()
-			for range 2 {
-				requireTurnsSucceed(t, process.send(t, waits))
-			}
+			requireTurnsSucceed(t, waiting)
+			requireTurnsSucceed(t, process.send(t, waits))
 			if stored := commentsNamed(t, process.seen, issue, waits.name); stored != 1 {
 				t.Errorf("a comment sent again under its key is stored %d times, want once", stored)
 			}
