@@ -245,6 +245,20 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 				return err
 			}
 		}},
+		{name: "ReadPrivacyAnswer", freezes: true, call: func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error {
+			t.Cleanup(server.FreezeReplies(t))
+			return func() error {
+				_, err := ReadPrivacyAnswer(context.Background(), clientOwning(conn))
+				return err
+			}
+		}},
+		{name: "WritePrivacyAnswer", freezes: true, call: func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error {
+			t.Cleanup(server.FreezeReplies(t))
+			return func() error {
+				_, err := WritePrivacyAnswer(context.Background(), clientOwning(conn), PrivacyAnswerOpen, nil)
+				return err
+			}
+		}},
 		{name: "WrapKeyValue", freezes: true, call: func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error {
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {

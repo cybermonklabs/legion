@@ -801,6 +801,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So no user of a session or a host sees an address of the stored answer that Dispatch or a listener in the cluster asks on.
   A listener under a host's user has only the ordinary inbox, which the user of every host sees, so a session on any host can mislead it.
   An answer that the stream's leader lists and cannot read is an error and never an absent one, since a listener takes an answer that was never stored for "nothing is private".
+  A former leader can return an old `open` or an old empty list after another leader stores `restricted`.
+  Delayed Raft replies can keep renewing that former leader's contact timestamps, so the server gives no fixed upper bound on these stale answers.
+  These reads do not establish current-leader authority.
+  A missing bucket is an error too where `ENVOY_STREAMS_OPERATOR_MADE=1`, as it is for the private projects; elsewhere it reads as an answer that was never stored.
   A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
 
 ## Delegated credentials

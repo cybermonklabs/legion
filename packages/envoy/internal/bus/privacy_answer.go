@@ -30,9 +30,11 @@ const (
 	privacyAnswerSubject = "$KV." + PrivacyAnswerBucket + "." + PrivacyAnswerKey
 )
 
-// ReadPrivacyAnswer reads the existing answer from the bucket's leader without creating storage. LeaderAbsent means that
-// there is no bucket, or that the leader lists no answer in it: one that it lists and cannot read is an error. So is a
-// missing bucket for a client with StreamsOperatorMadeEnvVar set, since only an operator's step makes it there.
+// ReadPrivacyAnswer asks the server that calls itself the bucket's leader and creates no storage. LeaderAbsent means that
+// this server lists no answer; it does not prove that no other server has stored one, since a former leader can keep an
+// old empty list. A stored answer from a former leader can be old too. A missing bucket is LeaderAbsent, except for a client
+// with StreamsOperatorMadeEnvVar set: there somebody left out a step, and the read answers ErrStreamNotMade. An answer
+// that this server lists and cannot read is an error.
 func ReadPrivacyAnswer(ctx context.Context, client *Client) (LeaderEntry, error) {
 	return readPrivacyAnswer(ctx, client, repliesUnder(PrivacyAnswerReplyPrefix))
 }
@@ -47,21 +49,25 @@ func ReadPrivacyAnswerOnOwnInbox(ctx context.Context, client *Client) (LeaderEnt
 func readPrivacyAnswer(ctx context.Context, client *Client, replies replyPrefix) (LeaderEntry, error) {
 	ctx, cancel := client.withinBucketRead(ctx)
 	defer cancel()
-	entry, err := readPrivacyAnswerOnce(ctx, client, replies)
+	requests := ownReplyRequests{client: client, replies: replies}
+	entry, err := readPrivacyAnswerOnce(ctx, requests)
 	switch {
-	case errors.Is(err, nats.ErrStreamNotFound) && client.StreamsOperatorMade():
-		err = MissingStore(privacyAnswerStream, true, false, err)
 	case errors.Is(err, nats.ErrStreamNotFound):
-		return LeaderEntry{Kind: LeaderAbsent}, nil
+		if !client.StreamsOperatorMade() {
+			return LeaderEntry{Kind: LeaderAbsent}, nil
+		}
+		err = MissingStore(privacyAnswerStream, true, false, err)
 	case errors.Is(err, nats.ErrMsgNotFound):
-		listed, listErr := ReadSubject(ctx, JetStreamAPI{Requests: wholeListRequests{ownReplyRequests{client: client, replies: replies}}}, privacyAnswerStream, privacyAnswerSubject, "")
+		listed, listErr := privacyAnswerListed(ctx, requests)
 		switch {
 		case listErr != nil:
 			err = listErr
-		case !listed.Listed:
+		case !listed:
 			return LeaderEntry{Kind: LeaderAbsent}, nil
 		default:
-			entry, err = readPrivacyAnswerOnce(ctx, client, replies)
+			if entry, err = readPrivacyAnswerOnce(ctx, requests); errors.Is(err, nats.ErrMsgNotFound) {
+				err = &UnreadableSubjectError{Stream: privacyAnswerStream, Subject: privacyAnswerSubject}
+			}
 		}
 	}
 	if err != nil {
@@ -70,12 +76,33 @@ func readPrivacyAnswer(ctx context.Context, client *Client, replies replyPrefix)
 	return entry, nil
 }
 
-func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies replyPrefix) (LeaderEntry, error) {
+func privacyAnswerListed(ctx context.Context, requests ownReplyRequests) (bool, error) {
+	keys, err := storedKeys(subjectsPrefix(PrivacyAnswerBucket), 0, func(offset int) (subjectsPage, error) {
+		subject, request, err := subjectsRequest(PrivacyAnswerBucket, PrivacyAnswerKey, offset)
+		if err != nil {
+			return subjectsPage{}, err
+		}
+		answer, err := requests.RequestWithContext(ctx, subject, request)
+		if err != nil {
+			return subjectsPage{}, err
+		}
+		page, err := decodeSubjectsPage(answer.Data)
+		eventline.APIError("privacyAnswerListed", "STREAM.INFO", err)
+		if err == nil && len(page.State.Subjects) != page.Total {
+			return subjectsPage{}, fmt.Errorf("%w: the stream's leader lists %d of the %d subjects it counts",
+				ErrIncompleteKeyList, len(page.State.Subjects), page.Total)
+		}
+		return page, err
+	})
+	return len(keys) != 0, err
+}
+
+func readPrivacyAnswerOnce(ctx context.Context, requests ownReplyRequests) (LeaderEntry, error) {
 	request, err := json.Marshal(lastStoredMessageRequest{LastFor: privacyAnswerSubject})
 	if err != nil {
 		return LeaderEntry{}, err
 	}
-	answer, err := ownReplyRequests{client: client, replies: replies}.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", privacyAnswerStream), request)
+	answer, err := requests.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", privacyAnswerStream), request)
 	if err != nil {
 		return LeaderEntry{}, err
 	}
@@ -105,27 +132,10 @@ func (r ownReplyRequests) RequestWithContext(ctx context.Context, subject string
 	return askOnOwnReply(ctx, r.client, r.replies, &nats.Msg{Subject: subject, Data: data})
 }
 
-// wholeListRequests refuses a leader's list of subjects that holds fewer than the leader counts. ReadSubject would take
-// such a list for one without the answer.
-type wholeListRequests struct{ ownReplyRequests }
-
-func (r wholeListRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	answer, err := r.ownReplyRequests.RequestWithContext(ctx, subject, data)
-	if err != nil || subject != jsAPI("STREAM.INFO", privacyAnswerStream) {
-		return answer, err
-	}
-	page, err := decodeSubjectsPage(answer.Data)
-	if err != nil {
-		return nil, err
-	}
-	if len(page.State.Subjects) != page.Total {
-		return nil, fmt.Errorf("the stream's leader lists %d of the %d subjects it counts", len(page.State.Subjects), page.Total)
-	}
-	return answer, nil
-}
-
 // WritePrivacyAnswer puts an answer unconditionally when previous is nil, otherwise at exactly that revision.
 func WritePrivacyAnswer(ctx context.Context, client *Client, value string, previous *uint64) (uint64, error) {
+	ctx, cancel := client.withinBucketRead(ctx)
+	defer cancel()
 	put := &nats.Msg{Subject: privacyAnswerSubject, Data: []byte(value)}
 	if previous != nil {
 		put.Header = nats.Header{nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(*previous, 10)}}
