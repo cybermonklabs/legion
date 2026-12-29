@@ -159,8 +159,8 @@ func (e *Engine) passAnswers(ctx context.Context, marks map[rolelease.MarkName]r
 	for _, r := range roles {
 		r.kept = r.standing
 		of[r.holder.Session] = append(of[r.holder.Session], r)
-		known[r.role] = true
-		whole = whole && (r.read || r.holder.Session != "")
+		known[r.role] = r.read || r.holder.Session != ""
+		whole = whole && known[r.role]
 	}
 	for _, lease := range held {
 		if h := lease.Holder; h != nil && !known[lease.Role] {

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -416,19 +417,33 @@ func TestADoubtBesideAPassStopsItsAnswer(t *testing.T) {
 
 // The store of marks is away from the claim on, so no pass learns the session's marks.
 func TestARoleOfAnotherOwnerEndsTheAnswerWithoutTheMarks(t *testing.T) {
-	s := newPassScene(t)
-	s.quiet()
-	s.claimsUnder("owner-2", "tester")
-	away := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
-		if strings.HasPrefix(call.Name, "Marks.") {
-			return rolemailbox.ErrTryAgain
-		}
-		return do()
-	}))
-	if err := away.Pass(t.Context()); err == nil {
-		t.Error("a pass without the marks is whole")
+	for what, unread := range map[string]string{"alone": "", "beside a key that cannot be read": rolelease.SuspendedKey(acme("tester"))} {
+		t.Run(what, func(t *testing.T) {
+			s := newPassScene(t)
+			s.quiet()
+			s.claimsUnder("owner-2", "tester")
+			if unread != "" {
+				put(t, &s.world.Links, unread, "the key of an earlier mark")
+			}
+			var asked atomic.Int32
+			away := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+				if call.Name == "Marks.Read" {
+					asked.Add(1)
+				}
+				if strings.HasPrefix(call.Name, "Marks.") || call.Name == "Links.Read" && call.Key == unread {
+					return rolemailbox.ErrTryAgain
+				}
+				return do()
+			}))
+			if err := away.Pass(t.Context()); err == nil {
+				t.Error("a pass without the marks is whole")
+			}
+			s.hears("a pass without the marks", native.AnswerStateWaits)
+			if n := asked.Load(); n != 1 {
+				t.Errorf("a pass that has no list of the marks reads one %d times, want once, for the key of ACME.reviewer", n)
+			}
+		})
 	}
-	s.hears("a pass without the marks", native.AnswerStateWaits)
 }
 
 func during(name string, once func()) storetest.Hook {

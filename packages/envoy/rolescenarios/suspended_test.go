@@ -772,11 +772,10 @@ func TestASuspendedHolderIsWokenWithinTwoSeconds(t *testing.T) {
 			a.ownerHears("before the message", nothingWaits)
 			text := fmt.Sprintf("%d of %d", round, i)
 			r.send(sender, a.role, text, text)
-			answer, stored := a.told()
-			if answer == nil || answer.State != mailWaits {
-				t.Errorf("after the send of %q the owner of %s hears %+v", text, a.by.identity, answer)
-				return
-			}
+			stored := testwait.Until(t, "the owner hears of "+text, func() (*nats.RawStreamMsg, bool) {
+				answer, stored := a.told()
+				return stored, answer != nil && answer.State == mailWaits
+			})
 			message := a.lastMail()
 			mu.Lock()
 			took = append(took, stored.Time.Sub(message.Time))
