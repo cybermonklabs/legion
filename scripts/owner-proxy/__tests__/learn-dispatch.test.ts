@@ -41,7 +41,7 @@ async function executable(path: string, content: string) {
   await chmod(path, 0o700);
 }
 
-test("wake and learn teach from a native Dispatch answer only when the source actor has no token", async () => {
+test("wake records native Dispatch answers and only schedules teaching for eligible answers", async () => {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-dispatch-fixture-"));
   try {
     await symlink(process.execPath, join(dir, "bun"));
@@ -62,7 +62,7 @@ test("wake and learn teach from a native Dispatch answer only when the source ac
     const answer = {
       id: "fd4ab8db-40b6-4653-abec-64071759f213",
       user: owner,
-      selected: [],
+      selected: ["Keep"],
       text: sourceText,
       at: answered,
     };
@@ -72,15 +72,16 @@ test("wake and learn teach from a native Dispatch answer only when the source ac
       token_id: "79b2dd96-1d0f-4a49-922d-be74efed494b",
     };
     const previous = {
-      ...answer,
-      id: "0955e090-c6b0-4ddb-ab63-b94a67b7118f",
+      user: owner,
       at: opened,
+      selected: ["Remove"],
       text: "Remove the old replica as soon as traffic moves.",
       act: tokenAct,
     };
-    for (const variant of ["token", "browser", "correction"] as const) {
+    for (const variant of ["token", "browser", "correction", "agreeing_sample"] as const) {
       const delegated = variant === "token";
       const correcting = variant === "correction";
+      const agreeingSample = variant === "agreeing_sample";
       const statePath = join(dir, `${variant}.json`);
       const ledgerPath = join(dir, `${variant}.md`);
       const config = join(dir, `${variant}.yaml`);
@@ -132,10 +133,28 @@ test("wake and learn teach from a native Dispatch answer only when the source ac
               session: tokenAct.session,
               judge_session: tokenAct.session,
               actor: "agent:fixture",
-              receipt: { answer: previous },
+              receipt: { answer: { ...previous, id: "0955e090-c6b0-4ddb-ab63-b94a67b7118f" } },
             })
           )
         : undefined;
+      if (agreeingSample) {
+        await ledger.append(
+          newEntry({
+            type: "verdict",
+            kind: "questions",
+            item,
+            project: "CASE",
+            revision: null,
+            mode: "shadow",
+            at: opened,
+            session: "fixture",
+            actor: "agent:fixture",
+            verdict: "act",
+            sample: true,
+            selected: ["Keep"],
+          })
+        );
+      }
       const invoke = async (...args: string[]) => {
         const child = Bun.spawn([process.execPath, cli, "--config", config, ...args], {
           stdout: "pipe",
@@ -173,6 +192,12 @@ test("wake and learn teach from a native Dispatch answer only when the source ac
             (entry) => entry.type === "owner_answer" || entry.type === "principle_line"
           )
         ).toEqual([]);
+      } else if (agreeingSample) {
+        expect(teaching).toEqual([]);
+        const recorded = afterWake.filter((entry) => entry.type === "owner_answer");
+        expect(recorded).toHaveLength(1);
+        expect(recorded[0]).toMatchObject({ owner_answer: answer, event_id: 11, item });
+        expect(recorded[0]?.trigger).toBeUndefined();
       } else {
         expect(teaching).toHaveLength(1);
         expect(afterWake.find((entry) => entry.id === teaching[0].entry_id)).toMatchObject({

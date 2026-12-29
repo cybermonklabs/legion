@@ -2,6 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { SourceEvent } from "../kinds/registry.ts";
 import { type ProxyEntry, registerEntryType, utcTime } from "./entry.ts";
 import { asObject, field } from "./json.ts";
+import { ATTRIBUTION } from "./judge-model.ts";
+import { activePrincipleLines, decisionAction } from "./learning-types.ts";
+
+export { activePrincipleLines } from "./learning-types.ts";
 
 type Trigger = "direct" | "correction" | "sampled_disagreement";
 type LearningRecord = Pick<ProxyEntry, "type" | "kind" | "id" | "at"> & Record<string, unknown>;
@@ -25,9 +29,8 @@ function sameDispatchAnswer(
   if (!selected || !previous) return undefined;
   if (selected.length || previous.length) return isDeepStrictEqual(selected, previous);
   const actual = answerText(answer.text);
-  const earlier = answerText(prior.text)
-    ?.replace(/\s*The owner's proxy wrote this\.$/, "")
-    .trim();
+  const text = answerText(prior.text);
+  const earlier = text?.endsWith(ATTRIBUTION) ? text.slice(0, -ATTRIBUTION.length).trimEnd() : text;
   return actual && earlier ? actual === earlier : undefined;
 }
 
@@ -58,14 +61,15 @@ function comparedDecision(
     return sameDispatchAnswer(answer, { selected: verdict.selected, text: verdict.act_text });
   const selected = labels(answer.selected);
   if (!selected) return undefined;
-  const option = selected.length === 1 && selected[0]?.toLowerCase();
+  const option = selected.length === 1 && selected[0];
   const intended = answerText(verdict.action);
-  const mapped =
-    option === "approve" ? "approved" : option === "request changes" ? "changes_requested" : option;
-  if (mapped !== "approved" && mapped !== "changes_requested") return undefined;
-  if (intended !== "approved" && intended !== "approve" && intended !== "changes_requested")
+  if (!option || !intended) return undefined;
+  const selectedAction = decisionAction(option);
+  const intendedAction = decisionAction(intended);
+  const comparable = ["approved", "changes_requested"];
+  if (!comparable.includes(selectedAction) || !comparable.includes(intendedAction))
     return undefined;
-  return mapped === (intended === "approve" ? "approved" : intended);
+  return selectedAction === intendedAction;
 }
 
 export function dispatchLesson(
@@ -159,18 +163,6 @@ export function learningAnswer(entry: ProxyEntry, owner: string): boolean {
         entry.item &&
         entry.project
     )
-  );
-}
-
-export function activePrincipleLines(records: readonly ProxyEntry[], asOf = Infinity) {
-  const retired = new Set(
-    records
-      .filter((entry) => entry.type === "principle_retired" && Date.parse(entry.at) <= asOf)
-      .map((entry) => entry.principle_id)
-  );
-  return records.filter(
-    (entry) =>
-      entry.type === "principle_line" && Date.parse(entry.at) <= asOf && !retired.has(entry.id)
   );
 }
 

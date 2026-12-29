@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { writeJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
+import { pendingLearningWork } from "../../../skills/owner-proxy/scripts/lib/learning-command.ts";
 import { reportablePrinciples } from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
@@ -56,8 +59,8 @@ kinds:
         source: "daily_review",
       })
     );
-    const command = () =>
-      Bun.spawnSync([process.execPath, argv, "learn", "--config", config, "--entry", answer.id], {
+    const command = (id = answer.id) =>
+      Bun.spawnSync([process.execPath, argv, "learn", "--config", config, "--entry", id], {
         env: {
           ...process.env,
           OMP_SESSION_ID: "test-learn",
@@ -78,8 +81,51 @@ kinds:
         source: entry.answer_link,
       }))
     ).toEqual([{ text: line, source: link }]);
+
+    const previous = reportablePrinciples(records)[0];
+    if (!previous) throw new Error("The first lesson was not recorded");
+    const replacementAnswer = await ledger.append(
+      newEntry({
+        ...answer,
+        id: undefined,
+        answer: "Require the replica to pass a replay before switching traffic.",
+        link: `${item}#b-3`,
+      })
+    );
+    const replacement = await ledger.append(
+      newEntry({
+        ...previous,
+        id: undefined,
+        at: new Date(Date.parse(previous.at) + 1).toISOString(),
+        line: "Require a successful replay before switching traffic.",
+        answer_id: replacementAnswer.id,
+        answer_link: replacementAnswer.link,
+        answer_links: [link, replacementAnswer.link],
+        replaces: previous.id,
+      })
+    );
+    expect(reportablePrinciples(await ledger.readDays()).map((entry) => entry.id)).toEqual([
+      replacement.id,
+    ]);
+    const judgeConfig = loadConfig(config);
+    const instructions = join(dir, "instructions.json");
+    const judgedLines = async () =>
+      (await Bun.file(instructions).json()).learned.map((entry: { id: string }) => entry.id);
+    await writeJudgeInstructions(dir, judgeConfig, "EX", await ledger.readDays(), previous.at);
+    expect(await judgedLines()).toEqual([previous.id]);
+    await writeJudgeInstructions(dir, judgeConfig, "EX", await ledger.readDays(), replacement.at);
+    expect(await judgedLines()).toEqual([replacement.id]);
+    const next = await pendingLearningWork(loadConfig(config), ledger, new Date());
+    expect(next.map((work) => work.entry_id)).toEqual([replacementAnswer.id]);
+    expect(command(replacementAnswer.id).exitCode).toBe(0);
+    const recovered = await ledger.readDays();
+    expect(recovered.filter((entry) => entry.type === "principle_retired")).toMatchObject([
+      { principle_id: previous.id, replaced_by: replacement.id, reason: "replaced" },
+    ]);
+    expect(reportablePrinciples(recovered).map((entry) => entry.id)).toEqual([replacement.id]);
+    expect(await pendingLearningWork(loadConfig(config), ledger, new Date())).toEqual([]);
     expect(await readFile(config, "utf8")).toBe(configText);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-});
+}, 20_000);

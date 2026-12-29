@@ -47,15 +47,35 @@ export function repository(repo: string): string {
 export const fileEndpoint = ({ repo, path }: GitHubDestination) =>
   `${repository(repo)}/contents/${path.split("/").map(encodeURIComponent).join("/")}`;
 
-export async function github(
+type GitHubWrite = {
+  method: "POST" | "PUT";
+  payload: object;
+  stop: () => Promise<void>;
+};
+
+async function githubRequest(
   path: string,
-  method = "GET",
-  payload?: object,
-  missing = false
+  missing: boolean,
+  write?: GitHubWrite
 ): Promise<unknown> {
+  const method = write?.method ?? "GET";
+  const payload = write?.payload;
   const env = { ...process.env };
   for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"])
     delete env[key];
+  if (write) {
+    const [, owner, repo] = /^repos\/([a-z\d_.-]+)\/([a-z\d_.-]+)\//i.exec(path) ?? [];
+    if (!owner || !repo) throw new Error("A learning write needs a specific GitHub repository");
+    const token = await captureCommand(
+      ["gh-app-token", "agent", "--owner", owner, "--repo", repo],
+      { env, timeoutMs: 30_000 }
+    );
+    const credential = token.stdout.trim();
+    if (token.code !== 0 || !credential || /\s/.test(credential))
+      throw new Error(`Could not obtain the GitHub agent identity for ${owner}/${repo}`);
+    env.GH_TOKEN = credential;
+    await write.stop();
+  }
   const result = await captureCommand(
     [
       "gh",
@@ -75,6 +95,19 @@ export async function github(
   if (response.status < 200 || response.status >= 300)
     throw new Error(`GitHub ${method} ${path} returned ${response.status}`);
   return response.body;
+}
+
+export function github(path: string, missing = false): Promise<unknown> {
+  return githubRequest(path, missing);
+}
+
+export function githubWrite(
+  path: string,
+  method: GitHubWrite["method"],
+  payload: object,
+  stop: GitHubWrite["stop"]
+): Promise<unknown> {
+  return githubRequest(path, false, { method, payload, stop });
 }
 
 export async function githubList(path: string): Promise<Record<string, unknown>[]> {
@@ -102,8 +135,6 @@ export async function githubFile(
 ) {
   const value = await github(
     `${fileEndpoint(destination)}?ref=${encodeURIComponent(revision)}`,
-    "GET",
-    undefined,
     missing
   );
   if (value === undefined && missing) return;

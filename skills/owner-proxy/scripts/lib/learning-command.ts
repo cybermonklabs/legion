@@ -50,10 +50,14 @@ export async function pendingLearningWork(
       await report(config, { type: "source_unreadable", message, at: now.toISOString() });
     }
   }
+  const retired = new Set(
+    records.filter((entry) => entry.type === "principle_retired").map((entry) => entry.principle_id)
+  );
   const finished = new Set(
     records.flatMap((entry) =>
       entry.type === "learning_skipped" ||
       (entry.type === "principle_line" &&
+        (!entry.replaces || retired.has(entry.replaces)) &&
         (entry.destination === "report" ||
           records.some(
             (update) => update.type === "principle_update" && update.principle_id === entry.id
@@ -124,7 +128,7 @@ async function learnCommand(args: string[], configPath?: string) {
 
 export function registerLearningCommands() {
   registerCommand("learn", learnCommand);
-  registerDispatchDecisionObserver(observeDispatchAnswer, { handlesOwnerAnswer: true });
+  registerDispatchDecisionObserver(observeDispatchAnswer);
   registerWakeHooks({ learningWork: pendingLearningWork });
 }
 

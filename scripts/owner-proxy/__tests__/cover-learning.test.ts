@@ -66,19 +66,25 @@ test("GitHub learning gets its cover handoff from the configured ledger", () => 
       link: ${JSON.stringify(`${item}#pullrequestreview-17`)},
       at: "2026-01-02T11:00:00.000Z", body: "Keep the restore check.", proxyAct: false,
     };
+    const records = [cutoff];
     const ledger = {
-      async readDays() { return [cutoff]; },
+      async readDays() { return records; },
       async append(entry) { return entry; },
     };
-    console.log(JSON.stringify(await recordGitHubLearning(config, ledger, decision) ?? null));`;
+    const ownerReview = await recordGitHubLearning(config, ledger, decision);
+    records.push({ type: "principle_update", destination: "github", link: decision.item });
+    const learningReview = await recordGitHubLearning(config, ledger, decision);
+    console.log(JSON.stringify({ ownerReview, learningReview: learningReview ?? null }));`;
   const result = Bun.spawnSync([process.execPath, "-e", program], {
     env: { ...process.env, OWNER_COVER_CUTOFFS: undefined, OMP_SESSION_ID: "review-observer" },
   });
   expect(result.exitCode).toBe(0);
-  expect(JSON.parse(result.stdout.toString())).toMatchObject({
+  const { ownerReview, learningReview } = JSON.parse(result.stdout.toString());
+  expect(ownerReview).toMatchObject({
     type: "owner_answer",
     trigger: "direct",
     actor: "person:owner@example.test",
     link: `${item}#pullrequestreview-17`,
   });
+  expect(learningReview).toBeNull();
 });

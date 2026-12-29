@@ -5,6 +5,7 @@ import {
   github,
   githubFile,
   githubList,
+  githubWrite,
   repository,
 } from "./learning-github-api.ts";
 import {
@@ -77,42 +78,44 @@ export async function publishGitHub(
   let pull = await readPull();
   if (pull?.state === "closed") return pullReceipt(destination, pull, publishedLine);
   const refPath = `${root}/git/ref/heads/${encodeURIComponent(branch)}`;
-  if (!(await github(refPath, "GET", undefined, true))) {
+  if (!(await github(refPath, true))) {
     const baseRef = asObject(await github(`${root}/git/ref/heads/${encodeURIComponent(base)}`));
     const sha = asObject(baseRef?.object)?.sha;
     if (typeof sha !== "string") throw new Error("GitHub did not return the learning branch base");
-    await stop();
     try {
-      await github(`${root}/git/refs`, "POST", { ref: `refs/heads/${branch}`, sha });
+      await githubWrite(`${root}/git/refs`, "POST", { ref: `refs/heads/${branch}`, sha }, stop);
     } catch (error) {
-      if (!(await github(refPath, "GET", undefined, true))) throw error;
+      if (!(await github(refPath, true))) throw error;
     }
   }
   const file = await githubFile(destination, branch);
   if (!file) throw new Error(`GitHub did not read ${destination.path} before writing it`);
   const next = replacePrinciple(file.text, publishedLine, lesson.previousLine);
   if (next !== file.text) {
-    await stop();
-    await github(fileEndpoint(destination), "PUT", {
-      branch,
-      sha: file.sha,
-      message: "Record an owner principle",
-      content: Buffer.from(next).toString("base64"),
-    });
+    await githubWrite(
+      fileEndpoint(destination),
+      "PUT",
+      {
+        branch,
+        sha: file.sha,
+        message: "Record an owner principle",
+        content: Buffer.from(next).toString("base64"),
+      },
+      stop
+    );
   }
   if (!(await githubFile(destination, branch))?.text.split(/\r?\n/).includes(publishedLine)) {
     throw new Error("The proposed principle did not read back from its GitHub branch");
   }
   if (!pull) {
-    await stop();
     const body = `${marker}\n\nReview the proposed principle in \`${destination.path}\`.\n\n${answerLinks.join("\n")}`;
     try {
-      await github(`${root}/pulls`, "POST", {
-        head: branch,
-        base,
-        title: "Review an owner principle",
-        body,
-      });
+      await githubWrite(
+        `${root}/pulls`,
+        "POST",
+        { head: branch, base, title: "Review an owner principle", body },
+        stop
+      );
     } catch (error) {
       pull = await readPull();
       if (!pull) throw error;
@@ -129,8 +132,12 @@ export async function publishGitHub(
     ownerLogin(review.user, lesson.owner)
   );
   if (!reviewed && !requested.some((user) => ownerLogin(user, lesson.owner))) {
-    await stop();
-    await github(`${prPath}/requested_reviewers`, "POST", { reviewers: [lesson.owner.github] });
+    await githubWrite(
+      `${prPath}/requested_reviewers`,
+      "POST",
+      { reviewers: [lesson.owner.github] },
+      stop
+    );
     const check = asObject(await github(`${prPath}/requested_reviewers`))?.users;
     if (!Array.isArray(check) || !check.some((user) => ownerLogin(user, lesson.owner))) {
       throw new Error("The owner review request did not read back");
@@ -152,13 +159,6 @@ export async function checkGitHub(receipt: GitHubReceipt, owner: Owner): Promise
       if (ownerLogin(closure?.actor, owner))
         return { state: "retired", reason: "owner_rejected_pull_request" };
     }
-    const review = (await githubList(`${prPath}/reviews`)).findLast(
-      (entry) =>
-        ownerLogin(entry.user, owner) &&
-        ["CHANGES_REQUESTED", "APPROVED", "DISMISSED"].includes(String(entry.state))
-    );
-    if (review?.state === "CHANGES_REQUESTED")
-      return { state: "retired", reason: "owner_requested_changes" };
     return { state: "active", open: pull.state === "open" };
   }
   const base = await defaultBranch(receipt.destination.repo);

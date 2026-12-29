@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { captureCommand } from "./commands.ts";
 import type { Principles, ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
+import { activePrincipleLines } from "./learning-types.ts";
 
 async function principleText(value: Principles, path: string, cut?: string) {
   if (value.text !== undefined) return { source: `${path}#principles.text`, text: value.text };
@@ -27,17 +28,8 @@ export async function writeJudgeInstructions(
   const local = config.projects[project];
   const override = local?.principles ?? config.principles;
   const cut = asOf ? Date.parse(asOf) : Infinity;
-  const retired = new Set(
-    records
-      .filter((entry) => entry.type === "principle_retired" && Date.parse(entry.at) <= cut)
-      .map((entry) => entry.principle_id)
-  );
-  const learned = records.filter(
-    (entry) =>
-      entry.type === "principle_line" &&
-      (entry.project === undefined || entry.project === project) &&
-      Date.parse(entry.at) <= cut &&
-      !retired.has(entry.id)
+  const learned = activePrincipleLines(records, cut).filter(
+    (entry) => entry.project === undefined || entry.project === project
   );
   const instructions = {
     skill: await Bun.file(join(import.meta.dir, "../../SKILL.md")).text(),

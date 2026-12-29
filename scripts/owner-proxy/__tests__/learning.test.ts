@@ -55,6 +55,24 @@ test("an agreeing sample never falls through to the direct-answer trigger", () =
   expect(different).toMatchObject({ trigger: "sampled_disagreement", corrects: sample.id });
 });
 
+test("an approval teaches when the owner disagrees with a sampled request for changes", () => {
+  const sample = {
+    ...prior,
+    kind: "approvals",
+    type: "verdict",
+    verdict: "act",
+    sample: true,
+    action: "request_changes",
+  };
+  const deciding = { ...event, ownerAnswer: { user: owner, selected: ["Approve"], at } };
+  expect(dispatchLesson(deciding, "approvals", owner, [sample])).toMatchObject({
+    trigger: "sampled_disagreement",
+    corrects: sample.id,
+  });
+  const agreeing = { ...deciding, ownerAnswer: { user: owner, selected: ["Request changes"], at } };
+  expect(dispatchLesson(agreeing, "approvals", owner, [sample])).toBeUndefined();
+});
+
 const earlierAct = {
   ...prior,
   type: "confirmed",

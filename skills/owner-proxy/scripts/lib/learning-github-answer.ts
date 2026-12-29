@@ -4,6 +4,7 @@ import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { github } from "./learning-github-api.ts";
+import { decisionAction } from "./learning-types.ts";
 import type { Ledger } from "./ledger.ts";
 
 export interface GitHubOwnerDecision {
@@ -77,7 +78,14 @@ export async function recordGitHubLearning(
   const eventAt = Date.parse(decision.at);
   if (
     !Number.isFinite(eventAt) ||
-    records.some((entry) => entry.type === "owner_answer" && entry.link === decision.link)
+    records.some(
+      (entry) =>
+        (entry.type === "owner_answer" && entry.link === decision.link) ||
+        (entry.type === "principle_update" &&
+          entry.destination === "github" &&
+          typeof entry.link === "string" &&
+          entry.link.toLowerCase() === decision.item.toLowerCase())
+    )
   )
     return;
   if (!coverHadStopped(records, decision)) return;
@@ -90,13 +98,8 @@ export async function recordGitHubLearning(
   );
   const verdict = sameItem.findLast((entry) => entry.type === "verdict");
   const confirmed = sameItem.findLast((entry) => entry.type === "confirmed");
-  const normalize = (value: string) =>
-    value
-      .toLowerCase()
-      .replace(/^approve$/, "approved")
-      .replace(/^request_changes$/, "changes_requested");
-  const proposal = typeof verdict?.action === "string" ? normalize(verdict.action) : undefined;
-  const action = normalize(decision.action);
+  const proposal = typeof verdict?.action === "string" ? decisionAction(verdict.action) : undefined;
+  const action = decisionAction(decision.action);
   const priorLink = confirmed?.link ?? confirmed?.act_link;
   if (
     priorLink === decision.link ||

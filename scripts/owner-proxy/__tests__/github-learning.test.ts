@@ -14,14 +14,23 @@ const first = "dispatch://EX-18/comment/f581f933-7ae9-4515-99d7-bbe7d90edae9";
 const second = "dispatch://EX-21/comment/b117bd3f-1981-4fb9-b2be-218c54932ad9";
 
 const fakeGh = `
+import assert from 'node:assert/strict';
 Bun.spawn = (options) => {
-if (options.cmd[0] !== 'gh') throw new Error('Unexpected local command ' + options.cmd[0]);
+if (!['gh', 'gh-app-token'].includes(options.cmd[0]))
+  throw new Error('Unexpected local command ' + options.cmd[0]);
 const args = options.cmd.slice(1);
 const run = async () => {
 const state = await Bun.file(process.env.LEARNING_FIXTURE).json();
+if (options.cmd[0] === 'gh-app-token') {
+  assert.deepEqual(args, ['agent', '--owner', 'example', '--repo', 'system']);
+  assert.equal(options.env.GH_TOKEN, undefined);
+  return state.denyApp ? { code: 77, body: '' } : { code: 0, body: 'ghs_fixture_agent' };
+}
 const route = new URL(args.at(-1), 'https://api.github.example/');
 const path = decodeURIComponent(route.pathname);
 const method = args[args.indexOf('--method') + 1];
+if (method !== 'GET' && options.env.GH_TOKEN === 'ghs_fixture_agent')
+  state.appWrites = (state.appWrites ?? 0) + 1;
 const data = args.includes('--input') ? JSON.parse(await options.stdin.text()) : null;
 const root = '/repos/example/system';
 let result;
@@ -45,7 +54,7 @@ else if (path === root + '/pulls/8/requested_reviewers') {
   if (method === 'POST') state.reviewers.push(...data.reviewers);
   result = { users: state.reviewers.map((login) => ({ login })) };
 }
-else if (path === root + '/pulls/8/reviews' && method === 'GET') result = [];
+else if (path === root + '/pulls/8/reviews' && method === 'GET') result = state.reviews ?? [];
 else if (path === root + '/pulls/8' && method === 'GET') result = state.pull;
 else if (path === root + '/issues/8/timeline' && method === 'GET') result = [{ event: 'closed', actor: { login: state.closer } }];
 if (!result) return { code: 1, body: 'HTTP/2.0 404 Not Found\\n\\n{}' };
@@ -74,6 +83,7 @@ test("repeated teaching changes one existing pull request, with both source link
     const env = {
       ...process.env,
       LEARNING_FIXTURE: fixture,
+      GH_TOKEN: "fixture-owner-token",
       DISPATCH_PUBLIC_URL: "https://decisions.example.test",
     };
     const run = async (code: string) => {
@@ -106,13 +116,24 @@ test("repeated teaching changes one existing pull request, with both source link
       const destination = ${JSON.stringify(destination)};
       const lesson = ${JSON.stringify(lesson)};
       const publish = (value) => publishGitHub(destination, value, async () => {});
+      const path = process.env.LEARNING_FIXTURE;
+      const initial = await Bun.file(path).json();
+      await Bun.write(path, JSON.stringify({ ...initial, denyApp: true }));
+      let denied;
+      try { await publish(lesson); } catch (error) { denied = String(error); }
+      const afterDenied = await Bun.file(path).json();
+      await Bun.write(path, JSON.stringify(initial));
       const firstReceipt = await publish(lesson);
       const repeated = { ...lesson, answerLinks: ${JSON.stringify([first, second])}, previousLine: firstReceipt.publishedLine };
       const repeatedReceipt = await publish(repeated);
       await publish(repeated);
-      const path = process.env.LEARNING_FIXTURE;
+      const deniedPublication = { denied, branch: afterDenied.branch, pull: afterDenied.pull, writes: afterDenied.writes };
       const state = await Bun.file(path).json();
       const readReview = () => checkGitHub(repeatedReceipt, lesson.owner);
+      state.reviews = [{ user: { login: lesson.owner.github }, state: "CHANGES_REQUESTED" }];
+      await Bun.write(path, JSON.stringify(state));
+      const openReview = await readReview();
+      state.reviews = [];
       state.pull.state = "closed";
       state.closer = "different-reviewer";
       await Bun.write(path, JSON.stringify(state));
@@ -122,9 +143,15 @@ test("repeated teaching changes one existing pull request, with both source link
       const ownerClosure = (await readReview()).state;
       await publish(repeated);
       const final = await Bun.file(path).json();
-      console.log(JSON.stringify({ firstReceipt, repeatedReceipt, state, unrelatedClosure, ownerClosure, writesAfterClosure: final.writes }));
+      console.log(JSON.stringify({ firstReceipt, repeatedReceipt, state, openReview, unrelatedClosure, ownerClosure, deniedPublication, writesAfterClosure: final.writes }));
     `);
     expect(result.repeatedReceipt.link).toBe(result.firstReceipt.link);
+    expect(result.deniedPublication).toEqual({
+      denied: expect.stringContaining("GitHub agent identity"),
+      branch: null,
+      pull: null,
+      writes: 0,
+    });
     const state = result.state;
     const learned = state.text
       .split("\n")
@@ -135,6 +162,8 @@ test("repeated teaching changes one existing pull request, with both source link
     expect(state.text.replace(`${learned[0]}\n`, "")).toBe(base);
     expect(state.reviewers).toEqual([lesson.owner.github]);
     expect(state.writes).toBe(2);
+    expect(state.appWrites).toBe(5);
+    expect(result.openReview).toEqual({ state: "active", open: true });
     expect(result.unrelatedClosure).toBe("active");
     expect(result.ownerClosure).toBe("retired");
     expect(result.writesAfterClosure).toBe(2);

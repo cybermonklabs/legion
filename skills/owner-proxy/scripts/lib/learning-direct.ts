@@ -19,16 +19,19 @@ export const learningDispatchGet: DispatchGet = async (path) => {
   return dispatchApiAnswer(result.code, result.stdout, result.stderr);
 };
 
-function artifactPath(ref: string): string {
+function artifactLocation(ref: string) {
   const match =
     /^dispatch:\/\/([A-Z][A-Z0-9]*(?:-\d+)?)\/(?:artifact\/([A-Za-z0-9_.-]+)|(spec))$/.exec(ref);
   const key = match?.[1];
   if (!key) throw new Error("The principles document must be a live Dispatch document reference");
-  return `/api/v1/${key.includes("-") ? "issues" : "projects"}/${key}/artifacts/${match[2] ?? match[3]}`;
+  const issue = key.includes("-") ? key : undefined;
+  const path = `/api/v1/${issue ? "issues" : "projects"}/${key}/artifacts/${match[2] ?? match[3]}`;
+  return { path, issue };
 }
 
 export async function learningArtifact(ref: string) {
-  const result = await learningDispatchGet(artifactPath(ref));
+  const { path, issue } = artifactLocation(ref);
+  const result = await learningDispatchGet(path);
   const artifact = asObject(result.body);
   if (
     result.status !== 200 ||
@@ -47,7 +50,7 @@ export async function learningArtifact(ref: string) {
     })
     .sort((a, b) => a.number - b.number);
   if (versions.length === 0) throw new Error(`Dispatch did not return a version of ${ref}`);
-  return { id: artifact.id, versions };
+  return { id: artifact.id, versions, issue };
 }
 
 async function ensureSnapshot(
@@ -57,7 +60,7 @@ async function ensureSnapshot(
   stop: () => Promise<void>
 ) {
   const ref = `dispatch://${issue}/artifact/${name.replace(/\.md$/, "-md")}`;
-  const route = artifactPath(ref);
+  const { path: route } = artifactLocation(ref);
   const first = await learningDispatchGet(route);
   if (first.status !== 200) {
     if (
@@ -101,7 +104,12 @@ async function ensureReviewAsk(
       throw new Error(`Cannot read prior review asks for ${ref}`);
     return asks
       .map(asObject)
-      .find((ask) => ask?.question === question && ask.asked_of === owner.email);
+      .find(
+        (ask) =>
+          ask?.question === question &&
+          String(ask.asked_of ?? ask.waiting_on_person ?? "").toLowerCase() ===
+            owner.email.toLowerCase()
+      );
   };
   let found = await read();
   if (!found) {
@@ -203,8 +211,8 @@ async function finishDocumentReview(
   }
   const link = `${ref}@v${version}`;
   const reviewAsk = await ensureReviewAsk(
-    `/api/v1/artifacts/${doc.id}`,
-    ref,
+    doc.issue ? `/api/v1/issues/${doc.issue}` : `/api/v1/artifacts/${doc.id}`,
+    doc.issue ? `dispatch://${doc.issue}` : ref,
     `Review the learned principle. Keep it if it reflects your answer, or restore the previous version if it does not.\n\n[Principles edit](${link})`,
     lesson.owner,
     stop
