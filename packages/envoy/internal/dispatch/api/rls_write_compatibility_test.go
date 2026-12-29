@@ -867,6 +867,19 @@ func compatibilityPartitions(t *testing.T, families map[string][]compatibilityDr
 func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	t.Parallel()
 	compatibilityPartitions(t, compatibilityDrives(t))
+	listed, err := parser.ParseFile(token.NewFileSet(), "rls_listed_writes_test.go", nil, 0)
+	if err != nil {
+		t.Fatalf("read the listed writes' entry functions: %v", err)
+	}
+	parts := 0
+	for _, declaration := range listed.Decls {
+		if entry, ok := declaration.(*ast.FuncDecl); ok && strings.HasPrefix(entry.Name.Name, listedWritePrefix) {
+			parts++
+		}
+	}
+	if parts != listedWriteParts {
+		t.Errorf("the listed writes have %d entry functions for %d parts", parts, listedWriteParts)
+	}
 }
 
 func (world *compatibilityWorld) serve(t *testing.T, route apiRoute, sent tourRequest) *httptest.ResponseRecorder {

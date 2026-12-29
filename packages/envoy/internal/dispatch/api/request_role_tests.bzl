@@ -48,7 +48,15 @@ _ISSUE_SURFACE_GROUPS = {
     "api_issue_v2_snapshot_loss_own_test": ["TestEveryV2ReadOfALostProjectGoesByTheGrantsOfItsSnapshot"],
     "api_issue_index_test": ["TestRequestStatementsSearchIssuesByIndexUnderRLS"],
     "api_issue_kept_relationships_test": ["TestKeptIssueRepliesFilterRelationshipsMadePrivate"],
-    "api_issue_recovered_admission_test": ["TestARecoveredAdmissionNamesTheBlockersItsReaderSees"],
+    "api_issue_recovered_admission_test": [
+        "TestARecoveredAdmissionNamesTheBlockersItsReaderSees",
+        "TestAnAdmissionGrantedBesideAHiddenBlockerIsRecoveredAsItWasAnswered",
+    ],
+    "api_issue_plan_admitted_reads_test": [
+        "TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork",
+        "TestATerminalPullRequestBoundByAPlanTellsAHiddenDependentOfItsInput",
+        "TestThePlanHolderOfAPrivateProjectSelectsItsPlan",
+    ],
     "api_issue_kept_projection_test": [
         "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",
         "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
@@ -356,6 +364,9 @@ _REQUEST_COMPATIBILITY_TESTS = [
 
 REQUEST_ROLE_TESTS = _ISSUE_SURFACE + _ISSUE_SNAPSHOT + _REQUEST_COMPATIBILITY_TESTS
 
+# The write comparison reads its own source for the entry function of each part.
+_REQUEST_WRITE_PREFIXES = ("TestEveryWriteRouteAnswers", "TestEverySessionActorWriteRouteAnswers")
+
 def request_role_tests(tags):
     """Declares each focused part, which runs api_test's own binary.
 
@@ -377,6 +388,7 @@ def request_role_tests(tags):
                 anchored(tests),
             ],
             check = "//packages/envoy/scripts:database_skips_check",
+            data = ["rls_listed_writes_test.go", "rls_write_compatibility_test.go"] if tests[0].startswith(_REQUEST_WRITE_PREFIXES) or name == "api_request_compatibility_test" else None,
             deadline = 60,
             services = ["postgres"],
             shared = True,

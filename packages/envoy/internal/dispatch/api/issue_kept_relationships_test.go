@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func keptRelationshipRequest(t *testing.T, rig *privateProjectRig, authorized bool, method, path, key string, body any) *httptest.ResponseRecorder {
@@ -478,6 +479,7 @@ func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
 			if strings.Contains(text, legionProjectOf(hidden)+"-") {
 				t.Errorf("the recovered grant names an issue of the hidden project %s: %s", legionProjectOf(hidden), text)
 			}
+			requireVisibleRecipients(t, rig.database, narrowed, legionProjectOf(target))
 			for field, want := range granted {
 				if !slices.Contains([]string{"blocked_by", "needs", "unmet_blockers", "write_recipients"}, field) && !reflect.DeepEqual(narrowed[field], want) {
 					t.Errorf("the recovered grant gives %s as %v, want the decision's %v", field, narrowed[field], want)
@@ -486,6 +488,59 @@ func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
 			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, legionProjectOf(target), "bob")
 			if listed, _ := recover("recover the grant of a private project as the daemon that lists it"); listed != text {
 				t.Errorf("the daemon that lists the private project recovers %s, want %s", listed, text)
+			}
+		})
+	}
+}
+
+func requireVisibleRecipients(t *testing.T, database *store.Store, answer map[string]any, project string) {
+	t.Helper()
+	recipients, _ := answer["write_recipients"].(map[string]any)
+	ids, _ := recipients["event_ids"].([]any)
+	if len(ids) == 0 {
+		t.Fatalf("the answer names no event of its write: %v", answer["write_recipients"])
+	}
+	events := make([]int64, len(ids))
+	for index, id := range ids {
+		events[index] = int64(id.(float64))
+	}
+	var projects []string
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(distinct coalesce(i.project_key, e.project_key, 'no project') order by coalesce(i.project_key, e.project_key, 'no project'))
+		from events e left join issues i on i.key = e.issue_key where e.id = any($1)`, events).Scan(&projects); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(projects, []string{project}) {
+		t.Errorf("the answer names the events %v of the projects %v, want %s alone", events, projects, project)
+	}
+}
+
+func TestAnAdmissionGrantedBesideAHiddenBlockerIsRecoveredAsItWasAnswered(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			target, hidden, visible := rig.issue.Key, rig.routeTour.issue(t).Key, rig.routeTour.issue(t).Key
+			seedExec(t, rig.database, "close both blockers", `update issues set status = 'done', closed_at = now() where key = any($1)`, []string{hidden, visible})
+			writeRule7Issue(t, rig, target, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{hidden, visible}})
+			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, legionProjectOf(hidden), "bob")
+			sequence, key := readIssueSequence(t, rig.database, target), uuid.NewString()
+			admit := func(what string) string {
+				t.Helper()
+				request := rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + target}},
+					tourRequest{As: rig.daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true, "status": "in_progress"}}, key)
+				answer := wantStatus(t, what, rig.serve(request), http.StatusOK)
+				text := answer.Body.String()
+				if read := decodeBody[map[string]any](t, answer); strings.Contains(text, hidden) || !reflect.DeepEqual(read["blocked_by"], []any{visible}) {
+					t.Errorf("%s names the blockers %v, want %s alone: %s", what, read["blocked_by"], visible, text)
+				}
+				return text
+			}
+			granted := admit("grant the admission beside a hidden blocker")
+			seedExec(t, rig.database, "lose the answer of the committed admission", `update request_keys set status = null, headers = null, response = null, leased_at = null
+				where idempotency_key = $1 and committed_at is not null`, key)
+			if recovered := admit("recover the grant"); recovered != granted {
+				t.Errorf("the recovered grant is %s, want it byte for byte: %s", recovered, granted)
 			}
 		})
 	}

@@ -391,7 +391,7 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 
 	request := withAdmittedCaller(t, rig.served, rig.caller.presenting(t, http.MethodGet, "/api/v1/events/log", scopedToken, nil))
 	who := rig.served.requestReader(request)
-	ctx := withRequestViewer(context.WithValue(request.Context(), countedRead{}, true), who)
+	ctx := withRequestViewer(context.WithValue(rig.served.requestContext(request.Context()), countedRead{}, true), who)
 	viewer, err := rig.served.requestViewer(ctx)
 	if err != nil {
 		t.Fatalf("resolve what the reader sees: %v", err)

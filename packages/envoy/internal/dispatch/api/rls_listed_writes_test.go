@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -52,7 +53,22 @@ func listedFirstPlanDrives(tour *routeTour) []compatibilityDrive {
 	return drives
 }
 
-const listedWriteParts = 6
+const (
+	listedWriteParts  = 6
+	listedWritePrefix = "TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart"
+)
+
+var listedWritesTaken = []string{
+	"PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}",
+	"POST /api/v1/issues/{key}/asks", "POST /api/v2/issues/{key}/asks",
+	"POST /api/v1/issues/{key}/claim", "PUT /api/v2/issues/{key}/claim",
+	"POST /api/v1/issues/{key}/messages", "POST /api/v2/issues/{key}/messages",
+	"POST /api/v1/issues/{key}/results", "POST /api/v2/issues/{key}/results",
+	"POST /api/v1/issues/{key}/status-writes", "POST /api/v2/issues/{key}/status-writes",
+	"POST /api/v2/issues/{key}/tasks/{task}/take",
+	"PUT /api/v1/issues/{key}/plans/{id}: a first plan of tasks", "PUT /api/v2/issues/{key}/plans/{id}: a first plan of tasks",
+	"PUT /api/v2/issues/{key}/runs/{run}/reports",
+}
 
 func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart1(t *testing.T) {
 	requireListedWrites(t, 0)
@@ -80,6 +96,9 @@ func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart6(t *testing
 
 func requireListedWrites(t *testing.T, part int) {
 	t.Helper()
+	if want := listedWritePrefix + strconv.Itoa(part+1); t.Name() != want {
+		t.Fatalf("%s runs the drives of %s", t.Name(), want)
+	}
 	t.Parallel()
 	worlds := []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
 	drives := compatibilityDrives(t)
@@ -112,6 +131,9 @@ func requireListedWrites(t *testing.T, part int) {
 	var refused []string
 	for name, answer := range answered {
 		if answer.Code >= http.StatusBadRequest {
+			if slices.Contains(listedWritesTaken, name) {
+				t.Errorf("%s is refused on both pools, so its comparison shows nothing: %d %s", name, answer.Code, answer.Body)
+			}
 			refused = append(refused, fmt.Sprintf("%d %s: %.200s", answer.Code, name, strings.TrimSpace(answer.Body.String())))
 		}
 	}

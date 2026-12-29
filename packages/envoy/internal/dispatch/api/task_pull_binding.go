@@ -85,7 +85,9 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		err := pool.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
 			ref.Repository, ref.Number).Scan(&boundIssue, &boundTask)
 		if err == nil {
-			if err := reads.checkTaskPullBinding(ctx, pool, issue, task, boundIssue, boundTask); err != nil {
+			if err := s.readIssueWritePreflight(ctx, func(q queryer) error {
+				return reads.checkTaskPullBinding(ctx, q, issue, task, boundIssue, boundTask)
+			}); err != nil {
 				return reads, err
 			}
 			continue

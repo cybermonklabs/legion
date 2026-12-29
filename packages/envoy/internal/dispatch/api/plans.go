@@ -148,14 +148,16 @@ func (s *server) admitTaskPlanWriter(r *http.Request, key string, input planReco
 	if writer.provesProjectDaemon(project) {
 		return nil
 	}
-	held, err := readTaskPlanHolder(r.Context(), s.deps.Store.Pool, key)
-	if err != nil {
-		return err
-	}
-	if !held.Recorded {
-		return errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
-	}
-	return requireTaskPlanSelection(r.Context(), s.deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession)
+	return s.readIssueWritePreflight(r.Context(), func(q queryer) error {
+		held, err := readTaskPlanHolder(r.Context(), q, key)
+		if err != nil {
+			return err
+		}
+		if !held.Recorded {
+			return errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
+		}
+		return requireTaskPlanSelection(r.Context(), q, writer, key, project, input.PlanAttempt, input.ArchitectSession)
+	})
 }
 
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
@@ -262,11 +264,13 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if err := requireTaskPlanSelection(ctx, s.deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		holder, err = readTaskPlanHolder(ctx, s.deps.Store.Pool, key)
+		err = s.readIssueWritePreflight(ctx, func(q queryer) error {
+			if err := requireTaskPlanSelection(ctx, q, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
+				return err
+			}
+			holder, err = readTaskPlanHolder(ctx, q, key)
+			return err
+		})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
