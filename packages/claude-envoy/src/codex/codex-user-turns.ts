@@ -116,7 +116,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               const outcome = await options.shellCommand?.(shellCmd, turn.body, delivery.id)
               if (outcome === undefined) return
               const commandOutcome =
-                outcome.refusal !== undefined ? "refused" : outcome.started ? "ran" : "refused"
+                outcome.refusal === "busy" ? "refused" : outcome.refusal !== undefined ? "not_sent" : outcome.started ? "ran" : "refused"
               await writes.answer(
                 () =>
                   options.reply(

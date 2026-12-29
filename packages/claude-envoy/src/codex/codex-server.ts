@@ -1960,8 +1960,7 @@ function startCodexThreadRuntime(
         {
           threadId: () => bound.session_id,
           isShuttingDown: () => stopping.signal.aborted,
-          isThreadOpen: (sid) =>
-            !stopping.signal.aborted && session !== undefined && bound.session_id === sid,
+          isThreadOpen: (sid) => session !== undefined && bound.session_id === sid,
           isThreadCurrent: (sid) => !stopping.signal.aborted && record.session_id === sid,
           workingDirectory: () => bound.cwd,
         },

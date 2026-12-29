@@ -40,7 +40,7 @@ export function createClaudeShellAdapter(
   const session: ShellSessionState = {
     sessionId: state.sessionId(),
     isShuttingDown: () => state.isShuttingDown(),
-    isSessionOpen: (sid) => state.isRelayOpen() && state.sessionId() === sid,
+    isSessionOpen: (sid) => state.sessionId() === sid,
     isSessionCurrent: (sid) => state.isCurrent() && state.sessionId() === sid,
     getWorkingDirectory: () => state.workingDirectory(),
   }

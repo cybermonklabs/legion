@@ -145,26 +145,36 @@ export function stopAllCommands(): void {
 }
 
 export interface CommandScope {
-  /** Wraps executeShellCommand and tracks the session for this scope. */
+  /** Wraps executeShellCommand and tracks live commands for this scope. */
   executeCommand: typeof executeShellCommand;
-  /** Stops only the commands this scope started, leaving other scopes intact. */
+  /** Stops only the live commands this scope owns, leaving other scopes intact. */
   stopAll: () => void;
 }
 
 /**
  * Creates an instance-scoped command tracker. Each extension instance creates
- * its own scope so that shutdown stops only the commands it started, while
- * commands owned by another instance continue normally.
+ * its own scope so that shutdown stops only the commands it owns, while
+ * commands owned by another instance continue normally. A session ID is
+ * tracked only while this scope's command is running; refused or completed
+ * commands release the session so another scope can use the same ID safely.
  */
 export function createCommandScope(): CommandScope {
-  const owned = new Set<string>();
+  const live = new Set<string>();
   return {
-    executeCommand(adapter, sessionId, command, line, options) {
-      owned.add(sessionId);
-      return executeShellCommand(adapter, sessionId, command, line, options);
+    async executeCommand(adapter, sessionId, command, line, options) {
+      const refused = checkShellRefusal(adapter, sessionId, line);
+      if (refused !== undefined) {
+        return { report: refused.refusal, refusal: refused.reason, started: false };
+      }
+      live.add(sessionId);
+      try {
+        return await executeShellCommand(adapter, sessionId, command, line, options);
+      } finally {
+        live.delete(sessionId);
+      }
     },
     stopAll() {
-      for (const sid of owned) stopSessionCommands(sid);
+      for (const sid of live) stopSessionCommands(sid);
     },
   };
 }

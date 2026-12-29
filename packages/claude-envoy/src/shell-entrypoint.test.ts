@@ -26,10 +26,11 @@ import { settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import { collected } from "../tests/row-deadline"
 import { NO_TRANSPILER_CACHE } from "../tests/transpiler-cache"
+import { personSendFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import { modSession } from "./mod-session"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "./user-turn-router"
-import { readUserTurnState, userTurnState, userTurnStateFile } from "./user-turn-state"
+import { userTurnState, userTurnStateFile } from "./user-turn-state"
 import { type ClaudeStop, createClaudeStop } from "./claude-stop"
 import { type CodexDelivery, createCodexDelivery } from "./codex/codex-delivery"
 import { codexInboxDirectory, inboxContext, putInbox, takeInbox } from "./codex/codex-inbox"
@@ -417,6 +418,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
 
   test("descendant killed: grandchild process terminated on stop", async () => {
     const pidFile = join(directory, "grandchild-claude.pid")
+    const parentPidFile = join(directory, "parent-claude.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const { adapter, state } = claudeAdapter(
       {},
@@ -426,15 +428,21 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         },
       },
     )
+    // The outer sh writes its own PID (the spawned bash's direct child).
+    // The inner sh writes its PID (a true grandchild). We verify they differ.
     const running = runClaudeShellCommand(
       adapter,
       state.sessionId,
-      `!sh -c '(sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`,
+      `!sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`,
       { limitMs: 10_000, messageId: "msg_desc" },
     )
     await started
 
     const grandchildPid = await readChildPid(pidFile)
+    const parentPid = await readChildPid(parentPidFile)
+
+    // The grandchild PID must differ from the outer shell's PID
+    expect(grandchildPid).not.toBe(parentPid)
 
     stopAllCommands()
     await running
@@ -585,6 +593,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
 
   test("descendant killed: grandchild process terminated on stop", async () => {
     const pidFile = join(directory, "grandchild-codex.pid")
+    const parentPidFile = join(directory, "parent-codex.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const { adapter, state } = codexAdapter(
       {},
@@ -597,12 +606,15 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
     const running = runCodexShellCommand(
       adapter,
       state.sessionId,
-      `!sh -c '(sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`,
+      `!sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`,
       { limitMs: 10_000, messageId: "msg_desc" },
     )
     await started
 
     const grandchildPid = await readChildPid(pidFile)
+    const parentPid = await readChildPid(parentPidFile)
+
+    expect(grandchildPid).not.toBe(parentPid)
 
     stopAllCommands()
     await running
@@ -1737,6 +1749,7 @@ describe("shell and model turn lifetimes are independent", () => {
 
   test("shutdown (stopAllCommands) kills running command and its grandchild processes", async () => {
     const pidFile = join(directory, "grandchild-shutdown.pid")
+    const parentPidFile = join(directory, "parent-shutdown.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const adapter = makeHostAdapter(
       {
@@ -1752,7 +1765,7 @@ describe("shell and model turn lifetimes are independent", () => {
         },
       },
     )
-    const cmd = `sh -c '(sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`
+    const cmd = `sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`
     const running = executeShellCommand(
       adapter,
       "ses_shutdown",
@@ -1763,6 +1776,9 @@ describe("shell and model turn lifetimes are independent", () => {
     await started
 
     const grandchildPid = await readChildPid(pidFile)
+    const parentPid = await readChildPid(parentPidFile)
+
+    expect(grandchildPid).not.toBe(parentPid)
 
     stopAllCommands()
     const outcome = await running
@@ -1775,6 +1791,7 @@ describe("shell and model turn lifetimes are independent", () => {
 
   test("timeout kills running command and its grandchild processes", async () => {
     const pidFile = join(directory, "grandchild-timeout.pid")
+    const parentPidFile = join(directory, "parent-timeout.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const adapter = makeHostAdapter(
       {
@@ -1790,7 +1807,7 @@ describe("shell and model turn lifetimes are independent", () => {
         },
       },
     )
-    const cmd = `sh -c '(sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`
+    const cmd = `sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`
     const running = executeShellCommand(
       adapter,
       "ses_timeout",
@@ -1801,6 +1818,9 @@ describe("shell and model turn lifetimes are independent", () => {
     await started
 
     const grandchildPid = await readChildPid(pidFile)
+    const parentPid = await readChildPid(parentPidFile)
+
+    expect(grandchildPid).not.toBe(parentPid)
 
     const outcome = await running
 
@@ -2612,5 +2632,146 @@ describe("production adapter acceptance: real host factories", () => {
 
     expect(getRunningCommand("ses_switch_old")).toBeUndefined()
     expect(getRunningCommand("ses_switch_new")).toBeUndefined()
+  })
+
+  test("scope reuse: completed command releases session so another scope can use it", async () => {
+    const scopeA = createCommandScope()
+    const scopeB = createCommandScope()
+    const st = claudeState("ses_reuse", directory)
+    const adapterA = createClaudeShellAdapter(st)
+    const adapterB = createClaudeShellAdapter(st)
+
+    // A runs and completes on ses_reuse
+    const outcomeA = await scopeA.executeCommand(
+      adapterA,
+      "ses_reuse",
+      "printf done_a",
+      "!printf done_a",
+      { messageId: "msg_reuse_a" },
+    )
+    expect(outcomeA.started).toBe(true)
+    expect(getRunningCommand("ses_reuse")).toBeUndefined()
+
+    // B starts a long command on the same session
+    const { promise: startedB, resolve: onB } = Promise.withResolvers<void>()
+    const runB = scopeB.executeCommand(
+      { ...adapterB, onCommandStarted: () => onB() },
+      "ses_reuse",
+      "sleep 60",
+      "!sleep 60",
+      { limitMs: 10_000, messageId: "msg_reuse_b" },
+    )
+    await startedB
+    expect(getRunningCommand("ses_reuse")).toBeDefined()
+
+    // A.stopAll must NOT kill B's command — A's ownership has ended
+    scopeA.stopAll()
+    expect(getRunningCommand("ses_reuse")).toBeDefined()
+
+    scopeB.stopAll()
+    await runB
+    expect(getRunningCommand("ses_reuse")).toBeUndefined()
+  })
+})
+
+describe("router shellCommand wiring control", () => {
+  const SESSION = "ses_router_shell"
+  const DIRECT = `notifications.agent.${SESSION}`
+  const MESSAGE_ID = "77777777-7777-4777-8777-777777777777"
+  let directory: string
+
+  beforeEach(() => {
+    directory = scratch()
+  })
+
+  afterEach(() => {
+    stopAllCommands()
+    rmSync(directory, { recursive: true, force: true })
+  })
+
+  function minimalRouter(shellCommand?: UserTurnRouterOptions["shellCommand"]) {
+    const link = {
+      connected: () => true,
+      request: async () => ({ text: "" }) as never,
+    }
+    const session = modSession({ link, warn: () => undefined })
+    const stateFile = userTurnStateFile(directory, SESSION)
+    const state = userTurnState(stateFile, { handled: [], commands: [], rows: [] })
+    const replies: Array<{ body?: string; command_outcome?: string }> = []
+    const router = createUserTurnRouter({
+      ...NO_TRANSCRIPT,
+      taken: async () => undefined,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => ({
+            message_id: MESSAGE_ID,
+            body: "!printf router_control",
+            delivery: "steer",
+          }),
+        }) as never,
+      effortPicked: () => undefined,
+      refreshSettings: () => undefined,
+      reply: async (_delivery, result) => {
+        replies.push(result)
+      },
+      session,
+      sessionId: () => SESSION,
+      state,
+      warn: () => undefined,
+      ...(shellCommand !== undefined ? { shellCommand } : {}),
+    })
+    return { router, replies }
+  }
+
+  function shellDelivery(): RenderInboundResult {
+    const raw = personSendFrame({
+      session: SESSION,
+      eventId: "evt-shell",
+      messageId: MESSAGE_ID,
+      body: "!printf router_control",
+    })
+    return renderInbound(raw, SESSION, DIRECT)
+  }
+
+  test("with shellCommand wired: shell delivery returns acceptedKind command", async () => {
+    const scope = createCommandScope()
+    const st: ClaudeShellState = {
+      sessionId: () => SESSION,
+      isShuttingDown: () => false,
+      isRelayOpen: () => true,
+      isCurrent: () => true,
+      workingDirectory: () => directory,
+    }
+    const adapter = createClaudeShellAdapter(st)
+    const { router, replies } = minimalRouter((command, line, messageId) =>
+      scope.executeCommand(adapter, SESSION, command, line, { messageId }),
+    )
+    const rendered = shellDelivery()
+    const prepared = await router.prepare(
+      rendered,
+      () => undefined,
+      () => undefined,
+    )
+    expect(prepared).toBeDefined()
+    expect(prepared?.acceptedKind).toBe("command")
+    prepared?.handoff()
+    await until("shell reply", () => replies.length > 0)
+    expect(replies[0]?.body).toContain("router_control")
+    expect(replies[0]?.command_outcome).toBe("ran")
+    await router.idle()
+  })
+
+  test("control: without shellCommand, same delivery is NOT classified as command", async () => {
+    const { router } = minimalRouter()
+    const rendered = shellDelivery()
+    const prepared = await router.prepare(
+      rendered,
+      () => undefined,
+      () => undefined,
+    )
+    // Without shellCommand, the router classifies ! body as a plain turn
+    // or a mod command, never as acceptedKind "command"
+    expect(prepared?.acceptedKind).not.toBe("command")
+    await router.idle()
   })
 })
