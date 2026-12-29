@@ -203,7 +203,7 @@ service_test rule //packages/envoy/sub:smoke
         rows = 'source file //scripts:BUILD\n'
         self.comparison(rows)
         log = self.stub_go()
-        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
         self.assertFalse(log.exists())
         result = self.select(head, rows, mode=('required',))
         self.assertEqual('', result.stdout)
@@ -321,7 +321,7 @@ service_test rule //packages/envoy/sub:smoke
         result = self.select(head, rows, fails=True)
         self.assertIn("'scripts/moved' needs vet coverage", result.stderr)
         self.assertFalse(log.exists())
-        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
 
     def test_new_nested_module_cannot_hide_existing_sources_from_tools(self):
         self.write('tools/go.mod')
@@ -339,6 +339,23 @@ service_test rule //packages/envoy/sub:smoke
         self.comparison('')
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
+
+    def test_larger_checks_workspace_inputs_on_add_change_and_delete(self):
+        inputs = ('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
+                  'packages/daemon/docker/worker.Dockerfile')
+        for path in (*inputs, 'other/go.work', 'other/go.mod.bak', 'other/worker.Dockerfile'):
+            for operation in ('add', 'change', 'delete'):
+                with self.subTest(path=path, operation=operation):
+                    if operation == 'delete':
+                        (self.root / path).unlink()
+                    else:
+                        self.write(path, operation)
+                    self.git('add', '-A', '--', path)
+                    self.git('commit', '-qm', 'fixture')
+                    head = self.git('rev-parse', 'HEAD')
+                    result = self.select(head, 'source file //:BUILD.bazel\n', mode=('larger',))
+                    self.base = head
+                    self.assertEqual(['//bazel/go:check_go_work_sum'] if path in inputs else [], result.stdout.splitlines())
 
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
@@ -509,7 +526,7 @@ sh_test rule //pkg/new:moved
             result = subprocess.run(['bash', '-c', inventory['run']], cwd=self.root, text=True, capture_output=True,
                                     env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertIn('Full selection checks the test inventory.', result.stdout)
+            self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
