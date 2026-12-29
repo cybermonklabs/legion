@@ -152,7 +152,7 @@ func tildesThatOpenAPair(text []byte, previous rune) map[int]bool {
 	return openers
 }
 
-func signsThatOpenAPair(nodes []*Node, label bool) map[typedSign]bool {
+func signsThatOpenAPair(nodes []*Node, tableCell, label bool) map[typedSign]bool {
 	openers, waiting, marked, openLabels := map[typedSign]bool{}, map[byte][]typedSign{}, map[byte]bool{}, 0
 	for _, node := range nodes {
 		for _, mark := range node.Marks {
@@ -160,8 +160,9 @@ func signsThatOpenAPair(nodes []*Node, label bool) map[typedSign]bool {
 		}
 	}
 	for index, node := range nodes {
-		link := HasMark(node, "link")
-		if node.Type != "text" || HasMark(node, "inlineCode") || link && !label && literalLength(node.Text) == len(node.Text) {
+		link, marks := HasMark(node, "link"), visibleMarks(node.Marks)
+		bare := isAngleURLLink(node, marks, tableCell) || isBareURLLink(node, marks, tableCell) || isBareWWWLink(node, marks, tableCell)
+		if node.Type != "text" || HasMark(node, "inlineCode") || bare && !label {
 			continue
 		}
 		before := byte('!')
@@ -232,7 +233,7 @@ func (r *renderer) writeBesideAddresses(nodes []*Node, prefix string, context in
 	fused := r.writeWithAddresses(addresses, nodes, prefix, context, spelling)
 	written := string(r.b.Bytes()[from:])
 	if !fused && addresses.needALink(written, from) {
-		linked := &typedAddresses{openingSigns: signsThatOpenAPair(nodes, false)}
+		linked := &typedAddresses{openingSigns: signsThatOpenAPair(nodes, context.tableCell, false)}
 		r.b.Truncate(from)
 		r.writeWithAddresses(linked, nodes, prefix, context, spelling)
 		if r.linkAddressesThatTakeAnEscape(linked, from, context.tableCell) {
@@ -295,7 +296,7 @@ func (r *renderer) linkAddressesThatTakeAnEscape(addresses *typedAddresses, from
 		}
 		at := r.b.Len()
 		label := []*Node{address.link}
-		r.addresses = &typedAddresses{openingSigns: signsThatOpenAPair(label, true)}
+		r.addresses = &typedAddresses{openingSigns: signsThatOpenAPair(label, tableCell, true)}
 		r.writeInlineNodes(label, "", inlineContext{tableCell: tableCell}, runSpelling{angleURLs: true})
 		r.addresses = nil
 		if link := string(r.b.Bytes()[at:]); strings.HasPrefix(link, "[") && strings.HasSuffix(written[:start], "!") {
