@@ -166,7 +166,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		recomposed = &recomposedCatchUp{tree: state, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason),
 			decided: payload.CatchUp.Decided}
 		if kept := payload.CatchUp.Kept; kept != nil {
-			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, *kept)
+			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, kept.Decisions, kept.KeptApproval)
 			if err != nil {
 				return err
 			}
