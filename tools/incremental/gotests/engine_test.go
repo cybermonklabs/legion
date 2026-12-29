@@ -83,13 +83,11 @@ func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
 	// Without a workspace, nothing above the project is behind the analysis. Other programs make files there.
 	h.env = []string{"GOWORK=off"}
 	store := t.TempDir()
-	h.engine(program, store)
+	h.kept(program, store)
 	expect := func(what string, analysed int, tests ...string) {
 		t.Helper()
 		ran, times := h.engine(program, store)
-		if len(tests) == 0 {
-			tests = []string{"TestSkips"}
-		} else if tests[0] == "all" && len(ran) == 12 {
+		if len(tests) == 1 && tests[0] == "all" && len(ran) == 12 {
 			tests = ran
 		}
 		slices.Sort(tests)
@@ -100,8 +98,6 @@ func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
 			t.Errorf("after %s the plug-in analysed the binary %d times, want %d", what, times, analysed)
 		}
 	}
-	// A test that skips itself runs each time, and a run needs the analysis.
-	expect("no edit", 1)
 	h.write("shape/aaa.go", "package shape\n\nfunc init() {}\n")
 	expect("a new first file with an empty init", 1, "all")
 	h.write("shape/special.go", "//go:build special\n\npackage shape\n\nvar Loaded = make([]int, len(\"x\"))\n")
@@ -114,10 +110,8 @@ func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
 	h.env = append(h.env, "GOFLAGS=-tags=special")
 	expect("a variable that changes how the go command builds", 1, "all")
 	// The variable itself runs each test once, whatever the analysis rests on. An analysis from before it shows here.
-	expect("no edit after that variable", 1)
+	expect("no edit after that variable", 0)
 	h.edit("go.mod", "go 1.24", "go 1.25")
 	expect("the language version of the module", 1, "all")
-
-	h.edit("project_test.go", `func TestSkips(t *testing.T) { t.Skip("not today") }`, "")
-	h.kept(program, store)
+	expect("no edit, once more", 0)
 }

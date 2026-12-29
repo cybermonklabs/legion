@@ -56,7 +56,6 @@ func TestTheEngineAsksAgainWhereAnotherModuleOfTheWorkspaceChanged(t *testing.T)
 		h.write(dir+"/x.go", "package x\n\nfunc Name() string { return \""+name+"\" }\n")
 	}
 	h.write("x_test.go", "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/x\"\n)\n\nfunc TestVersion(t *testing.T) { t.Log(x.Name()) }\n")
-	h.edit("project_test.go", `func TestSkips(t *testing.T) { t.Skip("not today") }`, "")
 	store := t.TempDir()
 	h.kept(engine, store)
 	h.edit("other/go.mod", "v1.0.0", "v1.1.0")
@@ -106,7 +105,6 @@ func TestTheEngineAsksAgainWhereTheGoCommandReadsOtherSettings(t *testing.T) {
 	// A variable counts before the settings file, so the process must not hold one of its own.
 	h.unset = []string{"GOFLAGS", "GOENV"}
 	h.env = []string{"GOWORK=off", "XDG_CONFIG_HOME=" + filepath.Join(config, "without")}
-	h.edit("project_test.go", `func TestSkips(t *testing.T) { t.Skip("not today") }`, "")
 	store := t.TempDir()
 	h.kept(engine, store)
 	h.env = []string{"GOWORK=off", "XDG_CONFIG_HOME=" + filepath.Join(config, "with")}

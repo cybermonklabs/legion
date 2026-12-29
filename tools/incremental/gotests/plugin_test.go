@@ -395,13 +395,9 @@ func (h *host) edit(name, from, to string) {
 // that used what the edit changed. Nobody sees which test read a variable that the engine gives, so each counts for all.
 func edits(h *host, settle func() []string) {
 	t := h.t
-	always := []string{"TestSkips"}
 	all := []string{"ExampleGreeting", "TestArea", "TestConfig", "TestCount", "TestDescribe", "TestGreeting", "TestHookIsRead", "TestHookIsSet", "TestServerFirst", "TestServerSecond", "TestSkips", "TestWritesItsOwn"}
 	expect := func(what string, tests ...string) {
 		t.Helper()
-		if len(tests) < len(all) {
-			tests = append(slices.Clone(always), tests...)
-		}
 		slices.Sort(tests)
 		if got := settle(); !slices.Equal(got, tests) {
 			t.Errorf("after %s these ran:\n  %s\nwant\n  %s", what, strings.Join(got, " "), strings.Join(tests, " "))

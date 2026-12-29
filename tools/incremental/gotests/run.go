@@ -72,10 +72,12 @@ type process struct {
 	binary, dir string
 	// made is the directory that this plug-in built the binary in. It is empty where somebody else gave the binary.
 	made string
-	// caches are the directories that the go command remembers in.
-	caches []part
-	limits limits
-	holdsC bool
+	// caches are the directories that the go command remembers in, and results says that it could have taken the result of a
+	// test from there.
+	caches  []part
+	results bool
+	limits  limits
+	holdsC  bool
 }
 
 // arenas is the variable for how many arenas the C library's malloc may have. Where it is not set, malloc counts the
@@ -156,7 +158,7 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	if err != nil {
 		return p, fmt.Errorf("%s started no test: %w", command[0], err)
 	}
-	p.blind = p.read(p.home.marks(), string(number)+".jsonl")
+	p.blind, p.results = p.read(p.home.marks(), string(number)+".jsonl"), p.home.results()
 	return p, nil
 }
 
@@ -375,7 +377,9 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 				{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
 			}, nil
 		}
-		r.Parts = append(r.Parts, p.caches...)
+		if !p.results {
+			r.Parts = append(r.Parts, p.caches...)
+		}
 		if r.Word == "skip" {
 			r.Outputs = map[string]any{"word": map[string]string{"text": r.Word}}
 		}
@@ -404,14 +408,20 @@ var container = []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/c
 
 // cachesOf gives the build cache of a go command with these settings. It is the memory of that command and of the tools that it
 // starts, and it is another one after each link and on each machine. They look by a digest of all that an entry was made from,
-// so what is there changes how long a test takes and not what it finds. What any other program uses there counts.
+// so what is there changes how long a test takes and not what it finds. The result of a test is not found so (home.results).
+// What any other program uses there counts.
 func cachesOf(settings map[string]string) []part {
 	cache, tools := settings["GOCACHE"], settings["GOTOOLDIR"]
 	if !filepath.IsAbs(cache) || !filepath.IsAbs(tools) || !filepath.IsAbs(settings["GOROOT"]) {
 		return nil
 	}
+	// A file there has two names in a record where a link is on the way.
+	files := []string{cache}
+	if real, err := filepath.EvalSymlinks(cache); err == nil && real != cache {
+		files = append(files, real)
+	}
 	by, _ := filepath.Glob(filepath.Join(tools, "*"))
-	return []part{{Files: []string{cache}, Asked: []any{}, By: append(by, filepath.Join(settings["GOROOT"], "bin", "go"))}}
+	return []part{{Files: files, Asked: []any{}, By: append(by, filepath.Join(settings["GOROOT"], "bin", "go"))}}
 }
 
 // both are the names that a declaration of this name has in the package under test and in its external test

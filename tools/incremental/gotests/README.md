@@ -78,9 +78,19 @@ Two things are different for such a test than under `go test`:
 - A go command that gets an environment without that variable counts in the user's files, and the test then runs each time.
 
 What `go build` finds or puts into the build cache (`GOCACHE`) is no input of the test: it is another file after each link and on each machine, and changes only how long the test takes.
+What is there counts as right, as it does for `go build`.
 That holds only for the go command and its tools, in the cache that this plug-in itself uses.
 A test runs again when a file there changes that its own code, a script or any other program read.
 A test that gives its go command another cache rests on what is there.
+
+For a test that starts `go test`, all of the cache counts.
+The go command can take a result from there, and then nobody sees what the inner test would use.
+So such a test runs each time if `go test` links a binary, as it does with `-count=1`.
+The plug-in reads from the go command's own counts whether it was `go test` (`results` in `marked.go`).
+For a new version of Go, `TestAResultThatGoTestTakesFromItsCacheCounts` shows whether that still holds. It needs the engine's program in `INCREMENTAL_ENGINE`.
+
+A test can also ask the go command what its cache holds, as `go build -v` tells it.
+Such a test is kept when only that changes.
 
 ## A test that skips itself
 

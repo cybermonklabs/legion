@@ -528,6 +528,18 @@ func TestReadsTheCounters(t *testing.T) {
 	}
 }
 
+// goes gives what the go command says in the project.
+func (w *watching) goes(args ...string) string {
+	w.t.Helper()
+	cmd := exec.Command("go", args...)
+	cmd.Dir, cmd.Env = w.root, w.environ()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		w.t.Fatal(args, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // The build cache is the go command's own memory. A link writes into it each time, and no test runs for that. What another program
 // reads there is an input as any other file.
 func TestTheBuildCacheIsAnInputOnlyOfWhatIsNotTheGoCommand(t *testing.T) {
@@ -575,30 +587,33 @@ func TestHasItsOwnCache(t *testing.T) {
 }
 `,
 	})
-	own := t.TempDir()
-	w.env = append(w.env, "OWN_CACHE="+own)
-	command := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("go", args...)
-		cmd.Dir, cmd.Env = w.root, w.environ()
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatal(args, err, string(out))
-		}
-		return strings.TrimSpace(string(out))
+	// A file has two names where a link is on the way to it.
+	own, link := t.TempDir(), filepath.Join(t.TempDir(), "cache")
+	if err := os.Symlink(w.goes("env", "GOCACHE"), link); err != nil {
+		t.Fatal(err)
 	}
+	w.unset = append(w.unset, "GOCACHE")
+	w.env = append(w.env, "OWN_CACHE="+own, "GOCACHE="+link)
 	w.settled()
-	command("build", "-o", filepath.Join(t.TempDir(), "tool"), "./tool")
+	w.goes("build", "-o", filepath.Join(t.TempDir(), "tool"), "./tool")
 	w.expect("somebody else linked the same program")
+	// The compiler wrote this one, and the linker read it.
+	if err := os.Remove(w.goes("list", "-export", "-f", "{{.Export}}", "./tool")); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("an entry is gone that only the go command and its tools used")
 	w.write("tool/main.go", "package main\n\nfunc main() { println(\"two\") }\n")
 	w.expect("an edit to the program", "TestLinks")
 
-	entry := command("list", "-export", "-f", "{{.Export}}", "./lib")
+	entry := w.goes("list", "-export", "-f", "{{.Export}}", "./lib")
 	was, err := os.ReadFile(entry)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(entry, append(was, 0), 0o644); err != nil {
+	// Of another size, the go command would not take it and would make the entry again.
+	other := slices.Clone(was)
+	other[len(other)-1]++
+	if err := os.WriteFile(entry, other, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	w.expect("another text in an entry that two tests read", "TestReadsAnEntry", "TestStartsAScript")
@@ -617,6 +632,139 @@ func TestHasItsOwnCache(t *testing.T) {
 	w.expect("an empty cache of its own", "TestHasItsOwnCache")
 }
 
+// Where go test takes a result from its cache, the test does not run, and nobody sees what it would use.
+func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":     "package project\n",
+		"in/in.go": "package in\n",
+		"in/in_test.go": `package in
+
+import (
+	"os/exec"
+	"testing"
+)
+
+func TestIn(t *testing.T) {
+	// Go's logger does not hear of this file, so the go command does not know it either.
+	if out, err := exec.Command("/bin/cat", "said.txt").Output(); err != nil || string(out) != "good" {
+		t.Fatal(string(out), err)
+	}
+}
+`,
+		"in/said.txt": "good",
+		"p_test.go": `package project
+
+import (
+	"os/exec"
+	"testing"
+)
+
+func TestOuter(t *testing.T) {
+	if out, err := exec.Command("go", "test", "./in").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+}
+`,
+	})
+	w.args = append(w.args, ".")
+	// The results of the user's own tests stay as they are.
+	w.unset, w.env = append(w.unset, "GOCACHE"), append(w.env, "GOCACHE="+t.TempDir())
+	w.settled()
+	w.write("in/said.txt", "bad")
+	w.expect("an edit to what the inner test reads", "TestOuter")
+	w.expect("go test took the old result, so the test passed")
+	w.goes("clean", "-testcache")
+	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
+		t.Errorf("WRONG KEEP: the inner test now runs and fails, and the engine says %q", lines)
+	}
+}
+
+// Of a source that it had before, the go command has the imports in its cache, by the time and the size of the file.
+func TestATestThatListsAPackageRunsWhereAnImportComesToIt(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":       "package project\n",
+		"lib/lib.go": "package lib\n",
+		"p_test.go":  "package project\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestLists(t *testing.T) {\n\tout, err := exec.Command(\"go\", \"list\", \"-f\", \"{{.Imports}}\", \"./lib\").CombinedOutput()\n\tif err != nil {\n\t\tt.Fatal(err, string(out))\n\t}\n\tt.Log(string(out))\n}\n",
+	})
+	w.args = append(w.args, ".")
+	// It takes no file into the cache that is younger than two seconds.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(w.root, "lib", "lib.go"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		w.goes("list", "-f", "{{.Imports}}", "./lib")
+	}
+	w.settled()
+	w.write("lib/lib.go", "package lib\n\nimport _ \"strings\"\n")
+	w.expect("another import", "TestLists")
+}
+
+// What a go command runs besides its own tools must not use the cache, or such a test runs each time. With another version of Go
+// that can be another program.
+func TestNoGoCommandLeavesAFileOfTheCacheInARecord(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":         "package project\n",
+		"lib/lib.go":   "package lib\n\nfunc One() int { return 1 }\n",
+		"tool/main.go": "package main\n\nimport \"example.com/project/lib\"\n\nfunc main() { println(lib.One()) }\n",
+		"c/main.go":    "package main\n\n// #include <stdio.h>\n// static int two(void) { return 2; }\nimport \"C\"\n\nfunc main() { println(C.two()) }\n",
+		"p_test.go": `package project
+
+import (
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func run(t *testing.T, args ...string) {
+	if out, err := exec.Command("go", args...).CombinedOutput(); err != nil {
+		t.Fatal(args, err, string(out))
+	}
+}
+
+func TestVet(t *testing.T) { run(t, "vet", "./tool") }
+
+func TestFix(t *testing.T) { run(t, "fix", "-diff", "./tool") }
+
+func TestRun(t *testing.T) { run(t, "run", "./tool") }
+
+func TestDoc(t *testing.T) { run(t, "doc", "./lib") }
+
+func TestList(t *testing.T) { run(t, "list", "-export", "-deps", "./tool") }
+
+func TestTool(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "tool")
+	run(t, "build", "-o", program, "./tool")
+	run(t, "tool", "nm", program)
+}
+
+func TestC(t *testing.T) {
+	if _, err := exec.LookPath("gcc"); err != nil {
+		t.Skip(err)
+	}
+	run(t, "build", "-o", filepath.Join(t.TempDir(), "c"), "./c")
+	run(t, "run", "./c")
+}
+`,
+	})
+	w.args = append(w.args, ".")
+	w.unset, w.env = append(w.unset, "CGO_ENABLED"), append(w.env, "CGO_ENABLED=1")
+	w.settled()
+	cache, err := filepath.EvalSymlinks(w.goes("env", "GOCACHE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for test := range w.run() {
+		out, err := exec.Command(w.program, "show", "--store", w.store, root+test).Output()
+		if err != nil || !strings.Contains(string(out), "/bin/go") {
+			t.Fatalf("the record of %s does not name the go command: %v\n%.600s", test, err, out)
+		}
+		if _, file, found := strings.Cut(string(out), `{"file":"`+cache+"/"); found {
+			t.Errorf("the record of %s names a file of the cache: %.90s", test, file)
+		}
+	}
+}
+
 func TestATestThatSkipsItselfIsKeptUntilWhatMadeItSkipChanges(t *testing.T) {
 	w := watch(t, map[string]string{
 		"p.go": "package project\n",
@@ -632,15 +780,30 @@ func TestSkips(t *testing.T) {
 		t.Skip(err)
 	}
 }
+
+func TestSkipsWithoutAName(t *testing.T) {
+	if os.Getenv("PROJECT_NAME") == "" {
+		t.Skip("no name")
+	}
+}
 `,
 	})
+	w.unset = append(w.unset, "PROJECT_NAME")
 	w.settled()
-	if said := w.run()["TestSkips"]; !strings.Contains(said, "skip") {
-		t.Errorf("a test that was kept and that skipped itself: %q", said)
+	for test, said := range w.run() {
+		if !strings.HasPrefix(said, "kept (skip)") {
+			t.Errorf("%s was kept and skipped itself: %q", test, said)
+		}
 	}
 	w.write("wanted.txt", "")
 	w.expect("the file is there that it looks for", "TestSkips")
 	if said := w.run()["TestSkips"]; !strings.HasPrefix(said, "kept ") || strings.Contains(said, "skip") {
+		t.Errorf("a test that no longer skips itself: %q", said)
+	}
+	w.env = append(w.env, "PROJECT_NAME=one")
+	// Nobody sees which test reads a variable, so each runs.
+	w.expect("the variable is there that the other one looks for", "TestSkips", "TestSkipsWithoutAName")
+	if said := w.run()["TestSkipsWithoutAName"]; !strings.HasPrefix(said, "kept ") || strings.Contains(said, "skip") {
 		t.Errorf("a test that no longer skips itself: %q", said)
 	}
 	w.store, w.blind = t.TempDir(), true
@@ -648,7 +811,7 @@ func TestSkips(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		w.expect("a run that nobody watched", "TestSkips")
+		w.expect("a run that nobody watched", "TestSkips", "TestSkipsWithoutAName")
 	}
 }
 

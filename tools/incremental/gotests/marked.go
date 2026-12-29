@@ -131,6 +131,17 @@ func (h home) temp() string { return filepath.Join(string(h), "tmp") }
 // commands of the user share, and each run finds others there. A test that reads those is still one that read them.
 func (h home) counters() string { return filepath.Join(string(h), "counters") }
 
+// results says whether a go command here could have taken the result of a test from its cache. It finds that by what the test
+// told Go's logger, and what else the test used nobody sees where it does not run. Each go command counts its name, and one that
+// counted nothing here could be go test too.
+func (h home) results() bool {
+	files, _ := filepath.Glob(filepath.Join(h.counters(), "local", "go@*.count"))
+	return len(files) == 0 || slices.ContainsFunc(files, func(name string) bool {
+		said, err := os.ReadFile(name)
+		return err != nil || strings.Contains(string(said), "go/subcommand:test")
+	})
+}
+
 // marks is where the recorder's hook writes, which makes it.
 func (h home) marks() string { return filepath.Join(string(h), "marks") }
 
