@@ -1300,7 +1300,7 @@ Three clockless checks run in the regular `chromium` project:
 
 - `e2e/selection-in-view-boxes.e2e.ts` checks that another reader's typing leaves the full-document selection focused and that the in-view check measures no box beyond its focus node.
 - `e2e/block-places.e2e.ts` compares the margin's placement reports with a full read after a remote character, wrapped text and a new block.
-- `e2e/inbox-dismissed-scale.e2e.ts` checks the rendered window over 5,000 dismissals, cursor paging, keyboard selection and restoring a row.
+- `e2e/inbox-dismissed-scale.e2e.ts` checks the rendered window over 1,000 dismissals, cursor paging, keyboard selection and restoring a row.
 
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn, with no long task over 500 ms from

@@ -1,4 +1,4 @@
-/** @stack real the real server's first Dismissed page over thousands of stored dismissals:
+/** @stack real the real server's first Dismissed page over a thousand stored dismissals:
  *  draws a window of its rows, follows the cursor and restores a row */
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
@@ -27,16 +27,19 @@ async function expectEmptyInbox(login: string): Promise<void> {
   expect(asks, `${login}'s Inbox asks`).toHaveLength(0);
 }
 
-// SLOW(>=2s): 5,000 threads seeded and dismissed, three more pages and 30 selection steps.
-test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
+// Five full pages of 200: each of the four pages the row loads is full and has a next cursor,
+// so "Show more" and every cursor the row follows are read as over a larger pile.
+const DISMISSED = 1_000;
+
+// SLOW(>=2s): 1,000 threads seeded and dismissed, three more pages and 30 selection steps.
+test("the Dismissed view draws a window of its rows over a thousand dismissed", async ({
   browser,
 }) => {
-  test.setTimeout(300_000);
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
-  await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
-  expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
+  await seedDismissedThreads({ count: DISMISSED, issueKey: pile.key, prefix: "Mirror" });
+  expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(DISMISSED);
   await expectEmptyInbox("alice");
 
   const alice = await asUser(browser, "alice");
