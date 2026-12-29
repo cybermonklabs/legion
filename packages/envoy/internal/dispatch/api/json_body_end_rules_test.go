@@ -192,3 +192,35 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 		}
 	}
 }
+
+func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
+	t.Parallel()
+	walked := 0
+	for _, route := range readOnlyTable() {
+		if route.Version != apiV2 || route.DelegationState == "" {
+			continue
+		}
+		walked++
+		for _, row := range []struct {
+			name, body string
+			delegated  bool
+			want       string
+		}{
+			{"a delegated caller's list", `[]`, true, "INVALID_JSON"},
+			{"a delegated caller's permitted state", `{"state":"` + route.DelegationState + `"}`, true, ""},
+			{"another caller's list", `[]`, false, "STATE_INVALID"},
+		} {
+			request := rawJSONRequest(route.Method, "/walked", row.body)
+			if row.delegated {
+				request = markedDelegated(request)
+			}
+			_, err := mustV2Decoder(route).readBody(request)
+			if got := refusalCodeOf(err); got != row.want {
+				t.Errorf("%s %s, %s: %q (%v), want %q", route.Method, route.Pattern, row.name, got, err, row.want)
+			}
+		}
+	}
+	if walked == 0 {
+		t.Fatal("no /api/v2 route has a delegated state")
+	}
+}
