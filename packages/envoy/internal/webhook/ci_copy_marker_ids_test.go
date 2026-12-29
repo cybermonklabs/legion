@@ -21,7 +21,7 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 		t.Run(tc.event, func(t *testing.T) {
 			t.Parallel()
 			var epoch int64
-			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil))
+			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)))
 			epoch = addCopyStream(t, rig.js, 12*time.Hour)
 			stored := func(t *testing.T, delivery string, withIDs bool, held int) map[string]any {
 				t.Helper()
