@@ -493,6 +493,7 @@ async function bootDirectSession(
     readonly sessionID?: string;
     readonly contextUsage?: () => ContextUsage | undefined;
     readonly hostSessionID?: () => string;
+    readonly setInterval?: SessionContext["setInterval"];
     readonly cwd?: string;
     readonly ensureOnDisk?: () => Promise<void>;
     readonly sideTurn?: (prompt: string) => string | Promise<string>;
@@ -622,6 +623,7 @@ async function bootDirectSession(
       ...(options.withdrawQueued !== undefined && { withdrawQueued: options.withdrawQueued }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
+      ...(options.setInterval !== undefined && { setInterval: options.setInterval }),
       ...(options.sideTurn !== undefined && {
         runEphemeralTurn: async ({ promptText }: { readonly promptText: string }) => ({
           replyText: (await options.sideTurn?.(promptText)) ?? "",
@@ -1304,19 +1306,19 @@ describe("the live view's stop", () => {
     expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a Send whose accept Dispatch has not answered when Stop arrives is not withdrawn: Stop's answer names nothing, and the Send reaches the host after the stop", async () => {
+  test("a Stop that comes while a Send's take is in flight aborts the turn at once, withdraws the Send once Dispatch accepts it, and names it in its answer", async () => {
     const host = createQueuedInputHost();
     const answer = Promise.withResolvers<AcceptAnswer>();
-    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
-      "open-accept",
-      { ...host, accept: () => answer.promise, idle: () => false }
-    );
+    const { accepts, agent, emit, fixture, inputs, replies } = await bootStop("open-accept", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
     await watch();
     await emit("agent_start");
     const turnId = running();
     agent.push(directDispatchEnvelope("steer", "open-accept"), "open-accept-claim");
-    await until("the Send's accept to reach Dispatch", () => accepts.length === 1);
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
     await interrupt(turnId, "open-accept-stop");
     expect(host.calls).toEqual([
       { kind: "withdraw", tags: [], options: { forInterrupt: true }, sessionID: session },
@@ -1324,13 +1326,115 @@ describe("the live view's stop", () => {
       { kind: "after-withdraw" },
     ]);
     await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-    expect(answers("open-accept-stop")).toEqual([stopped]);
-    expect(inputs).toEqual([]);
+    expect(answers("open-accept-stop")).toEqual([]);
     answer.resolve({ accepted: true });
-    await settled("the Send to reach the host after the stop", delivered(1));
-    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    await until("the Stop's answer", () => answers("open-accept-stop").length === 1);
+    expect(answers("open-accept-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    await until("the withdrawn Send's claim to settle", () =>
+      relayAnswers("open-accept-claim").includes("done")
+    );
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(host.queued).toEqual([]);
+    expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+    expect(stopEntries(fixture)).toEqual([
+      {
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+      },
+    ]);
+    expect(relayAnswers("open-accept-claim")).toEqual(["received", "done"]);
+    expect(replies).toEqual([]);
+  });
+
+  test("a Stop that comes while a Send's take is in flight names nothing when Dispatch refuses the take, and the Send is not injected", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, emit, fixture, inputs, replies } = await bootStop("refused-accept", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "refused-accept"), "refused-accept-claim");
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(turnId, "refused-accept-stop");
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    expect(answers("refused-accept-stop")).toEqual([]);
+    answer.resolve({ status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" });
+    await until("the Stop's answer", () => answers("refused-accept-stop").length === 1);
+    expect(answers("refused-accept-stop")).toEqual([stopped]);
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(host.queued).toEqual([]);
     expect(stopEntries(fixture)).toEqual([]);
     expect(replies).toEqual([]);
+  });
+
+  test("a throwing abort leaves a Send whose take is in flight to reach the host", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, delivered, emit, fixture } = await bootStop("throws-during-take", {
+      ...host,
+      abort: () => {
+        throw new Error("abort failed during the take");
+      },
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "throws-during-take"));
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(running(), "throws-during-take-stop");
+    answer.resolve({ accepted: true });
+    await settled("the Send to reach the host", delivered(1));
+    expect(answers("throws-during-take-stop")).toEqual([
+      {
+        outcome: "cannot_stop",
+        reason: "Oh My Pi's abort failed: abort failed during the take",
+        v: protocol,
+      },
+    ]);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("a run that starts while a Stop waits for a Send's take is a turn of its own, which a later Stop aborts", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, emit } = await bootStop("run-during-take", {
+      ...host,
+      accept: () => answer.promise,
+      idle: () => false,
+    });
+    const aborted = { messages: [{ role: "assistant", stopReason: "aborted" }] };
+    await watch();
+    await emit("agent_start");
+    const first = running();
+    agent.push(directDispatchEnvelope("steer", "run-during-take"));
+    await until("the Send's take to reach Dispatch", () => accepts.length === 1);
+    await interrupt(first, "first-run-stop");
+    await emit("agent_end", aborted);
+    expect(frames(session).at(-1)?.running).toBe(false);
+    await emit("agent_start");
+    const second = running();
+    expect(second).not.toBe(first);
+    await interrupt(second, "second-run-stop");
+    expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(2);
+    await emit("agent_end", aborted);
+    expect(answers("second-run-stop")).toEqual([stopped]);
+    expect(answers("first-run-stop")).toEqual([]);
+    await emit("agent_start");
+    const third = running();
+    answer.resolve({ accepted: true });
+    await until("the first Stop's answer", () => answers("first-run-stop").length === 1);
+    expect(answers("first-run-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(running()).toBe(third);
   });
 
   test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
@@ -6523,6 +6627,7 @@ describe("envoy OMP extension", () => {
           host: machineID(),
           plugin: "@sjawhar/pi-envoy",
           plugin_version: packageVersion,
+          transcript_sources: { kind: "incomplete", sessions: [] },
         },
       },
       {
@@ -16057,9 +16162,101 @@ describe("envoy OMP extension", () => {
         host: machineID(),
         plugin: "@sjawhar/pi-envoy",
         plugin_version: packageVersion,
+        transcript_sources: { kind: "incomplete", sessions: [] },
       },
     });
   });
+  describe("the sessions that a transcript comes from", () => {
+    const header = (id: string, parentSession?: unknown) => ({
+      ...{ type: "session", id, timestamp: "2026-12-28T00:00:00.000Z", cwd: "/tmp" },
+      ...(parentSession === undefined ? {} : { parentSession }),
+    });
+
+    async function boot(query: string, first: ReturnType<typeof header>) {
+      const told: { readonly session: unknown; readonly sources: unknown }[] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (
+          new URL(input.toString()).pathname === "/v1/interests/subscribe" &&
+          init?.body != null
+        ) {
+          const body = JSON.parse(init.body.toString());
+          told.push({ session: body.session_id, sources: body.transcript_sources });
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const host = { entries: [] as object[], header: first };
+      const context: SessionContext = {
+        ...sessionContext(),
+        sessionManager: {
+          ...topLevelSession,
+          getEntries: () => host.entries,
+          getHeader: () => host.header,
+          getSessionFile: () => `/none/2026-12-28T00-00-00-000Z_${host.header.id}.jsonl`,
+          getSessionId: () => host.header.id,
+        },
+      };
+      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      return { context, fixture, host, told };
+    }
+
+    test.each([7, null, {}])(
+      "keep no session from being registered: a parent %p",
+      async (parent) => {
+        const { told } = await boot(`sources-parent-${typeof parent}`, header("ses_odd", parent));
+        expect(told.at(-1)).toEqual({
+          session: "ses_odd",
+          sources: { kind: "incomplete", sessions: [] },
+        });
+      }
+    );
+
+    test.each([
+      ["", "sources-plan"],
+      [", also where the live view's connection is closed", "sources-plan-closed"],
+    ])(
+      "are told again at the first message after the host wrote another session's plan%s",
+      async (_, query) => {
+        const { context, fixture, host, told } = await boot(query, header("ses_planner"));
+        expect(told.at(-1)).toEqual({ session: "ses_planner", sources: { kind: "none" } });
+
+        host.header = header("ses_executor");
+        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+        expect(told.at(-1)).toEqual({ session: "ses_executor", sources: { kind: "none" } });
+
+        if (query === "sources-plan-closed") {
+          const frames = "agentstream.ses_executor.frames";
+          natsState.controls
+            .get("agentstream.ses_executor.control")
+            ?.push(JSON.stringify({ type: "watch", v: 1 }));
+          await until("the viewer's first frame", () =>
+            natsState.published.some(({ subject }) => subject === frames)
+          );
+          natsState.onPublish = (subject) => {
+            if (subject === frames) throw new Error("the connection is closed");
+          };
+        }
+        host.entries.push({
+          type: "mode_change",
+          mode: "none",
+          data: { approvedPlanFilePath: "local://case-plan.md" },
+        });
+        const before = told.length;
+        await fixture.handlers.get("message_start")?.(
+          { message: { role: "developer", content: "Plan approved.", timestamp: 1 } },
+          context
+        );
+        await until("the registration after the plan", () => told.length > before);
+        expect(told.at(-1)).toEqual({
+          session: "ses_executor",
+          sources: { kind: "sessions", sessions: ["ses_planner"] },
+        });
+      }
+    );
+  });
+
   test("a session whose launch names a machine label registers with it beside its host", async () => {
     process.env.ENVOY_MACHINE_LABEL = " example-devpods ";
     const bodies: Record<string, unknown>[] = [];
@@ -21595,6 +21792,7 @@ describe("envoy OMP extension", () => {
           kind: "context",
           seq: expect.any(Number),
           tokens: 50_000,
+          transcriptSources: { kind: "incomplete", sessions: [] },
           v: 1,
         },
       ]);
@@ -21721,6 +21919,7 @@ describe("envoy OMP extension", () => {
             seq: expect.any(Number),
             v: 1,
             interval: 1,
+            transcriptSources: { kind: "incomplete", sessions: [] },
             at: expect.any(Number),
             readAt: expect.any(Number),
           },
@@ -21770,7 +21969,10 @@ describe("envoy OMP extension", () => {
       const kinds = replayed.map((frame) => frame.kind);
       expect(kinds.slice(-2)).toEqual(["settings", "context-cleared"]);
       expect(kinds).not.toContain("context");
-      expect(replayed.at(-1)).toEqual(publishedContext().at(-1));
+      expect({
+        ...replayed.at(-1),
+        transcriptSources: { kind: "incomplete", sessions: [] },
+      }).toEqual(publishedContext().at(-1));
     });
 
     test("sends nothing on a host too old to report one, and replays none", async () => {
@@ -21849,9 +22051,10 @@ describe("envoy OMP extension", () => {
       expect(
         answer.frames.map((frame) => frame.kind).filter((kind) => workKinds.has(kind))
       ).toEqual([]);
+      const transcriptSources = { kind: "incomplete", sessions: [] };
       expect(after).toEqual([
-        { entries: [], kind: "plan", seq: expect.any(Number), v: 1 },
-        { kind: "subagents", seq: expect.any(Number), subagents: [], v: 1 },
+        { entries: [], kind: "plan", seq: expect.any(Number), transcriptSources, v: 1 },
+        { kind: "subagents", seq: expect.any(Number), subagents: [], transcriptSources, v: 1 },
       ]);
     });
 
@@ -22086,6 +22289,323 @@ describe("envoy OMP extension", () => {
       });
     });
 
+    const edit = (content: string) => ({
+      type: "custom",
+      customType: "user_todo_edit",
+      data: { phases: [{ name: "Ship", tasks: [{ content, status: "pending" }] }] },
+    });
+    const evalResult = {
+      role: "toolResult",
+      toolCallId: "call-eval",
+      toolName: "eval",
+      content: [{ type: "text", text: "(no output)" }],
+      details: { language: "js" },
+      timestamp: 31,
+    };
+
+    const holdingTimers = <Context extends object>(context: Context) => {
+      const timers: { readonly run: () => void | Promise<void>; readonly delayMs: number }[] = [];
+      return {
+        timers,
+        context: {
+          ...context,
+          setTimeout: (run: () => void | Promise<void>, delayMs: number) =>
+            void timers.push({ run, delayMs }),
+        },
+        elapse: async () => {
+          for (const { run, delayMs } of timers.splice(0)) {
+            expect(delayMs).toBeWithin(50, 251);
+            await run();
+          }
+        },
+      };
+    };
+
+    test("a list changed inside an eval cell reaches the viewer when the cell's result ends", async () => {
+      const branch: unknown[] = [];
+      const booted = await bootDirectSession("work-eval-edit", { branch });
+      const { context, elapse } = holdingTimers(booted.context);
+      const ends = async (message: unknown) => {
+        await booted.fixture.handlers.get("message_end")?.({ message }, context);
+        await elapse();
+      };
+      await watched();
+      branch.push(edit("From a cell"));
+      await ends({ ...evalResult, toolName: "bash" });
+      expect(lastOf("plan")?.entries).toEqual([]);
+      await ends(evalResult);
+      expect(lastOf("plan")?.entries).toEqual([
+        { content: "From a cell", phase: "Ship", status: "pending" },
+      ]);
+
+      const sent = work(natsState.published, "ses_delivery").length;
+      await ends(evalResult);
+      expect(work(natsState.published, "ses_delivery")).toHaveLength(sent);
+    });
+
+    test("an eval result that ends beside a todo result does not bring the older list back", async () => {
+      const branch: unknown[] = [edit("Older")];
+      const booted = await bootDirectSession("work-eval-beside-todo", { branch });
+      const { context, elapse } = holdingTimers(booted.context);
+      await watched();
+      const sent = work(natsState.published, "ses_delivery").length;
+      await Promise.all(
+        [todo("in_progress"), evalResult].map((message) =>
+          booted.fixture.handlers.get("message_end")?.({ message }, context)
+        )
+      );
+      branch.push({ type: "message", id: "todo-1", message: todo("in_progress") });
+      await elapse();
+      expect(work(natsState.published, "ses_delivery").slice(sent)).toMatchObject([
+        { entries: [{ content: "Write the publisher", status: "in_progress" }], kind: "plan" },
+      ]);
+    });
+
+    test("a list edited with a typed /todo reaches the viewer without a watch", async () => {
+      const branch: unknown[] = [];
+      const booted = await bootDirectSession("work-typed-todo", { branch });
+      const { context, elapse, timers } = holdingTimers(booted.context);
+      const typed = async (text: string, source = "interactive") =>
+        booted.fixture.handlers.get("input")?.({ source, text }, context);
+      await watched();
+      await typed("/todo");
+      await typed("/todos is another command");
+      await typed("Read the /todo list");
+      expect(timers).toEqual([]);
+
+      for (const [source, text] of [
+        ["interactive", "/todo append In the terminal"],
+        ["rpc", "/todo:append Over RPC"],
+        ["extension", "/todo append From Dispatch"],
+      ] as const) {
+        await typed(text, source);
+        branch.push(edit(text));
+        await elapse();
+        expect(lastOf("plan")?.entries).toEqual([
+          { content: text, phase: "Ship", status: "pending" },
+        ]);
+      }
+    });
+
+    test("a list read again after the session moved is not shown as the new session's", async () => {
+      const branch: unknown[] = [];
+      let host = "ses_delivery";
+      const booted = await bootDirectSession("work-reread-moved", {
+        branch,
+        hostSessionID: () => host,
+      });
+      const { context, elapse } = holdingTimers(booted.context);
+      await watched();
+      const sent = work(natsState.published, "ses_delivery").length;
+      await booted.fixture.handlers.get("message_end")?.({ message: evalResult }, context);
+      branch.push(edit("Another session's"));
+      host = "ses_moved";
+      await elapse();
+      expect(work(natsState.published, "ses_delivery")).toHaveLength(sent);
+    });
+
+    test("a viewer that renews its watch while the session moves does not get the next session's list", async () => {
+      const branch: unknown[] = [edit("Of the session left")];
+      let host = "ses_delivery";
+      await bootDirectSession("work-watch-moving", { branch, hostSessionID: () => host });
+      await watched();
+      branch.splice(0, 1, edit("Of the next session"));
+      host = "ses_moved";
+      control("ses_delivery").push(JSON.stringify({ type: "watch", v: 1 }));
+      const { after } = await replay();
+      expect(after).toMatchObject([
+        { entries: [{ content: "Of the session left" }], kind: "plan" },
+        { kind: "subagents", subagents: [] },
+      ]);
+    });
+
+    const rolledBackMove = async (query: string) => {
+      const own = "/sessions/2026-12-28T21-00-00-000Z_ses_delivery.jsonl";
+      const other = "/sessions/2026-12-28T22-00-00-000Z_ses_target.jsonl";
+      const { context, fixture } = await bootDirectSession(query, { sessionFile: own });
+      await watched();
+      const live = { branch: [edit("Of the target")], file: other, id: "ses_target" };
+      const target = sessionContext("ses_target");
+      Object.assign(target.sessionManager, {
+        getBranch: () => live.branch,
+        getSessionFile: () => live.file,
+        getSessionId: () => live.id,
+      });
+      const resume = async () => {
+        await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
+        Object.assign(live, { branch: [edit("Of the target")], file: other, id: "ses_target" });
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, target);
+      };
+      await resume();
+      await watched("ses_target");
+      Object.assign(live, { branch: [edit("Of the session left")], file: own, id: "ses_delivery" });
+      const before = work(natsState.published, "ses_target").length;
+      const targetFrames = () => work(natsState.published, "ses_target").slice(before);
+      return { fixture, resume, target, targetFrames };
+    };
+
+    test("a subagent that starts after the host rolled a move back is not listed in the session it moved to, nor when that one is resumed", async () => {
+      const { fixture, resume, targetFrames } = await rolledBackMove("work-rolled-back-rows");
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        status: "started",
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_ses_delivery/Scout.jsonl",
+      });
+      fixture.pi.events.emit("task:subagent:progress", {
+        progress: { currentTool: "read", id: "Scout", toolCount: 1 },
+      });
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Unnamed", status: "started" });
+      const listed = () =>
+        targetFrames().flatMap((frame) =>
+          frame.kind === "subagents" ? frame.subagents.map(({ id }) => id) : []
+        );
+      expect(listed()).toEqual([]);
+      expect((await replay("ses_target")).after.at(-1)).toMatchObject({ subagents: [] });
+      await resume();
+      await watched("ses_target");
+      expect(listed()).toEqual([]);
+    });
+
+    test("a to-do list written after the host rolled a move back is not shown in the session it moved to", async () => {
+      const { fixture, target, targetFrames } = await rolledBackMove("work-rolled-back-plan");
+      const { context, elapse } = holdingTimers(target);
+      await fixture.handlers.get("agent_start")?.({}, context);
+      await fixture.handlers.get("message_end")?.({ message: todo("in_progress") }, context);
+      await fixture.handlers.get("message_end")?.({ message: evalResult }, context);
+      await elapse();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      control("ses_target").push(JSON.stringify({ type: "watch", v: 1 }));
+      await replay("ses_target");
+      const shown = targetFrames().flatMap((frame) =>
+        frame.kind === "plan" ? frame.entries.map(({ content }) => content) : []
+      );
+      expect(shown.length).toBeGreaterThan(0);
+      expect(new Set(shown)).toEqual(new Set(["Of the target"]));
+    });
+
+    test("a to-do list or subagents that cannot be sent stop no handler, and are logged once", async () => {
+      const branch: unknown[] = [edit("First")];
+      const { context, fixture } = await bootDirectSession("work-publish-fails", { branch });
+      const warn = spyOn(logger, "warn");
+      const failures = () =>
+        warn.mock.calls.filter(([message]) => message.includes("to-do list and subagents"));
+      const framesAfter = (count: number) =>
+        natsState.published
+          .slice(count)
+          .filter(({ subject }) => subject === "agentstream.ses_delivery.frames")
+          .map(({ data }) => (JSON.parse(decoder.decode(data)) as AgentStreamFrame).kind);
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      natsState.onPublish = (subject) => {
+        const sent = natsState.published.at(-1);
+        if (subject !== "agentstream.ses_delivery.frames") return;
+        const { kind } = JSON.parse(decoder.decode(sent?.data)) as AgentStreamFrame;
+        if (workKinds.has(kind)) throw new Error("CONNECTION_DRAINING");
+      };
+
+      let count = natsState.published.length;
+      branch.push(edit("Second"));
+      await fixture.handlers.get("agent_start")?.({}, context);
+      expect(framesAfter(count)).toEqual(expect.arrayContaining(["turn", "plan"]));
+
+      count = natsState.published.length;
+      await fixture.handlers.get("message_end")?.({ message: todo("completed") }, context);
+      expect(framesAfter(count)).toEqual(expect.arrayContaining(["plan", "tool-result"]));
+
+      count = natsState.published.length;
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      expect(framesAfter(count)).toContain("subagents");
+      expect(natsState.drainStarted).toBeTrue();
+      expect(failures()).toHaveLength(1);
+    });
+
+    test("a branch that cannot be read keeps the last list, stops neither a turn's start nor a replay, and its failed read is logged once", async () => {
+      const branch = [{ id: "known", ...edit("Known") }];
+      const booted = await bootDirectSession("work-branch-unreadable", { branch });
+      const { fixture } = booted;
+      const { context, elapse } = holdingTimers(booted.context);
+      const warn = spyOn(logger, "warn");
+      const failures = () =>
+        warn.mock.calls.filter(([message]) => message.includes("read the session's to-do list"));
+      let readable = true;
+      Object.assign(context.sessionManager, {
+        getBranch: () => {
+          if (!readable) throw new Error("the session store is closed");
+          return branch;
+        },
+        getLeafId: () => branch.at(-1)?.id,
+      });
+      await watched();
+      readable = false;
+      const { after } = await replay();
+      expect(after[0]).toMatchObject({ entries: [{ content: "Known" }], kind: "plan" });
+      await replay();
+      await fixture.handlers.get("agent_start")?.({}, context);
+      await fixture.handlers.get("message_end")?.({ message: evalResult }, context);
+      await elapse();
+      expect(lastOf("plan")?.entries).toMatchObject([{ content: "Known" }]);
+      expect(failures()).toHaveLength(1);
+
+      readable = true;
+      branch.push({ id: "newer", ...edit("Newer") });
+      await replay();
+      expect(lastOf("plan")?.entries).toMatchObject([{ content: "Newer" }]);
+      readable = false;
+      await replay();
+      expect(failures()).toHaveLength(2);
+    });
+
+    test("a rebind whose first read of the branch fails goes on with the last list", async () => {
+      const branch = [{ id: "known", ...edit("Known") }];
+      const { context, fixture } = await bootDirectSession("work-rebind-unreadable", { branch });
+      let failing = 0;
+      Object.assign(context.sessionManager, {
+        getBranch: () => {
+          if (failing-- > 0) throw new Error("the session store is closed");
+          return branch;
+        },
+        getLeafId: () => branch.at(-1)?.id,
+      });
+      await watched();
+      failing = 1;
+      await fixture.handlers.get("session_branch")?.({}, context);
+      expect(failing).toBeLessThan(0);
+      expect(lastOf("plan")?.entries).toMatchObject([{ content: "Known" }]);
+    });
+
+    test("a session moved to while its branch cannot be read shows neither the list nor the subagents of the session left", async () => {
+      const beats: (() => void)[] = [];
+      let host = "ses_delivery";
+      const { context, fixture } = await bootDirectSession("work-move-unreadable", {
+        branch: [edit("Of the session left")],
+        hostSessionID: () => host,
+        setInterval: (run) => beats.push(run),
+      });
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      expect(lastOf("plan")?.entries).toHaveLength(1);
+      Object.assign(context.sessionManager, {
+        getBranch: () => {
+          throw new Error("the session store is closed");
+        },
+      });
+      await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
+      host = "ses_work_moved";
+      const switched = Promise.resolve(
+        fixture.handlers.get("session_switch")?.({ reason: "resume" }, context)
+      );
+      await expect(switched).rejects.toThrow("the session store is closed");
+      for (const beat of beats) beat();
+      await until("the stream of the session moved to opens", () =>
+        natsState.controls.has("agentstream.ses_work_moved.control")
+      );
+      const { after } = await watched("ses_work_moved");
+      expect(after).toMatchObject([
+        { entries: [], kind: "plan" },
+        { kind: "subagents", subagents: [] },
+      ]);
+    });
+
     test("a fork keeps the subagents that still run, and their later end", async () => {
       const { context, fixture } = await bootDirectSession("work-fork");
       await watched();
@@ -22102,6 +22622,21 @@ describe("envoy OMP extension", () => {
       expect(lastOf("subagents", "ses_work_fork")?.subagents).toMatchObject([
         { id: "Scout", state: "completed" },
       ]);
+    });
+
+    test("a subagent that starts while the session forks is listed in the fork", async () => {
+      let host = "ses_delivery";
+      const { context, fixture } = await bootDirectSession("work-fork-under-way", {
+        hostSessionID: () => host,
+      });
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Before", status: "started" });
+      await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
+      host = "ses_work_forking";
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "During", status: "started" });
+      await fixture.handlers.get("session_switch")?.({ reason: "fork" }, sessionContext(host));
+      const { after } = await watched(host);
+      expect(after.at(-1)).toMatchObject({ subagents: [{ id: "Before" }, { id: "During" }] });
     });
 
     test("an ended subagent leaves when a turn after its end starts", async () => {
@@ -23859,6 +24394,94 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a child's wildcard topic takes neither the body copy nor the readiness invalidation its parent names", async () => {
+    const fixture = transcriptFixture();
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const host = await subagentProcess(
+      "subagent-five-token-kinds",
+      "ses_parent",
+      fixture.transcript
+    );
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const repository = "notifications.github.acme.widgets";
+      const tool = async (target: typeof child, topics: string[]) => {
+        const action = target.tools.find((entry) => entry.name === "envoy_subscribe");
+        if (action === undefined) throw new Error("tool not registered: subscribe");
+        const result = await action.execute("", { topics }, undefined, undefined, target.context);
+        expect(result.details.registrationError).toBeUndefined();
+        expect(result.isError).toBeFalsy();
+      };
+      const publish = async (subject: string, label: string, seq: number) => {
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("parent has no relay");
+        const ack = `_INBOX.${label}.${seq}`;
+        relay.push(
+          JSON.stringify({
+            event_id: label,
+            source: "github",
+            source_event_id: label,
+            topic: subject,
+            dedupe_key: `github.${label}`,
+            issued_at: 1,
+            payload_summary: label,
+            trace_id: `trace-${label}`,
+          }),
+          ack,
+          {
+            [RelayHeader.subject]: subject,
+            [RelayHeader.streamSeq]: String(seq),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: "1",
+            [RelayHeader.storedAt]: new Date().toISOString(),
+          }
+        );
+        const delivery = await until(`${label} handed to parent`, () =>
+          host.parent.deliveries.find(({ content }) => content.includes(label))
+        );
+        const { options: _options, ...record } = delivery;
+        await host.parent.handlers.get("message_end")?.(
+          { message: { role: "custom", ...record } },
+          host.parent.context
+        );
+        await until(`${label} settled`, () =>
+          natsState.published.some(
+            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
+          )
+        );
+      };
+      await tool(host.parent, [
+        `${repository}.body`,
+        `${repository}.readiness`,
+        `${repository}.repository`,
+      ]);
+      await tool(child, [`${repository}.*`]);
+
+      await publish(`${repository}.repository`, "ordinary-five-token-shared", 1);
+      expect(child.messages.join("\n")).toContain("ordinary-five-token-shared");
+
+      await publish(`${repository}.body`, "body-copy-parent-only", 2);
+      await publish(`${repository}.readiness`, "readiness-parent-only", 3);
+      expect(host.parent.messages.join("\n")).toContain("body-copy-parent-only");
+      expect(host.parent.messages.join("\n")).toContain("readiness-parent-only");
+      expect(child.messages.join("\n")).not.toContain("body-copy-parent-only");
+      expect(child.messages.join("\n")).not.toContain("readiness-parent-only");
+
+      await tool(child, [`${repository}.body`]);
+      await publish(`${repository}.body`, "body-copy-shared", 4);
+      expect(child.messages.join("\n")).toContain("body-copy-shared");
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
   test("a rejected child send never NAKs the shared relay or settles ahead of a sibling", async () => {
     const fixture = transcriptFixture();
     recordingRegistrations();
@@ -24330,6 +24953,7 @@ describe("envoy OMP extension", () => {
         Object.assign(host.parent.pi, {
           agents: {
             ensureLive: async (id: string) => {
+              if (scout.session !== null) return;
               revived.push(id);
               scout.status = "running";
               scout.session = liveSession("ses_child");

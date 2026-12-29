@@ -18,6 +18,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
 import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
+import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   AirlockTunnelRefusedError,
@@ -108,6 +109,160 @@ const actor = {
 
 describe("DispatchClient", () => {
   const issue = (key: string) => ({ key, title: key, status: "todo" }) as unknown as IssueSummary;
+
+  test("returns Dispatch's full receipt for a bound plan role report", async () => {
+    const run = "00000000-0000-4000-8000-000000000001";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+      verdict: "pass" as const,
+      commit: "c".repeat(40),
+    };
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000003",
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: "Checked the integration.",
+      verdict: "pass",
+      commit: "c".repeat(40),
+      body: "",
+      status: "accepted" as const,
+      write_recipients: { known: true, items: [], event_ids: [42] },
+    };
+    const mismatched = [
+      { ...receipt, issue: "DSP-2" },
+      { ...receipt, run: "00000000-0000-4000-8000-000000000004" },
+      { ...receipt, launch: 3 },
+      { ...receipt, status: "applied" },
+      { ...receipt, status: "returned" },
+    ];
+    const { fetchImpl, requests } = fakeFetch([
+      ...mismatched.map((answer) => jsonResponse(answer)),
+      jsonResponse(receipt),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    const key = "bound-report-attempt";
+    const report = () => client.reportWorkflowRun("DSP-1", run, input, undefined, key);
+
+    for (const _answer of mismatched) {
+      await expect(report()).rejects.toThrow(
+        "Dispatch did not return a receipt for this task report."
+      );
+    }
+    const answer = await report();
+    expect(requests).toHaveLength(6);
+    const sent = requests.at(-1);
+    expect(sent?.url).toBe(`http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports`);
+    expect(sent?.init.method).toBe("PUT");
+    expect(keysOf(requests)).toEqual(Array.from({ length: 6 }, () => key));
+    expect(sent && requestBody(sent)).toEqual(input);
+    expect(answer).toEqual(receipt);
+  });
+
+  test("only an authenticated exact report read can show a later disposition", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const id = "00000000-0000-4000-8000-000000000def";
+    const binding_id = "00000000-0000-4000-8000-000000000002";
+    const history = {
+      id,
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: "Checked the integration.",
+      body: "",
+      status: "historical" as const,
+    };
+    const returned = {
+      ...history,
+      status: "returned" as const,
+      reason: "Check the new head.",
+    };
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse(history),
+      jsonResponse(returned),
+      jsonResponse(history),
+      jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    await expect(
+      client.reportWorkflowRun(
+        "DSP-1",
+        run.toUpperCase(),
+        { launch: 2, binding_id, summary: history.summary },
+        undefined,
+        "bound-report-attempt"
+      )
+    ).resolves.toEqual(history);
+    const read = () =>
+      client.readWorkflowRunReportReceipt("DSP-1", run.toUpperCase(), {
+        launch: 2,
+        binding_id,
+        receiptId: id.toUpperCase(),
+      });
+    await expect(read()).resolves.toEqual(returned);
+    await expect(read()).resolves.toEqual(history);
+    await expect(read()).rejects.toThrow("Dispatch did not return a receipt for this task report.");
+    expect(
+      requests.slice(1).map(({ url, init }) => ({
+        url,
+        method: init.method,
+        authorization: new Headers(init.headers).get("Authorization"),
+        key: new Headers(init.headers).get("Idempotency-Key"),
+        body: init.body,
+      }))
+    ).toEqual(
+      Array.from({ length: 3 }, () => ({
+        url: `http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports/${id}`,
+        method: "GET",
+        authorization: "Bearer secret",
+        key: null,
+        body: undefined,
+      }))
+    );
+  });
+
+  test.each(["NO_ROUTE", "NOT_FOUND"])(
+    "a report refuses a %s plural route without falling back",
+    async (code) => {
+      const run = "00000000-0000-4000-8000-000000000001";
+      const path = `/api/v2/issues/DSP-1/runs/${run}/reports`;
+      const { fetchImpl, requests } = fakeFetch([
+        jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          retryNoRoute: false,
+        }
+      );
+      await expect(
+        client.reportWorkflowRun(
+          "DSP-1",
+          run,
+          { launch: 2, binding_id: "00000000-0000-4000-8000-000000000002", summary: "Checked." },
+          undefined,
+          "bound-report-attempt"
+        )
+      ).rejects.toThrow("Dispatch did not confirm its durable report capability.");
+      expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
+        ["PUT", path],
+      ]);
+    }
+  );
 
   test("asks for a page of the issue listing with the filters and the updated_since boundary", async () => {
     const { fetchImpl, requests } = fakeFetch([
@@ -2321,6 +2476,40 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
+  test("a task report answered 429 is sent again under its key after its Retry-After", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+    };
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000def",
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: input.summary,
+      body: "",
+      status: "accepted" as const,
+    };
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", "2"),
+      jsonResponse(receipt),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    await expect(
+      client.reportWorkflowRun("DSP-1", run, input, undefined, "bound-report-attempt")
+    ).resolves.toEqual(receipt);
+
+    expect(state.waits).toHaveLength(1);
+    expect(requests.map((request) => request.init.method)).toEqual(["PUT", "PUT"]);
+    expect(keysOf(requests)).toEqual(["bound-report-attempt", "bound-report-attempt"]);
+    expect(requests.map(requestBody)).toEqual([input, input]);
+  });
+
   test.each(["OVERLOADED", "EDIT_QUEUE_FULL"])(
     "a POST answered 429 %s is sent again under its key after its Retry-After",
     async (code) => {
@@ -3933,6 +4122,63 @@ describe("a read that gets no answer is asked once more", () => {
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
   });
 
+  async function driveFiveSends(
+    dispatch: {
+      readonly asks: readonly SilentAsk[];
+      asked(count: number): Promise<unknown>;
+    },
+    before = 0
+  ): Promise<void> {
+    await dispatch.asked(before + 1);
+    dispatch.asks[before]?.socket.destroy();
+    await dispatch.asked(before + 2);
+    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
+    answerWith(dispatch.asks[before + 1], dead, "401 Unauthorized");
+    for (const count of [3, 4]) {
+      await dispatch.asked(before + count);
+      answerWith(dispatch.asks[before + count - 1], BUSY, "503 Service Unavailable");
+    }
+    await dispatch.asked(before + 5);
+  }
+
+  test.each([
+    ["its five tokens", false],
+    ["every token from listProjects after NO_ROUTE", true],
+  ] as const)("and an error that echoes %s shows none of them", async (_read, typed) => {
+    const tokens = Array.from({ length: typed ? 6 : 5 }, (_, index) => fixtureSecret(`t${index}`));
+    let made = 0;
+    const dispatch = await heldDispatch({
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
+        secret: () => "secret",
+        stale: () => {},
+      },
+    });
+    const read = (
+      typed ? dispatch.client.listProjects() : dispatch.client.readRoute("/api/v1/projects")
+    ).catch((error: unknown) => error);
+    if (typed) {
+      await dispatch.asked(1);
+      const missing = { code: "NO_ROUTE", error: "no route for GET /api/v1/projects" };
+      answerWith(dispatch.asks[0], missing, "404 Not Found");
+    }
+    await driveFiveSends(dispatch, typed ? 1 : 0);
+    answerWith(dispatch.asks[tokens.length - 1], { echoed: tokens }, "502 Bad Gateway");
+    const failure = await settled("the read", read);
+    expect(failure).toBeInstanceOf(DispatchGatewayError);
+    expect(dispatch.asks.map((ask) => ask.credential)).toEqual(
+      tokens.map((token) => `Bearer ${token}`)
+    );
+    const message = (failure as Error).message;
+    expect(message).toContain("echoed");
+    expect(message).toContain("[redacted]");
+    for (const token of tokens) {
+      expect(message).not.toContain(token);
+      expect(message).not.toContain(token.slice(-12));
+    }
+  });
+
   test("and an echo of the first of its five tokens is withheld", async () => {
     let made = 0;
     const dispatch = await heldDispatch({
@@ -3944,17 +4190,66 @@ describe("a read that gets no answer is asked once more", () => {
       },
     });
     const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
-    await dispatch.asked(1);
-    dispatch.asks[0]?.socket.destroy();
-    await dispatch.asked(2);
-    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
-    answerWith(dispatch.asks[1], dead, "401 Unauthorized");
-    for (const count of [3, 4]) {
-      await dispatch.asked(count);
-      answerWith(dispatch.asks[count - 1], BUSY, "503 Service Unavailable");
-    }
-    await dispatch.asked(5);
+    await driveFiveSends(dispatch);
     answerWith(dispatch.asks[4], { echoed: "sent-token-1" });
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
+  });
+});
+
+describe("a write that Dispatch made just before its kept connection broke", () => {
+  const WARMED = { request: "DELETE /api/v1/comments/c-1", proof: "proof-1", outcome: "answered" };
+  const TAKEN = {
+    comment_id: "c-2",
+    attempt: 1,
+    body: "hello",
+    delivery: "steer",
+    session_id: null,
+  };
+
+  async function warmed() {
+    const dispatch = await spendsEachProof(2, TAKEN);
+    const client = new DispatchClient(dispatch.url, newProofEachTime(), fetch, {
+      writeRetry: { ...DISPATCH_WRITE_RETRY, pause: noWait },
+    });
+    await client.deleteComment("c-1", actor);
+    return { client, taken: dispatch.taken };
+  }
+
+  test.each([
+    ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
+    [
+      "PUT /api/v1/asks/ask-1/followers/session-1",
+      (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor),
+    ],
+  ] as const)(
+    "goes out once without a key, and its outcome is unknown: %s",
+    async (request, send) => {
+      const { client, taken } = await warmed();
+      const failure = await send(client).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect({ told: (failure as Error).message, taken }).toMatchObject({
+        told: expect.stringContaining(
+          "so it may or may not have taken effect: check whether it did before retrying it."
+        ),
+        taken: [WARMED, { request, proof: "proof-2", outcome: "cut" }],
+      });
+      expect(failure).toBeInstanceOf(DispatchWriteUnsettledError);
+    }
+  );
+
+  test("goes out again under its key with a new proof, and gets Dispatch's answer", async () => {
+    const { client, taken } = await warmed();
+    const request = "PUT /api/v2/comments/c-2/deliveries/1/state";
+    const answer = await client
+      .acceptCommentDelivery("c-2", 1, { actor }, undefined, undefined, "key-1")
+      .catch((error: unknown) => error);
+    expect(answer).toEqual(TAKEN);
+    expect(taken).toMatchObject([
+      WARMED,
+      { request, proof: "proof-2", key: "key-1", outcome: "cut" },
+      { request, proof: "proof-3", key: "key-1", outcome: "answered" },
+    ]);
   });
 });

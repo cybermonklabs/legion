@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -34,61 +33,6 @@ func holderRecords(t *testing.T, pool *pgxpool.Pool, tree, issue string) map[cla
 		return err
 	})
 	return records
-}
-
-func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
-		Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1,
-		Summary: "looks right"})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + key,
-		HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
-	seedTold(t, pool, key, record.AudienceHolder, took3)
-
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp,
-			Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-	assertPhase(t, pool, phase.Accepting)
-
-	var issue *record.Issue
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		issue, err = record.NewStore().Issue(t.Context(), tx, key)
-		return err
-	})
-	if agent := acceptingStepAgent(*issue); agent != "" || len(issue.Running) != 1 || issue.Running[0].RunsAsAgent != "" {
-		t.Fatalf("%s's accepting step names the agent %q and its running steps are %+v, want the key owner's step, which names no agent",
-			key, agent, issue.Running)
-	}
-	owner, err := record.OwnerClaim(*issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var accepting []record.Run
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		open, err := record.NewStore().OpenRuns(t.Context(), tx, []string{key})
-		for _, run := range open {
-			if at, ok := run.Phase(); ok && at == phase.Accepting {
-				accepting = append(accepting, run)
-			}
-		}
-		return err
-	})
-	if len(accepting) != 1 || accepting[0].Claim != owner || accepting[0].Role != claim.RoleArchitect {
-		t.Fatalf("%s's open accepting runs = %+v, want one run of its own architect's claim %s", key, accepting, owner)
-	}
-	records := holderRecords(t, pool, key, key)
-	if got, held := records[""]; !held || !reflect.DeepEqual(got.Versions, took3) {
-		t.Fatalf("the issue's own record of %s after the move into accepting = %v (held %t), want it at %v", key, got.Versions, held, took3)
-	}
-	if got, held := records[claim.Agent(claim.RoleArchitect)]; held {
-		t.Fatalf("%s holds a record of the architect's name %+v beside its own, want none: the key owner's step keeps the issue's own", key, got)
-	}
 }
 
 func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {

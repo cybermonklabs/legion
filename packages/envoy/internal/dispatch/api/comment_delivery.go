@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -67,15 +68,17 @@ func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMent
 }
 
 type sendOutcome struct {
-	envelopeID  *string
-	duplicate   bool
-	queued      bool
-	kept        bool
-	failure     string
-	refused     *ResolvedMention
-	reached     string
-	roleNotKept bool
-	destination string
+	envelopeID    *string
+	duplicate     bool
+	queued        bool
+	kept          bool
+	failure       string
+	refused       *ResolvedMention
+	reached       string
+	roleNotKept   bool
+	destination   string
+	beforeSendErr error
+	answer        *rolesend.Answer
 }
 
 func (outcome sendOutcome) observeDelivered(fence model.Fence) {
@@ -99,15 +102,20 @@ type resolvedDelivery struct {
 	frame          []byte
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
+	beforeSend     func(context.Context, ResolvedMention) error
+	project        string
+	deadline       func() time.Time
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
 	target := d.target
-	if target.ResolveError != "" {
+	role := routeRole(d.route)
+	throughRoleService := role != "" && s.deps.RoleSender != nil && d.beforeSend == nil
+	if target.ResolveError != "" && !throughRoleService {
 		return sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
-	if routeRole(d.route) == "" && target.redirect == nil {
+	if role == "" && target.redirect == nil {
 		session = deref(target.SessionID)
 	}
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
@@ -116,6 +124,12 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
+	if throughRoleService {
+		return s.sendToRole(ctx, d, role)
+	}
+	if d.beforeSend != nil && target.redirect != nil {
+		return sendOutcome{beforeSendErr: errStaleFixFinding}
+	}
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -126,9 +140,14 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		*target.SessionID, target.Delivery, d.body, d.idempotencyKey, d.urgency, d.wanted, d.frame, d.connectedOnly,
 	)
 	if target.redirect == nil {
-		input.Role = routeRole(d.route)
+		input.Role = role
 	}
 	input.DirectSend = d.directSend
+	if d.beforeSend != nil {
+		if err := d.beforeSend(ctx, target); err != nil {
+			return sendOutcome{beforeSendErr: err}
+		}
+	}
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
@@ -636,7 +655,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

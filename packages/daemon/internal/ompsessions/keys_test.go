@@ -242,6 +242,21 @@ func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) 
 		}
 	})
 
+	t.Run("control: the statement before the id table answers the other session's file and scans the table", func(t *testing.T) {
+		const before = byName + " LIMIT 1"
+		suffix := "_" + podSessionID + ".jsonl"
+		var path string
+		if err := fixture.QueryRow(ctx, before, len(suffix), suffix).Scan(&path); err != nil {
+			t.Fatal(err)
+		}
+		if path != foreign {
+			t.Errorf("the statement before the id table answers %s, want %s, the newer file of another session: the fixture shows nothing", path, foreign)
+		}
+		if plan := explain(t, fixture, before, len(suffix), suffix); !slices.ContainsFunc(plan, func(line string) bool { return strings.Contains(line, "Seq Scan on omp_session_files") }) {
+			t.Errorf("the plan of the statement before the id table does not scan omp_session_files whole:\n%s", strings.Join(plan, "\n"))
+		}
+	})
+
 	t.Run("a file named for the id that has no row in the id table is found by its name", func(t *testing.T) {
 		id := podSessionID[:30] + "28aa02"
 		want := podFolder + "/2026-11-19T22-15-27-829Z_" + id + ".jsonl"
@@ -318,7 +333,7 @@ func TestFindByIDReadsByNameWhereTheIDTableLeadsToNoFile(t *testing.T) {
 	})
 
 	t.Run("a key that is no absolute path of a .jsonl file is passed over", func(t *testing.T) {
-		for _, path := range []string{"sessions/2026-11-19T22-12-27-829Z_misplaced.jsonl", podFolder + "/misplaced", podSessionID} {
+		for _, path := range []string{"sessions/2026-11-19T22-12-27-829Z_misplaced.jsonl", podFolder + "/misplaced", podFolder + "/.jsonl", podSessionID} {
 			putSession(t, fixture, path, "misplaced", podSessionWritten)
 			list(t, path, "misplaced")
 		}

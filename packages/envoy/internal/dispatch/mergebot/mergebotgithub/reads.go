@@ -226,7 +226,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	oneJob := onlyCIJob(jobs)
+	_, oneJob := runJobLayout(jobs, staging)
 	verdictName := mergebot.CIOKCheck
 	for _, job := range jobs {
 		if job.Conclusion != nil {
@@ -464,22 +464,26 @@ func (r Reads) checkApp() (int64, error) {
 	return app, nil
 }
 
-// MergeBotCheck reads the merge-bot check runs at head and answers the conclusion of the latest one
-// the App that posts the bot's check posted (checkApp), "" where it posted none.
-func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+func (r Reads) mergeBotCheckRuns(ctx context.Context, repo, head string) (int64, []githubapp.CheckRun, error) {
 	app, err := r.checkApp()
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	token, err := r.client.RepositoryToken(ctx, owner, name)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	runs, err := r.client.CheckRunsAt(ctx, token, owner, name, head, checknames.MergeBotCheck)
+	return app, runs, err
+}
+
+// MergeBotCheck reads the conclusion of the latest merge-bot check posted by the writer App.
+func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+	app, runs, err := r.mergeBotCheckRuns(ctx, repo, head)
 	if err != nil {
 		return "", err
 	}
@@ -490,6 +494,22 @@ func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, er
 		}
 	}
 	return latest.Conclusion, nil
+}
+
+// CheckRunForPost finds the writer App's completed check for this exact post.
+func (r Reads) CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
+	app, runs, err := r.mergeBotCheckRuns(ctx, repo, post.HeadSHA)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	for _, run := range runs {
+		if run.AppID == app && run.HeadSHA == post.HeadSHA && run.Name == post.Name &&
+			run.ExternalID == post.ExternalID && run.Status == "completed" && run.Conclusion == post.Conclusion {
+			id = max(id, run.ID)
+		}
+	}
+	return id, nil
 }
 
 // EventRuns lists ci.yaml's runs of event at the exact commit that the App making the bot's writes

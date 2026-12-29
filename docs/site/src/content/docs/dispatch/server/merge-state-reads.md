@@ -60,6 +60,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   - When the lookup of a repository's installation fails, its pull requests wait 30 seconds, which also ends with the hold.
 
   - A rate limit stops the queries of its installation until it ends, and lengthens no pull request's own wait.
+    A rate limit met while the reader first looks up a repository's installation makes that repository's due pull requests wait 30 seconds instead.
 
   - When NATS is lost before an answer is written, the claims run out after 30 seconds and their pull requests are asked again.
 
@@ -69,6 +70,9 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes each of them a read unless its record already holds a confirmed conflict.
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).
   A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or in the next round after a new session subscribes to it.
+  A scan that makes a topic record gives it a new `incarnation`, and discovery marks the topic resolved, or makes it wait, only while its record still holds the owed sequence and the incarnation that discovery listed.
+  A topic record that a scan removed and made again starts its sequence at 1 again, so without the incarnation a discovery that read its catalog before the removal could mark the new record resolved, and a repository installed behind the topic since would get no read.
+  The cost: when the topic record is made again, or a release before this one drops the incarnation by writing the record, while a discovery runs, the next round lists the App's repositories once more and owes each clean record of the topic one more read.
 
 - A session subscribes to the logical topic `notifications.github.<owner>.<repo>.pr.<n>.merge_state`, which `pr.<n>.>` covers, but the listener publishes nothing on it.
   It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.
@@ -76,6 +80,13 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 - The queries spend the installation's GraphQL points under the rate limits every process shares (`github_rate_limits`).
   The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `merge_state`.
   The model's README derives the limit above and names the tests that hold it.
+
+- The reader logs `merge state read counts` at INFO at the first query it sends GitHub 10 minutes or more after the last such line, or after its first sent query; the 10 minutes count from when the reader began to claim each query's pull requests.
+  The line gives the window (`since`, `until`), the `queries` sent in it, the pull requests those queries named (`reads`, one for each pull request in each query), the number of `records` named, those reads by what GitHub answered (`mergeable`, `conflicting`, `unknown`, `closed`, `unanswered`, which counts a failed query and a pull request GitHub left out of its answer), and in `top` the 20 records read most, for example `acme/widgets#7 reads=21 unknown=21`.
+  A query refused before it was sent is not counted and starts no window.
+  The line names no installation and no listener start, and counts only the paced reader's merge-state queries: not the repository lists of discovery.
+  An idle reader logs a window late, at its next query, and a reader that stops first does not log it.
+  Counting asks GitHub nothing.
 
 - One notice for each head and session assumes that the listener recovers from a crash between a publication and its record within the notification stream's 72-hour duplicate window, that a subscribed session reads its notice within the stream's 72-hour retention, and that the listener renews a live subscription's interest within its 90-second lease.
   The model's README names the control that drops each of these assumptions and must fail.
