@@ -322,7 +322,7 @@ Its state is plain data without a function, so a search can copy it at any momen
 Fan-out's own store has its place in the log and the last list it read for each session.
 Fan-out copies by that list until the log gives it a later one; it does not infer the list from the service's answer.
 Where a later one was not written on the list that fan-out had read, it puts a gap of its own before its first copy, and knows nothing of the service's gap for the same loss.
-So one lost list has one notice or two.
+So one lost list can be told more than once, and fan-out tells it once.
 Each stored list has two numbers: the name that callers see, which a renewal keeps, and its own place in the log, by which the stores are compared.
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
