@@ -22,6 +22,7 @@ import {
   roleLaneEnvelope,
   runLegionPane,
   sendRelayFrame,
+  toolResultsIn,
 } from "@legion/pi-shared/test/omp-harness";
 import { endsWhole, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -39,6 +40,7 @@ import {
   withHostHistoryCounts,
 } from "./resume-host-contract";
 import { assertEffectsAfterAdmission, assertStoredCoverage } from "./resume-host-coverage";
+import { recordWithCheckedProofs } from "./resume-host-memory-proofs";
 
 export const HOUR = 3_600_000;
 export const START = Date.parse("2026-12-01T00:00:00.000Z");
@@ -52,18 +54,24 @@ const LEGION_ENTRY = path.resolve(import.meta.dir, "../../pi-legion/extensions/l
 const ENCODER = new TextEncoder();
 const GATE_HOST = "127.0.0.1";
 export const GATE_PATH = "/proof/hold-history";
+export const ASKS_PATH = "/api/v1/issues/PROOF-2/asks";
 
 /** Keep complete words and full rendered answer messages. */
-export const ANSWER_WORDS = [
+const ANSWER_PARAGRAPHS = [
   "Keep the release on the tested revision. The session that resumes must recover the same current role, the same command receipts and the same answers that a complete transcript supplies. A transport acknowledgement is not an authorization to execute a command, and a newer record from an abandoned branch must not replace the role of the active branch.",
   "For the storage check, use only the disposable database made for this run. Read a transcript through the storage that owns it rather than through the filesystem. Keep the session header, the original request anchors and the exact words of every answer. Report the actual bytes returned by the backend, including the encoded reducer states and the entry identifier set.",
   "Do not rerun a person's shell command when its previous delivery already launched it. Restore the handled attempt before asking Dispatch to accept a fresh copy. If that answer needs entries before the compaction cut, wait for the actual read to finish before accepting, replying, showing a card or starting a model request. A receipt belonging to another addressed session grants no permission here.",
   "The first model request must contain the original answer blocks in their original positions, followed by the replacement sentence that says which list is current. Preserve the delivery timestamp beside each card and the listener clock information. A replay notice that was handed to the session stays handed after a restart; a held notice retains the text and position of its first occurrence.",
   "Keep all compactions in the accounting. A missing resume record is a failure, not an opportunity to skip the sample. Measure five and ten days with two, six and twelve cards each hour, four actual user turns per hour and one compaction every four hours. Inspect early, middle and final cuts with the actual compiled host and both active plugins. Compare them with an independent complete-history launch of the same fixture.",
   "Keep the phase reminder's count and report suppression, while asking the daemon afresh whether any work is owed. A recreated workspace notice belongs to this process, not an older process or an abandoned branch. Preserve all of these words in the canonical answer body; reducing the body to a repeated character would not exercise the production encoding or the real consumer.",
-].join("\n\n");
+];
+export const ANSWER_WORDS = ANSWER_PARAGRAPHS.join("\n\n");
 export const CARD_WORDS = ANSWER_WORDS.slice(0, 1_024);
-export const ASK_QUESTION = `Should the release keep the following verification requirements?\n\n${ANSWER_WORDS}\n\n${ANSWER_WORDS}`;
+/** Whole paragraphs within the 1,000 UTF-16 units that `dispatch ask` lets a question have. */
+export const ASK_QUESTION = [
+  "Should the release keep the following verification requirements?",
+  ...ANSWER_PARAGRAPHS.slice(0, 2),
+].join("\n\n");
 
 export function required(name: string) {
   const value = process.env[name];
@@ -485,8 +493,19 @@ export async function prompt(
   mode: ProofServices["mode"] = "normal"
 ) {
   proof.services.mode = mode;
+  const from = proof.services.effects.length;
   await rpc.prompt(text);
   await idle(rpc);
+  if (mode === "ask") assertAsked(proof, from, 1);
+  if (mode === "ask-subscribe") assertAsked(proof, from, 2);
+}
+/** An ask turn whose question never reached the stand-in fails with what its `calls` tool calls
+ * answered, the command's own refusal among them. */
+function assertAsked(proof: Proof, from: number, calls: number) {
+  if (proof.services.effects.slice(from).some((effect) => effect.path === ASKS_PATH)) return;
+  const last = proof.pane.turns().at(-1);
+  const answers = last === undefined ? [] : toolResultsIn(last).slice(-calls);
+  throw new Error(`no question reached the stand-in: ${JSON.stringify(answers)}`);
 }
 function direct(sid: string, id: string, body: string, event: string, at: number) {
   const actor = { id: "person", kind: "user" };
@@ -912,11 +931,11 @@ export async function startProof(options: {
         }
         if (
           /^\/api\/v1\/(?:messages|comments)\/[^/]+\/reply$/.test(route) ||
-          route === "/api/v1/issues/PROOF-2/asks" ||
+          route === ASKS_PATH ||
           route === "/v1/messages/publish"
         ) {
           services.effects.push({ path: route, body, tracePosition: traceLines() });
-          if (route.endsWith("/asks"))
+          if (route === ASKS_PATH)
             return Response.json({
               id: "ask-proof",
               issue_key: "PROOF-2",
@@ -1444,7 +1463,8 @@ export async function compare(
     expect(observation.loads.history).toBe(0);
     expect(observation.loads.recovery).toBe(0);
   }
-  const partialBuiltRecord = records(await textOf(proof)).findLast(
+  const partialText = await textOf(proof);
+  const partialBuiltRecord = records(partialText).findLast(
     (entry) => entry.type === "compaction"
   )?.resume;
   expect(
@@ -1464,7 +1484,7 @@ export async function compare(
       true
     );
   }
-  const requests = partialRequests.filter((request) => request.path === "/anthropic/v1/messages");
+  const requests = modelRequests(partialRequests);
   expect(requests.length).toBeGreaterThan(0);
   const fullInput = withoutResume(fixture);
   await restore(proof, fullInput);
@@ -1485,15 +1505,16 @@ export async function compare(
     idStart: 0x70000000,
     now: saved.now,
   });
-  const fullBuiltRecord = records(await textOf(proof)).findLast(
+  const fullText = await textOf(proof);
+  const fullBuiltRecord = records(fullText).findLast(
     (entry) => entry.type === "compaction"
   )?.resume;
   expect(
     fullBuiltRecord,
     "the real full manager must build a record from the original entries"
   ).toBeDefined();
-  const composedRecord = JSON.stringify(partialBuiltRecord);
-  const fullRecord = JSON.stringify(fullBuiltRecord);
+  const composedRecord = recordWithCheckedProofs(partialText, partialBuiltRecord);
+  const fullRecord = recordWithCheckedProofs(fullText, fullBuiltRecord);
   if (composedRecord !== fullRecord) {
     await writeFile(path.join(proof.output, `${label}-composed-record.json`), composedRecord);
     await writeFile(path.join(proof.output, `${label}-full-record.json`), fullRecord);
@@ -1511,11 +1532,7 @@ export async function compare(
     proof.services.wire.slice(fullWireStart),
     full.traceOffset + fullCoverage.admission + 1
   );
-  expect(
-    proof.pane.requests
-      .slice(fullStart)
-      .filter((request) => request.path === "/anthropic/v1/messages")
-  ).toEqual(requests);
+  expect(modelRequests(proof.pane.requests.slice(fullStart))).toEqual(requests);
   expect(
     proof.services.effects.slice(fullEffectsStart).map(({ path, body }) => ({ path, body }))
   ).toEqual(partialEffects);
@@ -1607,6 +1624,14 @@ export async function prepareRecord(proof: Proof) {
     "the real observer must prepare through appendCompaction"
   ).toBeString();
   return prepared!.recordDigest;
+}
+
+/** The model requests among `requests`, for a comparison of two launches. The stand-in's
+ * `sendOrder` names the launch and the thread that sent each one, so it differs between them. */
+export function modelRequests(requests: readonly Request[]) {
+  return requests
+    .filter((request) => request.path === "/anthropic/v1/messages")
+    .map(({ sendOrder: _sendOrder, ...request }) => request);
 }
 
 /** Actual listener effects, excluding only per-process liveness metadata (port, epoch and

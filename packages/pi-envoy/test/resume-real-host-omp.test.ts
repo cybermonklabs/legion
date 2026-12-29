@@ -26,6 +26,7 @@ import {
 import {
   ANSWER_WORDS,
   ASK_QUESTION,
+  ASKS_PATH,
   appendShellBytes,
   assertPartial,
   COLD_GUARD_MS,
@@ -46,6 +47,7 @@ import {
   jsonLinesFrom,
   cut as keepCut,
   life,
+  modelRequests,
   type ObserverRow,
   type PRODUCERS,
   type Proof,
@@ -779,7 +781,7 @@ for (const partial of [true, false])
           );
         }
         const requests = proof.pane.requests.slice(requestFrom);
-        const providers = requests.filter((request) => request.path === "/anthropic/v1/messages");
+        const providers = modelRequests(requests);
         expect(providers.length).toBeGreaterThan(0);
         results.push({
           binary,
@@ -968,9 +970,7 @@ for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAcco
                 content.includes("Dispatch ask at hour ")
               );
             }).length;
-            const posts = proof.services.effects.filter(
-              (effect) => effect.path === "/api/v1/issues/PROOF-2/asks"
-            );
+            const posts = proof.services.effects.filter((effect) => effect.path === ASKS_PATH);
             expect(posts).toHaveLength(4);
             for (const post of posts) expect(post.body.question).toBe(ASK_QUESTION);
             expect(cards).toBe(cut * 4 * cardsPerHour);

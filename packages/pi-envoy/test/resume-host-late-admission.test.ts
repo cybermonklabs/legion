@@ -8,6 +8,7 @@ import {
   digest,
   jsonLines,
   life,
+  modelRequests,
   prepareRecord,
   privateSnapshot,
   prompt,
@@ -83,9 +84,7 @@ test.skipIf(!enabled)(
       },
       { fullAdmission: true, idStart: 0x74000000 }
     );
-    const requests = proof.pane.requests
-      .slice(from)
-      .filter((request) => request.path === "/anthropic/v1/messages");
+    const requests = modelRequests(proof.pane.requests.slice(from));
     expect(requests.length).toBeGreaterThan(0);
     const effects = proof.services.effects
       .slice(effectsFrom)
@@ -114,11 +113,7 @@ test.skipIf(!enabled)(
       },
       { partial: false, idStart: 0x74000000 }
     );
-    expect(
-      proof.pane.requests
-        .slice(baselineFrom)
-        .filter((request) => request.path === "/anthropic/v1/messages")
-    ).toEqual(requests);
+    expect(modelRequests(proof.pane.requests.slice(baselineFrom))).toEqual(requests);
     const fullReader = (
       await jsonLines<{ loaded: boolean; first: string; firstHash: string }>(readerOutput)
     ).at(-1);

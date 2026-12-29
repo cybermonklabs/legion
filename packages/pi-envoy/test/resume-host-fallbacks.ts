@@ -8,6 +8,7 @@ import {
   digest,
   life,
   liveContextDigest,
+  modelRequests,
   type Proof,
   privateSnapshot,
   prompt,
@@ -163,9 +164,7 @@ export async function compareFullFallback(
           ? { fullAdmission: true, idStart: 0x73000000 }
           : { partial: false, idStart: 0x73000000, protocolV2: transport }
       );
-      const provider = proof.pane.requests
-        .slice(from)
-        .filter((request) => request.path === "/anthropic/v1/messages");
+      const provider = modelRequests(proof.pane.requests.slice(from));
       if (!contextOnly) expect(provider.length).toBeGreaterThan(0);
       const file = (await proof.pane.session()).file;
       const coverage = assertStoredCoverage(measured.trace, file, Buffer.byteLength(input, "utf8"));

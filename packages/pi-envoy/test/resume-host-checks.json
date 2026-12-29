@@ -49,16 +49,17 @@
     ],
     "note": "All three overwrite dist/omp-linux-x64. The parent preserves each executable and SHA-256 before the next build. These are the actual CLI, generators, native embeds and normal compile settings; only proof builds inject the documented wrappers. No build is run by a test."
   },
-  "commandWrapper": "proof_check() { (cd \"$LEGION_PLUGIN_WORKSPACE/packages/pi-envoy\" && env -u OMP_SESSION_STORAGE -u OMP_SESSION_SQL_DSN_FILE -u OMP_SESSION_SQL_DSN -u OMP_SESSION_SQL_CREATE_TABLE -u OMP_SESSION_EXCLUSIVE -u PI_CODING_AGENT_SESSION_DIR -u OMP_TEST_RESUME_HOST_TRACE -u OMP_TEST_RESUME_PREFIX_GATE_URL flock \"$LEGION_TEST_LOCK_FILE\" bash \"$LEGION_TEST_MEMORY_RUNNER\" \"$@\" < /dev/null); }",
+  "commandWrapper": "proof_check() { (cd \"$LEGION_PLUGIN_WORKSPACE/packages/pi-envoy\" || exit; for word; do case $word in *.ts) [ -f \"$word\" ] || { echo \"proof_check: no file $word\" >&2; exit 1; };; esac; done; env -u OMP_SESSION_STORAGE -u OMP_SESSION_SQL_DSN_FILE -u OMP_SESSION_SQL_DSN -u OMP_SESSION_SQL_CREATE_TABLE -u OMP_SESSION_EXCLUSIVE -u PI_CODING_AGENT_SESSION_DIR -u OMP_TEST_RESUME_HOST_TRACE -u OMP_TEST_RESUME_PREFIX_GATE_URL flock \"$LEGION_TEST_LOCK_FILE\" bash \"$LEGION_TEST_MEMORY_RUNNER\" \"$@\" < /dev/null); }",
+  "commandWrapperNote": "Bun passes over a test file that a command names and that does not exist, as long as another named file does. So proof_check refuses a .ts file that is not there.",
   "checks": [
     {
       "name": "HTTP and shared harness regressions",
-      "command": "proof_check bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-host-rpc.test.ts test/resume-host-coverage.test.ts ../pi-shared/test/serve-standin.test.ts ../pi-shared/test/omp-harness.test.ts",
+      "command": "proof_check bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-host-rpc.test.ts test/resume-host-coverage.test.ts test/resume-host-memory-proofs.test.ts",
       "expectedExit": 0
     },
     {
       "name": "Existing two-active-plugin relaunch regression",
-      "command": "proof_check bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 ../pi-legion/extensions/legion-phase-stall-omp.test.ts -t 'a finished role relaunched over its transcript is reminded of nothing'",
+      "command": "proof_check bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 ../pi-legion/extensions/legion-phase-stall-completed-omp.test.ts -t 'a finished role relaunched over its transcript is reminded of nothing'",
       "expectedExit": 0
     },
     {
