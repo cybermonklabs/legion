@@ -190,9 +190,10 @@ func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, recor
 // listenerCIFacts): at a commit a parent repository's pull request holds, the parent's record of
 // the parent's pull requests at head where the check's ci_repo names the parent, or names none and
 // the App is installed on the parent's pull request, held or not, and else the commit
-// repository's record of head's pull requests. Each check's answer stays at head. Only the commit
-// repository's record asks a whole read of a pull request: a whole read lists the commit
-// repository's check runs, of which a check that reads a parent's record reads none.
+// repository's record of head's pull requests. Each check's answer stays at head. Every record a
+// group reads asks its own whole read where that record is not whole, under the pull request its
+// own key holds (ciWholeReads.with), which the CI reconcile answers under that key; a whole read
+// lists only the check runs of the repository whose record it fills.
 func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, ciWholeReads, error) {
 	candidates, _, _ := ciRecordCandidates(head)
 	repos, byRepo := checkStatesRecordRepos(head, checkStatesReadOf(head), listenerCIFacts(ctx, head.resultStore, candidates))

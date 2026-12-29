@@ -143,7 +143,12 @@ func newMissingParentRig(t *testing.T, readVia string) *missingParentRig {
 		rig.issue, "https://github.com/"+missingParentParent+"/pull/70")
 	writeHead(t, rig.database, missingParentParent, 70, eachHeadH1, "open", "")
 	if readVia != "" {
-		rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, readVia, missingParentParent)
+		// An uninstalled row main reads through the fork: main holds it by attribution, not by the
+		// issue's link (its linked arm asks read_via IS NULL), so the settler and the results writer
+		// see a head of the issue there, as the unscoped listener control seeds it.
+		rig.exec(t, `update pull_request_heads set read_via = $1, issue_key = $2 where repo = $3 and number = 70`,
+			readVia, rig.issue, missingParentParent)
+		rig.exec(t, `delete from issue_external_links where issue_key = $1`, rig.issue)
 		return r
 	}
 	var headRepo bool

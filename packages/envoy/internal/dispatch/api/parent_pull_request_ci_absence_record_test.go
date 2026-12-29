@@ -117,12 +117,14 @@ func TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollStandsNow
 // reader counts it, a counted failure in the parent's record supersedes it, and a new pass is
 // refused. In both CI servings.
 //
-// Control: where the parent's record holds no fact of the commit, na reads the fork's record, whose
-// success refuses the pass.
+// Control: the pass is refused where the parent's record cannot prove the job absent. In event
+// serving the parent holds no fact of the commit, so na reads the fork's record, whose success
+// refuses it; before the switch the row is the installed parent's, so na reads the parent's own
+// record, whose success refuses it there. Both answer 409 CHECK_PROVED_BY_CI.
 //
 // Mutants: the writer reads the commit repository's record alone (M-WriterReadsTheCommitRecord), or
-// asks no parent for a fact of the commit (M-WriterAsksNoParentForAFact), or asks no parent's
-// listener record for one (M-WriterListenerFactUnread).
+// asks no parent for a fact of the commit (M-WriterAsksNoParentForAFact), or reads no stored row to
+// name the installed parent (M-WriterInstalledFactUnread).
 func TestAFallbackOfACheckWithNoCIRepoAtAnInstalledParentsHeadIsVerifiedInTheRecordTheCheckReads(t *testing.T) {
 	t.Parallel()
 	for _, mode := range parentAbsenceModes {
