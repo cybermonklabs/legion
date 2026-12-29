@@ -127,7 +127,7 @@ func TestAnAnswerARequirementAndALaterQuestionUnderOneNodeKeepTheOrderTheyWereWr
 	reply := rig.post("And one more thought.", question, "")
 	rig.wantOrder("a later reply", question, answer, requirement, later, reply)
 	if rows := countRows(t, rig.database, `select count(*) from graph_tuples where kind = $1 and from_kind in ('ask', 'comment', 'requirement', 'check')`,
-		graphstore.AttributeRank); rows != 0 {
+		graphstore.AttributePlace); rows != 0 {
 		t.Fatalf("writes that named no after stored %d ranks, want none", rows)
 	}
 }
@@ -295,7 +295,7 @@ func TestAnAfterThatNamesNoNodeUnderItsUnderIsRefused(t *testing.T) {
 		question[strings.LastIndex(question, "/")+1:], hidden); err != nil {
 		t.Fatalf("put carol's remark under the question: %v", err)
 	}
-	const placedTuples = `select count(*) from graph_tuples where kind in ('part_of', 'rank', 'text') and from_kind in ('ask', 'comment', 'requirement')`
+	placedTuples := `select count(*) from graph_tuples where kind in ('part_of', '` + graphstore.AttributePlace + `', 'text') and from_kind in ('ask', 'comment', 'requirement')`
 	before := countRows(t, rig.database, placedTuples)
 
 	for _, after := range []string{underOther, foreign, hiddenRef, "dispatch://" + rig.issue, "dispatch://nothing", "words", other} {
@@ -358,6 +358,34 @@ func TestAnAfterNamesAConstraintOrADeletedCommentThatStandsUnderItsUnder(t *test
 	afterGone := rig.post("Placed right after the deleted comment.", question, gone)
 	rule := rig.rule(question, gone)
 	rig.wantOrder("a comment and a requirement placed after a deleted comment", question, gone, rule, afterGone, next)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARequirementAnEarlierReleaseRankedStandsAtTheTimeItWasMade(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	rankedAsTheEarlierReleaseDid := func(address, rank string) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, 'rank', $3, $4, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)`,
+			graphstore.KindRequirement, address[len(address)-36:], graphstore.KindValue, rank); err != nil {
+			t.Fatalf("rank %s %s as the earlier release did: %v", address, rank, err)
+		}
+	}
+	question := rig.ask("dispatch://"+rig.issue, "")
+	rig.answer(question)
+	answer := rig.post("Yes.", question, "")
+	ranked := rig.rule(question, "")
+	rankedAsTheEarlierReleaseDid(ranked, "U")
+	later := rig.post("Written after the ranked requirement.", question, "")
+	rig.wantOrder("a requirement the earlier release ranked, then a later post", question, answer, ranked, later)
+
+	duringTheRoll := rig.rule(question, "")
+	rankedAsTheEarlierReleaseDid(duringTheRoll, "V")
+	placed := rig.post("Placed right after the ranked requirement.", question, ranked)
+	rig.wantOrder("a requirement the earlier release ranked while this one serves, and a post placed after the first",
+		question, answer, ranked, placed, later, duringTheRoll)
 }
 
 // If this test fails because it is brittle, delete it.
