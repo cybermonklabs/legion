@@ -10,19 +10,21 @@ import (
 )
 
 func link(session, replaced string) rolelease.Link {
-	return rolelease.Link{Session: session, Replaced: replaced, Principal: "ann", At: ago(24 * time.Hour)}
+	return rolelease.Link{Session: session, Replaced: replaced, Principal: "ann", Owner: "daemon-1", At: ago(24 * time.Hour)}
 }
 
 func TestLinksAreReadWholeOrNotAtAll(t *testing.T) {
-	good := link("s2", "s1")
+	good, ownerless := link("s2", "s1"), link("s2", "s1")
+	ownerless.Owner = ""
 	codec(t, rolelease.EncodeLink, func(raw []byte) (rolelease.Link, error) { return rolelease.DecodeLink("link.s2.s1", raw) },
-		[]rolelease.Link{good},
+		[]rolelease.Link{good, ownerless},
 		map[string]rolelease.Link{
-			"nothing":      {},
-			"to itself":    link("s1", "s1"),
-			"no principal": {Session: "s2", Replaced: "s1", At: now},
-			"no time":      {Session: "s2", Replaced: "s1", Principal: "ann"},
-			"a pattern":    link("s2", "*"),
+			"nothing":                    {},
+			"to itself":                  link("s1", "s1"),
+			"no principal":               {Session: "s2", Replaced: "s1", At: now},
+			"no time":                    {Session: "s2", Replaced: "s1", Principal: "ann"},
+			"a pattern":                  link("s2", "*"),
+			"an owner that names no key": {Session: "s2", Replaced: "s1", Principal: "ann", Owner: "daemon.*", At: now},
 		})
 	if good.Key() != "link.s2.s1" || rolelease.LinksOf("s2") != "link.s2.*" {
 		t.Errorf("the keys are %q and %q", good.Key(), rolelease.LinksOf("s2"))

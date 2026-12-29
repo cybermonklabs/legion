@@ -15,8 +15,8 @@ import (
 // Chain names every session that a session replaced, directly or through another. A page goes on after
 // the row whose replaced session the continuation names. If that row is gone, the caller starts again.
 //
-// A suspend mark on a replaced session counts under whatever owner, since a link names none. So a mark that is
-// missing from a store that was lost does not count: nobody can say whose it was.
+// A suspend mark on a replaced session counts under whatever owner. After a loss of the marks the missing mark
+// of a session is unknown until the owner that its link names has completed its marks again.
 func (e *Engine) Chain(ctx context.Context, ask native.RoleChainRequest) native.RoleChainAnswer {
 	rows, sizes, err := e.chain(ctx, ask.Session)
 	if err != nil {
@@ -57,7 +57,7 @@ func (e *Engine) chain(ctx context.Context, session string) (rows []native.RoleC
 	}
 	marks := sync.OnceValues(func() (AllMarks, error) { return e.stores.Marks.All(ctx) })
 	for _, link := range links {
-		state, err := e.stateOf(ctx, link.Replaced, processes[link.Replaced], marks)
+		state, err := e.stateOf(ctx, rolelease.MarkName{Owner: link.Owner, Session: link.Replaced}, processes[link.Replaced], marks)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -99,11 +99,45 @@ func (e *Engine) link(ctx context.Context, key string) (*rolelease.Link, uint64,
 	return &link, record.Revision, e.decoded(err)
 }
 
-func (a AllMarks) on(session string) rolelease.Mark {
+// ownLinks makes each link to the session of a mark name the owner of that mark. A session can get another owner
+// after its role was taken, and its link would then ask the former one's marks.
+func (e *Engine) ownLinks(ctx context.Context, name rolelease.MarkName) error {
+	keys, err := e.stores.Links.Keys(ctx, rolelease.LinksTo(name.Session))
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		link, revision, err := e.link(ctx, key)
+		if err != nil {
+			return err
+		}
+		if link == nil || link.Owner == name.Owner {
+			continue
+		}
+		link.Owner = name.Owner
+		value, err := rolelease.EncodeLink(*link)
+		if err != nil {
+			return err
+		}
+		landed, err := e.stores.Links.Write(ctx, key, value, revision)
+		if err != nil {
+			return err
+		}
+		if !landed {
+			return errContended
+		}
+	}
+	return nil
+}
+
+func (a AllMarks) of(want rolelease.MarkName) rolelease.Mark {
 	found := rolelease.Mark{Stands: rolelease.No}
+	if _, listed := a.Marks[want]; !listed && slices.Contains(a.Incomplete, want.Owner) {
+		found.Stands = rolelease.Unknown
+	}
 	for name, mark := range a.Marks {
 		switch {
-		case name.Session != session:
+		case name.Session != want.Session:
 		case mark.Stands == rolelease.Yes:
 			return mark
 		case mark.Stands == rolelease.Unknown, found.Stands == rolelease.No && mark.EndedAt.After(found.EndedAt):
@@ -113,14 +147,14 @@ func (a AllMarks) on(session string) rolelease.Mark {
 	return found
 }
 
-func (e *Engine) stateOf(ctx context.Context, session string, processes []string, marks func() (AllMarks, error)) (native.HolderState, error) {
+func (e *Engine) stateOf(ctx context.Context, name rolelease.MarkName, processes []string, marks func() (AllMarks, error)) (native.HolderState, error) {
 	if len(processes) == 0 {
 		processes = []string{""}
 	}
 	slices.Sort(processes)
 	var last rolelease.Presence
 	for _, process := range processes {
-		presence, err := e.stores.Presence.Read(ctx, session, process)
+		presence, err := e.stores.Presence.Read(ctx, name.Session, process)
 		if err != nil {
 			return "", err
 		}
@@ -135,10 +169,10 @@ func (e *Engine) stateOf(ctx context.Context, session string, processes []string
 		if err != nil {
 			return "", fmt.Errorf("read the suspend marks: %w", err)
 		}
-		state = rolelease.Shown(last, all.on(session), now)
+		state = rolelease.Shown(last, all.of(name), now)
 	}
 	if state == "" {
-		return "", fmt.Errorf("nobody can say whether session %s runs", session)
+		return "", fmt.Errorf("nobody can say whether session %s runs", name.Session)
 	}
 	return state, nil
 }

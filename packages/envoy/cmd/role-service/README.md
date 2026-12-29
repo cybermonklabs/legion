@@ -289,8 +289,8 @@ So an owner starts a process only once the last one has ended.
 While nobody can read the mark, a new process hears `unavailable` as long as the last one counts as live.
 While nobody can read it and its owner has the answer `none`, a claim of one more role hears `unavailable` too, since the role could get lost while the agent sleeps.
 A role that the agent has handed back is free again once the mark has ended and 5 minutes have passed since the hand-back.
-In the answer of `successors` a session whose mark stands is `unresponsive` once it is silent, and never `gone`, and the whole answer is `unavailable` while nobody can read such a mark.
-A mark that is missing because its store was lost does not show there, since a link names no owner.
+In the answer of `successors` a session whose mark stands is `unresponsive` once it is silent, and never `gone`.
+The whole answer is `unavailable` while nobody can read such a mark, and after a loss of the marks until the owner of the silent session has completed its marks again.
 
 The service answers each mark that stands under `roles.<owner>.<session>` in the bucket `envoy_role_succession`:
 

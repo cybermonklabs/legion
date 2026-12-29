@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -45,6 +46,23 @@ func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket) {
 			c.write("reviewer", "two", 0, true)
 			c.reads(key, "one")
 			c.reads("reviewer", "two")
+		},
+		"a filter lists the keys that it matches": func(c *bucketCase) {
+			for _, key := range []string{"pair.a.b", "pair.a.c", "pair.d.b", "pair.d.b.x", "pairs.a.b"} {
+				c.write(key, "one", 0, true)
+			}
+			for filter, want := range map[string][]string{
+				"pair.a.*": {"pair.a.b", "pair.a.c"},
+				"pair.*.b": {"pair.a.b", "pair.d.b"},
+				"pair.>":   {"pair.a.b", "pair.a.c", "pair.d.b", "pair.d.b.x"},
+				"pair.*.x": nil,
+			} {
+				keys, err := c.bucket.Keys(c.ctx, filter)
+				slices.Sort(keys)
+				if err != nil || !slices.Equal(keys, want) {
+					c.t.Errorf("%s lists %q (%v), want %q", filter, keys, err, want)
+				}
+			}
 		},
 	})
 }
