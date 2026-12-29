@@ -531,6 +531,7 @@ func openPreparedWindowDatabase(t *testing.T) *store.Store {
 		if err != nil {
 			return err
 		}
+		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
 		return database.MigrateThrough(ctx, 20261229073104)
 	})

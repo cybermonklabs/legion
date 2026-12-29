@@ -173,7 +173,7 @@ Coverage fold and recount take one transaction-scoped lock, so a fold cannot add
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease because the two configurations in a rolling release must each run their own repair rather than let the older process stand in for the newer one.
 
-### Preparing the permanent search-upkeep switch
+### The switch to search upkeep
 
 Deploy the queue-aware block reader and the repairs that restore current issue and window text before preparing the schema.
 Every serving process and the oldest permitted rollback release must hold those changes.
@@ -187,17 +187,44 @@ After preparation, restore one complete night from that prepared schema before t
 It preserves retry state when only block membership changes and leaves unchanged rows untouched.
 While legacy rows are authoritative, waiting windows with unchanged text receive incoming block IDs there too, so activation cannot restore stale membership.
 `20261229073104_search_upkeep_switched` then records completed activation in the activation's own transaction and backfills an already active database.
-The older trigger functions and compatibility probe keep their preceding behavior.
-The permanent record alone does not stop their work.
+Neither changes the older trigger functions or the compatibility probe, `search_upkeep_kept_triggers_stand()`, so the permanent record alone does not stop their work.
+
+Before the deployment that changes the compatibility probe, record the applied writer-repair version and a database time after its commit on each serving database.
+From a fresh connection that can see every session, confirm that no serving transaction started before that time remains, no prepared transaction remains, and no non-idle virtual-transaction holder has an unobservable start.
+An invocation already open can retain the earlier window-writer body, so migration ancestry alone does not prove that every writer uses the repair.
+
+In that later deployment, `20261229074757_search_upkeep_switch_functions` makes the older trigger functions return before their work once the permanent record exists, and the compatibility probe then answers false.
+It does not replace the window writer.
+Until a database has switched, the older triggers copy changed issue text into `embeddings` and maintain `search_coverage_counts` inside each write's transaction.
+Afterward, changed text waits for its vector in `embedding_queue` alone, and servers stop folding, recounting and reading the older counts.
+To see whether a database has switched, run `select public.search_upkeep_has_switched();`.
+A look in `pg_trigger` cannot tell, because it finds the older triggers before and after the switch.
+A migration that replaces the function of an older trigger must keep its test of the switch ahead of its work.
 
 Do not delete the record during a reset or image rollback.
 Its presence says that an older embedding or coverage shape can have missed later writes.
-The preparation down files refuse once it exists; rolling back an application image needs no schema downgrade.
-Before the switch, undo the record migration before the writer repair.
+`dispatch-seed` and the identity reset of a restored corpus clear the activation for a refill, and keep waiting text, marking and the record; the end-to-end suite's reset empties the queue with its source texts and keeps the record.
+Until that refill finishes, the coverage routes of a switched database answer `503 SEARCH_COVERAGE_NOT_FILLED`.
+No serving process clears the activation of a switched database.
 
-Before a later deployment changes the compatibility probe, record the applied writer-repair version and database time after its commit.
-From a fresh authorized connection, confirm that no serving transaction started before that time remains, no prepared transaction remains, and no non-idle virtual-transaction holder has an unobservable start.
-An invocation already open can retain the earlier window-writer body, so migration ancestry alone does not prove that every writer uses the repair.
+**Rolling back a switched database.**
+An image rollback needs no schema change, but go back only to a release that holds search upkeep (cybermonklabs/legion#6816) and both of these fixes (cybermonklabs/legion#16141):
+
+- The embedding state of a block counts text that waits in `embedding_queue`.
+  A release without this fix reports a block as embedded while its newer text still waits.
+
+- An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
+  A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
+
+A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
+The down files of all three migrations refuse before they change anything once the record exists.
+Before the switch, undo the conditional functions first, then the record, then the writer repair.
+
+**Removing the older triggers.**
+A later release can remove the older triggers and their functions, tables and columns once no release that still runs, or that a rollback may go back to, needs them, and can remove an index once no such release reads it.
+Each of those releases must also hold a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
+Each removal step must take that table in `exclusive` mode first and keep it until its commit.
+The removal must refuse a database that has not switched while text waits in its `embeddings` rows, because no server would move that text to `embedding_queue` afterwards.
 
 ### Ranking and paging
 

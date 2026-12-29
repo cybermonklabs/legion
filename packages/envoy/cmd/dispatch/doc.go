@@ -709,12 +709,13 @@
 //     retry and a repair take (lockItems, lockVectorRows, lockQueuedRows, lockQueueItemRows). In
 //     upkeep: the input tables a batch takes (lockInputs), the tables and vector
 //     rows a reconcile takes (lockReconcileIssues, lockReconcileEmbeddings, lockReconcileVectors),
-//     and the state row an activation and a gate's turn-off take (lockState). In legion: the
-//     observations' lock
-//     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
-//     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
-//     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
-//     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
+//     the switch's table, which a write that uses the older upkeep takes (HoldKeptTriggers), and
+//     the state row an activation and a gate's turn-off take (lockState). In legion: the
+//     observations' lock (QueueLockObservations). In legionfacts: the cursors' table lock
+//     (lockCursors). In textversions: the keyword restore's cursor row lock, under the restore
+//     transaction's own 10 s statement_timeout and 1 s lock_timeout (lockCursorRow). In
+//     cmd/dispatch-seed: the release before's term statistics row lock
+//     (lockSearchTermTotalsBeforeSnapshots).
 //   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
 //     working runs and a person's runs, which claims, creates and renewals take
 //     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
