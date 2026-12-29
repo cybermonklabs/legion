@@ -158,6 +158,19 @@ test("the answer box stands in place under the options with the split button's a
   }
 });
 
+test("Cancel of a changed answer gives the focus back to Change answer", async () => {
+  const user = userEvent.setup();
+  const mine = draw(<Body ask={answeredAsk({ author: ASKER })} />);
+  try {
+    const change = () => mine.findByRole("button", { name: "Change answer" });
+    await user.click(await change());
+    await user.click(mine.getByRole("button", { name: "Cancel" }));
+    expect(await change()).toHaveFocus();
+  } finally {
+    mine.unmount();
+  }
+});
+
 test("on an ask that offers options the action reads Ask back until an option is picked, and the menu holds no Ask back", async () => {
   const user = userEvent.setup();
   for (const [ask, option] of [

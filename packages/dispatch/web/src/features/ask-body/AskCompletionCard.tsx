@@ -1,5 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { Fragment, type ReactNode, useCallback } from "react";
+import { Fragment, type ReactNode, type Ref, useCallback } from "react";
 import { Link } from "react-router-dom";
 
 import type {
@@ -254,6 +254,7 @@ function AnsweredAsk({
   documentLink,
   edits,
   frame,
+  changeAnswerRef,
   markRef,
   onChangeAnswer,
   owner,
@@ -269,6 +270,7 @@ function AnsweredAsk({
   edits: AskEditWithTrees[];
   frame: AskFrame;
   markRef?: DwellRef;
+  changeAnswerRef?: Ref<HTMLButtonElement>;
   onChangeAnswer?: () => void;
   owner: DocumentOwner | undefined;
   palette: AskPalette;
@@ -391,6 +393,7 @@ function AnsweredAsk({
             className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
             data-ask-change-answer=""
             onClick={onChangeAnswer}
+            ref={changeAnswerRef}
             type="button"
           >
             {ASK_RECORD_WORDS.change_answer}
@@ -513,6 +516,7 @@ interface AskCompletionCardProps {
   edits: AskEditWithTrees[];
   frame?: AskFrame;
   markRef?: DwellRef;
+  changeAnswerRef?: Ref<HTMLButtonElement>;
   onChangeAnswer?: () => void;
   owner?: DocumentOwner;
   palette?: AskPalette;
@@ -528,6 +532,7 @@ export function AskCompletionCard({
   documentLink = true,
   edits,
   frame = "card",
+  changeAnswerRef,
   markRef,
   onChangeAnswer,
   owner,
@@ -562,6 +567,7 @@ export function AskCompletionCard({
       documentLink={documentLink}
       edits={edits}
       frame={frame}
+      changeAnswerRef={changeAnswerRef}
       markRef={markRef}
       onChangeAnswer={onChangeAnswer}
       owner={owner}

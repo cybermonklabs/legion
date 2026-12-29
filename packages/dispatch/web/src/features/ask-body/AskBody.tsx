@@ -23,6 +23,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -51,8 +52,8 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
-import { focusAnswerField } from "../inbox/answer-place";
 import { clarificationFailure } from "../inbox/answer-failure";
+import { focusAnswerField } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
@@ -233,6 +234,9 @@ export function AskBody({
   const uploading = upload.pending > 0;
   const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
   const answerPress = usePressCapture();
+  const changeAnswer = useRef<HTMLButtonElement>(null);
+  const changeCancelled = useRef(false);
+  const changeLeft = useFocusHandOff(() => changeAnswer.current, changeCancelled);
   const focusReasonOnShow = useRef(false);
   const focusOtherOnPick = useRef(false);
   useLayoutEffect(() => {
@@ -289,6 +293,17 @@ export function AskBody({
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const trackBody = useCallback(
+    (body: HTMLDivElement | null) => {
+      setRoot(body);
+      const left = changeLeft(body);
+      return () => {
+        setRoot(null);
+        if (typeof left === "function") left();
+      };
+    },
+    [changeLeft]
+  );
   const [askerOpen, setAskerOpen] = useState(false);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
@@ -411,7 +426,10 @@ export function AskBody({
           {ASK_FORM_WORDS.save_answer}
         </RefusableButton>
         <button
-          {...heldPress(refusing, cancelChanging)}
+          {...heldPress(refusing, () => {
+            changeCancelled.current = !inInbox;
+            cancelChanging();
+          })}
           className={
             tooltips
               ? secondaryButton
@@ -523,6 +541,7 @@ export function AskBody({
           answers={answers}
           artifactSlug={artifactSlug}
           ask={completed}
+          changeAnswerRef={changeAnswer}
           documentLink={documentLink}
           edits={edits}
           frame={frame}
@@ -599,62 +618,63 @@ export function AskBody({
     </>
   );
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
-  const options = (displayedAsk.options ?? []).length === 0 ? null : (
-    <fieldset
-      aria-disabled={refusing || undefined}
-      className="mt-3 min-w-0 space-y-2"
-      ref={optionsRef}
-      {...(inInbox ? ARM_ON_PRESS : undefined)}
-      {...marks?.authorText}
-    >
-      <legend className="sr-only" {...marks?.pageChrome}>
-        {ASK_FORM_WORDS.options}
-      </legend>
-      {(displayedAsk.options ?? []).map((option, index) => (
-        <AskChoiceRow
-          checked={selected.includes(option.label)}
-          form={formId}
-          held={refusing}
-          hotkey={ASK_OPTION_KEYS[index]}
-          key={option.label}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            focusReasonOnShow.current = requiresReason(option.label);
-            selectRealOption(option.label);
-          }}
-          option={original === undefined ? option : originalOption(option, original)}
-          palette={palette}
-          renderText={renderText}
-          showHotkey={showOptionDigits}
-          showHotkeyOnFocus={optionDigits?.kind === "row"}
-          source={source}
-        />
-      ))}
-      {isApproval ? null : (
-        <AskChoiceRow
-          checked={otherSelected}
-          form={formId}
-          held={refusing}
-          hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
-            toggleOther();
-          }}
-          onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
-          option={{ label: ASK_FORM_WORDS.other }}
-          other
-          palette={palette}
-          renderText={renderText}
-          showHotkey={showOptionDigits}
-          showHotkeyOnFocus={optionDigits?.kind === "row"}
-          source={source}
-        />
-      )}
-    </fieldset>
-  );
+  const options =
+    (displayedAsk.options ?? []).length === 0 ? null : (
+      <fieldset
+        aria-disabled={refusing || undefined}
+        className="mt-3 min-w-0 space-y-2"
+        ref={optionsRef}
+        {...(inInbox ? ARM_ON_PRESS : undefined)}
+        {...marks?.authorText}
+      >
+        <legend className="sr-only" {...marks?.pageChrome}>
+          {ASK_FORM_WORDS.options}
+        </legend>
+        {(displayedAsk.options ?? []).map((option, index) => (
+          <AskChoiceRow
+            checked={selected.includes(option.label)}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[index]}
+            key={option.label}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusReasonOnShow.current = requiresReason(option.label);
+              selectRealOption(option.label);
+            }}
+            option={original === undefined ? option : originalOption(option, original)}
+            palette={palette}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        ))}
+        {isApproval ? null : (
+          <AskChoiceRow
+            checked={otherSelected}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
+              toggleOther();
+            }}
+            onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
+            option={{ label: ASK_FORM_WORDS.other }}
+            other
+            palette={palette}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        )}
+      </fieldset>
+    );
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
@@ -839,7 +859,7 @@ export function AskBody({
       className="@container/ask-body"
       data-ask-answering=""
       data-ask-body=""
-      ref={setRoot}
+      ref={trackBody}
       tabIndex={root !== null && keyRoot === root ? -1 : undefined}
     >
       <AskAnchorHeader

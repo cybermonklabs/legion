@@ -463,7 +463,7 @@ export function ThreadList({
       )}
       <div className="flex flex-col items-start gap-3 md:any-pointer-coarse:gap-4">
         <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
-        <PageButton onClick={onNewThread} variant="secondary">
+        <PageButton data-opens-new-thread="" onClick={onNewThread} variant="secondary">
           {THREADS_WORDS.new_thread}
         </PageButton>
       </div>

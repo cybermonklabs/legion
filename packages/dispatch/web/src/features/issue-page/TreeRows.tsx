@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { focusLost, inSightWhole, landFirstInSight } from "../../components/focus-place";
+import { focusLost, landFirstInSight } from "../../components/focus-place";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -152,9 +152,7 @@ function openInPlace(control: Element, open: () => void): void {
   const above = control.closest("[data-branch-more]")?.previousElementSibling;
   flushSync(open);
   if (!focusLost()) return;
-  const rows = [above, above?.nextElementSibling].filter((row) => row instanceof HTMLElement);
-  const clips = new Map<Element, boolean>();
-  landFirstInSight([...rows.filter((row) => inSightWhole(row, clips)), ...rows]);
+  landFirstInSight([above?.nextElementSibling, above].filter((row) => row instanceof HTMLElement));
 }
 
 function BranchMore({

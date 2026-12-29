@@ -23,6 +23,8 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
+  answerAsk,
+  createAsk,
   createComment,
   createIssue,
   createMessage,
@@ -34,7 +36,8 @@ import {
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { replyRowId } from "./inbox-threads";
+import { afterPress } from "./held-press";
+import { asSession, replyRowId } from "./inbox-threads";
 import {
   contentsPane,
   gotoIssue,
@@ -2542,4 +2545,64 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
   } finally {
     await alice.close();
   }
+});
+
+async function seedClosings(): Promise<{ ask: string; key: string; twelfth: string }> {
+  await createProject({ key: "CLOSE", name: "Closed threads" });
+  const { key } = await createIssue({ project: "CLOSE", title: "Threads the reader closes" });
+  const ids: string[] = [];
+  for (let index = 1; index <= 15; index += 1) {
+    ids.push((await createComment(key, { body: `Thread ${index}.` })).id);
+  }
+  const ask = await createAsk(key, { question: "Which colour?" }, asSession());
+  await answerAsk(ask.id, { expected_edited_at: null, text: "Blue" }, { login: READER });
+  return { ask: ask.id, key, twelfth: ids.at(-11) ?? "" };
+}
+
+// SLOW(>=2s): fifteen threads and an answered question seeded, then Threads read at two widths.
+test("a thread the reader closes by key gives the focus to its entry in the list, and Cancel of a changed answer to Change answer", async ({
+  browser,
+}) => {
+  await phase(browser, seedClosings, async (page, { ask, key, twelfth }) => {
+    const entry = threadRow(page, twelfth).getByRole("link");
+    const open = async () => {
+      await gotoIssue(page, threadsPath(key));
+      await entry.click();
+      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", twelfth);
+    };
+    const expectOnEntry = async (what: string) => {
+      await expect(openedRecord(page), `${what}: the thread closes`).toHaveCount(0);
+      await afterPress(page);
+      await expect(entry, `${what}: the entry of the thread has the focus`).toBeFocused();
+      await expect(entry, `${what}: the entry is whole in the window`).toBeInViewport({ ratio: 1 });
+    };
+    for (const width of [PHONE_WIDTH, DESKTOP_WIDTH]) {
+      await page.setViewportSize(viewportAt(width));
+      if (width === PHONE_WIDTH) {
+        await open();
+        await backToList(page).press("Enter");
+        await expectOnEntry("Back to the list");
+        const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+        await newThread.press("Enter");
+        await backToList(page).press("Enter");
+        await afterPress(page);
+        await expect(newThread, "Back from a new thread: New thread has the focus").toBeFocused();
+      }
+      await open();
+      await openedRecord(page)
+        .getByRole("button", { exact: true, name: REPLY })
+        .first()
+        .press("Escape");
+      await expectOnEntry(`Escape at ${width} px`);
+
+      await gotoIssue(page, threadsPath(key, ask));
+      const change = threadsMain(page).getByRole("button", { exact: true, name: "Change answer" });
+      const cancel = threadsMain(page).getByRole("button", { exact: true, name: "Cancel" });
+      await change.press("Enter");
+      await cancel.press("Enter");
+      await expect(cancel, `the form of the answer closes at ${width} px`).toHaveCount(0);
+      await afterPress(page);
+      await expect(change, `Change answer has the focus again at ${width} px`).toBeFocused();
+    }
+  });
 });

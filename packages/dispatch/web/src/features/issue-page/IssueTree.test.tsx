@@ -5839,7 +5839,7 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
 });
 
 test.each(["pointer", "key"] as const)(
-  "a branch's counted line opened by %s gives its focus to the row above it, not to a control in that row",
+  "a branch's counted line opened by %s gives its focus to the first row it opens, not to a control in that row",
   async (by) => {
     setViewport(390);
     const user = userEvent.setup();
@@ -5873,7 +5873,7 @@ test.each(["pointer", "key"] as const)(
     await afterFrameAndTasks();
     expect(open.isConnected).toBe(false);
     expect(rowsFor(view.container, "first")).toHaveLength(1);
-    expect(document.activeElement).toBe(rowsFor(view.container, "head")[0] ?? null);
+    expect(document.activeElement).toBe(rowsFor(view.container, "first")[0] ?? null);
   }
 );
 

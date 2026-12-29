@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import {
   BODY,
   commentA,
@@ -18,6 +19,7 @@ import {
   REFUSED_NOTE,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
@@ -138,7 +140,9 @@ function drawList(items: readonly WaitingItem[], client = signedInAsReader(newQu
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <AppProviders client={shownClient}>
         <NoTooltips>
-          <PagedList items={shown} />
+          <main>
+            <PagedList items={shown} />
+          </main>
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>
@@ -261,8 +265,13 @@ for (const kind of ["comment", "message"] as const) {
       });
       expect((await itemView(item).findByRole("status")).textContent).toContain(BODY);
       expect(itemView(item).queryByRole("textbox", { name: "Reply" })).toBeNull();
-      expect(itemView(item).getByRole("button", { name: "Discard my draft" })).toBeTruthy();
+      const discard = itemView(item).getByRole("button", { name: "Discard my draft" });
+      await page.user.click(discard);
+      expect(discard.isConnected).toBe(false);
+      await afterFrameAndTasks();
+      expect(screen.getByTestId(itemId(item)).contains(document.activeElement)).toBe(true);
     } finally {
+      disarm();
       page.unmount();
     }
   });
