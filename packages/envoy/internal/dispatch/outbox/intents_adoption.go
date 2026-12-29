@@ -48,7 +48,7 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 	} else if a.eventID != nil {
 		// The post's event names no owner of its own - a direct message's, a broadcast copy's -
 		// and its intents are ordered under their addressee, as a writer of one orders them
-		// (messageEventOwnerKey in internal/dispatch/api).
+		// (commentEventOwnerKey in internal/dispatch/api).
 		owner = "agent:" + route.ID
 	}
 	intent := model.DeliveryIntent{
@@ -204,7 +204,7 @@ var attemptHasIntentSQL = `exists (
 			  )`
 
 // intentEventOwnerSQL is the ordering owner key of the event read as e, as the delivery writers
-// write it on an intent (commentEventOwnerKey and messageEventOwnerKey in internal/dispatch/api):
+// write it on an intent (commentEventOwnerKey in internal/dispatch/api):
 // issue:<key> for an issue's posts and artifact:<id> for a project document's comments. An event
 // with neither - a direct message's, a broadcast copy's - answers null, and its intent is
 // ordered under its addressee instead (owedAttempt.intent).

@@ -451,6 +451,12 @@ func (s *server) seesDirectPost(r *http.Request, id string) (bool, error) {
 	return sees, err
 }
 
+func dropDirectRefusal(ctx context.Context, post model.Comment) {
+	if post.DirectSessionID != nil {
+		dropKeyedAnswer(ctx)
+	}
+}
+
 func answersSideQuestion(route apiRoute) bool {
 	return route.Caller.Refusal == apicode.ReplyForbidden
 }
@@ -459,12 +465,18 @@ func answersDelivery(route apiRoute) bool {
 	return answersSideQuestion(route) || route.Caller.Refusal == apicode.AcceptForbidden
 }
 
-func (s *server) answeredBySession(ctx context.Context, id string) (bool, error) {
-	direct, _, _, found, err := s.directPostOwner(ctx, id)
-	if err != nil || found {
-		return direct, err
+func (s *server) answeredBySession(r *http.Request, id string) (bool, error) {
+	direct, _, _, found, err := s.directPostOwner(r.Context(), id)
+	if err != nil {
+		return false, err
 	}
-	_, asked, err := s.sideQuestionWriter(ctx, id)
+	if direct {
+		return s.seesDirectPost(r, id)
+	}
+	if found {
+		return false, nil
+	}
+	_, asked, err := s.sideQuestionWriter(r.Context(), id)
 	return asked, err
 }
 
@@ -496,7 +508,6 @@ func (s *server) gateDeliveryAnswer(route apiRoute, next http.HandlerFunc) http.
 	if !answers {
 		outside = acceptForbiddenSession
 	}
-	notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		direct, owner, head, found, err := s.directPostOwner(r.Context(), id)
@@ -515,17 +526,6 @@ func (s *server) gateDeliveryAnswer(route apiRoute, next http.HandlerFunc) http.
 		if !direct && !asked {
 			next(w, r)
 			return
-		}
-		if direct {
-			sees, err := s.seesDirectPost(r, id)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			if !sees {
-				writeError(w, r, notFound, noun)
-				return
-			}
 		}
 		answer, err := readDeliveryAnswer(r)
 		if err != nil {

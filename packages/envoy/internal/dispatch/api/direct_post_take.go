@@ -214,6 +214,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	ownsAttempt := attemptIsFor(session, actor.ID) || intentNamesActor
 	switch {
 	case !ownsAttempt:
+		dropDirectRefusal(ctx, comment)
 		writeError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
 		return
 	case !direct:

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,15 @@ type gatedRoute struct {
 	answers bool
 	// forbidden is the code of its 403 to a session the delivery is not for, and notFound of its 404.
 	forbidden, notFound string
+}
+
+// unknown is what the route answers for an id nobody holds to a token bound to one project: the
+// project check's refusal where the route writes in a project, and its 404 elsewhere.
+func (route gatedRoute) unknown() directAnswer {
+	if route.Scope == scopeProject {
+		return directAnswer{http.StatusForbidden, "PROJECT_SCOPE"}
+	}
+	return directAnswer{http.StatusNotFound, route.notFound}
 }
 
 func (route gatedRoute) name() string {
@@ -147,28 +157,29 @@ func withMember(body map[string]any, name string, value any) map[string]any {
 // acts for alice, so the keys are shared but where the route's keys are its session's own.
 //
 // (a) With no private project: T, outside the conversation, is refused each time with the route's
-// 403, and its refusal keeps S from nothing under the same key. W, which wrote in the conversation,
-// passes the gate and no more: it takes no attempt, by a token of its session or of the person, is
-// given S's stored answer, which it may read, and never S's stored take; naming S it is 403
-// ACTOR_SESSION_MISMATCH. S's confirmed successor answers and takes nothing. The shared agent token
+// 403. W, which wrote in the conversation, passes the gate and no more: it takes no attempt, by a
+// token of its session or of the person, is given S's stored answer, which it may read, and never
+// S's stored take; naming S it is 403 ACTOR_SESSION_MISMATCH. S's confirmed successor answers, and
+// takes nothing and reports no command's outcome. No refusal of what a session may do is kept, so S
+// is judged for itself under the key T, W or its successor was refused under. The shared agent token
 // answers and takes as the session its body names. While the listener does not answer, the
 // successor's request is 503 on every route.
 //
 // (b) With a private project in S's conversation (privateConversations), whose tokens list another:
-// S's request is taken, and W, the successor, T and the shared agent token naming S each get the 404
-// the post's read gives them.
+// S's request is taken. To W, the successor, T and the shared agent token naming S the post, answered
+// or not, reads as an id nobody holds: the same status and the same words, whatever they send.
 //
 // In both, a Define side question is answered by its writer alone, whom no sight rule holds, and in
 // (a) a post of an issue sent to a role is answered by the role's holder and refused to T.
 //
 // No refusal of the gate holds the post's or the answer's text, changes the post or claims a key.
 //
-// Production changes that fail it: the route table not mounting the gate (T's repeats and the
-// comment routes of (b)); the gate reading no sight (the comment routes of (b)), no conversation (T
-// under a kept refusal) or no actor (W naming S); a take's stored answer read by whoever holds the
-// person scope (W by the person's token); the project check not leaving S's post to the gate (S's
-// own requests at the comment routes); the sight gate not leaving a side question to it (the writer
-// in (b)).
+// Production changes that fail it: the route table not mounting the gate (T's repeats); the gate
+// reading no conversation (T under a kept refusal) or no actor (W naming S); a refusal of the attempt
+// check kept under its key (S after W, and S after its successor); a take's stored answer read by
+// whoever holds the person scope (W by the person's token); the project check leaving no post to the
+// gate (S's own requests at the comment routes), or one its caller does not see (the comment routes
+// of (b)); the sight gate not leaving a side question to it (the writer in (b)).
 func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -192,12 +203,8 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 			send := func(token, key string, body map[string]any) func() *httptest.ResponseRecorder {
 				return func() *httptest.ResponseRecorder { return rig.sendGated(t, route, token, post, 1, key, body) }
 			}
-			rig.requireStopped(t, "T's request under the key S uses next", post, send(stranger, key, body), http.StatusForbidden, route.forbidden, text, answer)
-			before := directPostState(t, rig, post)
-			fresh := send(w, uuid.NewString(), body)()
-			requireDirectRefusal(t, "W's own request", fresh, http.StatusForbidden, route.forbidden, text)
-			if after := directPostState(t, rig, post); after != before {
-				t.Errorf("W's refused request wrote:\nbefore %s\nafter  %s", before, after)
+			for _, other := range []struct{ name, token string }{{"T", stranger}, {"W", w}} {
+				rig.requireStopped(t, other.name+"'s request under the key S uses next", post, send(other.token, key, body), http.StatusForbidden, route.forbidden, text, answer)
 			}
 
 			first := send(s, key, body)()
@@ -238,6 +245,23 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 			rig.requireStopped(t, "T's repeat of S's refused request", post, func() *httptest.ResponseRecorder { return missing(stranger) }, http.StatusForbidden, route.forbidden, text, answer)
 			if kept := missing(s); kept.Code != http.StatusNotFound {
 				t.Errorf("S's repeat of its refused request: status=%d body=%s, want its 404 again", kept.Code, kept.Body.String())
+			}
+
+			if route.answers {
+				command := rig.post(t, "v1", directSession, "/compact "+directText(""))
+				requireGatePassed(t, "S's take of the command", rig.take(t, "v1", command, 1, directSession, nil))
+				outcomeKey, ran := uuid.NewString(), withMember(body, "command_outcome", "ran")
+				rig.requireStopped(t, "the successor's outcome under the key S uses next", command, func() *httptest.ResponseRecorder {
+					return rig.sendGated(t, route, successor, command, 1, outcomeKey, ran)
+				}, http.StatusForbidden, "REPLY_FORBIDDEN", text, answer)
+				requireGatePassed(t, "S's outcome", rig.sendGated(t, route, s, command, 1, outcomeKey, ran))
+			} else {
+				taken := rig.post(t, "v1", directSession, text)
+				takenKey := uuid.NewString()
+				rig.requireStopped(t, "the successor's take under the key S uses next", taken, func() *httptest.ResponseRecorder {
+					return rig.sendGated(t, route, successor, taken, 1, takenKey, body)
+				}, http.StatusForbidden, "ACCEPT_FORBIDDEN", text)
+				requireGatePassed(t, "S's take", rig.sendGated(t, route, s, taken, 1, takenKey, body))
 			}
 
 			next := rig.post(t, "v1", directSession, text)
@@ -326,31 +350,66 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 			text, answer, key, refusedKey := directText("A direct post to S"), directText("S's answer"), uuid.NewString(), uuid.NewString()
 			post := rig.post(t, "v1", directSession, text)
 			rig.writtenIn(t, post)
-			body, unknown := route.body("body", answer, 1), route.body("body", answer, 7)
-			requireGatePassed(t, "S's request", rig.sendGated(t, route, s, post, 1, key, body))
-			if kept := rig.sendGated(t, route, s, post, 7, refusedKey, unknown); kept.Code != http.StatusNotFound {
-				t.Fatalf("S's request of an attempt the post has not: status=%d body=%s, want 404", kept.Code, kept.Body.String())
-			}
-			for _, other := range []struct{ name, token string }{{"W", w}, {"the successor", successor}, {"T", stranger}} {
-				for _, request := range []struct {
-					name    string
-					attempt int
-					key     string
-					body    map[string]any
-				}{
-					{"request", 1, uuid.NewString(), body},
-					{"error report", 1, uuid.NewString(), route.body("error", "failed", 1)},
-					{"repeat of S's request", 1, key, body},
-					{"repeat of S's refused request", 7, refusedKey, unknown},
-				} {
-					rig.requireStopped(t, other.name+"'s "+request.name, post, func() *httptest.ResponseRecorder {
-						return rig.sendGated(t, route, other.token, post, request.attempt, request.key, request.body)
-					}, http.StatusNotFound, route.notFound, text, answer)
+			body, missing := route.body("body", answer, 1), route.body("body", answer, 7)
+			hidden := func(what string, want directAnswer, send func(id string) *httptest.ResponseRecorder) {
+				t.Helper()
+				var held *httptest.ResponseRecorder
+				rig.requireStopped(t, what, post, func() *httptest.ResponseRecorder {
+					held = send(post)
+					return held
+				}, want.status, want.code, text, answer)
+				nobodys := uuid.NewString()
+				unheld := send(nobodys)
+				if held.Code != unheld.Code || strings.ReplaceAll(held.Body.String(), post, nobodys) != unheld.Body.String() {
+					t.Errorf("%s reads status=%d body=%s, and of an id nobody holds status=%d body=%s", what, held.Code, held.Body.String(), unheld.Code, unheld.Body.String())
 				}
 			}
-			rig.requireStopped(t, "the shared agent token naming S", post, func() *httptest.ResponseRecorder {
-				return bearerRequest(t, rig.handler, route.Method, route.path(post, 1), withMember(body, "actor", sessionActorOf(directSession)))
-			}, http.StatusNotFound, route.notFound, text, answer)
+			type request struct {
+				name    string
+				attempt int
+				key     string
+				body    map[string]any
+			}
+			outsiders := func(requests ...request) {
+				t.Helper()
+				for _, other := range []struct{ name, token string }{{"W", w}, {"the successor", successor}, {"T", stranger}} {
+					for _, request := range requests {
+						hidden(other.name+"'s "+request.name, route.unknown(), func(id string) *httptest.ResponseRecorder {
+							return rig.sendGated(t, route, other.token, id, request.attempt, request.key, request.body)
+						})
+					}
+					hidden(other.name+"'s request that is no JSON", route.unknown(), func(id string) *httptest.ResponseRecorder {
+						broken := rig.caller.presenting(t, route.Method, route.path(id, 1), other.token, nil)
+						broken.Body, broken.ContentLength = io.NopCloser(strings.NewReader("{")), 1
+						broken.Header.Set("Content-Type", "application/json")
+						response := httptest.NewRecorder()
+						rig.handler.ServeHTTP(response, broken)
+						return response
+					})
+				}
+				hidden("the shared agent token naming S", directAnswer{http.StatusNotFound, route.notFound}, func(id string) *httptest.ResponseRecorder {
+					return bearerRequest(t, rig.handler, route.Method, route.path(id, 1), withMember(body, "actor", sessionActorOf(directSession)))
+				})
+			}
+			failed := route.body("error", "failed", 1)
+			outsiders(request{"request under the key S uses next", 1, key, body}, request{"error report", 1, uuid.NewString(), failed})
+			var answered int
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select count(*) from comment_deliveries where comment_id = $1 and (reply_id is not null or accepted_at is not null)`, post).Scan(&answered); err != nil {
+				t.Fatalf("read the attempt of %s: %v", post, err)
+			}
+			if answered != 0 {
+				t.Errorf("the outsiders' requests answered or took the attempt of %s", post)
+			}
+
+			requireGatePassed(t, "S's request", rig.sendGated(t, route, s, post, 1, key, body))
+			if kept := rig.sendGated(t, route, s, post, 7, refusedKey, missing); kept.Code != http.StatusNotFound {
+				t.Fatalf("S's request of an attempt the post has not: status=%d body=%s, want 404", kept.Code, kept.Body.String())
+			}
+			outsiders(
+				request{"request", 1, uuid.NewString(), body}, request{"error report", 1, uuid.NewString(), failed},
+				request{"repeat of S's request", 1, key, body}, request{"repeat of S's refused request", 7, refusedKey, missing},
+			)
 		})
 	}
 	for _, route := range routes {
