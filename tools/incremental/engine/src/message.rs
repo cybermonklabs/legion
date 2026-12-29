@@ -25,7 +25,8 @@ pub enum Answer {
     /// The text that was found, such as a digest or a value. The engine only compares it. Where the answer is a list or a
     /// set, the text covers the order, if that matters, and what is missing, so that a new item changes it.
     Found(String),
-    /// Nothing is there.
+    /// Nothing is there. A path that leads through something that is no directory is another answer
+    /// ([`NO_DIRECTORY`](crate::world::NO_DIRECTORY)), since a program gets another error for it.
     Absent,
     /// It is not known. It never equals anything, itself included, so the unit runs.
     Unknown,
@@ -400,7 +401,8 @@ pub struct Full<Q = Question> {
     /// The answer. Where it is left out, it is the digest of the value or of the file.
     #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     pub answer: Option<Answer>,
-    /// What a reader sees beside the answer when it is the reason of a run. It is never compared.
+    /// What a reader sees beside the answer when it is the reason of a run. It is never compared, and never written: it can
+    /// show what the plug-in was given. So a reason has it for what was answered in this process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// What the plug-in wants back. The engine keeps it with the answer.

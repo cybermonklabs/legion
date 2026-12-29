@@ -4,11 +4,13 @@
 mod common;
 
 use common::*;
-use incremental::drive::{End, drive};
+use incremental::drive::{End, Now, drive, status};
 use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Unit, Verdict, Why};
 use incremental::world::files_read;
 use serde_json::json;
 use std::cell::Cell;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -394,4 +396,54 @@ fn a_host_can_ask_which_files_were_read() {
     scratch.write("in", "2");
     scratch.drive(&mut plugin);
     assert!(of_this() > 0);
+}
+
+/// A program gets another error for the two, and can do another thing (contract, test 43).
+#[test]
+fn a_file_where_the_directory_of_a_missing_file_would_be_is_another_answer() {
+    let scratch = Scratch::new();
+    let asked = || vec![Asked::Alone(file("d/in")), Asked::Alone(Question::Link("d/link".to_owned()))];
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, asked()));
+    scratch.drive(&mut plugin);
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "nothing is there, as before");
+    scratch.write("d", "a file");
+    let end = scratch.drive(&mut plugin).remove("u").unwrap();
+    assert!(matches!(end, End::Ran(..)), "{end:?}");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the file is there, as before");
+    fs::remove_file(scratch.path("d")).unwrap();
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "as in the first run");
+}
+
+/// A copy of a project has the same content under other times, and nobody has to run anything there.
+#[test]
+fn a_look_without_a_run_keeps_the_digests_that_it_worked_out() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let mut plugin =
+        Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, vec![Asked::Alone(file("in"))]));
+    scratch.drive(&mut plugin);
+    let mut reads = |scratch: &Scratch| {
+        files_read();
+        let mut engine = scratch.engine(&mut plugin);
+        assert!(matches!(status(&mut engine, &[]).unwrap()["u"], Now::Holds(_)));
+        engine.keep_digests();
+        files_read().into_iter().filter(|path| *path == scratch.path("in")).count()
+    };
+    let touch = || {
+        let old = SystemTime::now() - Duration::from_secs(60);
+        fs::File::options().append(true).open(scratch.path("in")).unwrap().set_modified(old).unwrap();
+        sleep(Duration::from_millis(100));
+    };
+    touch();
+    assert_eq!((reads(&scratch), reads(&scratch)), (1, 0));
+    // Where it can not write there, it says the same as before.
+    touch();
+    let drafts = scratch.store_dir().join("scratch");
+    fs::create_dir_all(&drafts).unwrap();
+    let allow = |mode: u32| fs::set_permissions(&drafts, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o555);
+    let is_shut = fs::write(drafts.join("probe"), "").is_err(); // not for the owner of everything
+    let found = (reads(&scratch), reads(&scratch));
+    allow(0o755);
+    assert_eq!(found, if is_shut { (1, 1) } else { (1, 0) });
 }

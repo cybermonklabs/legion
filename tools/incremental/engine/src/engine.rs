@@ -330,6 +330,15 @@ impl<'a> Engine<'a> {
         self.part = count.max(1);
     }
 
+    /// Keeps the digests that were worked out here, where any was, after a look that runs nothing. A copy of a project has
+    /// other times, and maybe nobody ever runs anything there: its content is then read once, and not at each look. A store in
+    /// which this can not be written serves as before, and the next one works them out again.
+    pub fn keep_digests(&self) {
+        if self.world.learned() {
+            let _ = self.store.keep_stamps(&self.world.seen());
+        }
+    }
+
     /// Writes what is not written yet: records, and the layers.
     pub fn close(&mut self) -> Result<()> {
         let _span = profile::Span::new(profile::Class::Give);
@@ -572,7 +581,9 @@ impl<'a> Engine<'a> {
                 return Err(format!("it gave {} answers to {} questions", given.len(), questions.len()));
             }
             for ((question, (_, kept)), given) in questions.iter().zip(&asked).zip(given) {
-                if !holds(kept, &load::given(given, question)?) {
+                let given =
+                    self.world.hide(question, load::given(given, question)?).map_err(|error| error.to_string())?;
+                if !holds(kept, &given) {
                     return Err(format!("the two loads differ: {}", text(question)));
                 }
             }
@@ -585,7 +596,13 @@ impl<'a> Engine<'a> {
         if let Some(missing) = &seen.missing {
             return Err(format!("the recorder did not see all that it used: {missing}"));
         }
-        let read = load::read(seen, self.world.root(), &load.leaves_out);
+        let mut read = load::read(seen, self.world.root(), &load.leaves_out);
+        for (question, answer) in &mut read {
+            *answer = self
+                .world
+                .hide(question, std::mem::replace(answer, Answer::Unknown))
+                .map_err(|error| error.to_string())?;
+        }
         // What it read is looked at anew, after the units: a change between the two loads, or since, shows here.
         self.world.moved();
         let is_other = |(question, answer): &&Fact| !self.world.answer(question).is_some_and(|now| holds(answer, &now));

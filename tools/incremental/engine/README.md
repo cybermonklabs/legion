@@ -76,6 +76,7 @@ You can say more than the answer:
   The engine keeps it with the answer.
 
 - `"text"`: what a person reads beside the answer when it is the reason of a run.
+  The engine writes it nowhere, since it can show what you were given: of an earlier run a reason has no text.
 
 - `{"first": [{"own": ["package", "p"]}]}`: you need the values of these questions first.
   The engine finds them and asks again, with the values in `values`.
