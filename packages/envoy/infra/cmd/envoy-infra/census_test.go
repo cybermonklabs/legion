@@ -90,7 +90,7 @@ func censusProcessReading(t *testing.T, envelope map[string]json.RawMessage) map
 }
 
 func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
-	binary := buildCLI(t, "envoy-infra", "-tags", "hubruletest")
+	binary := buildCLI(t, "envoy-infra")
 	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	defer fixture.Close()
@@ -210,7 +210,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 }
 
 func TestCensusCommandUsesNoCredentialFromItsEnvironment(t *testing.T) {
-	binary := buildCLI(t, "envoy-infra", "-tags", "hubruletest")
+	binary := buildCLI(t, "envoy-infra")
 	for _, row := range []struct {
 		name, want string
 		source     func(origin, program string) map[string]any
@@ -267,7 +267,7 @@ func TestCensusCommandUsesNoCredentialFromItsEnvironment(t *testing.T) {
 }
 
 func TestCensusCommandRefusesALoopbackNameThatAProxyReceives(t *testing.T) {
-	binary := buildCLI(t, "envoy-infra", "-tags", "hubruletest")
+	binary := buildCLI(t, "envoy-infra")
 	for field, want := range map[string]string{"broker-url": "invalid_input", "token_url": "token_mint", "credential_source.url": "token_mint"} {
 		t.Run(field, func(t *testing.T) {
 			fixture, err := censusfixturetest.New(t.TempDir())
