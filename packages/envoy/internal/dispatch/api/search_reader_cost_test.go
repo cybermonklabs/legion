@@ -1,11 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -62,6 +65,102 @@ func dropPreparedStatements(t *testing.T, ctx context.Context, database *store.S
 
 type readerCost struct{ first, later int }
 
+// readerCostNotices keeps the shared buffers of the plans auto_explain reports for each stage's
+// statement. It reads a notice as reportedPlans does, once for all three stages in place of once
+// for each, and then reads a plan a stage ran only as far as its top node's counts, where the test
+// read the whole plan tree again. A plan whose text matches several stages counts for each of them,
+// so the one plan a run wants of each stage fails on it.
+type readerCostNotices struct {
+	mu      sync.Mutex
+	sent    []sentText
+	buffers [][]int
+	faults  []string
+}
+
+func (n *readerCostNotices) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
+	_, plan, found := strings.Cut(notice.Message, " plan:\n")
+	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
+		return
+	}
+	var explained struct {
+		Text string          `json:"Query Text"`
+		Plan json.RawMessage `json:"Plan"`
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := json.Unmarshal([]byte(plan), &explained); err != nil {
+		n.faults = append(n.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
+		return
+	}
+	var stages []int
+	for i, sent := range n.sent {
+		if sent.is(explained.Text) {
+			stages = append(stages, i)
+		}
+	}
+	if len(stages) == 0 {
+		return
+	}
+	buffers, err := topBuffers(explained.Plan)
+	if err != nil {
+		n.faults = append(n.faults, fmt.Sprintf("read the top node of a plan (%v): %.200s", err, notice.Message))
+		return
+	}
+	for _, stage := range stages {
+		n.buffers[stage] = append(n.buffers[stage], buffers)
+	}
+}
+
+// topBuffers reads the shared buffers, hit and read, of a plan's top node. EXPLAIN writes a node's
+// own counts before its child plans, so the children are left unread.
+func topBuffers(plan json.RawMessage) (int, error) {
+	decoder := json.NewDecoder(bytes.NewReader(plan))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return 0, fmt.Errorf("want the plan's top node, got %v (%v)", token, err)
+	}
+	counts := map[string]int{}
+	for len(counts) < 2 && decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return 0, err
+		}
+		switch key {
+		case "Shared Hit Blocks", "Shared Read Blocks":
+			count, err := decoder.Token()
+			if err != nil {
+				return 0, err
+			}
+			number, ok := count.(float64)
+			if !ok {
+				return 0, fmt.Errorf("%v is %v, not a number of blocks", key, count)
+			}
+			counts[key.(string)] = int(number)
+		default:
+			var skipped json.RawMessage
+			if err := decoder.Decode(&skipped); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if len(counts) < 2 {
+		return 0, fmt.Errorf("the plan's top node has no shared buffer counts")
+	}
+	return counts["Shared Hit Blocks"] + counts["Shared Read Blocks"], nil
+}
+
+// take returns each stage's buffers reported since the last take.
+func (n *readerCostNotices) take(t *testing.T) [][]int {
+	t.Helper()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.faults) > 0 {
+		t.Fatalf("auto_explain sent plans the test could not read: %q", n.faults)
+	}
+	taken := n.buffers
+	n.buffers = make([][]int, len(n.sent))
+	return taken
+}
+
 func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 	t.Helper()
 	for _, runs := range []struct {
@@ -98,9 +197,8 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	seedReaderCostCorpus(t, database)
 
 	stages := []struct {
-		name  string
-		of    func(searchParameters) string
-		plans reportedPlans
+		name string
+		of   func(searchParameters) string
 	}{
 		{name: "the candidate read", of: func(p searchParameters) string {
 			read, _ := bm25ReadOf(t, deps.Store, p)
@@ -109,14 +207,11 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		{name: "the count", of: searchParameters.bm25Count},
 		{name: "the page", of: searchParameters.keywordStatement},
 	}
+	notices := &readerCostNotices{sent: make([]sentText, len(stages)), buffers: make([][]int, len(stages))}
 	for i := range stages {
-		stages[i].plans.sent = sentAs("")
+		notices.sent[i] = sentAs("")
 	}
-	deps.Store = explainedStore(t, ctx, database, func(conn *pgconn.PgConn, notice *pgconn.Notice) {
-		for i := range stages {
-			stages[i].plans.notice(conn, notice)
-		}
-	}, "set auto_explain.log_buffers = on")
+	deps.Store = explainedStore(t, ctx, database, notices.notice, "set auto_explain.log_buffers = on")
 	served := directServer(deps)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	costs := func(t *testing.T, who string, parameters searchParameters) []readerCost {
@@ -126,10 +221,12 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		for i := range stages {
 			statements[i] = stages[i].of(parameters)
 		}
+		notices.mu.Lock()
 		for i := range stages {
-			stages[i].plans.sent = sentAs(statements[i])
-			stages[i].plans.take(t)
+			notices.sent[i] = sentAs(statements[i])
 		}
+		notices.mu.Unlock()
+		notices.take(t)
 		dropPreparedStatements(t, ctx, deps.Store)
 		buffers := make([][]int, len(stages))
 		for run := 1; run <= 9; run++ {
@@ -140,13 +237,12 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 			if want := 5 * readerCostOpen; answer.Total != want {
 				t.Fatalf("the search %s counts %d items, want OPEN's %d", who, answer.Total, want)
 			}
+			reported := notices.take(t)
 			for i := range stages {
-				reported := stages[i].plans.take(t)
-				if len(reported) != 1 {
-					t.Fatalf("run %d of the search %s reported %d plans of %s, want the one it ran", run, who, len(reported), stages[i].name)
+				if len(reported[i]) != 1 {
+					t.Fatalf("run %d of the search %s reported %d plans of %s, want the one it ran", run, who, len(reported[i]), stages[i].name)
 				}
-				top := explaintest.Nodes(t, reported[0])[0]
-				buffers[i] = append(buffers[i], int(top.SharedHitBlocks+top.SharedReadBlocks))
+				buffers[i] = append(buffers[i], reported[i][0])
 			}
 		}
 		read := make([]readerCost, len(stages))
