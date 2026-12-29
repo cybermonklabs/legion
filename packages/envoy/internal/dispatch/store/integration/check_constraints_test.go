@@ -442,6 +442,7 @@ var checkKinds = map[string]checkClass{
 	"search_text_versions_spec.search_text_versions_spec_spec_vector_check":           onlySQL("the keyword fill's statement (textversions/specvectors.go) decides row or version in SQL; no Go value is stored"),
 	"search_word_counts.search_word_counts_items_check":                               numericInvariant,
 	"search_word_projects.search_word_projects_items_check":                           numericInvariant,
+	"session_history_complete.session_history_complete_singleton_check":               singleton,
 	"session_owners.session_owners_login_check":                                       canonicalText,
 	"session_owners.session_owners_session_id_check":                                  canonicalText,
 	"session_projects.session_projects_project_key_check":                             canonicalText,

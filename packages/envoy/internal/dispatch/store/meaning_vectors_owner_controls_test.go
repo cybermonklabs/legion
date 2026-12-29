@@ -46,6 +46,9 @@ func TestMeaningVectorEachOwnerProjectTrigger(t *testing.T) {
 				t.Fatalf("after owner move: project=%q error=%v", project, err)
 			}
 			exec(`alter table ` + tc.table + ` disable trigger ` + tc.trigger)
+			if tc.table != "issues" {
+				exec(`alter table ` + tc.table + ` disable trigger zz_row_security_propagate`)
+			}
 			exec(`update ` + tc.table + ` set ` + tc.restore + ` where ` + tc.where)
 			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)
