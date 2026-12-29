@@ -321,11 +321,13 @@ On an unrestored database outside the pod, `--recovery-point` and `--build-start
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
 Any change to the scrub's code or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy` names no private projects, so it compares the rules and the seed alone.
+After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
+The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
 When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
 It requires the complete version/name/checksum ledger of a supported server, a copy rule for every public table or its partitioned parent, and the triggers and functions that maintain the tables no longer filled by boot work.
-The recognized migration ledgers are `084016198` and `f860341665d982f7cabc517f5904162d4977b4d6`; recognizing a ledger does not bypass the table-rule or behavior checks.
+The recognized migration ledgers are `084016198` and `f860341665d982f7cabc517f5904162d4977b4d6`; recognizing a ledger does not bypass the table, column or behavior checks.
 The `loadtest_copy_target_catalog_test` target checks table and column coverage against the latter server's own catalog and expects exactly the refusals that `testdata/fillcompat/f860341/refusals.txt` names.
-A change that adds a rule for one of them removes its line there; the runtime guard refuses each table without a rule by name before copying.
+A change that adds a rule for one of them removes its line there; the runtime guard refuses the same unclassified tables and columns before copying.
 This mode records `image_migrated` in *copy.json* and leaves the search rebuild to `copy-fills`; copy ranking and `-mark-ready` recheck the ledger and require that copy's `search-fill` success record, even when a later invocation omits `-image-migrated`.
 Image-migrated copies leave `text_trees` and its fill cursor empty by default, for the server's native fill.
 `-write-display-trees` explicitly uses the load generator's parser instead, and *copy.json* records that choice as `write_display_trees`.
