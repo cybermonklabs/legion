@@ -493,9 +493,7 @@ func (p *Pool) releaseOrRetireHealthConn(health *pgxpool.Pool, conn *pgxpool.Con
 	// Closing the raw socket aborts any pending read/drain rather than sending a clean Terminate
 	// handshake; health probes run read-only statements outside any transaction, and pgconn's
 	// asyncClose still sends CancelRequest on its own cancel socket.
-	if raw := rawHealthConn(pgConn.Conn()); raw != nil {
-		_ = raw.Close()
-	}
+	closePostgresTransport(pgConn)
 
 	p.mu.Lock()
 	if p.healthRetirements >= healthRetirementAllowance {
@@ -533,8 +531,13 @@ func (p *Pool) finishHealthRetirement(conn *pgx.Conn, beforeClose func(*pgx.Conn
 	<-conn.PgConn().CleanupDone()
 }
 
-// rawHealthConn unwraps tls.Conn (or any wrapper exposing NetConn) so closing a failed health
-// connection closes the transport socket directly instead of waiting on TLS close_notify.
+func closePostgresTransport(conn *pgconn.PgConn) {
+	if raw := rawHealthConn(conn.Conn()); raw != nil {
+		_ = raw.Close()
+	}
+}
+
+// rawHealthConn unwraps the connection to its socket so closing it skips TLS close_notify.
 func rawHealthConn(conn net.Conn) net.Conn {
 	type netConner interface{ NetConn() net.Conn }
 	for conn != nil {
@@ -2051,6 +2054,13 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 		return nil, err
 	}
 	return p.conn.BeginTx(ctx, options)
+}
+
+// AbortTransaction closes the PostgreSQL transport before rolling back. A timed-out transaction
+// must release its session without waiting for TLS shutdown. Rollback releases the pool checkout.
+func AbortTransaction(ctx context.Context, tx pgx.Tx) error {
+	closePostgresTransport(tx.Conn().PgConn())
+	return tx.Rollback(ctx)
 }
 
 // ErrAcquireWait reports that the pool waited for capacity or made a connection.

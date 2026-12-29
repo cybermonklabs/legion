@@ -3265,7 +3265,11 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 		return nil, model.Artifact{}, artifactTarget{}, false, false
 	}
 	refused := func(err error) (pgx.Tx, model.Artifact, artifactTarget, bool, bool) {
-		_ = tx.Rollback(ctx)
+		if underTransactionBound(ctx) && stoppedBeforeCommit(ctx, err) {
+			_ = store.AbortTransaction(ctx, tx)
+		} else {
+			_ = tx.Rollback(ctx)
+		}
 		s.writeHandlerError(w, r, err)
 		return nil, model.Artifact{}, artifactTarget{}, false, false
 	}
