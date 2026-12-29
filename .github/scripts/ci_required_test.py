@@ -26,16 +26,22 @@ class RequiredTest(unittest.TestCase):
         self.git('config', 'user.name', 'test')
         self.write('bazel', r'''#!/bin/sh
 set -eu
-printf "%s\n" "$@" > query
+case "$*" in *'kind("source file"'*|*'let tests'*) ;; *) printf "%s\n" "$@" > query ;; esac
 case "$*" in
     *'attr(size,'*) cat results ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
+    *'kind("source file"'*) cat sources ;;
+    *'let tests'*) cat readers ;;
     *) exit 2 ;;
 esac
 exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
-        self.write('.github/scripts/ci-required.py', SCRIPT.read_text())
+        for script in (SCRIPT, SCRIPT.with_name('ci-selection-inputs.py')):
+            self.write(f'.github/scripts/{script.name}', script.read_text())
+        self.write('.git/info/exclude', 'base\nquery\nreaders\nresults\nsources\n')
+        for path in ('sources', 'readers'):
+            self.write(path)
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
                      'packages/envoy/infra/sub/BUILD.bazel', 'pkg/old', 'pkg/nested/removed'):
@@ -141,6 +147,40 @@ service_test rule //packages/envoy/sub:smoke
                           '//packages/envoy/sub:smoke', '//packages/envoy:code_rules_vet',
                           '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
+
+    def test_a_changed_file_keeps_its_readers_or_the_whole_package(self):
+        build = 'source file //pkg:BUILD.bazel\n'
+        rows = build + 'sh_test rule //pkg:reads\nsh_test rule //pkg:other\n'
+        both = ['//pkg:other', '//pkg:reads']
+        cases = {
+            'a declared file': ({'pkg/data': 'new'}, ['//pkg:reads']),
+            'a Go file beside it': ({'pkg/data': 'new', 'pkg/a_test.go': 'new'}, both),
+            'a macro beside it': ({'pkg/data': 'new', 'pkg/defs.bzl': 'new'}, both),
+            'its BUILD file beside it': ({'pkg/data': 'new', 'pkg/BUILD.bazel': 'new'}, both),
+            'a deleted file beside it': ({'pkg/data': 'new', 'pkg/old': None}, both),
+            'a file that no target declares': ({'pkg/data': 'new', 'pkg/unknown': 'new'}, both),
+            'a name that no query takes': ({'pkg/data': 'new', 'pkg/a b)': 'new'}, both),
+            'a file that a module file reads': ({'pkg/data': 'new', 'MODULE.bazel': 'x(lock = "//pkg:data")'}, both),
+            'the package of the program that runs each test': (
+                {'pkg/data': 'new', '.bazelrc': 'test --run_under=//pkg:runner'}, both),
+        }
+        for name, (files, want) in cases.items():
+            with self.subTest(name):
+                self.git('checkout', '-qf', '--detach', self.base)
+                for path, data in files.items():
+                    if data is None:
+                        (self.root / path).unlink()
+                    else:
+                        self.write(path, data)
+                self.write('sources', ''.join(f'//pkg:{name}\n' for name in ('BUILD.bazel', 'a b)', 'a_test.go', 'data', 'defs.bzl')))
+                self.write('readers', '//pkg:reads\n')
+                head = self.commit()
+                found = rows + ('source file //:BUILD.bazel\n' if {'MODULE.bazel', '.bazelrc'} & files.keys() else '')
+                if not (self.root / 'base').exists():
+                    self.comparison(found)
+                self.results(found, path='base/results')
+                result = self.select(head, found)
+                self.assertEqual(want, result.stdout.splitlines(), result.stderr)
 
     def test_empty_diff_runs_no_query(self):
         self.comparison('')

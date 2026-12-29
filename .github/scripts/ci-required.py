@@ -61,6 +61,16 @@ KNOWN_FAILURES = {
 }
 
 
+# These runners start a test in a copy that holds only its declared files, unless its environment sets
+# READONLY_RUNFILES. Without the copy, a test can follow a link of its runfiles to the checkout and
+# read a file that it does not declare.
+COPYING_RUNNERS = ('bazel/bun:runner.sh', 'bazel/sh:harness.sh', 'bazel/sh:python-unittest.sh')
+READONLY_RUNFILES = 'LEGION_HARNESS_READONLY_RUNFILES'
+# A test with one of these tags runs in the checkout, or its result does not follow from its declared
+# files alone.
+UNSEALED = r'[\[ ](external|local|no-cache|no-remote|no-remote-cache|no-remote-exec|no-sandbox|requires-network)[,\]]'
+
+
 def git(*args):
     return subprocess.check_output(['git', *args]).decode('utf-8', 'surrogateescape')
 
@@ -82,11 +92,16 @@ def owners(base, head):
         sys.exit('The checkout does not match the tested commit')
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     before, after = build_files(base), build_files(head)
-    packages, modules = set(), set()
+    packages, modules, whole, read = set(), set(), set(), {}
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        former, package = (next((parent for parent in parents if parent in tree), None) for tree in (before, after))
+        if boundary or path.endswith(('.go', '.bzl')):
+            whole.update((former, package))
+        else:
+            read[f'//{package}:{path[len(package) + 1 if package else 0:]}'] = package
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
@@ -96,7 +111,7 @@ def owners(base, head):
             packages.add(package)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
-    return packages & before.keys(), packages & after.keys(), modules
+    return packages & before.keys(), packages & after.keys(), modules, whole, read
 
 
 def query_labels(packages, mode, *, cwd=None):
@@ -138,6 +153,52 @@ def query_labels(packages, mode, *, cwd=None):
     return labels
 
 
+def bazel_labels(query):
+    return set(subprocess.check_output([
+        os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+        '--order_output=no', '--output=label', query], text=True).splitlines())
+
+
+def read_while_loading(label):
+    """A repository rule or a module file that names label reads it, and no test has an edge to it."""
+    found = subprocess.run(['git', 'grep', '-qF', '-e', f'{label}"', 'HEAD', '--',
+                            '*MODULE.bazel', '*.bzl', '*.bazelrc'], check=False).returncode
+    if found not in (0, 1):
+        sys.exit(f'Cannot search the module files for {label}')
+    return found == 0
+
+
+def runner_packages(head):
+    runners = subprocess.check_output([
+        sys.executable, '-I', PurePosixPath(__file__).with_name('ci-selection-inputs.py'), 'run-under', head], text=True)
+    return {label.lstrip('@').removeprefix('//').partition(':')[0] for label in runners.splitlines()}
+
+
+def readers(head, labels, whole, read):
+    """The tests of labels that can see a changed file: every test of a package in whole, or of one
+    that holds a changed file the graph does not follow, and elsewhere each test whose closure holds
+    a changed file or that can read past its declared files."""
+    runners = runner_packages(head)
+    whole = whole | (set(read.values()) if '...' in runners else runners & set(read.values()))
+    asked = {label: package for label, package in read.items() if package not in whole}
+    known = bazel_labels('kind("source file", set(%s))' % ' '.join(
+        f'//{package}:*' for package in sorted(set(asked.values())))) if asked else set()
+    whole = whole | {package for label, package in asked.items()
+                     if label not in known or not re.fullmatch(r'[\w./:@=~+-]+', label) or read_while_loading(label)}
+    kept = {label for label in labels if label[2:].partition(':')[0] in whole}
+    files = [label for label, package in sorted(asked.items()) if package not in whole]
+    rest = labels - kept
+    if rest:
+        runners = ' '.join(f'//{label}' for label in COPYING_RUNNERS if os.path.exists(label.replace(':', '/')))
+        sealed = (f'rdeps($tests, set({runners})) except attr(env, "{READONLY_RUNFILES}", $tests)'
+                  f' except attr(tags, "{UNSEALED}", $tests) except attr(local, 1, $tests)') if runners else 'set()'
+        kept |= bazel_labels(f'let tests = set({" ".join(sorted(rest))}) in ($tests except ({sealed}))'
+                             + (f' union ($tests intersect rdeps($tests, set({" ".join(files)})))' if files else ''))
+    for label in sorted(labels - kept):
+        print(f'Reads no changed file: {label}', file=sys.stderr)
+    return kept
+
+
 def base_tests(base, packages):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
@@ -162,7 +223,7 @@ def check_demotions(missing, packages):
 
 
 def select(base, head, mode='required'):
-    before, packages, modules = owners(base, head)
+    before, packages, modules, whole, read = owners(base, head)
     previous = base_tests(base, before) if mode == 'required' else set()
     labels = query_labels(packages, mode)
     for package in sorted(packages):
@@ -171,7 +232,7 @@ def select(base, head, mode='required'):
         check_demotions(previous - labels, packages)
         for label in sorted(labels & KNOWN_FAILURES):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
-        labels -= KNOWN_FAILURES
+        labels = readers(head, labels - KNOWN_FAILURES, whole, read)
         for module in sorted(modules):
             print(f'Changed module: //{module}', file=sys.stderr)
             labels.update(f'//{module}:{vet}' for vet in VETS[module])
