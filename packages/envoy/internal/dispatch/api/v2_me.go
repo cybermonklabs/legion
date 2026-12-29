@@ -74,13 +74,15 @@ const markWriteText = "issue: each field replaces the stored " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
 	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
 	"caller's sidebar or unpins it. document read_version: replaces, from 0 to 2147483647 (the largest version " +
-	"number the store holds). thread, 404 THREAD_NOT_FOUND if the caller cannot read it, otherwise at least one of " +
+	"number the store holds). thread, at least one of " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +
 	"version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. " +
-	"message, 404 MESSAGE_NOT_FOUND if the caller cannot read it, otherwise dismissed true, which takes the newest session reply and the " +
+	"A thread the caller cannot read answers 404 THREAD_NOT_FOUND. " +
+	"message: dismissed true, which takes the newest session reply and the " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
-	"dismissed false puts it back. For thread and message marks, dismissed false also ends a mute. " +
+	"dismissed false puts it back. A message the caller cannot read answers 404 MESSAGE_NOT_FOUND. " +
+	"For thread and message marks, dismissed false also ends a mute. " +
 	"The muted response field describes a mute set through POST /api/v2/me/inbox/mute. " +
 	"ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
