@@ -82,7 +82,7 @@ async function sessionEnd(raw: unknown): Promise<void> {
     const record = await readCodexSessionRecord(file)
     if (record === undefined) continue
     // After a `/new` the process's own record names the newer thread while Codex still has the older one.
-    if (!shared || record.session_id === input.session_id) records.push({ file, shared, record })
+    if (record.session_id === input.session_id) records.push({ file, shared, record })
   }
   if (records.length === 0) return
   let failure = ""
