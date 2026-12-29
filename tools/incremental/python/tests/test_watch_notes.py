@@ -101,6 +101,13 @@ def test_each_kind_of_path(root: pathlib.Path) -> None:
     assert found["made_in"] == {"there": ["own"]}
 
 
+def test_what_c_code_did_not_find_is_said(root: pathlib.Path) -> None:
+    """Also where somebody has put a file there since: the stage did not get that one."""
+    (root / "there").write_text("")
+    got = record(root, "s~/absent", "s~/there", "q~/more")["got"]
+    assert got == {"absent": None, "there": None}
+
+
 def test_a_file_that_a_program_made_and_then_read_is_left(root: pathlib.Path) -> None:
     (root / "held").write_text("x")
     assert record(root, "w~/held", "r~/held")["left"] == ["held"]
@@ -278,6 +285,7 @@ def test_the_modules_that_a_program_of_the_load_looked_for(
     monkeypatch.setattr(_load, "_held", types.SimpleNamespace(end=lambda: None))
     monkeypatch.setattr(_load, "_missed", {})
     _load._end_notes(load)
+    load.names_of_modules()
     assert {f"{root}/plugin", f"{root}/plugin.py"} <= load.uses["link"].keys()
     assert [*_load._missed] == [_library.MODULES.format("/opt/python3.11")]
 

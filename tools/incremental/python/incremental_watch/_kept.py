@@ -191,7 +191,6 @@ class Kept:
         self._forget_too_much()
         return (
             is_changed
-            or self._before is None
             or not self._changed.isdisjoint(map(os.fsencode, variables))
             or any(self._sent.get(at) != state for at, state in _of_sent().items())
         )

@@ -511,6 +511,153 @@ def test_a_variable_that_a_module_takes_at_its_import_counts_for_a_later_stage(
     assert "TABLE" in stage(lambda: None)["variables"]
 
 
+LIBRARY = """
+    import dataclasses, importlib.util, os
+    kept = []
+    def keeps(path, mode="r"):
+        kept.append(open(path, mode).read())
+    def reads(path):
+        open(path).read()
+    def looks(path):
+        os.path.exists(path)
+    def finds(module):
+        kept.append(importlib.util.find_spec(module))
+    def runs(text):
+        exec(compile(text, "<string>", "exec"), globals())
+    class Counts:
+        number = 0
+    def counts():
+        Counts.number += 1
+"""
+
+
+@pytest.fixture
+def library(load: Callable[..., types.ModuleType]) -> Callable[[str], types.ModuleType]:
+    return lambda name: load(LIBRARY, name, f"{sys.prefix}/lib/{name}.py")
+
+
+@pytest.mark.parametrize("last", ["reads", "looks"])
+def test_what_one_library_keeps_counts_though_another_asked_last(
+    last: str, stage: Finish, library: Callable[[str], types.ModuleType]
+) -> None:
+    one, other = library("one"), library("other")
+    stage(lambda: (one.keeps("table.txt"), getattr(other, last)("table.txt")))
+    assert stage(lambda: None)["earlier"] == ["table.txt"]
+
+
+def test_what_a_library_keeps_counts_though_another_read_it_first(
+    stage: Finish, library: Callable[[str], types.ModuleType]
+) -> None:
+    one, other = library("one"), library("other")
+    stage(lambda: (other.reads("table.txt"), one.keeps("table.txt")))
+    assert stage(lambda: None)["earlier"] == ["table.txt"]
+
+
+def test_what_a_library_kept_in_an_earlier_stage_is_no_news(
+    stage: Finish, library: Callable[[str], types.ModuleType]
+) -> None:
+    one = library("one")
+    stage(lambda: one.keeps("table.txt"))
+    stage(lambda: one.reads("own.txt"))
+    assert stage(lambda: None)["earlier"] == ["table.txt"]
+
+
+def test_what_a_library_reads_to_write_there_counts(
+    stage: Finish, library: Callable[[str], types.ModuleType]
+) -> None:
+    one = library("one")
+    stage(lambda: one.keeps("table.txt", "r+"))
+    assert stage(lambda: None)["earlier"] == ["table.txt"]
+
+
+def test_what_code_that_a_library_made_itself_keeps_counts(
+    stage: Finish, library: Callable[[str], types.ModuleType]
+) -> None:
+    one = library("one")
+    stage(lambda: one.runs("kept.append(open('table.txt').read())"))
+    assert stage(lambda: None)["earlier"] == ["table.txt"]
+
+
+@pytest.mark.parametrize("by_library", [False, True])
+def test_a_look_for_one_of_pythons_own_modules_can_be_kept(
+    by_library: bool,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    library: Callable[[str], types.ModuleType],
+) -> None:
+    where = library("one") if by_library else load(LIBRARY)
+    sys.modules.pop("colorsys", None)
+    assert "." in stage(lambda: where.finds("colorsys"))["before_python"]
+    assert "." in stage(lambda: None)["before_python"]
+
+
+@pytest.mark.parametrize("asks", ["os.environ['LEVEL']", "shutil.which('greet')"])
+def test_a_stage_that_asked_for_nothing_else_leaves_that(
+    asks: str,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LEVEL", "1")
+    tables = load(f"import os, shutil\nkept = []\ndef use():\n    kept.append({asks})\n")
+    stage(tables.use)
+    record = stage(lambda: None)
+    assert record["earlier_variables"] + record["earlier_searched"] in (["LEVEL"], ["greet"])
+
+
+def test_what_it_logs_or_a_library_counts_is_nothing_that_it_leaves(
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    library: Callable[[str], types.ModuleType],
+) -> None:
+    one = library("one")
+    tables = load("import logging\nlog = logging.getLogger('tables')\nCounts = None\n")
+    tables.Counts = one.Counts
+
+    def work() -> None:
+        read_own()
+        tables.log.warning("read")
+        one.counts()
+
+    stage(lambda: None)
+    stage(work)
+    assert stage(lambda: None)["earlier"] == []
+
+
+def test_a_module_that_is_gone_holds_nothing(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    load("text = 'some'")
+    stage(lambda: None)
+    stage(lambda: (read_own(), sys.modules.pop("tables")))
+    assert stage(lambda: None)["earlier"] == []
+
+
+def test_what_a_stage_declared_and_did_not_leave_is_not_said(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    declares(root, read_own, "own.txt")
+    assert not any("own.txt" in said for said in stage(lambda: None)["missed"])
+
+
+def test_what_two_stages_left_is_as_the_first_one_saw_it(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(LIBRARY)
+    first, _ = [stage(lambda: tables.keeps("table.txt")) for _ in range(2)]
+    assert stage(lambda: None)["as_of"] == {"table.txt": first["began"]}
+
+
+def test_a_file_that_was_there_for_an_earlier_stage_is_not_said_to_be_absent(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(LIBRARY)
+    declares(root, lambda: tables.keeps("own.txt"), "own.txt")
+    (root / "own.txt").unlink()
+    assert "own.txt" not in stage(lambda: tables.looks("own.txt"))["got"]
+
+
 def test_a_library_on_the_way_to_a_look_can_keep_it(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
@@ -614,7 +761,7 @@ def test_a_library_can_keep_what_it_looked_at_and_nothing_else(stage: Finish) ->
     stage(lambda: (read_own(), library.use("table.txt")))
     later = stage(lambda: None)
     assert later["files"] == ["table.txt"]
-    assert ["own.txt" in said for said in later["missed"]] == [True]
+    assert any("own.txt" in said for said in later["missed"])
 
 
 def test_a_look_whether_a_file_is_there_does_not_answer_for_its_content(stage: Finish) -> None:

@@ -160,11 +160,12 @@ class Seen:
         self.before_python: dict[str, None] = {}  # where it looked for one of Python's own
 
     def read(self, path: str) -> None:
+        if path not in self.wrote:
+            _find_askers(path)
         if path in self.wrote:
             self.again.add(path)
         elif path not in self.reads:
             self.reads[path] = None
-            _find_askers(path)
             if _hooks.listener is not None and there(path, follow=False) is None:
                 self.found(path, _hooks.NOTHING)
                 return
@@ -199,16 +200,14 @@ class Seen:
             self.read(path)
 
     def list(self, path: str) -> None:
-        if path not in self.lists:
-            self.lists[path] = None
-            _find_askers(path)
+        self.lists[path] = None
+        _find_askers(path)
         if self.names.get(path) is not None and not self.has_names_of_begin(path):
             self.names[path] = None
 
     def ask(self, path: str) -> None:
-        if path not in self.links:
-            self.links[path] = None
-            _find_askers(path)
+        self.links[path] = None
+        _find_askers(path)
 
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         if _places.is_installed(folder + "/"):

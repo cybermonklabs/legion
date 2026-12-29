@@ -844,8 +844,7 @@ def _names_for(finder: Any, time: float) -> Collection[str] | None:
     change the directory before it is known what the import system finds."""
     try:
         if finder._path_mtime != time:
-            with quiet():
-                finder._fill_cache()
+            finder._fill_cache()
             finder._path_mtime = time
         return finder._path_cache
     except AttributeError:

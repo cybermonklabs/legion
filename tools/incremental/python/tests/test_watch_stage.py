@@ -1719,6 +1719,99 @@ def test_a_connection_is_said(stage: Finish) -> None:
     assert stage(work)["missed"] == ["it used the network; what came back is not compared"]
 
 
+@pytest.mark.parametrize("wrong", ["os.stat(None)", "os.environ.get(3)", "os.scandir(1.5)"])
+def test_what_python_refuses_is_no_failure_of_the_watch(wrong: str, stage: Finish) -> None:
+    def work() -> None:
+        with pytest.raises(TypeError):
+            eval(wrong)
+
+    assert used(stage(work)) == {}
+
+
+def test_a_stage_whose_directory_is_gone_is_heard(root: pathlib.Path, stage: Finish) -> None:
+    (root / "words.txt").write_text("some")
+    (root / "gone").mkdir()
+
+    def work() -> None:
+        os.chdir("gone")
+        os.rmdir(root / "gone")
+        assert not os.path.exists("words.txt")
+        open(root / "words.txt").close()
+
+    try:
+        record = stage(work)
+    finally:
+        os.chdir(root)
+    assert (record["files"], record["missed"]) == (["words.txt"], [])
+
+
+def test_the_code_of_a_path_runs_as_often_as_without_the_watch(stage: Finish) -> None:
+    asked = list[int]()
+
+    class Counts(pathlib.PosixPath):
+        def __fspath__(self) -> str:
+            asked.append(1)
+            return super().__fspath__()
+
+    subprocess.run([Counts("/bin/true")], check=True)
+    before = len(asked)
+    stage(lambda: subprocess.run([Counts("/bin/true")], check=True))
+    assert len(asked) == 2 * before
+
+
+@pytest.mark.parametrize(("kind", "said"), [("pipe", None), ("file", "file"), ("dir", "directory")])
+def test_what_a_look_found_is_said_where_it_is_a_file_or_directory(
+    kind: str, said: str | None, root: pathlib.Path, stage: Finish
+) -> None:
+    makes = {"pipe": os.mkfifo, "dir": os.mkdir, "file": pathlib.Path.touch}
+    makes[kind](root / "it")
+    record = stage(lambda: os.path.exists("it"))
+    assert (record["links"], record["got"].get("it")) == (["it"], said)
+
+
+def test_what_took_the_place_of_what_a_look_found_is_not_said(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "it").mkdir()
+
+    def work() -> None:
+        os.path.exists("it")
+        with _hooks.quiet():  # as another program does it
+            (root / "it").rename(root / "that")
+            (root / "it").write_text("")
+
+    assert "it" not in stage(work)["got"]
+
+
+def test_a_place_for_modules_that_was_nowhere_is_said(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "there").mkdir()
+    for name in ("nowhere", "there"):
+        monkeypatch.syspath_prepend(root / name)
+
+    def work() -> None:
+        assert importlib.util.find_spec("no_module_of_this_name") is None
+        with _hooks.quiet():
+            (root / "there").rename(root / "away")
+
+    got = stage(work)["got"]
+    assert got["nowhere"] is None
+    assert "there" not in got
+
+
+def test_a_module_that_is_loaded_before_the_stages_is_the_hosts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "part.py").write_text("")
+    stage(lambda: None)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    spec = importlib.util.spec_from_file_location("part", root / "part.py")
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    assert stage(lambda: None)["files"] == []
+
+
 def test_without_the_library_a_program_is_said(stage: Finish) -> None:
     if _stage._held is not None:
         pytest.skip("this process has the library")
