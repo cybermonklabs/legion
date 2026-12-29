@@ -193,18 +193,20 @@ type Journal struct {
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
-// must exist. A directory without a journal gives an empty one. A file that Open cannot read, or that
-// has another version, is an error that names the file. A journal that is open already is refused with
-// ErrInUse. Open removes what a killed save left behind. now gives the times that the journal records.
+// must exist and be readable: Open syncs the parent each time, because an earlier Open may have made
+// the directory and ended before that sync. A directory without a journal gives an empty one. A file
+// that Open cannot read, or that has another version, is an error that names the file. A journal that
+// is open already is refused with ErrInUse. Open removes what a killed save left behind. now gives the
+// times that the journal records.
 func Open(dir string, now func() time.Time) (*Journal, error) {
-	return open(dir, now, syscall.Flock)
+	return open(dir, now, syscall.Flock, (*os.File).Sync)
 }
 
-func open(dir string, now func() time.Time, flock func(fd, how int) error) (*Journal, error) {
+func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync func(*os.File) error) (*Journal, error) {
 	j := &Journal{
 		path: filepath.Join(dir, fileName),
 		now:  now,
-		disk: disk{create: createPrivate, sync: (*os.File).Sync, rename: os.Rename},
+		disk: disk{create: createPrivate, sync: fsync, rename: os.Rename},
 	}
 	if err := j.load(dir, flock); err != nil {
 		return nil, fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))

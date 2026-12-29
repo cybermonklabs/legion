@@ -353,6 +353,37 @@ func TestAnEmptyJournalIsPrivateOnTheRealDisk(t *testing.T) {
 	}
 }
 
+func TestOpenSyncsTheParentAlsoAfterAnOpenThatCouldNot(t *testing.T) {
+	t.Parallel()
+	parent := t.TempDir()
+	failure := errors.New("the parent cannot be synced")
+	fails := true
+	var synced []string
+	openIt := func() (*Journal, error) {
+		return open(filepath.Join(parent, "agent"), time.Now, syscall.Flock, func(directory *os.File) error {
+			if fails {
+				return failure
+			}
+			synced = append(synced, directory.Name())
+			return nil
+		})
+	}
+	if _, err := openIt(); !errors.Is(err, failure) {
+		t.Fatalf("Open = %v, want the error of the sync", err)
+	}
+	fails = false
+	j, err := openIt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(synced, []string{parent}) {
+		t.Errorf("the next Open synced %q before it returned, want the parent %q", synced, parent)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOpenRefusesAFileThatItCannotRead(t *testing.T) {
 	t.Parallel()
 	files := map[string]func(path string) error{
@@ -445,10 +476,10 @@ func TestTheLockEndsWithTheLauncherAndNotWithItsChild(t *testing.T) {
 	r.must(err)
 	stdin, toAgent, err := os.Pipe()
 	r.must(err)
-	defer toAgent.Close()
+	defer func() { r.must(toAgent.Close()) }()
 	fromAgent, stdout, err := os.Pipe()
 	r.must(err)
-	defer fromAgent.Close()
+	defer func() { r.must(fromAgent.Close()) }()
 	launcher := exec.Command(self, "-test.run=^TestHolderHelper$")
 	launcher.Env = append(os.Environ(), holderVariable+"="+r.dir, "TEST_TOTAL_SHARDS=")
 	launcher.Stdin, launcher.Stdout = stdin, stdout
@@ -486,7 +517,7 @@ func TestTheLockEndsWithTheLauncherAndNotWithItsChild(t *testing.T) {
 func TestAFileSystemWithoutLocksIsNotHidden(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []error{syscall.ENOLCK, syscall.ENOSYS, syscall.EOPNOTSUPP} {
-		j, err := open(t.TempDir(), time.Now, func(int, int) error { return refusal })
+		j, err := open(t.TempDir(), time.Now, func(int, int) error { return refusal }, noSync)
 		if err != nil {
 			t.Errorf("Open where a lock gives %q = %v, want a journal", refusal, err)
 			continue
@@ -498,7 +529,7 @@ func TestAFileSystemWithoutLocksIsNotHidden(t *testing.T) {
 			t.Errorf("NewRun and Close where a lock gives %q = %v", refusal, err)
 		}
 	}
-	if _, err := open(t.TempDir(), time.Now, func(int, int) error { return syscall.EIO }); !errors.Is(err, syscall.EIO) {
+	if _, err := open(t.TempDir(), time.Now, func(int, int) error { return syscall.EIO }, noSync); !errors.Is(err, syscall.EIO) {
 		t.Errorf("Open where a lock fails = %v, want the error of the lock", err)
 	}
 	if r := newRig(t); !r.Locked() {
