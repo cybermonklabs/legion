@@ -572,11 +572,12 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 	address, st := boot.address, boot.store
 	boot.mu.Unlock()
 	ctx := l.t.Context()
-	bound, found, err := st.LatestTaskLaunch(ctx, l.key, previous.start.Task, previous.start.Attempt)
-	if err != nil || !found || bound.Launch != previous.start.Launch+1 || bound.RecoveryNotice == "" {
-		l.t.Fatalf("D has no exact replacement binding with a recovery notice: %+v (%v)", bound, err)
-	}
 	spec := replacement.spec
+	bound, found, err := st.LatestTaskLaunch(ctx, l.key, previous.start.Task, previous.start.Attempt)
+	if err != nil || !found || bound.Launch != previous.start.Launch+1 || bound.Claim != spec.Claim ||
+		bound.ProcessGeneration != spec.Generation || bound.BindingID == "" || bound.BindingID == previous.start.BindingID {
+		l.t.Fatalf("D has no exact binding for the replacement generation: %+v (%v)", bound, err)
+	}
 	stream := dialShim(l.t, address, spec.BootToken)
 	l.t.Cleanup(stream.end)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
@@ -601,8 +602,12 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 		case shimwire.GetState:
 			stream.answerState(frame.ID, false)
 		case shimwire.Prompt:
-			if frame.DeliveryID != bound.RecoveryNotice || frame.TaskLaunch != nil || frame.Message == "" {
-				l.t.Fatalf("D's replacement did not receive its recorded recovery notice %s: %+v", bound.RecoveryNotice, frame)
+			held, found, err := st.ReadClaim(ctx, spec.Claim)
+			if err != nil || !found || held.Generation != spec.Generation || held.Session != previous.start.Session ||
+				held.Pending == nil || held.Pending.TaskLaunch != nil || !held.Pending.Relaunch() ||
+				frame.DeliveryID != held.Pending.ID || frame.TaskLaunch != nil || frame.Message == "" {
+				l.t.Fatalf("D's replacement prompt does not match its durable recovery notice: delivery %s, generation %d, session %q, pending %+v (%v)",
+					frame.DeliveryID, held.Generation, held.Session, held.Pending, err)
 			}
 			stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
 			stream.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})
