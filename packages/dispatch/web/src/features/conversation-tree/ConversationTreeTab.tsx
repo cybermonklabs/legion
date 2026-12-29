@@ -639,6 +639,9 @@ export default function ConversationTreeTab({
     },
     [acts, movePlaces, select, treeNow]
   );
+  /** The line's keys are built once, so they reach this render's move through a ref. */
+  const moveNow = useRef(moveRow);
+  moveNow.current = moveRow;
 
   /** The words of each row that stands in no page of its own, so a reference to one is drawn as
       the row reads, not as its address. */
@@ -847,7 +850,8 @@ export default function ConversationTreeTab({
               through the server, and says why where it cannot. */
           if (line.stored !== undefined) {
             const saved = treeNow.current.rows.get(storedRowId(line.stored));
-            if (saved !== undefined) moveRow(saved.id, event.shiftKey ? "outdent" : "indent");
+            if (saved !== undefined)
+              moveNow.current(saved.id, event.shiftKey ? "outdent" : "indent");
             return;
           }
           if (line.create !== undefined) return;

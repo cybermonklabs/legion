@@ -62,9 +62,15 @@ function addressOf(node: ConversationNode): string {
 }
 
 function write(store: Store, body: Sent["body"]): { readonly id: string } {
-  const parent = store.nodes.find((node) => addressOf(node) === body.under);
+  const parent = store.nodes.find(
+    (node) => addressOf(node) === body.under || `dispatch://${node.kind}/${node.id}` === body.under
+  );
   if (parent === undefined) throw new ApiError(400, { code: "UNDER_INPUT" });
-  const above = store.nodes.findIndex((node) => addressOf(node) === (body.after ?? body.under));
+  const above = store.nodes.findIndex(
+    (node) =>
+      addressOf(node) === (body.after ?? body.under) ||
+      `dispatch://${node.kind}/${node.id}` === (body.after ?? body.under)
+  );
   const id = `c-new-${store.sent.length - 1}`;
   const written: ConversationNode = {
     attributes: {},
@@ -627,9 +633,9 @@ test(
   async () => {
     const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
     await withTree(store, async ({ row, user }) => {
-      const rule = row(`requirement/${IDS.r3}`);
-      act(() => rule.focus());
-      await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+      const check = row(`check/${IDS.c2}`);
+      act(() => check.focus());
+      await waitFor(() => expect(check.getAttribute("aria-selected")).toBe("true"));
       await user.keyboard("{Enter}");
       const line = await waitFor(() => {
         const found = document.querySelector<HTMLElement>("[data-tree-line]");
@@ -641,10 +647,14 @@ test(
       await waitFor(() => expect(store.sent).toHaveLength(1), { timeout: POST_PAUSE_MS + 10_000 });
       await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
       expect(document.querySelector("[data-tree-line]")).toBe(line);
-      await user.keyboard("{Tab}");
+      await user.keyboard("{Shift>}{Tab}{/Shift}");
       await waitFor(() =>
         expect(store.sent.at(-1)?.body.ops).toMatchObject([
-          { node: `dispatch://${KEY}/comment/c-new-0`, op: "move" },
+          {
+            node: `dispatch://${KEY}/comment/c-new-0`,
+            op: "move",
+            under: `dispatch://requirement/${IDS.r3}`,
+          },
         ])
       );
     });
