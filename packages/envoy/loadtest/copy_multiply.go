@@ -667,20 +667,6 @@ func copyReplicaEndCheck(logger *log.Logger, r int, took time.Duration, left int
 		r, took.Round(time.Second), rest, need.Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339), next)
 }
 
-func copyIndexEndCheck(took []time.Duration, left int, now, endBy time.Time) error {
-	if endBy.IsZero() || len(took) == 0 {
-		return nil
-	}
-	longest := slices.Max(took)
-	need := time.Duration(left) * longest
-	end := now.Add(need)
-	if !end.After(endBy) {
-		return nil
-	}
-	return fmt.Errorf("the longest index build took %s, so the %d index builds left need about %s and the multiply would end at about %s, after -end-by %s: the copy stops before the next index build",
-		longest.Round(time.Second), left, need.Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339))
-}
-
 func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions, progress copyProgress) error {
 	meta, err := loadCopyTableMeta(ctx, database.Pool)
 	if err != nil {
@@ -696,8 +682,20 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.maps(ctx, tables); err != nil {
 		return err
 	}
-	if err := mp.dropEmbeddingsIndexes(ctx); err != nil {
+	tupleIndexes, vectorIndexes := copyIndexSets(opts)
+	if err := mp.dropIndexes(ctx, vectorIndexes); err != nil {
 		return err
+	}
+	if mp.rec.Multiple > 1 {
+		written, err := progress.done(ctx, copyStepReplicate, tupleIndexes.table, mp.rec.Multiple-1)
+		if err != nil {
+			return err
+		}
+		if !written {
+			if err := mp.dropIndexes(ctx, tupleIndexes); err != nil {
+				return err
+			}
+		}
 	}
 	logger := newLogger("copy")
 	titleCheck, err := startCopyTitleCheck(ctx, database.Pool, progress, rec, logger)
@@ -741,7 +739,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		}
 	}
 	if !indexesBuilt {
-		if err := mp.buildEmbeddingsIndexes(ctx, logger, opts.EndBy); err != nil {
+		if err := mp.buildIndexes(ctx, logger, opts.EndBy, tupleIndexes, vectorIndexes); err != nil {
 			return err
 		}
 	}
@@ -778,76 +776,6 @@ func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, repli
 		return false, err
 	}
 	return true, nil
-}
-
-const copyHNSWIndexesSQL = `create table loadtest_copy.hnsw_indexes as
-	select i.relname::text as name, pg_get_indexdef(i.oid) as definition
-	from pg_index x
-	join pg_class i on i.oid = x.indexrelid
-	join pg_am a on a.oid = i.relam
-	where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'`
-
-func (mp *copyMultiplier) dropEmbeddingsIndexes(ctx context.Context) error {
-	_, err := mp.runStep(ctx, copyStepDropIndex, "", 0, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, copyHNSWIndexesSQL); err != nil {
-			return fmt.Errorf("record the HNSW indexes of embeddings: %w", err)
-		}
-		rows, err := tx.Query(ctx, `select name from loadtest_copy.hnsw_indexes order by name`)
-		if err != nil {
-			return fmt.Errorf("read the HNSW indexes of embeddings: %w", err)
-		}
-		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("read the HNSW indexes of embeddings: %w", err)
-		}
-		for _, name := range names {
-			if _, err := tx.Exec(ctx, `drop index public.`+quoteIdent(name)); err != nil {
-				return fmt.Errorf("drop the HNSW index %s: %w", name, err)
-			}
-		}
-		return nil
-	})
-	return err
-}
-
-type copyHNSWIndex struct{ Name, Definition string }
-
-func (mp *copyMultiplier) buildEmbeddingsIndexes(ctx context.Context, logger *log.Logger, endBy time.Time) error {
-	rows, err := mp.db.Pool.Query(ctx, `select h.name, h.definition from loadtest_copy.hnsw_indexes h
-		where not exists (select 1 from public.loadtest_copy_progress p
-			where p.copy_id = $1 and p.step = $2 || h.name and p.table_name = '' and p.replica = 0)
-		order by h.name`, mp.progress.copyID, copyStepBuildIndex+" ")
-	if err != nil {
-		return fmt.Errorf("read the HNSW indexes left to build: %w", err)
-	}
-	indexes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[copyHNSWIndex])
-	if err != nil {
-		return fmt.Errorf("read the HNSW indexes left to build: %w", err)
-	}
-	var took []time.Duration
-	for i, index := range indexes {
-		began := time.Now()
-		if err := copyIndexEndCheck(took, len(indexes)-i, began, endBy); err != nil {
-			return err
-		}
-		logger.Printf("building the HNSW index %s of embeddings from %s; %d index builds left after it", index.Name, began.UTC().Format(time.RFC3339), len(indexes)-i-1)
-		if _, err := mp.runStep(ctx, copyStepBuildIndex+" "+index.Name, "", 0, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local max_parallel_maintenance_workers = 0`); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, index.Definition)
-			return err
-		}); err != nil {
-			return fmt.Errorf("build the HNSW index %s: %w", index.Name, err)
-		}
-		took = append(took, time.Since(began))
-		logger.Printf("built the HNSW index %s of embeddings in %s, from %s", index.Name, took[i].Round(time.Millisecond), began.UTC().Format(time.RFC3339))
-		if err := mp.stopper.step(); err != nil {
-			return err
-		}
-	}
-	_, err = mp.runStep(ctx, copyStepBuildIndex, "", 0, func(pgx.Tx) error { return nil })
-	return err
 }
 
 func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {

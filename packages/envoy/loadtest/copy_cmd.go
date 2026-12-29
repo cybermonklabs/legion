@@ -50,6 +50,10 @@ type copyOptions struct {
 	TitleCheckAccept []string
 	EndBy            time.Time
 	IndexAllowance   time.Duration
+
+	TupleIndexMemoryGiB  int
+	TupleIndexWorkers    int
+	VectorIndexMemoryGiB int
 }
 
 func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*copyRecord, error) {
@@ -491,6 +495,9 @@ type copyCLIConfig struct {
 	titleCheckAccept  string
 	endBy             string
 	indexAllowance    time.Duration
+	tupleIndexMemory  int
+	tupleIndexWorkers int
+	vectorIndexMemory int
 }
 
 func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
@@ -522,12 +529,16 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    census-<recovery point>.md under -out. Before the time shift, sample the
                    source's session titles and origin directories; after it, count them in every
                    column, and stop before the first replica at a column holding one, unless
-                   -title-check-accept names it. Log each replica's time and each HNSW index
-                   build's; with -end-by, stop before the next replica once the replicas left,
-                   each as long as the last, and -index-allowance would end the multiply after
-                   that time, and before the next index build once the builds left, each as long
-                   as the longest, would. A copy run again under its -copy-id repeats no replica
-                   table and no index build that ended.
+                   -title-check-accept names it. The HNSW indexes of embeddings and, at a
+                   multiple above 1, the secondary indexes of graph_tuples are dropped before the
+                   shift and built after the last replica, one at a time, from the definitions
+                   the drop recorded; the copy refuses to end where one differs. Log each
+                   replica's time and each index build's; with -end-by, stop before the next
+                   replica once the replicas left, each as long as the last, and
+                   -index-allowance would end the multiply after that time, and before the next
+                   index build once the builds left, each as long as the longest, would. A copy
+                   run again under its -copy-id repeats no replica table and no index build that
+                   ended.
   -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
   -rank            Rank the largest issues through Dispatch and update copy.json. The copy's
                    ranking (-rank-side copy) ends the copy's build: it records the time the copy
@@ -576,7 +587,10 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
 	fs.StringVar(&cfg.titleCheckAccept, "title-check-accept", "", "comma-separated table.column or schema.table.column entries, each a column the title check named, holding a person's own public text, that the copy then goes on past; no pattern is taken")
 	fs.StringVar(&cfg.endBy, "end-by", "", "RFC3339 UTC time the multiply must end by: after each replica, the copy stops before the next one when the replicas left, each as long as that one, and -index-allowance would end it later, and before the next index build when the builds left, each as long as the longest of this run, would (default: no bound)")
-	fs.DurationVar(&cfg.indexAllowance, "index-allowance", 0, "time the HNSW index builds after the last replica may take, a Go duration, which -end-by's check after each replica adds to the replicas left until every index is built (default 0: none stated, and the log says the index builds are not in the forecast)")
+	fs.DurationVar(&cfg.indexAllowance, "index-allowance", 0, "time the index builds after the last replica, embeddings' and graph_tuples', may take together, a Go duration, which -end-by's check after each replica adds to the replicas left until every index is built (default 0: none stated, and the log says the index builds are not in the forecast)")
+	fs.IntVar(&cfg.tupleIndexMemory, "tuple-index-memory-gib", copyDefaultTupleIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds graph_tuples' secondary indexes, which a build's workers share; 1 to 2047")
+	fs.IntVar(&cfg.tupleIndexWorkers, "tuple-index-workers", copyDefaultTupleIndexWorkers, "max_parallel_maintenance_workers of that session, 0 to 1024; the server starts no more than its max_worker_processes and max_parallel_workers leave")
+	fs.IntVar(&cfg.vectorIndexMemory, "vector-index-memory-gib", copyDefaultVectorIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds embeddings' HNSW indexes, one that holds the largest index whole; that session takes no parallel worker, whose memory would come from /dev/shm; 1 to 2047")
 	return fs
 }
 
@@ -722,6 +736,19 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		return nil, copyOptions{}, fmt.Errorf("-index-allowance must be >= 0, got %s", cfg.indexAllowance)
 	}
 	opts.IndexAllowance = cfg.indexAllowance
+	for _, b := range []struct {
+		flag           string
+		n, least, most int
+	}{
+		{"-tuple-index-memory-gib", cfg.tupleIndexMemory, 1, 2047},
+		{"-tuple-index-workers", cfg.tupleIndexWorkers, 0, 1024},
+		{"-vector-index-memory-gib", cfg.vectorIndexMemory, 1, 2047},
+	} {
+		if b.n < b.least || b.n > b.most {
+			return nil, copyOptions{}, fmt.Errorf("%s must be %d to %d, got %d", b.flag, b.least, b.most, b.n)
+		}
+	}
+	opts.TupleIndexMemoryGiB, opts.TupleIndexWorkers, opts.VectorIndexMemoryGiB = cfg.tupleIndexMemory, cfg.tupleIndexWorkers, cfg.vectorIndexMemory
 
 	wtFrom, wtTo, err := parseWriteTargetsWindow(cfg.writeTargetsDay, cfg.writeTargetsFrom, cfg.writeTargetsTo)
 	if err != nil {
