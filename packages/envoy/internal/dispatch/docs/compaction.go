@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,15 @@ type compactRule struct {
 
 var tailRule = compactRule{}
 
+// heldEditSQL selects the version and the time of the first stored edit that compaction leaves out so that
+// the edits up to the end of the newest version stay apart from it, and no row where nothing is held. Its
+// age stands in the text because readCompaction passes only the document and one argument.
+var heldEditSQL = `
+	select past.version, past.created_at from (` + firstEditPastVersionSQL + `
+	) past
+	where past.created_at >= now() - make_interval(secs => ` + strconv.Itoa(int(compactMaxTailAge/time.Second)) + `)
+		and exists (select 1 from doc_updates kept where kept.artifact_id = $1 and kept.version < past.version)`
+
 func (r compactRule) foldPointSQL() (string, any) {
 	if r.keep > 0 {
 		return `select (
@@ -30,7 +40,9 @@ func (r compactRule) foldPointSQL() (string, any) {
 	}
 	return `select max(version) from doc_updates
 		where artifact_id = $1 and version <= ` + headVersion + `
-			and created_at < now() - make_interval(secs => $2)`, compactTail.Seconds()
+			and created_at < now() - make_interval(secs => $2)
+			and version < coalesce((select held.version from (` + heldEditSQL + `
+			) held), ` + pastEveryEdit + `)`, compactTail.Seconds()
 }
 
 type compactOutcome int

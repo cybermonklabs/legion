@@ -126,24 +126,25 @@ func (p *PgVersioned) foldBuffer() int64 {
 }
 
 type storedLog struct {
-	stamp  DocumentStamp
-	rows   int
-	bytes  int64
-	marked bool
+	stamp   DocumentStamp
+	through int64
+	rows    int
+	bytes   int64
+	marked  bool
 }
 
-func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
+func readStoredLog(ctx context.Context, tx pgx.Tx, room string, bound int64) (storedLog, error) {
 	var stored storedLog
 	if err := tx.QueryRow(ctx, `
-		select s.version, s.row_xmin, r.updates, r.bytes,
-			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version)
+		select s.version, s.row_xmin, least(s.version, $2::bigint), r.updates, r.bytes,
+			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= least(s.version, $2::bigint))
 		from (`+documentStampSQL+`
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
-			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
+			from doc_updates d where d.artifact_id = $1 and d.version <= least(s.version, $2::bigint)
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked); err != nil {
+	`, room, bound).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.through, &stored.rows, &stored.bytes, &stored.marked); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	return stored, nil
@@ -289,9 +290,13 @@ type LoadedDocument struct {
 }
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
+	return p.loadDocumentThrough(ctx, room, nil)
+}
+
+func (p *PgVersioned) loadDocumentThrough(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error)) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
-		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
+	stamp, err := p.loadStored(ctx, room, end, func(through persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+		doc, err = documentThrough(p.logger, room, through, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err
 		}

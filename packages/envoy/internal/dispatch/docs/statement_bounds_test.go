@@ -66,7 +66,7 @@ func TestTheVersionEventReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 	issue := "DOC-1"
 
 	probe := &boundsProbe{Tx: storetest.BoundedTransaction(t, database, boundsCallersTimeout)}
-	if _, err := versionEventID(ctx, probe, artifactOwner{IssueKey: &issue}, artifactID, 1); err != nil {
+	if _, err := versionEventID(ctx, probe, &issue, artifactID, 1); err != nil {
 		t.Fatalf("read the event of the version: %v", err)
 	}
 	if !slices.Equal(probe.seen, []time.Duration{versionEventStatementTimeout}) {

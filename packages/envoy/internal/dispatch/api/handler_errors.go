@@ -345,6 +345,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.TargetNotFound, err.Error())
 		return
 	}
+	var indexOwed *docs.BlockIndexOwedError
+	if errors.As(err, &indexOwed) {
+		s.writeHandlerError(w, r, blockIndexOwed(indexOwed.Document, indexOwed.Block, indexOwed.Version))
+		return
+	}
 	if errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, pmdoc.ErrBlockPointer) {
 		writeError(w, r, apicode.InvalidMarkdown, err.Error())
 		return

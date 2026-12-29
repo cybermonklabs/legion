@@ -55,6 +55,7 @@ var (
 	documentUnloadableRefusal    = apicode.Refusal{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable}
 	documentNewerContentRefusal  = apicode.Refusal{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent}
 	documentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
+	pointerIndexOwedRefusal      = apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed}
 )
 
 func documentRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -79,7 +80,7 @@ func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentRefusals(markdownWriteRefusals(more...)...)
+	return documentRefusals(markdownWriteRefusals(append(more, pointerIndexOwedRefusal)...)...)
 }
 
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {

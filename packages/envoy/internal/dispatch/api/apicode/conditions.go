@@ -442,8 +442,9 @@ var (
 	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
-	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, or a pinned
-	// result request whose check cannot yet be stamped with its current words.
+	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, a document write
+	// that adds a pointer at a block an owed index does not hold, or a pinned result request whose
+	// check cannot yet be stamped with its current words.
 	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
 	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}

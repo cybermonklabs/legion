@@ -1,3 +1,4 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -34,6 +35,7 @@ go_library(
         "awareness_limit.go",
         "awareness_relay.go",
         "block_index.go",
+        "block_index_pass.go",
         "block_index_roll.go",
         "caller_content.go",
         "check_branches.go",
@@ -128,6 +130,7 @@ go_library(
         "tree.go",
         "typed_sources.go",
         "upload_rebuild.go",
+        "version_document.go",
         "version_task_identities.go",
         "websocket.go",
         "write_pauses.go",
@@ -174,7 +177,6 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_pmezard_go_difflib//difflib",
         "@com_github_reearth_ygo//awareness",
         "@com_github_reearth_ygo//cluster",
         "@com_github_reearth_ygo//crdt",
@@ -215,6 +217,12 @@ _EDIT_REBUILD_REFUSALS = [
     "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
+
+# These time work that the race detector makes many times slower.
+# keep
+_LARGE_TEXTS = ["TestTwoLargeTextsAreMatchedInSeconds"]
+# keep
+MEASUREMENTS = ["TestMeasureLockHolds"]
 
 go_test(
     name = "docs_test",
@@ -276,12 +284,20 @@ go_test(
         "block_attribute_forms_test.go",
         "block_id_bound_test.go",
         "block_index_backlog_test.go",
+        "block_index_batches_test.go",
+        "block_index_comparison_test.go",
+        "block_index_edit_test.go",
         "block_index_event_log_reset_test.go",
         "block_index_fence_test.go",
+        "block_index_lock_reads_test.go",
         "block_index_older_read_test.go",
         "block_index_pace_test.go",
+        "block_index_pass_test.go",
         "block_index_roll_owner_lock_test.go",
         "block_index_test.go",
+        "block_index_timed_edit_test.go",
+        "block_index_timed_size_test.go",
+        "block_index_timed_test.go",
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
@@ -615,19 +631,22 @@ go_test(
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
         "uploaded_document_version_test.go",
+        "version_document_pass_test.go",
+        "version_document_test.go",
         "version_line_feeds_test.go",
         "version_schema_admission_test.go",
         "version_task_identities_test.go",
         "waits_on_person_test.go",
         "websocket_hooks_test.go",
         "websocket_test.go",
+        "window_rows_order_test.go",
         "workspace_room_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _LARGE_TEXTS + MEASUREMENTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -674,6 +693,8 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -731,6 +752,13 @@ go_test(
 )
 
 # keep
+go_test_by_hand(
+    name = "docs_measurements",
+    of = "docs_test",
+    tests = MEASUREMENTS,
+)
+
+# keep
 go_test_part(
     name = "docs_norace_test",
     size = "medium",
@@ -738,7 +766,7 @@ go_test_part(
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_SETTLEMENT_STRESS),
+        anchored(_SETTLEMENT_STRESS + _LARGE_TEXTS),
         "-test.v",
     ],
     deadline = 120,
