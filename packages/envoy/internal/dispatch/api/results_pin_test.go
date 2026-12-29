@@ -306,7 +306,8 @@ func TestAnUnpinnedResultDoesNotReportContentionAfterAccessLoss(t *testing.T) {
 	locks := &heldResultStatements{
 		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}),
 	}
-	rig := newPrivateProjectRig(t, testServerOptions{tracer: locks})
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, tracer: locks})
+	otherProcess, _ := oneConnectionHandler(t, rig.deps)
 	parent := rig.issue(t, privateTestProject, "Holds the changing check", nil)
 	child := rig.issue(t, brokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
 	owner := "/api/v1/issues/" + parent
@@ -318,11 +319,11 @@ func TestAnUnpinnedResultDoesNotReportContentionAfterAccessLoss(t *testing.T) {
 	done := startResultRequest(rig.handler, request)
 
 	awaitResultStep(t, "lock the issues on the first attempt", locks.held, done)
-	uploadDocument(t, rig.handler, owner, "verification.md", siblingChecksReworded)
+	uploadDocument(t, otherProcess, owner, "verification.md", siblingChecksReworded)
 	requireIndexedAt(t, rig.database, document, 2)
 	locks.release <- struct{}{}
 	awaitResultStep(t, "lock the issues on the retry", locks.held, done)
-	uploadDocument(t, rig.handler, owner, "verification.md", siblingChecksRewordedAgain)
+	uploadDocument(t, otherProcess, owner, "verification.md", siblingChecksRewordedAgain)
 	requireIndexedAt(t, rig.database, document, 3)
 	rig.makePrivate(t)
 	requireResultRefusedAfterAccessLoss(t, rig, parent, child, locks.release, done, func() *httptest.ResponseRecorder {
