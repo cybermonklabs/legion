@@ -49,7 +49,7 @@ type directPostInput struct {
 	ConnectedOnly bool `json:"connected_only"`
 }
 
-// directPost is what a direct post's write adds to a comment's (writeComment): the person who
+// directPost is what a direct post's write adds to a comment's (validateAndWriteComment): the person who
 // writes it, its session, the request key of the person's own Send, its attempt's urgency and
 // connected_only, and whether the live view sent it.
 type directPost struct {
@@ -153,7 +153,7 @@ func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		Body: input.Body, ReplyTo: input.ReplyTo, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
 		Mentions: input.Mentions, Delivery: input.Delivery,
 	}
-	s.writeComment(w, r, sessionOwner(session), comment, direct)
+	s.validateAndWriteComment(w, r, sessionOwner(session), comment, direct)
 }
 
 // awaitOneAttemptSettled waits up to a second for the relay's outcome of the one attempt a post's

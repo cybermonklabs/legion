@@ -614,7 +614,7 @@ func keyedMessageWrites() []keyedMessageWrite {
 			members: []string{"comment_id", "delivery"}, id: postID, count: commentsCounted},
 		{name: "a broadcast", path: "/api/v1/broadcasts",
 			body: func(*messageRouteRig) map[string]any {
-				return map[string]any{"body": directText("A keyed broadcast"), "delivery": "steer", "session_ids": []string{directSession, outsideSession}}
+				return map[string]any{"body": directText("A keyed broadcast"), "delivery": "steer", "session_ids": []string{directSession, strangerSession}}
 			},
 			members: []string{"broadcast_id", "excluded"}, id: postID,
 			count: func(t *testing.T, rig *messageRouteRig, id string) int {
@@ -951,7 +951,7 @@ func TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule(t *testing.T) {
 					post := rig.directPostTo(t, kind, directSession)
 					path := fmt.Sprintf(route, post.id)
 					before := answersStored(t, rig.directPostRig)
-					refused := credential.send(t, path, outsideSession, map[string]any{"attempt": 1, "body": "Not mine."})
+					refused := credential.send(t, path, strangerSession, map[string]any{"attempt": 1, "body": "Not mine."})
 					requireDirectRefusal(t, "T's answer", refused, http.StatusForbidden, "REPLY_FORBIDDEN", post.body)
 					if after := answersStored(t, rig.directPostRig); after != before {
 						t.Errorf("T's refused answer stored: before %s, after %s", before, after)
@@ -1143,7 +1143,7 @@ func TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced(t *testi
 		}](t, read).ReplacedSession; replaced != directSession {
 			t.Errorf("the successor's read at %s names replaced_session %q, want %s", route, replaced, directSession)
 		}
-		refused := bearerRequest(t, rig.handler, http.MethodGet, route+post.id+"?session="+outsideSession, nil)
+		refused := bearerRequest(t, rig.handler, http.MethodGet, route+post.id+"?session="+strangerSession, nil)
 		requireDirectRefusal(t, "T's read at "+route, refused, http.StatusForbidden, "THREAD_FORBIDDEN", post.body)
 	}
 }

@@ -3,7 +3,6 @@ package storetest
 import (
 	"fmt"
 	"io/fs"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -96,15 +95,4 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 		return nil, fmt.Errorf("the embedded migrations hold no file of %s to leave out", readRoleColumnsVersion)
 	}
 	return set, nil
-}
-
-// releaseOneMigration is whether name is a file of a migration of release 1, one numbered above
-// MovedPostsBaseMigration. Its bridge, which reads message_send_request_keys, needs the table the
-// carry of 20261206082611 makes, which the template leaves out, so the template leaves them out
-// too, and the test's Migrate applies them after the carry, in order, as a boot over that release
-// does.
-func releaseOneMigration(name string) bool {
-	version, _, _ := strings.Cut(name, "_")
-	number, err := strconv.Atoi(version)
-	return err == nil && number > MovedPostsBaseMigration
 }

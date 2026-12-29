@@ -13,9 +13,10 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { groupLeader, groupOf, killGroupOf, runs } from "@legion/test-fixtures/process-end";
 import { until } from "@legion/test-fixtures/wait";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { decode } from "@toon-format/toon";
 import type { Server, Subprocess } from "bun";
-import { connect, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
 import {
   type Block,
@@ -1152,7 +1153,6 @@ export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
     name: "release-one-frames",
   });
   const frames: StoredFrame[] = [];
-  const codec = StringCodec();
   connection.subscribe("notifications.agent.>", {
     callback: (error, message) => {
       if (error !== null) return;
@@ -1160,7 +1160,7 @@ export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
       let event: StoredFrame["event"];
       let delivery: StoredFrame["delivery"];
       try {
-        const envelope = Envelope.parse(JSON.parse(codec.decode(message.data)));
+        const envelope = Envelope.parse(message.json());
         const carried: unknown = JSON.parse(envelope.payload);
         const frame = DispatchFrame.safeParse(carried);
         const alone = DispatchEvent.safeParse(carried);
@@ -1343,7 +1343,7 @@ export async function publishForgedPost(
       topic,
       trace_id: label,
     };
-    connection.publish(topic, StringCodec().encode(JSON.stringify(envelope)));
+    connection.publish(topic, JSON.stringify(envelope));
     await connection.flush();
   } finally {
     await connection.close();
@@ -1363,12 +1363,11 @@ export interface AgentStream {
  */
 export async function watchAgentStream(natsUrl: string, session: string): Promise<AgentStream> {
   const connection = await connect({ servers: natsUrl, name: "release-one-live-view" });
-  const codec = StringCodec();
   let running: string | undefined;
   connection.subscribe(agentStreamFramesSubject(session), {
     callback: (error, message) => {
       if (error !== null) return;
-      const frame: unknown = JSON.parse(codec.decode(message.data));
+      const frame: unknown = message.json();
       if (isAgentStreamTurnFrame(frame)) {
         running = frame.running && frame.stoppable ? frame.turnId : undefined;
       }
@@ -1376,15 +1375,9 @@ export async function watchAgentStream(natsUrl: string, session: string): Promis
   });
   await connection.flush();
   const control = agentStreamControlSubject(session);
-  await connection.request(
-    control,
-    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }))
-  );
+  await connection.request(control, JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }));
   const ping = setInterval(() => {
-    connection.publish(
-      control,
-      codec.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
-    );
+    connection.publish(control, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
   }, 5_000);
   return {
     runningTurn: () => running,

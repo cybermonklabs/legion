@@ -124,7 +124,7 @@ type directCaller struct {
 
 var directCallers = []directCaller{
 	{name: "a credential naming no session"},
-	{name: "a session outside the conversation", session: outsideSession},
+	{name: "a session outside the conversation", session: strangerSession},
 	{name: "the conversation's session", session: directSession},
 	{name: "a person", person: true},
 }
@@ -375,7 +375,7 @@ func queryKeysOf(route apiRoute) []string {
 // directPath is pattern with post as its {id}, issue as its {key}, attempt 1 and T as the session
 // a follow names.
 func directPath(pattern, post, issue string) string {
-	return strings.NewReplacer("{id}", post, "{key}", issue, "{attempt}", "1", "{session_id}", outsideSession).Replace(pattern)
+	return strings.NewReplacer("{id}", post, "{key}", issue, "{attempt}", "1", "{session_id}", strangerSession).Replace(pattern)
 }
 
 // callAs calls path as caller: a person at a browser, or the shared agent token naming the

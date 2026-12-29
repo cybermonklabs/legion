@@ -29,7 +29,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newDirectPostRig(t)
-	const written, added = "session:" + directSession, "session:" + outsideSession
+	const written, added = "session:" + directSession, "session:" + strangerSession
 	baseUnder := func(t *testing.T, parent, target *string) string {
 		t.Helper()
 		var id string
@@ -80,7 +80,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		}
 		return createIssueMessage(t, rig.handler, rig.issue, input, "alice").ID
 	}
-	const edited = "Can this ship? [beta](dispatch://agent/" + outsideSession + ")"
+	const edited = "Can this ship? [beta](dispatch://agent/" + strangerSession + ")"
 	releaseOneEdit := func(t *testing.T, id string) {
 		t.Helper()
 		editMentionedComment(t, rig.handler, id, edited)
@@ -96,7 +96,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		if _, err := rig.database.Pool.Exec(ctx, `
 			with edit as (update comments set body = $2, edited_at = now() where id = $1 returning id, edited_at)
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
-			select id, $3, 'steer', $4, edited_at from edit`, id, edited, added, outsideSession); err != nil {
+			select id, $3, 'steer', $4, edited_at from edit`, id, edited, added, strangerSession); err != nil {
 			t.Fatalf("edit the comment as a base process does: %v", err)
 		}
 	}
@@ -214,7 +214,7 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
 	const target = "session:" + directSession
-	const named = "Ask [beta](dispatch://agent/" + outsideSession + ") and [the owner](dispatch://role/" + directRole + ")."
+	const named = "Ask [beta](dispatch://agent/" + strangerSession + ") and [the owner](dispatch://role/" + directRole + ")."
 	requireWokenOf := func(t *testing.T, post, want string) {
 		t.Helper()
 		if want != "" {
@@ -297,8 +297,8 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 func TestAMessageRoutesRetryOfARolePostGoesToTheRolesHolder(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
-	post := rig.carriedMessage(t, model.Actor{Kind: "user", ID: "alice"}, "role:"+directRole, outsideSession, "sent", directText("A post to the role"))
-	if got, want := targetOf(t, rig, post), "session:"+outsideSession; got != want {
+	post := rig.carriedMessage(t, model.Actor{Kind: "user", ID: "alice"}, "role:"+directRole, strangerSession, "sent", directText("A post to the role"))
+	if got, want := targetOf(t, rig, post), "session:"+strangerSession; got != want {
 		t.Fatalf("the post reads target %q, want its owner %q", got, want)
 	}
 	retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+post+"/deliveries", map[string]any{"delivery": "btw"}, "alice")

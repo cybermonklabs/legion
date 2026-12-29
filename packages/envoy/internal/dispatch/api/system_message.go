@@ -44,7 +44,7 @@ func (s *server) writeSystemComment(ctx context.Context, actor model.Actor, mess
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	created, stored, err := s.queueIssueCommentAs(ctx, tx, ledger, message.ID, message.IssueKey, actor, message.Body)
+	created, stored, err := s.queueIssueCommentAs(ctx, tx, ledger, message.ID, issueOwner(message.IssueKey), actor, message.Body)
 	if err != nil {
 		return err
 	}

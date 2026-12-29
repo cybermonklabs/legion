@@ -576,6 +576,7 @@ bun_output(
         "//packages/contracts:files_all",
         "//packages/pi-legion:tree",
         "//packages/pi-shared:tree",
+        "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
     ],
@@ -598,6 +599,7 @@ bun_output(
         "//packages/contracts:files_all",
         "//packages/pi-legion:tree",
         "//packages/pi-shared:tree",
+        "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
     ],
@@ -623,6 +625,7 @@ bun_output(
         "//packages/pi-shared:tree",
         "//scripts:bundled-dependencies.ts",
         "//scripts:pi-plugin-prepack.sh",
+        "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
     ],
@@ -816,6 +819,7 @@ bun_build(
     out_dir = "bundle",
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//scripts:__pkg__",
     ],
 )

@@ -41,6 +41,13 @@ var postWriters = []postWriter{
 	{http.MethodPost, "/api/v2/issues/{key}/comments", func(t *testing.T, rig *releaseOneRig) {
 		rig.answered(t, "a comment mentioning the role", rig.alice(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/comments", mentioning("A comment of the capture", "role:"+releaseOneRole)))
 	}},
+	{http.MethodPost, "/api/v2/issues/{key}/notice-comments", func(t *testing.T, rig *releaseOneRig) {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, rig.daemon.presenting(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/notice-comments", releaseOneDaemonToken, map[string]any{
+			"body": inventoryBody("A notice of the capture") + "\n\n<!-- legion-outbox:7 -->", "actor": sessionActorOf(legionDaemonSessionPrefix + releaseOneProject),
+		}))
+		rig.answered(t, "the daemon's notice", response)
+	}},
 	{http.MethodPost, "/api/v1/artifacts/{id}/comments", func(t *testing.T, rig *releaseOneRig) {
 		rig.answered(t, "a document comment", rig.alice(t, http.MethodPost, "/api/v1/artifacts/"+rig.document+"/comments", mentioning("A document comment of the capture", "session:s-beta")))
 	}},
@@ -330,7 +337,7 @@ var postWriters = []postWriter{
 
 // postRouteSegments are the path segments of a route that reads or writes a post or its
 // attempts.
-var postRouteSegments = []string{"comments", "messages", "broadcasts", "replies", "reply", "direct-replies", "deliveries", "interrupts"}
+var postRouteSegments = []string{"comments", "notice-comments", "messages", "broadcasts", "replies", "reply", "direct-replies", "deliveries", "interrupts"}
 
 // postRoutes is every route of the table, as "<method> <pattern>", whose path has a segment of
 // postRouteSegments or whose {id} the table names a comment's or a message's: the GET routes

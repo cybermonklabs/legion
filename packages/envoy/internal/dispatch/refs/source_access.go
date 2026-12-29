@@ -134,18 +134,17 @@ func resultSourceReadable(id string, _ bool, viewer func() string) string {
 func itemSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id string, _ bool, viewer func() string) string {
-		owners, rule := itemAccess(kind, "source_item", viewer)
-		return `exists (select 1 from ` + tables.items + ` source_item` + owners + ` where source_item.id = ` + store.CastableUUID(id) + rule + ` offset 0)`
+		return `exists (select 1 from ` + tables.items + ` source_item where source_item.id = ` + store.CastableUUID(id) +
+			itemAccess(kind, "source_item", viewer) + ` offset 0)`
 	}
 }
 
 func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id string, _ bool, viewer func() string) string {
-		owners, rule := itemAccess(kind, "source_item", viewer)
 		return `exists (select 1 from ` + tables.blocks + ` source_block
-			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + owners + `
-			where source_block.node_id = ` + id + rule + ` offset 0)`
+			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + `
+			where source_block.node_id = ` + id + itemAccess(kind, "source_item", viewer) + ` offset 0)`
 	}
 }
 
@@ -153,14 +152,15 @@ func movedPostBlockSourceReadable(id string, byRefKey bool, viewer func() string
 	return itemBlockSourceReadable(ItemComment)(commentBlockSpelling(id), byRefKey, viewer)
 }
 
-func itemAccess(kind ItemKind, alias string, viewer func() string) (owners, rule string) {
-	owned := access.OwnedRowClause(`coalesce(owner_issue.project_key, owner_document.project_key)`, `owner_document.session_id`, viewer())
+func itemAccess(kind ItemKind, alias string, viewer func() string) string {
+	if viewer == nil {
+		return ""
+	}
+	owned := access.ItemClause(alias, viewer())
 	if kind == ItemComment {
 		owned = access.CommentClause(alias, owned, viewer())
 	}
-	return ` left join issues owner_issue on owner_issue.key = ` + alias + `.issue_key
-			left join artifacts owner_document on owner_document.id = ` + alias + `.artifact_id`,
-		` and ` + owned
+	return ` and ` + owned
 }
 
 func documentAccess(alias string, viewer func() string) string {

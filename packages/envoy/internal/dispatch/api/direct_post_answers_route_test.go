@@ -61,7 +61,7 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 		targeted bool
 	}
 	texts := map[string]string{post: postText, moved: movedText, mention.ID: mentionText}
-	other := rig.sessionToken(outsideSession, false)
+	other := rig.sessionToken(strangerSession, false)
 	for _, caller := range []struct {
 		name string
 		read func(t *testing.T, path string) *httptest.ResponseRecorder

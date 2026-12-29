@@ -443,13 +443,13 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 // payload and delivery line is one such a frame carries. Each of the six frames that differs from
 // that in any one of those, a key it states left out among them, is withheld as a frame the edge
 // cannot place in a project, and each whose event names a project or an issue the token does not
-// list is withheld as of that project. Each of the six passes on the session's Dispatch form of no
-// project too. On any subject but the session's own - another session's, its Dispatch form among
-// them, or a topic of the edge's project, whether its envelope names the session's subject in either
-// form or that topic - each of the six is withheld as a frame the edge cannot place in a project;
-// a carried post's attempt to a role, on the role's subject, is withheld too. A direct message of
-// the release before direct posts and a comment of a listed project's issue still pass. A post handed over from the
-// session that it names passes on its successor's subject. The rule for private projects answers alike.
+// list is withheld as of that project. On any subject but the session's own - another session's,
+// its Dispatch form among them, or a topic of the edge's project, whether its envelope names the
+// session's subject in either form or that topic - each of the six is withheld as a frame the edge
+// cannot place in a project; a carried post's attempt to a role, on the role's subject, is withheld
+// too. A direct message of the release before direct posts and a comment of a listed project's issue
+// still pass. A post handed over from the session that it names passes on its successor's subject.
+// The rule for private projects answers alike.
 func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -610,7 +610,6 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	var cases []verdictCase
 	for _, frame := range frames {
 		cases = append(cases,
-			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()},
 			verdictCase{frame.name, own, post(frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()})

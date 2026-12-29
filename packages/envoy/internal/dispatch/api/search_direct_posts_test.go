@@ -100,7 +100,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 		t.Fatalf("commit the access writes: %v", err)
 	}
 	token := mintPersonalToken(t, rig.handler, "bob", "bob's agent", nil)
-	sessionToken := rig.sessionToken(outsideSession, true)
+	sessionToken := rig.sessionToken(strangerSession, true)
 	callers := map[string]func(t *testing.T, target string) *httptest.ResponseRecorder{
 		"alice": func(t *testing.T, target string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")

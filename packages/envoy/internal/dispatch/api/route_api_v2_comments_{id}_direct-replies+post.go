@@ -27,9 +27,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"The broker's delegated token answers under the operation direct-reply, as the attempt's session, the " +
 			"role's live holder or the replier of an attempt kept for the role, with no error, command_outcome or " +
 			"follow_up. A process of a build that has no such route answers it as no route.",
-		Handler:   s.answerDirectReply,
-		Delegates: delegationDirectReply,
-		Resource:  "direct-replies", Kind: kindCollection, Key: "{id}",
+		Handler:     s.answerDirectReply,
+		GoingExempt: goingWriteNoToolYet,
+		Delegates:   delegationDirectReply,
+		Resource:    "direct-replies", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: directReplyInput{}},
 		Query: commentRepliesV2Query{},
 		Shape: routeShape{

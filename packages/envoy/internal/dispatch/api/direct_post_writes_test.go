@@ -40,9 +40,9 @@ func TestADirectPostDeliversOnlyToItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
 	for _, mentions := range [][]string{
-		{"session:" + outsideSession},
+		{"session:" + strangerSession},
 		{"role:" + directRole},
-		{"session:" + directSession, "session:" + outsideSession},
+		{"session:" + directSession, "session:" + strangerSession},
 	} {
 		before := directPostCount(t, rig)
 		named := make([]map[string]any, len(mentions))
@@ -58,7 +58,7 @@ func TestADirectPostDeliversOnlyToItsSession(t *testing.T) {
 		}
 	}
 
-	text := directText("A direct post. Ask [@Beta](dispatch://agent/" + outsideSession + ") too.")
+	text := directText("A direct post. Ask [@Beta](dispatch://agent/" + strangerSession + ") too.")
 	post := rig.post(t, "v1", directSession, text)
 	var mentions, attempts []string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -69,7 +69,7 @@ func TestADirectPostDeliversOnlyToItsSession(t *testing.T) {
 	}
 	want := []string{"session:" + directSession}
 	if !slices.Equal(mentions, want) || !slices.Equal(attempts, want) {
-		t.Errorf("the direct post whose body names %s mentions %v with attempts to %v, want %v alone", outsideSession, mentions, attempts, want)
+		t.Errorf("the direct post whose body names %s mentions %v with attempts to %v, want %v alone", strangerSession, mentions, attempts, want)
 	}
 	for _, send := range rig.listened.sendsOf(text) {
 		if send.session != directSession {
@@ -93,10 +93,10 @@ func TestADirectPostCreateNeedsThePersonScope(t *testing.T) {
 	for version, response := range map[string]func() *httptest.ResponseRecorder{
 		"v1 under the shared agent token": func() *httptest.ResponseRecorder {
 			return bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+directSession+"/comments",
-				map[string]any{"body": text, "delivery": "steer", "actor": sessionActorOf(outsideSession)})
+				map[string]any{"body": text, "delivery": "steer", "actor": sessionActorOf(strangerSession)})
 		},
 		"v2 under a session's token": func() *httptest.ResponseRecorder {
-			return rig.asSession(t, rig.sessionToken(outsideSession, false), http.MethodPost, "/api/v2/agents/"+directSession+"/comments",
+			return rig.asSession(t, rig.sessionToken(strangerSession, false), http.MethodPost, "/api/v2/agents/"+directSession+"/comments",
 				map[string]any{"body": text, "delivery": "steer"})
 		},
 	} {
@@ -121,7 +121,7 @@ func TestAPostThroughAnAgentsTokenIsNeverATurn(t *testing.T) {
 	caller := newBrokerCaller(t)
 	token := "person-" + directSession
 	answer := personScopedTokenAnswer(caller.jkt)
-	answer.Session = outsideSession
+	answer.Session = strangerSession
 	rig.broker.Says(token, answer)
 	for _, row := range []struct {
 		name    string
@@ -161,9 +161,9 @@ func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T
 	rig := newDirectPostRig(t)
 	root := rig.post(t, "v1", directSession, directText("A direct post T follows"))
 	requireDirectRefusal(t, "a follow of the direct thread", bearerRequest(t, rig.handler, http.MethodPut,
-		"/api/v1/comments/"+root+"/followers/"+outsideSession, map[string]any{"actor": sessionActorOf(outsideSession)}), http.StatusConflict, "NOT_AN_ISSUE_MESSAGE", "")
+		"/api/v1/comments/"+root+"/followers/"+strangerSession, map[string]any{"actor": sessionActorOf(strangerSession)}), http.StatusConflict, "NOT_AN_ISSUE_MESSAGE", "")
 	if _, err := rig.database.Pool.Exec(context.Background(),
-		`insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, true)`, root, outsideSession); err != nil {
+		`insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, true)`, root, strangerSession); err != nil {
 		t.Fatalf("write T's follow of the direct thread: %v", err)
 	}
 	text := directText("A person's reply in the direct conversation")
@@ -201,7 +201,7 @@ func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T
 	})
 	topics := rig.published.topicsAbout(t, reply.ID)
 	for _, topic := range topics {
-		if strings.Contains(topic, outsideSession) {
+		if strings.Contains(topic, strangerSession) {
 			t.Errorf("the outbox published the reply on %s, T's subject: a follow reached a direct conversation (topics %v)", topic, topics)
 		}
 	}

@@ -22,7 +22,7 @@ import (
 // role S holds.
 const (
 	directSession    = "s-alpha"
-	outsideSession   = "s-beta"
+	strangerSession  = "s-beta"
 	successorSession = "s-gamma"
 	directRole       = "r-alpha"
 )
@@ -54,7 +54,7 @@ func newDirectPostRigOn(t *testing.T, options testServerOptions) *directPostRig 
 	modes := []string{"btw", "aside", "steer"}
 	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 		directSession:    {title: "alpha", capabilities: modes},
-		outsideSession:   {title: "beta", capabilities: modes},
+		strangerSession:  {title: "beta", capabilities: modes},
 		successorSession: {title: "gamma", capabilities: modes},
 	}, map[string]string{directRole: directSession})
 	broker := ciphertokentest.NewStubBroker(t)

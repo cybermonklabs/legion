@@ -112,7 +112,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 		bob,
 		browser("a restricted member", accessRestricted, false),
 		bearer("the session of the conversation", sToken),
-		bearer("another session of the same person", rig.sessionToken(outsideSession, false)),
+		bearer("another session of the same person", rig.sessionToken(strangerSession, false)),
 		bearer("another person's session", bobsToken),
 		{name: "a credential with no session", given: true,
 			read: func(t *testing.T, path string) *httptest.ResponseRecorder {

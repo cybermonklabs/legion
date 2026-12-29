@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostAgentsSessionIdComments = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Caller: callerRule{Kind: callerPerson},
 		Sight: sightUntilPrivate,

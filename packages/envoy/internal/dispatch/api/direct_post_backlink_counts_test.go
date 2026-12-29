@@ -197,7 +197,7 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 		}
 	}
 	s := backlinkCountReader{"S by its own token", byToken(rig.sessionToken(directSession, false))}
-	outside := backlinkCountReader{"T, a session outside the conversation, by its own token", byToken(rig.sessionToken(outsideSession, false))}
+	outside := backlinkCountReader{"T, a session outside the conversation, by its own token", byToken(rig.sessionToken(strangerSession, false))}
 	bob := backlinkCountReader{"bob, a person outside the conversation", func(path string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
 	}}

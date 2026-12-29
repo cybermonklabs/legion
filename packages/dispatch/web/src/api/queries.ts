@@ -170,6 +170,7 @@ export const standingResultsQuery = (key: string, trees: boolean) =>
         trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
         trees
       ),
+    refetchOnMount: "always",
   });
 
 export const checkHistoryQuery = (key: string, check: string) =>

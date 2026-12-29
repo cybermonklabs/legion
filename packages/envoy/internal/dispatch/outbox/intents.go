@@ -157,10 +157,10 @@ func overtakenIntentOf(row string) string {
 // lane relays the two in its order, side by side (chainRelayWindow). That is also every earlier
 // intent past its bound (intentPastBoundOf), which the pass reads whatever its back-off or its
 // event and settles failed without a send, so an earlier intent that can never be sent holds its
-// lane back until its bound (model.IntentBoundSQL) and no longer. An intent held behind a
-// newer pending attempt of its own delivery (newerPendingIntentOf) holds back nothing either: it
-// waits for that attempt, not for its back-off or its event, and a person's Retry, which comes
-// after it in that order, is sent at once beside it. Nor does one a later attempt delivered in the
+// lane back until that bound and no longer. An intent held behind a newer pending attempt of its
+// own delivery (newerPendingIntentOf) holds back nothing either: it waits for that attempt, not
+// for its back-off or its event, and a person's Retry, which comes after it in that order, is
+// sent at once beside it. Nor does one a later attempt delivered in the
 // place of (overtakenIntentOf), which stays pending until its back-off ends.
 //
 // It compares targets, not the destination keys the pass splits its lanes by (intentKey): a role
@@ -201,8 +201,8 @@ func intentPastBoundOf(row string) string {
 // and whether a later attempt has the place of each: a newer pending intent, which holds it back
 // (newerPendingIntentOf), or an attempt that delivered its post (overtakenIntentOf).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
-// row (pending or settled), so destinations.hasIntents distinguishes new-build events from
-// old-build events with no intents.
+// row (pending or settled), so an event with none is one of a build that wrote no intents, or one
+// that names nobody.
 func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
@@ -273,7 +273,7 @@ type intentLane struct {
 //     order, under D2's newest rule, behind every earlier pending intent of its owner and target
 //     that the pass cannot read (earlierUnreadIntentSQL) and, where an outbox publishes events,
 //     under the copy rule (copyrule.Holder); and every pending intent past its bound
-//     (model.IntentBoundSQL), which settles failed without a send.
+//     (intentPastBoundOf), which settles failed without a send.
 //
 // The intents it read, one per attempt (the one committed first, where it read two), are split
 // into their lanes, one per (event_owner, destination key), and the lanes are relayed side by
@@ -571,10 +571,9 @@ var intentPassEligibleSQL = intentPassEligibleOf("d")
 // loadDuePassIntents reads up to batchSize pending delivery_intents for the intent pass, in
 // (event_owner, event_seq, event_id) order: every intent past its bound, and the due intents
 // eligible for the pass.
-//   - the bound (intentPastBoundOf): an intent past its bound (model.IntentBoundSQL) on the
-//     database's clock is read whatever its back-off, its event's state, D2's newest rule or the
-//     intents ahead of it in its lane, and carries PastBound: the relay settles it failed with no
-//     send, and the lane's later intents go on behind it;
+//   - the bound (intentPastBoundOf): an intent past it is read whatever its back-off, its event's
+//     state, D2's newest rule or the intents ahead of it in its lane, and carries PastBound: the
+//     relay settles it failed with no send, and the lane's later intents go on behind it;
 //   - D2's newest rule: skips any other intent while a newer pending intent holds it back
 //     (newerPendingIntentOf);
 //   - the owner's order across passes and across events recorded published out of their order:

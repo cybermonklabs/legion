@@ -40,7 +40,7 @@ func TestTheReferenceReadsTreatADirectPostAsADirectMessage(t *testing.T) {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
 		}},
 		{"T", func(path string) *httptest.ResponseRecorder {
-			return rig.asSession(t, rig.sessionToken(outsideSession, true), http.MethodGet, path, nil)
+			return rig.asSession(t, rig.sessionToken(strangerSession, true), http.MethodGet, path, nil)
 		}},
 		{"an open viewer", func(path string) *httptest.ResponseRecorder {
 			return bearerRequest(t, rig.handler, http.MethodGet, path, nil)

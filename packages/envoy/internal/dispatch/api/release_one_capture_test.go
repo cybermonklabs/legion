@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -112,6 +113,11 @@ const (
 	releaseOneRole    = "r-alpha"
 )
 
+const (
+	releaseOneProject     = "REL"
+	releaseOneDaemonToken = "release-one-daemon"
+)
+
 // releaseOneRig is the server the release-1 capture drives every writer and reader of a post on:
 // newIntentRig's server, as newInventoryRig builds it, with the inventory's sessions, role and
 // project document; its listener stand-in reached through a front that keeps every send whole
@@ -123,6 +129,7 @@ const (
 // fixture.
 type releaseOneRig struct {
 	*inventoryRig
+	daemon      *brokerCaller
 	sends       *sendLog
 	stream      *agentstream.Memory
 	queued      *AgentPublishRecorder
@@ -161,7 +168,10 @@ func newReleaseOneRig(t *testing.T) *releaseOneRig {
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":[]}]}`}},
 	)
 	stream := agentstream.NewMemory()
-	intent := newIntentRig(t, "REL", listener, nil, testServerOptions{
+	broker, daemon := ciphertokentest.NewStubBroker(t), newBrokerCaller(t)
+	broker.Says(releaseOneDaemonToken, liveDaemonTokenOf(daemon.jkt, releaseOneProject))
+	intent := newIntentRig(t, releaseOneProject, listener, nil, testServerOptions{
+		brokerTokens:  stubBrokerTokens(t, broker),
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		agentStream:   stream,
 	})
@@ -170,11 +180,11 @@ func newReleaseOneRig(t *testing.T) *releaseOneRig {
 		t.Fatalf("the rig's server queues through %T, not a recorder", intent.served.deps.AgentPublisher)
 	}
 	rig := &releaseOneRig{
-		inventoryRig: &inventoryRig{intentRig: intent},
-		sends:        sends, stream: stream, queued: queued, published: &recordingOutboxPublisher{}, keptLanes: &keptLaneStandIn{},
+		inventoryRig: &inventoryRig{intentRig: intent}, daemon: daemon,
+		sends: sends, stream: stream, queued: queued, published: &recordingOutboxPublisher{}, keptLanes: &keptLaneStandIn{},
 		kept: map[string]string{},
 	}
-	rig.document = createProjectDocument(t, rig.handler, "REL", "Release one notes", "# Release one notes\n").ID
+	rig.document = createProjectDocument(t, rig.handler, releaseOneProject, "Release one notes", "# Release one notes\n").ID
 	rig.moved = storetest.SeedMessageShapes(t, rig.database, storetest.MessageShapesOn{
 		IssueKey: rig.issue, Login: "alice", Sessions: [3]string{"s-alpha", "s-beta", releaseOneGone}, Role: releaseOneRole,
 	})

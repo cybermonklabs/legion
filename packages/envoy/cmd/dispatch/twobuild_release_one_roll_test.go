@@ -43,7 +43,7 @@ const releaseOneBridgeMigration = 20261227170104
 // (releaseOneRelease).
 func openReleaseOneBaseBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openPinnedBuild(t, releaseOneBaseBuildVariable, releaseOneRelease, dispatchBuild, "release-one-base", "RELEASE_ONE_BASE_COMMIT")
+	return openPinnedBuild(t, releaseOneBaseBuildVariable, releaseOneRelease, "release-one-base", "RELEASE_ONE_BASE_COMMIT")
 }
 
 // releaseOneTemplateRowsVariable names, comma-separated, the rows a target runs over release one's

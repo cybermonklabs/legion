@@ -2,7 +2,9 @@ import { expect, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
+import { spyOnRum } from "../__tests__/first-screen-timing";
 import { runningPage } from "../__tests__/running-page";
+import { beginNamedPress, identifyBrowserUser, startBrowserVisit } from "../lib/browser-timings";
 import {
   ApiError,
   createApiClient,
@@ -10,6 +12,7 @@ import {
   isNoRoute,
   type UploadImplementation,
 } from "./client";
+import type { CommentRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
   return Response.json(
@@ -436,4 +439,48 @@ test("an agent's conversations are the latest page and every unread one outside 
   expect(rows.map((row) => row.id)).toEqual(
     conversations.filter((row, index) => index < 50 || row.unread).map((row) => row.id)
   );
+});
+
+test("the Inbox's comment thread read times only an Inbox press and preserves its answer", async () => {
+  const rumSpies = spyOnRum("changed");
+  const originalURL = location.href;
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const answer = { comment: { id: "root" }, replies: [] } as unknown as CommentRead;
+  const stub = scriptedFetch([
+    () => Response.json(answer),
+    () =>
+      Response.json(answer, {
+        headers: { "Dispatch-Timing-Id": "6b8adbc8-9422-4055-9250-4d858c646d17" },
+      }),
+    () => Response.json(answer),
+  ]);
+  const client = createApiClient(stub.fetch);
+  try {
+    history.replaceState(null, "", "/");
+    startBrowserVisit("/", "/", "inbox", undefined);
+    expect(await client.getComment("root")).toEqual(answer);
+    const press = beginNamedPress("dispatch.inbox.open", {
+      isTrusted: true,
+      target: null,
+      timeStamp: performance.now() - 1,
+      type: "click",
+    });
+    expect(press).toBeDefined();
+    expect(await client.getComment("root", press)).toEqual(answer);
+    expect(press?.request?.fields.request_id).toBe("6b8adbc8-9422-4055-9250-4d858c646d17");
+    expect(press?.request?.fields.request_route).toBe("/api/v1/comments/{id}");
+    expect(await client.getComment("root")).toEqual(answer);
+    expect(
+      stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
+    ).toEqual([null, "1", null]);
+    const path = "/api/v1/comments/root";
+    expect(stub.requests.map((request) => request.path)).toEqual([path, path, path]);
+  } finally {
+    identifyBrowserUser(undefined);
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    rumSpies.mockRestore();
+  }
 });

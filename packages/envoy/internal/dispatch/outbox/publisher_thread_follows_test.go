@@ -101,10 +101,12 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 				failed := seedThreadComment(t, database, "T-1", "", alice, &root)
 				seedMentionDelivery(t, database, failed, rooter.ID, "failed")
 				delivered := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: sent, ReplyTo: &root}, leaver.ID)
-				fallback := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: failed, ReplyTo: &root}, rooter.ID)
+				missed := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: failed, ReplyTo: &root}, rooter.ID)
+				seedIntents(t, database, delivered, sent)
+				seedIntents(t, database, missed, failed)
 				return []recipientCheck{
 					{event: delivered, want: nil},
-					{event: fallback, want: []string{rooter.ID}},
+					{event: missed, want: []string{rooter.ID}},
 				}
 			},
 		},
@@ -187,6 +189,42 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 	}
 }
 
+func TestADirectReplyReachesItsConversationsSessionAndNoFollowerOfItsThread(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const owner, follower = "session-owner", "session-follower"
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	direct := func(replyTo *string) string {
+		t.Helper()
+		var id string
+		if err := database.Pool.QueryRow(t.Context(), `
+			insert into comments (direct_session_id, author, body, reply_to) values ($1, '{"kind":"user","id":"alice"}', 'Between us.', $2)
+			returning id::text`, owner, replyTo).Scan(&id); err != nil {
+			t.Fatalf("write a direct post to %s: %v", owner, err)
+		}
+		return id
+	}
+	directRoot := direct(nil)
+	directReply := direct(&directRoot)
+	issueRoot := seedThreadComment(t, database, "T-1", "", alice, nil)
+	issueReply := seedThreadComment(t, database, "T-1", "", alice, &issueRoot)
+	for _, root := range []string{directRoot, issueRoot} {
+		chooseThread(t, database, root, owner, true)
+		chooseThread(t, database, root, follower, true)
+	}
+	session := owner
+	private := appendEvent(t, database, broker, model.Event{Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{
+		Comment: model.Comment{ID: directReply, ReplyTo: &directRoot, Author: alice, DirectSessionID: &session},
+	}})
+	public := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: issueReply, ReplyTo: &issueRoot})
+	checkSessionRecipients(t, database, []recipientCheck{
+		{event: private, want: []string{owner}},
+		{event: public, want: []string{follower, owner}},
+	})
+}
+
 // The copy a failed mention keeps for a session that left the thread is not sent because the
 // session follows it, so it does not say so; a follower's copy of the same reply does.
 func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThread(t *testing.T) {
@@ -203,7 +241,8 @@ func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThrea
 	chooseThread(t, database, root, leaver.ID, false)
 	reply := seedThreadComment(t, database, "T-1", "", alice, &root)
 	seedMentionDelivery(t, database, reply, leaver.ID, "failed")
-	appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root}, leaver.ID)
+	created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root}, leaver.ID)
+	seedIntents(t, database, created, reply)
 
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}

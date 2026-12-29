@@ -32,8 +32,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"comment_id, and appends comment.accepted. The same session taking an attempt it already took answers the " +
 			"same and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and 404 " +
 			"DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such route answers it as no route.",
-		Handler:  s.takeCommentDelivery,
-		Resource: "state", Kind: kindState,
+		Handler:     s.takeCommentDelivery,
+		GoingExempt: goingWriteNoToolYet,
+		Resource:    "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
 			"accepted": commentTakeInput{},
 		}},

@@ -128,8 +128,6 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 	return parties, nil
 }
 
-// mentionedInBody is the references of body that can mention a party: on a message route the people
-// alone, since a message goes to its target, whichever sessions and roles its text names.
 func mentionedInBody(ctx context.Context, body []text.Located) []text.Located {
 	if !onMessageRoute(ctx) {
 		return body
@@ -568,10 +566,10 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, owner, input, nil)
+	s.validateAndWriteComment(w, r, owner, input, nil)
 }
 
-func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, direct *directPost) {
+func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, direct *directPost) {
 	actor := direct.author()
 	if direct == nil {
 		var ok bool
@@ -616,8 +614,21 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	mentionTargets := parties.targets
+	s.writeComment(w, r, owner, validatedComment{input: input, actor: actor, visibility: visibility, delivery: delivery, parties: parties, direct: direct})
+}
 
+type validatedComment struct {
+	input      commentInput
+	actor      model.Actor
+	visibility string
+	delivery   string
+	parties    commentParties
+	direct     *directPost
+}
+
+func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, validated validatedComment) {
+	input, actor, visibility, delivery, parties := validated.input, validated.actor, validated.visibility, validated.delivery, validated.parties
+	direct, mentionTargets := validated.direct, parties.targets
 	isSuggestion := input.Suggestion != nil
 	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
 	write := takenWhenClosed
@@ -1015,24 +1026,23 @@ type issueComment struct {
 }
 
 func (s *server) queueIssueComment(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	return s.queueIssueCommentAs(ctx, tx, ledger, commentRowID(), key, author, body)
+	return s.queueIssueCommentAs(ctx, tx, ledger, commentRowID(), owner, author, body)
 }
 
 func (s *server) queueIssueCommentAs(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id, key string, author model.Actor, body string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, owner owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
 	body = lineending.ToLF(body)
 	if strings.TrimSpace(body) == "" {
-		return nil, "", fmt.Errorf("the comment that %s leaves on %s has no body", author.ID, key)
+		return nil, "", fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, deref(owner.IssueKey), deref(owner.ArtifactID))
 	}
 	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, "", err
 	}
-	owner := issueOwner(key)
 	comment := model.Comment{
-		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
+		ID: id, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
 	reads, err := readNewComment(ctx, tx, comment)

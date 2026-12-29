@@ -57,6 +57,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReadTogether } from "../refs/reference-reads-together";
+import { commentQuery } from "../refs/reference-target";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -374,7 +375,7 @@ function CommentThreadBody({
   );
   const issueKey = owner.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  const commentsKey = ["comment", thread.thread_id];
+  const commentsKey = commentQuery(thread.thread_id).queryKey;
   const timing = useInboxOpenRead(commentsKey, DISPATCH_TIMING_GET_ROUTES.comment);
   const comments = useQuery({
     queryKey: commentsKey,

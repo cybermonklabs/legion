@@ -42,9 +42,6 @@ export const ROUTES = {
   takeV2: "/api/v2/comments/{id}/deliveries/{attempt}/state",
 } as const;
 
-/** Each route a session takes a post as its turn by, with the request it logs: an older plugin's
- *  accept of a message, and a release-1 plugin's take of a direct post, which the server logs
- *  with the post's id in `message_id` (`NoteDeliveryAccept`). */
 const TAKE_ROUTES: Readonly<
   Record<string, { method: "POST" | "PUT"; version: "v1" | "v2"; record: string; verb: string }>
 > = {
@@ -245,12 +242,18 @@ interface LogFields {
   entry: Record<string, unknown> | undefined;
 }
 
+function messageAsMsg(fields: Record<string, unknown>): Record<string, unknown> {
+  return fields.msg === undefined && typeof fields.message === "string"
+    ? { ...fields, msg: fields.message }
+    : fields;
+}
+
 function unwrapLog(raw: unknown): LogFields {
   const entry = record(raw);
   const line = typeof raw === "string" ? raw : entry?.textPayload;
-  const fields =
-    typeof line === "string" ? slogFields(line.trim()) : (record(entry?.jsonPayload) ?? entry);
-  return { fields, entry };
+  if (typeof line === "string") return { fields: slogFields(line.trim()), entry };
+  const json = record(entry?.jsonPayload) ?? entry;
+  return { fields: json === undefined ? undefined : messageAsMsg(json), entry };
 }
 
 function logPod(entry: Record<string, unknown> | undefined): string | undefined {
@@ -370,8 +373,6 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
       if (issue === undefined) return;
       kind = "write";
     } else if ((route === ROUTES.live || route === ROUTES.sendV2) && status === 201) {
-      // The live view posts to the session's comments; an older page's send went to v2's
-      // messages. The server logs the post's id in `message_id` on both (`NoteDirectMessage`).
       const [version, record] = route === ROUTES.live ? ["v1", "comments"] : ["v2", "messages"];
       const match = /^\/api\/(v[12])\/agents\/([^/]+)\/(comments|messages)$/.exec(path);
       const target = requestSession(match?.[2]);

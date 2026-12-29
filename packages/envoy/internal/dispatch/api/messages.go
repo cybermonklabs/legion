@@ -99,7 +99,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, input 
 		}{{Target: *target}}
 		comment.Delivery = &delivery
 	}
-	s.writeComment(w, r, issueOwner(key), comment, nil)
+	s.validateAndWriteComment(w, r, issueOwner(key), comment, nil)
 }
 
 func messageReplyInputRefusal(inReplyTo, block, quote *string, occurrence *int) error {

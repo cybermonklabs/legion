@@ -62,7 +62,7 @@ func TestTheAgentListFollowsTheSessionRule(t *testing.T) {
 	rig := newDirectPostRig(t)
 	text := directText("S's direct post")
 	post := rig.post(t, "v1", directSession, text)
-	rig.post(t, "v1", outsideSession, directText("T's direct post"))
+	rig.post(t, "v1", strangerSession, directText("T's direct post"))
 	for _, version := range []string{"v1", "v2"} {
 		list := "/api/" + version + "/agents/" + directSession + "/comments"
 		requireDirectRefusal(t, version+": S's own token", rig.asSession(t, rig.sessionToken(directSession, true), http.MethodGet, list, nil),

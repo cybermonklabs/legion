@@ -185,6 +185,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/issue_patch.go":                           {"lockGitHubIssueLinks"},
 	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
 	"internal/dispatch/api/owner.go":                                 {"lockDirectPost"},
+	"internal/dispatch/api/project_proven_sessions.go":               {"lockProvenSessions", "lockProvenSessionsShared"},
 	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
 	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},

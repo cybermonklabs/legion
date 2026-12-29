@@ -1610,21 +1610,23 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
   expect(document.activeElement).toBe(composer);
 });
 
-test("an Inbox comment item reads its own thread, not the issue's comments", async () => {
-  const root = comment("comment-1", "Only this discussion.");
-  const reply = comment("comment-2", "A reply in this discussion.", {
-    created_at: "2026-10-12T01:00:00Z",
-    reply_to: root.id,
+for (const kind of ["comment", "message"] as const) {
+  test(`an Inbox ${kind} item reads its own thread, not the issue's comments`, async () => {
+    const root = comment("root-1", "Only this discussion.");
+    const reply = comment("reply-1", "A reply in this discussion.", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: root.id,
+    });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    const wide = spyOn(api, "listComments").mockResolvedValue([root, reply]);
+    const thread = spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [reply] });
+    restores.push(wide, thread);
+    renderCard(commentRow({ kind, ref: `/issues/CORE-1?${kind}=root-1`, thread_id: root.id }));
+    expect(await screen.findByText(reply.body)).toBeTruthy();
+    expect(wide).not.toHaveBeenCalled();
+    expect(thread.mock.calls[0]?.[0]).toBe(root.id);
   });
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  const wide = spyOn(api, "listComments").mockResolvedValue([root, reply]);
-  const thread = spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [reply] });
-  restores.push(wide, thread);
-  renderCard(commentRow());
-  expect(await screen.findByText(reply.body)).toBeTruthy();
-  expect(wide).not.toHaveBeenCalled();
-  expect(thread.mock.calls[0]?.[0]).toBe(root.id);
-});
+}
 
 test("opening earlier Inbox replies updates the button before drawing the replies", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);

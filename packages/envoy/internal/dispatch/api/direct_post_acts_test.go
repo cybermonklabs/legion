@@ -158,7 +158,7 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 		session string
 		v1, v2  directAnswer
 	}{
-		{"another session's attempt", func(_ *testing.T, post string) (string, int) { return post, 1 }, outsideSession,
+		{"another session's attempt", func(_ *testing.T, post string) (string, int) { return post, 1 }, strangerSession,
 			directAnswer{403, "ACCEPT_FORBIDDEN"}, directAnswer{403, "ACCEPT_FORBIDDEN"}},
 		{"an attempt the post does not have", func(_ *testing.T, post string) (string, int) { return post, 9 }, directSession,
 			directAnswer{404, "COMMENT_NOT_FOUND"}, directAnswer{404, "DELIVERY_NOT_FOUND"}},
@@ -179,13 +179,13 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 			return rig.ownerlessRolePost(t, directText("A role post nobody owns")), 1
 		}, directSession, directAnswer{409, "COMMENT_HAS_NO_OWNER"}, directAnswer{409, "COMMENT_HAS_NO_OWNER"}},
 		{"a post a session wrote", func(t *testing.T, _ string) (string, int) {
-			return rig.carriedMessage(t, model.Actor{Kind: "session", ID: outsideSession}, "session:"+directSession, directSession, "sent",
+			return rig.carriedMessage(t, model.Actor{Kind: "session", ID: strangerSession}, "session:"+directSession, directSession, "sent",
 				directText("A session's post to S")), 1
 		}, directSession, directAnswer{409, "ACCEPT_NOT_WRITTEN_BY_PERSON"}, directAnswer{409, "ACCEPT_NOT_WRITTEN_BY_PERSON"}},
 		{"a post an agent wrote for its person", func(t *testing.T, _ string) (string, int) {
 			token := "person-for-" + uuidSuffix()
 			answer := personScopedTokenAnswer(rig.caller.jkt)
-			answer.Session = outsideSession
+			answer.Session = strangerSession
 			rig.broker.Says(token, answer)
 			response := rig.asSession(t, token, http.MethodPost, "/api/v1/agents/"+directSession+"/comments",
 				map[string]any{"body": directText("A post through the person's token"), "delivery": "steer"})
@@ -290,7 +290,7 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 		if after := acceptedOf(t, rig.database, post); after != before {
 			t.Errorf("the repeat wrote: before %s, after %s", before, after)
 		}
-		if other := rig.take(t, "v2", post, 1, outsideSession, nil); refusalCode(other.Body.Bytes()) != "ACCEPT_FORBIDDEN" {
+		if other := rig.take(t, "v2", post, 1, strangerSession, nil); refusalCode(other.Body.Bytes()) != "ACCEPT_FORBIDDEN" {
 			t.Errorf("T's take of S's accepted attempt: status=%d body=%s, want 403 ACCEPT_FORBIDDEN", other.Code, other.Body.String())
 		}
 	})
@@ -627,7 +627,7 @@ func TestACommandPostRecordsItsOutcome(t *testing.T) {
 	command := rig.post(t, "v1", directSession, "/compact "+directText("now"))
 	for _, refused := range []struct {
 		name, session string
-	}{{"before the take", directSession}, {"from a session outside the conversation", outsideSession}} {
+	}{{"before the take", directSession}, {"from a session outside the conversation", strangerSession}} {
 		response := rig.directAnswer(t, "v1", command, refused.session, map[string]any{"attempt": 1, "body": "Compacted.", "command_outcome": "ran"})
 		requireDirectRefusal(t, "an outcome "+refused.name, response, http.StatusForbidden, "REPLY_FORBIDDEN", "")
 	}

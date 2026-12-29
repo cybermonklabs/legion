@@ -69,7 +69,7 @@ func TestCommentAcceptancesHoldExactlyTheCommentsWithAnAcceptedAttempt(t *testin
 	}
 	rig.post(t, "v1", directSession, directText("A direct post S has not taken"))
 	refused := rig.post(t, "v1", directSession, directText("A direct post T may not take"))
-	if other := rig.take(t, "v2", refused, 1, outsideSession, nil); refusalCode(other.Body.Bytes()) != "ACCEPT_FORBIDDEN" {
+	if other := rig.take(t, "v2", refused, 1, strangerSession, nil); refusalCode(other.Body.Bytes()) != "ACCEPT_FORBIDDEN" {
 		t.Fatalf("T's take of S's post: status=%d body=%s, want 403 ACCEPT_FORBIDDEN", other.Code, other.Body.String())
 	}
 	alice := model.Actor{Kind: "user", ID: "alice"}

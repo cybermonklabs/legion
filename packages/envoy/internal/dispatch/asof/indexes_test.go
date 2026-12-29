@@ -281,6 +281,12 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
+					name:      "a comment's delivery attempts",
+					statement: `select d.target, d.state from comment_deliveries d where d.comment_id = $1`,
+					arguments: []any{post},
+					indexes:   []string{"events_comment_receipts", "events_message_copy", "events_comment_state"},
+				},
+				{
 					name:      "the comment bodies no record holds",
 					statement: asof.CommentBodiesNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
@@ -480,6 +486,7 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"events_project_setting", asof.ProjectSettingTypes()},
 		{"events_comment_state", asof.CommentStateTypes()},
 		{"events_message_state", asof.MessageStateTypes()},
+		{"events_comment_receipts", asof.CommentReceiptTypes()},
 		{"events_ask_follower", asof.AskFollowerTypes()},
 		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
 	} {

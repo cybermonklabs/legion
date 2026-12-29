@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -87,7 +88,7 @@ func TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays(t *testi
 						"/api/"+version+"/comments/"+fresh(t)+"/direct-replies", map[string]any{"attempt": 1, "body": "An answer."})
 				}, http.StatusCreated, ""},
 				{"a broker token proving T naming S", func(t *testing.T) *httptest.ResponseRecorder {
-					return rig.asSession(t, rig.sessionToken(outsideSession, false), http.MethodPost,
+					return rig.asSession(t, rig.sessionToken(strangerSession, false), http.MethodPost,
 						"/api/"+version+"/comments/"+fresh(t)+"/direct-replies", of(directSession, map[string]any{"body": "An answer."}))
 				}, http.StatusForbidden, "ACTOR_SESSION_MISMATCH"},
 				{"a person's cookie", func(t *testing.T) *httptest.ResponseRecorder {
@@ -95,7 +96,7 @@ func TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays(t *testi
 						of(directSession, map[string]any{"body": "An answer."}), "alice")
 				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
 				{"a session outside the conversation", func(t *testing.T) *httptest.ResponseRecorder {
-					return answer(version, fresh(t), of(outsideSession, map[string]any{"body": "Not mine."}))
+					return answer(version, fresh(t), of(strangerSession, map[string]any{"body": "Not mine."}))
 				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
 				{"neither body nor error", func(t *testing.T) *httptest.ResponseRecorder {
 					return answer(version, fresh(t), of(directSession, nil))
@@ -286,6 +287,47 @@ func TestTheDirectReplyRouteTakesADelegatedTokenOnlyForItsSessionsAnswer(t *test
 	}
 }
 
+func TestADelegatedWriteOfAnotherSessionsDirectPostIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newDelegationAPIRig(t)
+	onIssue := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated writes").issue
+	text := directText("A direct post to another session")
+	written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/another-subject/comments",
+		map[string]any{"body": text, "delivery": "steer"}, "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("alice's direct post: status=%d body=%s, want 201", written.Code, written.Body.String())
+	}
+	post := postID(t, written)
+	relaySeededIntents(t, rig.served, rig.database, post)
+	comment := seededID(t, rig.brokerTokenRig, "comment", "/api/v1/issues/"+onIssue+"/comments", map[string]any{"body": "A remark on the issue."})
+	gated := 0
+	for _, route := range rig.served.routes() {
+		if route.Delegation == "" || route.IDs == nil || (route.IDs.Kind != "comment" && route.IDs.Kind != "message") {
+			continue
+		}
+		gated++
+		name := route.Method + " " + route.Pattern
+		body := map[string]any{"attempt": 1, "body": "Not mine."}
+		if route.Delegation == delegationResolve {
+			body = map[string]any{}
+			if route.DelegationState != "" {
+				body["state"] = route.DelegationState
+			}
+		}
+		requireDirectRefusal(t, name+" of another session's direct post",
+			rig.send(t, route.Method, strings.Replace(route.Pattern, "{id}", post, 1), body, ""), http.StatusForbidden, delegationOnlyCode, text)
+		request := rig.caller.presenting(t, route.Method, strings.Replace(route.Pattern, "{id}", comment, 1), rig.token, nil)
+		request.Body, request.ContentLength = io.NopCloser(strings.NewReader("{")), 1
+		request.Header.Set("Content-Type", "application/json")
+		if control := rig.serve(request); control.Code != http.StatusBadRequest || refusalCode(control.Body.Bytes()) != "INVALID_JSON" {
+			t.Errorf("%s of the comment on the issue: status=%d body=%s, want 400 INVALID_JSON", name, control.Code, control.Body.String())
+		}
+	}
+	if gated == 0 {
+		t.Fatal("the delegated-write gate holds no route of a comment or a message")
+	}
+}
+
 // TestNoSessionIsAnsweredFromAnotherSessionsKey: session S sends its answer to a direct post, or
 // its take of one, under an Idempotency-Key, and session T, whose token proves the same person,
 // sends that request under the same key. At each version T gets the refusal it gets with no key,
@@ -298,7 +340,7 @@ func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 	for _, write := range directSessionWrites {
 		for _, named := range []struct{ name, first, second, code string }{
 			{"naming S", directSession, directSession, "ACTOR_SESSION_MISMATCH"},
-			{"naming T", directSession, outsideSession, write.forbidden},
+			{"naming T", directSession, strangerSession, write.forbidden},
 			{"naming no one", "", "", write.forbidden},
 		} {
 			t.Run(write.version+" "+write.name+" "+named.name, func(t *testing.T) {
@@ -323,8 +365,8 @@ func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 					}](t, first).ID)
 				}
 				for _, secret := range secrets {
-					requireDirectRefusal(t, "T's request with no key", send(t, outsideSession, write.method, path, "", as(named.second)), http.StatusForbidden, named.code, secret)
-					requireDirectRefusal(t, "T's request under S's key", send(t, outsideSession, write.method, path, key, as(named.second)), http.StatusForbidden, named.code, secret)
+					requireDirectRefusal(t, "T's request with no key", send(t, strangerSession, write.method, path, "", as(named.second)), http.StatusForbidden, named.code, secret)
+					requireDirectRefusal(t, "T's request under S's key", send(t, strangerSession, write.method, path, key, as(named.second)), http.StatusForbidden, named.code, secret)
 				}
 			})
 		}
@@ -432,7 +474,7 @@ func TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone(t *testing.T)
 					if again := send(directSession); again.Code != first.Code || !replayed(again) {
 						t.Errorf("S's repeat: status=%d replayed=%t body=%s, want its %d again", again.Code, replayed(again), again.Body.String(), first.Code)
 					}
-					other := send(outsideSession)
+					other := send(strangerSession)
 					requireDirectRefusal(t, "T's same request", other, http.StatusForbidden, "REPLY_FORBIDDEN", answer)
 					if strings.Contains(other.Body.String(), text) {
 						t.Errorf("T's refusal holds the post's text: %s", other.Body.String())
@@ -541,9 +583,9 @@ func TestEachAnswerRouteOfADirectPostChecksTheSessionRule(t *testing.T) {
 			t.Run(credential.name+" "+strings.ReplaceAll(strings.ReplaceAll(route, "/", "."), "%s", "{id}"), func(t *testing.T) {
 				path := func(post string) string { return strings.Replace(route, "%s", post, 1) }
 				post := rig.post(t, "v1", directSession, directText("A direct post"))
-				refused := credential.send(t, path(post), outsideSession, map[string]any{"attempt": 1, "body": "Not mine."})
+				refused := credential.send(t, path(post), strangerSession, map[string]any{"attempt": 1, "body": "Not mine."})
 				requireDirectRefusal(t, "T's body", refused, http.StatusForbidden, "REPLY_FORBIDDEN", "")
-				refused = credential.send(t, path(post), outsideSession, map[string]any{"attempt": 1, "body": "Not mine.", "command_outcome": "ran"})
+				refused = credential.send(t, path(post), strangerSession, map[string]any{"attempt": 1, "body": "Not mine.", "command_outcome": "ran"})
 				requireDirectRefusal(t, "T's outcome", refused, http.StatusForbidden, "REPLY_FORBIDDEN", "")
 				if stored := credential.send(t, path(post), directSession, map[string]any{"attempt": 1, "body": "S's answer."}); stored.Code != http.StatusCreated {
 					t.Errorf("S's answer: status=%d body=%s, want 201", stored.Code, stored.Body.String())

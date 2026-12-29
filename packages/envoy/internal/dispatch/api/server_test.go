@@ -218,8 +218,6 @@ type testServerOptions struct {
 	githubOAuth              *githuboauth.Client
 	settle                   time.Duration
 	deferBlockIndexBlocks    int
-	issueSettleBudget        time.Duration
-	shutdownDrainDeadline    clock.Deadline
 	documentClock            clock.Clock
 	oidc                     ServiceTokenVerifier
 	admins                   []string
@@ -260,6 +258,7 @@ type testServerOptions struct {
 	liveSocketPingClock          clock.Clock
 	goingStreamPollClock         clock.Clock
 	bodyDrainClock               clock.Clock
+	horizonClock                 clock.Clock
 	liveKinds                    map[string]liveKind
 	dashboardEntry               string
 	rewriteDefine                *RewriteDefine
@@ -282,6 +281,7 @@ type testServerOptions struct {
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
 	metrics                      *metrics.Registry
+	documentRoomIdle             time.Duration
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
@@ -475,10 +475,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		IssueSettleBudget: options.issueSettleBudget, ShutdownDrainDeadline: options.shutdownDrainDeadline,
 		ShutdownLeavesOwedSettlements: leaveOwed,
-		NoCompactionQueue:             options.noCompactionQueue,
-		SafeDeleteHooks:               safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue:             options.noCompactionQueue, Metrics: options.metrics, RoomIdleTimeout: options.documentRoomIdle,
+		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
@@ -591,6 +590,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.HorizonClock = options.horizonClock
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
@@ -2956,6 +2956,12 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	if held {
 		return
 	}
+	ensureRelayBeside(t, database)
+}
+
+func ensureRelayBeside(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	servers := quietServers.byDatabase[name]
 	if len(servers) == 0 {

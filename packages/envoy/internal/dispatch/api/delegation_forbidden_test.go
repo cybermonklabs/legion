@@ -31,6 +31,7 @@ func delegationTextControl(t *testing.T, rig *delegationAPIRig, own projectFixtu
 func TestDelegationForbiddenOperations(t *testing.T) {
 	t.Parallel()
 	t.Run("closed routes", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Closed delegation routes")
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -82,6 +83,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("state-writing reads beside a served read", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "State-writing reads")
 		const run = "5f3c2a7e-4b1d-4c8e-9a6f-0d2e8b7c1a90"
@@ -97,6 +99,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("body refusals precede keyed replay", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body boundary")
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -220,6 +223,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("comment body names no delivered party", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body parties")
 		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
@@ -288,6 +292,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("role holder is bound to delegated subject", func(t *testing.T) {
+		t.Parallel()
 		listener := newRoleRouteListener(t)
 		rig := newDelegationAPIRigWithRoles(t, listener)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated role reply authorization")
@@ -330,6 +335,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("strict primary and secondary project targets", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own project text")
 		public := seedProject(t, rig.brokerTokenRig, "OTHER", "Other public project")
@@ -422,6 +428,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 
 	// byte for byte (withinProjectScope's document check answers projectScopeRefusal), so the
 	t.Run("own private project document hidden from the subject's person", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own private project")
 		tx, err := rig.database.Pool.Begin(t.Context())

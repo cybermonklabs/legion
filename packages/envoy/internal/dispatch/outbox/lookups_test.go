@@ -124,6 +124,7 @@ func TestTheBatchReadsTheAuthorOfAMessageItRepliesToFromItsComment(t *testing.T)
 		t.Errorf("the author of a post nothing holds = %+v (held %t, %v); want none", author, held, err)
 	}
 }
+
 func refusingServer(t *testing.T, code string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -219,6 +220,7 @@ func TestRefusedStatementKeepsTheServerClasses(t *testing.T) {
 		{"statement timeout", live, canceled, false},
 		{"query canceled after caller left", ended, canceled, false},
 		{"admin shutdown", live, statement(pgerrcode.AdminShutdown), false},
+		{"session ended for sitting idle in a transaction", live, statement(pgerrcode.IdleInTransactionSessionTimeout), false},
 		{"I/O error", live, statement(pgerrcode.IOError), false},
 		{"file name too long", live, statement(pgerrcode.SystemError[:2] + "P03"), false},
 		{"unique violation", live, statement(pgerrcode.UniqueViolation), true},

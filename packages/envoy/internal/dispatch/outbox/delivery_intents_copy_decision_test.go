@@ -104,12 +104,12 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			deps := Deps{Store: database}
 			want := newWanted()
-			_, _ = eventDestinations(ctx, deps, batched, want)
+			_, _ = eventDestinations(batched, want)
 			found, err := loadLookups(ctx, database.Pool, want)
 			if err != nil {
 				t.Fatalf("load the batch's lookups: %v", err)
 			}
-			to, err := eventDestinations(ctx, deps, batched, found)
+			to, err := eventDestinations(batched, found)
 			if err != nil {
 				t.Fatalf("the event's destinations: %v", err)
 			}
@@ -154,8 +154,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 // way to the role's holder alone, which the batch resolves, so every other session's copy has
 // nothing to wait for. Holding them all back costs one extra batch for each comment that mentions
 // a role, and, while the relay's role lookup keeps failing, holds every session's copy of the
-// comment - and the owner's later events to those sessions - for as long as the intent retries, up
-// to its bound (model.DeliveryIntent.RetryDeadline).
+// comment - and the owner's later events to those sessions - for as long as the intent retries
+// (model.DeliveryIntent.RetryDeadline).
 //
 // The role's lookup at the listener answers 503 here, so the mention's attempt stays pending and
 // named by no session for the whole test, which is the shape the finding is about. The outbox
@@ -301,6 +301,72 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	})
 }
 
+// A copy that stands in for a failed mention goes under the key of the attempt that failed last. Once
+// a Retry opened a second attempt and failed too, that is the second attempt's key, whether the copy
+// is bound for the session or kept for a role's next holder.
+func TestACopyThatStandsInForAFailedRetryCarriesTheRetrysKey(t *testing.T) {
+	t.Parallel()
+	const session = "s-retry-failed"
+	const target = "session:" + session
+	const comment = "00000000-0000-0000-0009-000000000002"
+	for _, row := range []struct {
+		name    string
+		intents bool
+	}{
+		{"each attempt has its intent", true},
+		{"no attempt has an intent", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			seedMentionDelivery(t, database, comment, session, "failed")
+			seedMentionDelivery(t, database, comment, session, "failed")
+			if row.intents {
+				seedIntents(t, database, model.Event{ID: 9102, Seq: 1}, comment)
+			}
+			deps := Deps{Store: database}
+			want := contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(comment, target, "steer", 2))
+
+			if skip, key, err := decidePostIntentCopy(t.Context(), deps, comment, session, []string{target}); err != nil || skip || key != want {
+				t.Errorf("the session's copy is decided skip %t under %q (%v), want it sent under %q", skip, key, err, want)
+			}
+			skip, keys, err := decideKeptIntentCopy(t.Context(), deps, comment, "reviewer", []string{target})
+			if wantKeys := map[string]string{session: want}; err != nil || skip || !maps.Equal(keys, wantKeys) {
+				t.Errorf("the kept copy is decided skip %t with the mention keys %v (%v), want it kept with %v", skip, keys, err, wantKeys)
+			}
+		})
+	}
+}
+
+// Where one mention of a session was delivered and another of it failed, the delivered one decides
+// the comment's copies, though the failed one's target comes first: the session's own copy is
+// skipped, and a copy kept for a role carries the key of the delivered mention, the one that the
+// session's host claimed.
+func TestADeliveredMentionDecidesACopyBeforeAFailedOneOfALowerTarget(t *testing.T) {
+	t.Parallel()
+	const session = "s-delivered-and-failed"
+	const delivered, failed = "session:" + session, "role:a-role-it-holds"
+	const comment = "00000000-0000-0000-0009-000000000003"
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	seedDelivery(t, database, comment, failed, session, "failed")
+	seedDelivery(t, database, comment, delivered, session, "sent")
+	seedIntents(t, database, model.Event{ID: 9103, Seq: 1}, comment)
+	deps := Deps{Store: database}
+	targets := []string{failed, delivered}
+
+	if skip, key, err := decidePostIntentCopy(t.Context(), deps, comment, session, targets); err != nil || !skip || key != "" {
+		t.Errorf("the session's copy is decided skip %t under %q (%v), want it skipped: a mention delivered the comment", skip, key, err)
+	}
+	want := map[string]string{
+		session: contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(comment, delivered, "steer", 1)),
+	}
+	if skip, keys, err := decideKeptIntentCopy(t.Context(), deps, comment, "another-role", targets); err != nil || skip || !maps.Equal(keys, want) {
+		t.Errorf("the kept copy is decided skip %t with the mention keys %v (%v), want it kept with %v", skip, keys, err, want)
+	}
+}
+
 // commentAttemptSession is the session the comment mention attempt names, nil while it names none.
 func commentAttemptSession(t *testing.T, database *store.Store, comment, target string, attempt int) *string {
 	t.Helper()
@@ -314,19 +380,22 @@ func commentAttemptSession(t *testing.T, database *store.Store, comment, target 
 }
 
 // The copy decision asks the comment's attempts only for a session one of the event's mentions can
-// name (dispatch://INFRA-7343, D4, and the simplify pass's efficiency finding 2). Its read takes
-// the outbox pool's one-statement-at-a-time lock, which holds up every other send of the batch and
-// the statements of the other batches running beside it, so an issue with N followers paid N-1
-// reads that can match no row: an attempt of session:<Y> only ever names Y.
+// name. Its read takes the outbox pool's one-statement-at-a-time lock, which holds up every other
+// send of the batch and the statements of the other batches running beside it, and an attempt of
+// session:<Y> only ever names Y, so a read for any other follower can match no row.
 //
-// The comment mentions one session and is owed to the issue's claimant beside it, so exactly one
-// of the two copies can be decided by a mention at all.
+// The issue's route is the session that the comment mentions, and another session claims the issue,
+// so the event owes each of them a copy and a mention can decide only the first.
 func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.T) {
 	t.Parallel()
 	const mentioned = "s-decide-mentioned"
 	const claimant = "s-decide-claimant"
 	listener := newStandInListener(t, map[string]string{mentioned: answersStored, claimant: answersStored}, nil)
 	rig := newRelayRig(t, listener)
+	if _, err := rig.database.Pool.Exec(t.Context(),
+		`update issues set route = $2 where key = $1`, relayIssue, "session:"+mentioned); err != nil {
+		t.Fatalf("route the issue to %s: %v", mentioned, err)
+	}
 	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
 	comment := rig.mention(t, "s-decide-mentioned, the order holds.", nil, "session:"+mentioned)
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
@@ -341,10 +410,16 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 		return publishedAt(t, rig.database, created) != nil
 	})
 
-	asked := tracer.Matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id")
-	if len(asked) != 1 {
-		t.Fatalf("the batch ran %d copy-decision reads (%+v), want the one for %s: no mention of this comment can "+
-			"name %s, so its copy asks the attempts nothing", len(asked), asked, mentioned, claimant)
+	if copies := countOfCopies(listener.lanes.of(claimant), envelopeKey(created)); copies != 1 {
+		t.Fatalf("%s's subject holds %d copies of the comment's event, want the one it is owed", claimant, copies)
+	}
+	asked := map[any]int{}
+	for _, read := range tracer.Matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id") {
+		asked[read.Args[1]]++
+	}
+	if asked[mentioned] == 0 || len(asked) != 1 {
+		t.Fatalf("the copy decisions asked the attempts for %v, want for %s alone: no mention of this comment can "+
+			"name %s", asked, mentioned, claimant)
 	}
 }
 

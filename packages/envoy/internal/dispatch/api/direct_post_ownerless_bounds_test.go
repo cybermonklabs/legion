@@ -34,7 +34,7 @@ func TestADirectPostNamesNoOwnedItem(t *testing.T) {
 	issueComment := postID(t, rig.answeredComment(t, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": directText("An issue's comment")}))
 	document := createProjectDocument(t, rig.handler, "REL", "Owned notes", "# Owned notes\n").ID
 	documentComment := postID(t, rig.answeredComment(t, "/api/v1/artifacts/"+document+"/comments", map[string]any{"body": directText("A document's comment")}))
-	otherConversation := rig.post(t, "v1", outsideSession, directText("A post of T's direct conversation"))
+	otherConversation := rig.post(t, "v1", strangerSession, directText("A post of T's direct conversation"))
 	ask := createAnswerListAsk(t, rig.handler, rig.issue, "Which store keeps the drafts?").ID
 	for _, version := range []string{"v1", "v2"} {
 		for _, row := range []struct{ what, replyTo string }{
@@ -393,8 +393,8 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 	w := sightReader{"W, a session that wrote in the conversation, by its own token", byToken(writer)}
 	successor := sightReader{"S's successor the listener confirms by its own token", byToken(successorSession)}
 	successorShared := sightReader{"S's successor the listener confirms as the shared agent token names it", bySharedToken(successorSession)}
-	outside := sightReader{"T by its own token", byToken(outsideSession)}
-	outsideShared := sightReader{"T as the shared agent token names it", bySharedToken(outsideSession)}
+	outside := sightReader{"T by its own token", byToken(strangerSession)}
+	outsideShared := sightReader{"T as the shared agent token names it", bySharedToken(strangerSession)}
 	shared := sightReader{"a credential without the person scope that names no session", bySharedToken("")}
 	// Each reader that names no session in a query parameter, which a reference read takes none of.
 	referenceReaders := []sightReader{alice, bob, s, w, successor, outside, shared}

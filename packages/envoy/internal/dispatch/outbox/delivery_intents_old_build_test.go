@@ -383,6 +383,54 @@ func seedMessageAttempt(t *testing.T, database *store.Store, session string, age
 	return message
 }
 
+// TestTheAdoptionTakesNoAttemptAnIntentCameToNameAfterItsRead: the adoption reads two owed attempts,
+// and before it takes either, an intent of one kind or the other is committed for the first, under
+// that attempt's own lapsed claim. The adoption writes no second intent for it and leaves its claim
+// as it was. It takes the other attempt, which nothing names.
+func TestTheAdoptionTakesNoAttemptAnIntentCameToNameAfterItsRead(t *testing.T) {
+	t.Parallel()
+	const named, unnamed = "s-named-after-the-read", "s-still-unnamed"
+	for _, row := range []struct{ kind, reason string }{
+		{model.IntentPostComment, model.IntentReasonMention},
+		{model.IntentPostMessage, model.IntentReasonDirect},
+	} {
+		t.Run("a "+row.kind+" intent", func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRig(t, newStandInListener(t, nil, nil))
+			post := seedMessageAttempt(t, rig.database, named, 2*model.DeliveryClaimLapse)
+			other := seedMessageAttempt(t, rig.database, unnamed, 2*model.DeliveryClaimLapse)
+			before := commentAttempt(t, rig.database, post, "session:"+named, 1)
+			var committed error
+			between := storetest.NewCommitBetweenReads(adoptionRead)
+			between.Arm(func() {
+				_, committed = rig.database.Pool.Exec(t.Context(), `
+					insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
+					select $2, comment_id, target, attempt, $3, $4, delivery, $5, claimed_at from comment_deliveries where comment_id = $1
+				`, post, row.kind, named, row.reason, post+":steer")
+			})
+			deps := rig.deps(t)
+			deps.IntentStore = tracedStore(t, rig.database, between)
+
+			took, lost, err := holding(t, deps).adoptOldBuildAttempts(t.Context(), unfenced{})
+			if err != nil || lost {
+				t.Fatalf("the adoption failed (%v) or lost the hold (%t)", err, lost)
+			}
+			if !between.Fired() || committed != nil {
+				t.Fatalf("the intent was committed after the adoption's read %t (%v), want it committed there", between.Fired(), committed)
+			}
+			if adopted := intentsOfPost(t, rig.database, other); took != 1 || len(adopted) != 1 {
+				t.Errorf("the adoption took %d attempts, and the unnamed one has the intents %+v; want that one alone taken", took, adopted)
+			}
+			if intents := intentsOfPost(t, rig.database, post); len(intents) != 1 || intents[0].PostKind != row.kind {
+				t.Errorf("the named attempt has the intents %+v, want the %s intent alone", intents, row.kind)
+			}
+			if after := commentAttempt(t, rig.database, post, "session:"+named, 1); after.claimedAt == nil || !after.claimedAt.Equal(*before.claimedAt) {
+				t.Errorf("the named attempt's claim moved from %v to %v, want it as its intent holds it", before.claimedAt, after.claimedAt)
+			}
+		})
+	}
+}
+
 // TestSteadyWakesDoNotPutOffTheAdoption: every pass arms the timer again, so an adoption that only
 // the timer could start would wait for ever behind wakes that come faster. The clock is moved
 // without firing a timer, so what adopts here is a woken pass.

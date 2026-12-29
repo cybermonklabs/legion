@@ -38,6 +38,9 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"IssueKeyHiddenClause over no issue of a hidden project":  IssueKeyHiddenClause("'OTHER-1'", "$1"),
 		"ItemOwnerClause over no owner":                           ItemOwnerClause("null::text", "null::uuid", "$1"),
 		"ItemOwnerClause over a missing document":                 ItemOwnerClause("null::text", "'00000000-0000-4000-8000-000000000000'::uuid", "$1"),
+		"ItemClause over no owner":                                ItemClause("unowned_row", "$1"),
+		"ItemClause over a missing issue":                         ItemClause("unknown_issue_row", "$1"),
+		"ItemClause over a missing document":                      ItemClause("unknown_document_row", "$1"),
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),
 		"CommentClause over a direct post no row holds":           CommentClause("comment_row", "false", "$1"),
 		"BroadcastClause over a missing broadcast":                BroadcastClause("null::uuid", "$1"),
@@ -48,7 +51,10 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"StoreNodeClause over no project and null parties":        StoreNodeClause("null::text", "null::text[]", "$1"),
 		"StoreNodeClause over no project and empty parties":       StoreNodeClause("null::text", "'{}'::text[]", "$1"),
 	}
-	const rows = ` from (select null::text as project_key, null::text as session_id) document_row,
+	const rows = ` from (select null::text as issue_key, null::uuid as artifact_id) unowned_row,
+		(select 'NOPE-1'::text as issue_key, null::uuid as artifact_id) unknown_issue_row,
+		(select null::text as issue_key, '00000000-0000-4000-8000-000000000000'::uuid as artifact_id) unknown_document_row,
+		(select null::text as project_key, null::text as session_id) document_row,
 		(select null::text as issue_key, null::uuid as artifact_id, '00000000-0000-4000-8000-000000000001'::uuid as id) comment_row,
 		(select 'NOPE-1'::text as issue_key, 'NOPE-2'::text as check_issue_key) result_row`
 	for viewerName, viewer := range viewers {

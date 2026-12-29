@@ -418,6 +418,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       const at = `at ${width} px`;
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, presetPath(key, "conversation"));
+      await expectOpeningLanded(page);
 
       const names = await viewRowNames(page);
       expect(
@@ -2356,6 +2357,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
 
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await unfoldEveryBranch(page);
     for (const [reply, parent] of [
       [toRemark.id, seed.comments.remark],

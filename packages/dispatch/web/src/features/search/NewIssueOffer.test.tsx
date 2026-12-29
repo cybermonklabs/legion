@@ -356,7 +356,9 @@ const filedAlike = {
 test("with the answer card preview off, a new issue from the bar gets its route and the words as its first message, as on main", async () => {
   expect(await fileUnderThePreview("off")).toEqual({
     ...filedAlike,
-    messages: [["CORE-7", { body: words, delivery: "aside", target: "session:sess-1" }]],
+    messages: [
+      ["CORE-7", { body: words, delivery: "aside", mentions: [{ target: "session:sess-1" }] }],
+    ],
     said: "CORE-7 is made, and its first message went to the session sess-1.",
   });
 });

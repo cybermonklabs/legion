@@ -47,8 +47,8 @@ func TestASessionAnswersAnAttemptBeforeItsFirstTry(t *testing.T) {
 			t.Parallel()
 			modes := []string{"btw", "aside", "steer"}
 			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-				directSession:  {title: "alpha", capabilities: modes},
-				outsideSession: {title: "beta", capabilities: modes},
+				directSession:   {title: "alpha", capabilities: modes},
+				strangerSession: {title: "beta", capabilities: modes},
 			}, nil)
 			rig := &directPostRig{intentRig: newIntentRig(t, "REL", listener, nil, testServerOptions{})}
 			written := post.write(rig)
@@ -75,7 +75,7 @@ func TestASessionAnswersAnAttemptBeforeItsFirstTry(t *testing.T) {
 					"actor": sessionActorOf(session), "target": target, "attempt": 1, "body": "The answer of " + session,
 				})
 			}
-			if refused := answer(outsideSession); refused.Code != http.StatusForbidden {
+			if refused := answer(strangerSession); refused.Code != http.StatusForbidden {
 				t.Errorf("another session's answer to %s: status=%d body=%s, want 403", post.name, refused.Code, refused.Body.String())
 			}
 			taken := answer(directSession)

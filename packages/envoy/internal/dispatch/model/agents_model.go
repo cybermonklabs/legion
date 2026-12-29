@@ -74,7 +74,7 @@ func CommandHeadSQL(body string) string {
 		then substring(` + body + ` from U&'^(/[^` + JavaScriptWhitespaceSQL + `]*|!)') end`
 }
 
-// SessionAnswer is one thing a person wrote to a session, delivered or stopped as a command, on
+// SessionAnswer is one thing a person wrote that Dispatch addressed to a session, on
 // GET /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike: an
 // ask's current answer, a comment at its current body, a message, or a person's decline of an ask,
 // each (Kind, ID) once. Author is always a user. Text is the person's own words in full ("" for an

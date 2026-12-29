@@ -137,7 +137,8 @@ const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 // RunEager, RunEagerFrom and RunEagerBuilt make no template before the tests: each one, Open's
 // among them, is made by the first test that asks for it. A test target whose tests need another
 // template beside Open's, or only another one, sets it, so the templates its tests ask for at once
-// are made side by side, and Open's is not made where no test asks for it. Each Bazel part
+// are made side by side, and Open's is not made where no test asks for it. Open's template that a
+// declared Bazel snapshot holds is resolved before the tests all the same. Each Bazel part
 // //packages/envoy/internal/dispatch/api:api_release_one_*_test sets it.
 const TemplatesOnDemandEnv = "DISPATCH_TEST_TEMPLATES_ON_DEMAND"
 
@@ -1482,9 +1483,10 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // stderr, naming the server by the URL's host and port alone: `storetest: Open's template <name> on
 // <host:port> found in <d>`,
 // `storetest: Open's template <name> on <host:port> made in <d>`, or `storetest: Open's template
-// on <host:port> could not be made after <d>: <error>`. A template that could not be made does not
-// stop the run: its entry keeps the error, and each test that asks for it fails with it. It uses
-// the process's template connection alone (templateConn), which it opens, and opens no admin pool:
+// on <host:port> could not be made after <d>: <error>`. A service with a declared Bazel snapshot
+// requires its template before running any cases, even in a lazy suite. On a native server a
+// build error stays in the entry, and each test that asks for that template fails with it.
+// The resolver uses the process's template connection alone (templateConn) and opens no admin pool:
 // the first test that asks opens that (ready), with its own connect end. Its connect end is
 // testwait.MainGiveUpAt, the -timeout flag's deadline from the process's start less testwait's
 // margin, which is no later than any test's (testdb.ConnectEnd): it bounds the template
@@ -1628,6 +1630,11 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 			return 1
 		}
 		processes = slots.Processes
+		if os.Getenv(bazelTemplateEnv) == "1" {
+			if _, err := makeOpen(testwait.MainGiveUpAt()); err != nil {
+				return 1
+			}
+		}
 		if eager && os.Getenv(TemplatesOnDemandEnv) == "" {
 			makeEagerly(raw, from, filled, built)
 		}

@@ -261,9 +261,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       key: expect.any(String),
     });
     const post = (await request.json()) as { id: string };
-    await expect
-      .poll(() => getSentMessages())
-      .toMatchObject([{ target_session: planner.session_id }]);
+    await expect.poll(getSentMessages).toMatchObject([{ target_session: planner.session_id }]);
 
     await replyToDirectPost(
       post.id,

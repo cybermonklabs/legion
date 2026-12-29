@@ -27,6 +27,12 @@ var messageStateTypes = []string{"message.created", "message.answered", "message
 // the order of the predicate of events_message_state.
 func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 
+var commentReceiptTypes = []string{"comment.delivery"}
+
+// CommentReceiptTypes are the event types the comment_deliveries shadow reads an attempt's
+// receipts from, in the order of the predicate of events_comment_receipts.
+func CommentReceiptTypes() []string { return slices.Clone(commentReceiptTypes) }
+
 // commentRewriteTypes and messageRewriteTypes are the events of a post's edit and of its delete.
 // From the time post_body_history began (postHistoryBegan), the transaction of each one writes one
 // post_body_history row, which keeps the body that the edit or the delete replaced.
@@ -43,6 +49,7 @@ var (
 	messageStateList   = sqlList(messageStateTypes)
 	commentRewriteList = sqlList(commentRewriteTypes)
 	movedRewriteList   = sqlList(slices.Concat(commentRewriteTypes, messageRewriteTypes))
+	commentReceiptList = sqlList(commentReceiptTypes)
 )
 
 // commentStates is the read of the state events of the comment whose row the alias post names:
@@ -56,6 +63,20 @@ func commentStates(post string) string {
 	return `select * from (` + postEvents(post+".id", commentStateList) + `) comment_states
 		union all
 		select * from (` + postEvents(post+".id", messageStateList) + `) message_states where ` + post + `.moved`
+}
+
+func commentReceipts(post string) string {
+	return `select sent.id, sent.created_at, sent.payload, sent.payload->>'target' as target
+		from (` + ownEvents("comment_id", post+".id", commentReceiptList, false) + `) sent
+		union all
+		select sent.id, sent.created_at, sent.payload, coalesce(nullif(sent.payload->>'target', ''), (
+			select min(own.target) from public.comment_mentions own where own.comment_id = ` + post + `.id and own.added_at is null))
+		from (
+			select e.id, e.type, e.created_at, e.payload from public.events e
+			where coalesce(e.payload->>'message_id', e.payload->>'id') = ` + post + `.id::text and e.type like 'message.%'
+			offset 0
+		) sent
+		where ` + post + `.moved and sent.type = 'message.delivery'`
 }
 
 // CommentBodiesNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id of each
@@ -283,21 +304,23 @@ func commentsShadow(cut string) string {
 // commentDeliveriesShadow is decision 2's comment_deliveries: each attempt of a mention whose
 // insert began at or before the cut (created_at, its column's now()), or that an event at the cut
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
-// (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply) or by
-// the creating event of the reply that answered it at the cut (state sent, as the callback
-// writes it, api/comment_delivery.go), and the columns its send wrote with that state
-// (envelope_id, resolve_error) are the row's, which nothing writes again once the attempt is
-// settled, as is requested_by, which the Retry that opened or resumed it wrote. The receipt of a
-// comment of an issue or a document is its owner's event; the receipt of a post of a direct
-// conversation is an event of no owner (commentEvents). An attempt of a moved post that a build
-// before release 1 made is dated by its message.delivery receipt (model.MessageDeliveryEventPayload,
-// which names the post as message_id, holds no reply, and may hold an empty target, which is the
-// post's own: the one mention it was written with), and by its reply's creating event, its message's, whose time a moved reply's
-// created_at holds: the reply's created_at. An attempt no event at the cut dates holds a
-// state the records cannot give (reason E): its state is the empty string and every column a send
-// or a Retry writes is its default (delivery the empty string; session_id, envelope_id, error,
-// resolve_error, reply_id and requested_by null; duplicate false). claimed_at is a sender's lease,
-// which no record dates; it is null.
+// (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply), read
+// by the comment's id through events_comment_receipts, or by the creating event of the reply that
+// answered it at the cut (state sent, as the callback writes it, api/comment_delivery.go). The
+// receipt of a post kept for a role with no holder names no session, and the reply that answers it
+// writes its author's on the row with no receipt, so from the reply on, the session is the row's
+// where the receipt names none. The columns its send wrote with that state (envelope_id,
+// resolve_error) are the row's, which nothing writes again once the attempt is settled, as is
+// requested_by, which the Retry that opened or resumed it wrote. An attempt of a moved post that a
+// build before release 1 made is dated by its message.delivery receipt (commentReceipts;
+// model.MessageDeliveryEventPayload, which names the post as message_id, holds no reply, and may
+// hold an empty target, which is the post's own: the one mention it was written with), and by its
+// reply's creating event, its message's, whose time a moved reply's created_at holds: the reply's
+// created_at. An attempt no event at the cut dates holds a state the records cannot give (reason
+// E): its state is the empty string and every column a send or a Retry writes is its default
+// (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id and
+// requested_by null; duplicate false). claimed_at is a sender's lease, which no record dates; it is
+// null.
 //   - accepted_at and accepted_as: the row's when the take is at or before the cut. The take writes
 //     accepted_at as its transaction's now(), the time its comment.accepted takes.
 //   - withdrawn_at: the row's from the transaction that recorded the withdrawal onward, whose
@@ -313,8 +336,8 @@ func commentDeliveriesShadow(cut string) string {
 		d.attempt as attempt,
 		case when r.id is not null then coalesce(r.payload->>'delivery', d.delivery)
 			when y.id is not null then d.delivery else '' end as delivery,
-		case when r.id is not null then nullif(r.payload->>'session_id', '')
-			when y.id is not null then d.session_id end as session_id,
+		case when y.id is not null then coalesce(nullif(r.payload->>'session_id', ''), d.session_id)
+			when r.id is not null then nullif(r.payload->>'session_id', '') end as session_id,
 		case when r.id is not null or y.id is not null then d.envelope_id end as envelope_id,
 		case when y.id is not null then 'sent'
 			when r.id is not null then coalesce(r.payload->>'state', '') else '' end as state,
@@ -339,15 +362,10 @@ func commentDeliveriesShadow(cut string) string {
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
-		select x.id, x.payload from (` + commentEvents("c", `e.type = 'comment.delivery' and e.payload->>'comment_id' = d.comment_id::text
-			and e.payload->>'target' = d.target and e.payload->>'attempt' = d.attempt::text
-			and e.created_at <= `+cut) + `
-			union all
-			` + commentEvents("c", `c.moved and e.type = 'message.delivery' and e.payload->>'message_id' = d.comment_id::text
-			and coalesce(nullif(e.payload->>'target', ''), (select min(own.target) from public.comment_mentions own
-				where own.comment_id = d.comment_id and own.added_at is null)) = d.target and e.payload->>'attempt' = d.attempt::text
-			and e.created_at <= `+cut) + `) x
-		order by x.id desc limit 1
+		select receipt.id, receipt.payload from (` + commentReceipts("c") + `) receipt
+		where receipt.target = d.target and receipt.payload->>'attempt' = d.attempt::text
+			and receipt.created_at <= ` + cut + `
+		order by receipt.id desc limit 1
 	) r on true
 	left join lateral (
 		select 1 as id from (` + postEvents("d.reply_id", commentCreatedList) + `) reply
@@ -358,4 +376,14 @@ func commentDeliveriesShadow(cut string) string {
 		limit 1
 	) y on true
 	where d.created_at <= ` + cut + ` or r.id is not null or y.id is not null`
+}
+
+// PostsAttemptedTo selects from comment_deliveries, the rows as they are now, the comment_id of
+// each post with an attempt to session created at or after since, once each. A read at a cut of one
+// session's posts looks up the attempts on each of them, and tests the session of what it built. It
+// misses none: an attempt whose receipt or reply names a session has that session on its
+// row ever after.
+func PostsAttemptedTo(session, since string) string {
+	return `select distinct sent.comment_id from public.comment_deliveries sent
+		where sent.session_id = ` + session + ` and sent.created_at >= ` + since
 }
