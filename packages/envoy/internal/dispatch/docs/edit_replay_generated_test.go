@@ -13,9 +13,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	ygws "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -43,16 +45,18 @@ const (
 // write touches (every block holding one of its quotes counts as touched), or, in a write none of
 // whose operations inserts, deletes, moves or retypes a top-level block, types a new paragraph
 // with no block id. Before a write a person or a browser types, adds a paragraph or answers an ask
-// that is open. A browser step that finds no text run holding its phrase, or an answer that finds
-// no open ask, fails its case. A write that changed the document names its version as the edits
-// route does, and causes the statements of the version's blocks in its transaction, as the route
-// causes them with the version's event. Each write writes one line in the columns of the agent
-// edit replay (edit_replay_test.go's replayRow) to $AGENT_EDIT_GENERATED_REPLAY_OUT, with the
-// operations the write reported lost, the document's document_blocks rows by block id with their
-// position and parent_block_id, the graph_tuples rows the write and the browser before it wrote,
-// the rules the write broke and, where it changed the document, the state it read plus its own
-// updates rendered whole after the version's ask strip, so the Job compares the base's file with
-// the head's (verdict replay-compare), minted ids renamed by first appearance.
+// that is open. A browser finds the text run it types into by a phrase, the first words of one of
+// the block's text runs as that run spells them; a browser step that finds no text run holding its
+// phrase, or an answer that finds no open ask, fails its case. A write that changed the document
+// names its version as the edits route does, and causes the statements of the version's blocks in
+// its transaction, as the route causes them with the version's event. Each write writes one line in
+// the columns of the agent edit replay (edit_replay_test.go's replayRow) to
+// $AGENT_EDIT_GENERATED_REPLAY_OUT, with the operations the write reported lost, the document's
+// document_blocks rows by block id with their position and parent_block_id, the graph_tuples rows
+// the write and the browser before it wrote, the rules the write broke and, where it changed the
+// document, the state it read plus its own updates rendered whole after the version's ask strip, so
+// the Job compares the base's file with the head's (verdict replay-compare), minted ids renamed by
+// first appearance.
 // The rules, which hold whatever the other tree answers: no writer but the write itself removes an
 // operation's text, so the write reports no operation lost ("lost") and is not refused as lost
 // ("refused"); and once the write commits, each phrase a browser typed between its operations
@@ -661,11 +665,11 @@ func (g *generatedReplay) browse(t *testing.T, artifactID string, browse generat
 		transact(func(txn *crdt.Transaction) { run.Insert(txn, 0, browse.typed, nil) })
 		found = true
 	})
+	if !found && (err == nil || errors.Is(err, ygws.ErrNoChanges)) {
+		t.Fatalf("%s: no top-level text run holds the phrase %q", browse.describe, browse.phrase)
+	}
 	if err != nil {
 		t.Fatalf("the browser's edit %s: %v", browse.describe, err)
-	}
-	if !found {
-		t.Fatalf("%s: no top-level text run holds the phrase", browse.describe)
 	}
 }
 
@@ -1067,8 +1071,7 @@ func generatedTyping(rng *rand.Rand, live *pmdoc.Node, touched map[int]bool, typ
 		return generatedBrowse{}, false
 	}
 	index := candidates[rng.IntN(len(candidates))]
-	fields := strings.Fields(readPointTextOf(live.Children[index]))
-	phrase := strings.Join(fields[:min(len(fields), 3)], " ")
+	phrase := generatedPhrase(live.Children[index])
 	for _, earlier := range live.Children[:index] {
 		if strings.Contains(readPointTextOf(earlier), phrase) {
 			return generatedBrowse{}, false
@@ -1080,6 +1083,48 @@ func generatedTyping(rng *rand.Rand, live *pmdoc.Node, touched map[int]bool, typ
 		typed:    typed,
 		block:    live.Children[index].ID(),
 	}, true
+}
+
+// generatedPhrase is the phrase a browser finds its text run in block by: the first three words of
+// the block's first text run that holds a word, or all of its words where it holds fewer, spelled
+// as the run spells them. browse searches the room's Yjs text runs, and each run holds the text
+// between two of the block's inline nodes, such as a footnote reference, with its white space as
+// typed: words read across an inline node, or joined by one space where the run holds two, stand in
+// no run, and a step by them makes no update.
+func generatedPhrase(block *pmdoc.Node) string {
+	var run strings.Builder
+	for _, child := range block.Children {
+		if child.Type == "text" {
+			run.WriteString(child.Text)
+			continue
+		}
+		if phrase := generatedRunPhrase(run.String()); phrase != "" {
+			return phrase
+		}
+		run.Reset()
+	}
+	return generatedRunPhrase(run.String())
+}
+
+// generatedRunPhrase is run from its first word through its third, or through its last where it
+// holds fewer, with the white space between them as run holds it, and the empty string where run
+// holds no word.
+func generatedRunPhrase(run string) string {
+	run = strings.TrimLeftFunc(run, unicode.IsSpace)
+	end := 0
+	for range 3 {
+		word := strings.IndexFunc(run[end:], func(r rune) bool { return !unicode.IsSpace(r) })
+		if word < 0 {
+			break
+		}
+		end += word
+		space := strings.IndexFunc(run[end:], unicode.IsSpace)
+		if space < 0 {
+			return run
+		}
+		end += space
+	}
+	return run[:end]
 }
 
 func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedStep, []int, bool) {
