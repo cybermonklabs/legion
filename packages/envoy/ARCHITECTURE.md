@@ -97,6 +97,13 @@ The three share one module, which pins their dependency versions, and one image;
   Such a record keeps it until Dispatch stores the record again: at an edit or a deletion in the thread, a change of the comment's state, or a reply.
   An answer to a mention's delivery stores no record, and neither does any write in a retired document.
 
+- A document edit's block read-back takes unchanged blocks' measurements from the rendering that wrote their bytes.
+  The records retain counts, fingerprints and exceptional differences, not a second decoded document.
+  A splice shares unchanged record ranges and measures only the blocks it renders again.
+  The write's spanless verdict and the stored-byte verdict stay separate.
+  A contextual parse, a parser refusal, a label change or an incomplete measurement leaves the verdict to the exact whole-document check.
+  Each set of measurements names its rendering's schema; an operation overtaken by an install discards its result under the write's schema check.
+
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.

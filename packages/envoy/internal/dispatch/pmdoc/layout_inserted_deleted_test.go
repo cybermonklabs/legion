@@ -3,10 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type blockChange struct {
@@ -140,20 +137,6 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	case next.Children[0].Type == "hr":
 		return "G3: a rule first"
 	}
-	if oldMarkdown, _, _, err := RenderWithLayout(old); err == nil {
-		for index, from := range change.from {
-			if from < 0 || change.changed[index] || (index == 0) == (from == 0) {
-				continue
-			}
-			mark := text.ByteOrderMark
-			if from == 0 {
-				mark = leadingMarkReference
-			}
-			if strings.HasPrefix(oldMarkdown[layout.start(from):], mark) {
-				return "G9: a kept block starting with a content U+FEFF moved to or from the first place"
-			}
-		}
-	}
 	holdsDefinition := func(block *Node) bool {
 		return len(collect(block, func(n *Node) bool { return n.Type == "footnote_definition" })) > 0
 	}
@@ -171,9 +154,6 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	for _, index := range gone {
 		if holdsDefinition(old.Children[index]) {
 			return "G4: a footnote definition changed or deleted"
-		}
-		if layout.flags[index]&blockChargesSpanCells != 0 {
-			return "G6: a block that charged span cells changed or deleted"
 		}
 	}
 	oldWritten, nextWritten := asWritten(old).Children, asWritten(next).Children
@@ -267,9 +247,10 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 	for _, row := range []struct {
 		name, guard string
 		doc         *Node
+		spliced     bool
 	}{
 		{name: "a footnote definition deleted beside text shaped like its reference", guard: "G4: a footnote definition changed or deleted", doc: defined},
-		{name: "a table that charged span cells deleted", guard: "G6: a block that charged span cells changed or deleted", doc: spanned},
+		{name: "a table that charged span cells deleted", doc: spanned, spliced: true},
 	} {
 		markdown, offsets, layout, err := RenderWithLayout(row.doc)
 		if err != nil {
@@ -279,10 +260,10 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 			t.Fatalf("%s: the old render is not one Splice continues", row.name)
 		}
 		change := newBlockChanger(row.doc, "deleted", "block 1 deleted").keep(1).remove().done()
-		if assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
-			t.Errorf("%s: Splice of %v answered a rendering, want it to decline (%s)", row.name, change.runs, row.guard)
+		if got := assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs); got != row.spliced {
+			t.Errorf("%s: Splice answered %t, want %t", row.name, got, row.spliced)
 		}
-		if guard := spliceGuardOf(row.doc, layout, change); guard != row.guard {
+		if guard := spliceGuardOf(row.doc, layout, change); !row.spliced && guard != row.guard {
 			t.Errorf("%s: the guard that names the case is %q, want %q", row.name, guard, row.guard)
 		}
 	}

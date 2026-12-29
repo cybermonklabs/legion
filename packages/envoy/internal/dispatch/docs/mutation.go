@@ -42,6 +42,7 @@ type versionWrite struct {
 	settled          *askBlockSources
 	closedIssue      bool
 	settlement       bool
+	removals         func() error
 	deferBlockIndex  bool
 	keptEditor       *model.Actor
 	staged           *stagedVersion
@@ -1653,9 +1654,6 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if !open && !isOwnerVerified(ctx) {
 		return VersionResult{}, ErrIssueClosed
 	}
-	if err := holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, rendered.tree), capture.roomAuthors()); err != nil {
-		return VersionResult{}, err
-	}
 	closedIssue := settles && !open
 	result, err := s.writeVersionTx(ctx, tx, artifactID, rendered, actor, &versionWrite{
 		authors:          actorSlice(capture.authors),
@@ -1664,6 +1662,9 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		steps:            steps, // kept for one release: decisions-step
 		closedIssue:      closedIssue,
 		settlement:       settles,
+		removals: func() error {
+			return holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, rendered.tree), capture.roomAuthors())
+		},
 	})
 	if err != nil {
 		return VersionResult{}, err
@@ -2177,15 +2178,15 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if err := holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, rendered.tree), capture.roomAuthors()); err != nil {
-		return VersionResult{}, err
-	}
 	result, err := s.writeVersionTx(ctx, tx, artifactID, rendered, actor, &versionWrite{
 		named:            true,
 		summary:          new(summary),
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
 		docUpdateVersion: rendered.head,
+		removals: func() error {
+			return holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, rendered.tree), capture.roomAuthors())
+		},
 	})
 	if err != nil {
 		return VersionResult{}, err
@@ -2567,7 +2568,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 	staged := spec.staged
 	if staged == nil {
-		made, err := s.stageVersion(ctx, artifactID, rendered)
+		made, err := s.stageVersion(ctx, artifactID, rendered, spec.removals)
 		if err != nil {
 			return versionWriteResult{}, err
 		}
@@ -2607,9 +2608,14 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	return versionWriteResult{version: version, changes: changes, blocks: blocks, rendered: rendered}, nil
 }
 
-func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered renderedTree) (stagedVersion, error) {
+func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered renderedTree, removals func() error) (stagedVersion, error) {
 	again := false
 	return underDocumentSchema(ctx, artifactID, func() (stagedVersion, error) {
+		if removals != nil {
+			if err := removals(); err != nil {
+				return stagedVersion{}, err
+			}
+		}
 		made := rendered
 		if again {
 			made = renderedTree{tree: rendered.tree, head: rendered.head}
