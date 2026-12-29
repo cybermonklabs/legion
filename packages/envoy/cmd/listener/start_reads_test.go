@@ -77,7 +77,7 @@ func TestACICopiesIdentityReadTheGrantRefusesIsNamedAndTriedAgain(t *testing.T) 
 	grant.Grant(t, "$JS.API.INFO")
 
 	done := make(chan *ciCopyEpoch, 1)
-	go func() { done <- openCICopyEpoch(t.Context(), client, logger) }()
+	go func() { done <- openCICopyEpoch(t.Context(), client, logger, nil) }()
 	refusals := testwait.Until(t, "the start to name the refused read twice", func() ([]map[string]any, bool) {
 		found := linesIn(logs.String(), "CI copies stream refused by the NATS grant; retrying", map[string]any{
 			"level": "ERROR", "stream": "ENVOY_CI_COPIES", "subject": subject, "grant": webhookListenerGrant,
