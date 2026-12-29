@@ -71,6 +71,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		changed:  make(chan struct{}),
 		waiting:  make(map[string]time.Time),
 		unshown:  make(map[string]*turn),
+		untaken:  make(map[string]bool),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
@@ -89,8 +90,10 @@ type runner struct {
 	lost     chan error
 	prompts  sync.WaitGroup
 
+	earlier []journal.End
+
 	reading sync.Mutex
-	looking sync.Mutex
+	sending sync.Mutex
 	telling sync.Mutex
 
 	mu           sync.Mutex
@@ -101,10 +104,16 @@ type runner struct {
 	owed         bool
 	closing      bool
 	turn         *turn
+	queue        []*turn
+	work         *turn
+	unread       []*turn
+	deaf         bool
+	known        map[string]bool
 	failed       *turn
 	ended        []journal.End
 	waiting      map[string]time.Time
 	unshown      map[string]*turn
+	untaken      map[string]bool
 }
 
 func (r *runner) run(ctx context.Context, listener net.Listener) error {
@@ -123,6 +132,7 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	work.Go(func() { r.tell(telling) })
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
+	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
 	if err == nil {
@@ -142,9 +152,8 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	stopTelling()
 	time.AfterFunc(closeTimeout, end)
 	r.prompts.Wait()
-	if t := r.openTurn(); t != nil {
-		r.end(life, t, journal.Ending{Reason: launcherwire.EndReasonInterrupted})
-	}
+	r.interrupt()
+	r.caughtUp(life)
 	r.tellOnce(life)
 	if ctx.Err() != nil {
 		return nil
@@ -157,16 +166,19 @@ func (r *runner) recover(ctx context.Context) error {
 		for _, message := range open.Busy {
 			r.waiting[message] = open.Started
 		}
-		t := &turn{id: open.ID, conversation: open.Conversation, message: open.Message, started: open.Started, done: make(chan struct{})}
-		if r.journal.Message(open.Message).State == journal.MessageStarted {
-			t.shown = true
+		r.turn = &turn{
+			id:           open.ID,
+			conversation: open.Conversation,
+			kind:         open.Kind,
+			message:      open.Message,
+			started:      open.Started,
+			shown:        r.journal.Message(open.Message).State == journal.MessageStarted,
+			ending:       &journal.Ending{Reason: launcherwire.EndReasonInterrupted},
+			done:         make(chan struct{}),
 		}
-		r.turn = t
-		if !r.look(t, Sought{Since: open.Started}) && t.message != "" {
-			r.log.Info("the interrupted turn never showed its message", "turn", t.id, "message", t.message)
-		}
-		r.end(ctx, t, journal.Ending{Reason: launcherwire.EndReasonInterrupted})
+		r.catchUp(ctx)
 	}
+	r.earlier = r.journal.Ends()
 	last, found := r.journal.LastEnd()
 	r.owed = found && last.Reason == launcherwire.EndReasonInterrupted && len(last.Saved) == 0 &&
 		last.Conversation == r.settings.Conversation
@@ -217,10 +229,20 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
-	if r.owed {
-		return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	if !r.owed || !r.free() {
+		r.announce()
 	}
-	r.announce()
+	return r.goOn()
+}
+
+func (r *runner) goOn() error {
+	if !r.owed || r.session == nil || r.closing || !r.free() {
+		return nil
+	}
+	if err := r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask())); err != nil {
+		return err
+	}
+	r.owed = false
 	return nil
 }
 
@@ -282,8 +304,8 @@ func (r *runner) announce() {
 	r.daemon.Changed(state)
 }
 
-func (r *runner) openTurn() *turn {
+func (r *runner) current() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.turn
+	return r.conversation
 }

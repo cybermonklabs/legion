@@ -7,6 +7,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
@@ -84,8 +85,30 @@ func failedPrompt(failure journal.TurnError, taskAgain bool) []acp.ContentBlock 
 	return []acp.ContentBlock{acp.TextBlock("Your last turn failed with an error of the model, which was no fault of yours: " + reason + "\n\nThis is a new try." + goOn(taskAgain))}
 }
 
-func pointingPrompt() []acp.ContentBlock {
-	return []acp.ContentBlock{acp.TextBlock("A message for you is already in this conversation, above, and no turn was started for it. Read the newest message that you have not acted on, and act on it now.")}
+func pointer(message string) []acp.ContentBlock {
+	return []acp.ContentBlock{acp.TextBlock("A message for you is already in this conversation, above, and no turn was started for it. Its ID is `" + message + "`.")}
+}
+
+func pointingPrompt(message string, place Place, existing *launcherwire.ExistingMessage) []acp.ContentBlock {
+	var where []string
+	switch {
+	case place.Row == "" && existing != nil:
+		place.Row = existing.Row
+		if existing.Turn != "" {
+			where = append(where, "It came during the turn `"+existing.Turn+"`.")
+		}
+	case place.Later == 0:
+		where = append(where, "It is the newest message above.")
+	case place.Later == 1:
+		where = append(where, "One newer message came after it.")
+	default:
+		where = append(where, fmt.Sprintf("%d newer messages came after it.", place.Later))
+	}
+	if place.Row != "" {
+		where = append(where, "In the file of this conversation, its row has the ID `"+place.Row+"`.")
+	}
+	where = append(where, "Read that message, and act on it now. Each newer message that waits gets a turn of its own.")
+	return append(pointer(message), acp.TextBlock(strings.Join(where, " ")))
 }
 
 func missingBlock(block acp.ContentBlock) acp.ContentBlock {

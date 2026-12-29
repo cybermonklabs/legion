@@ -1,6 +1,10 @@
 package agentrun_test
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -9,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 const again = "run `dispatch start-task` again"
@@ -80,6 +85,120 @@ func TestInterruptedTurnThatSavedAWaitIsNotOwed(t *testing.T) {
 		wantPrompts(t, r, "Do it.")
 		if len(r.daemon.waits) != 1 {
 			t.Fatalf("the daemon got the wait %d times, want once", len(r.daemon.waits))
+		}
+	})
+}
+
+func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
+	t.Helper()
+	kept, err := journal.Open(r.settings.Journal, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	begun, err := kept.BeginTurn(journal.KindWork, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return begun.ID
+}
+
+func wrotePrompt(t *testing.T, r *rig, text string) {
+	t.Helper()
+	row, err := json.Marshal(map[string]any{
+		"type": "user", "uuid": "0d5a1f0e-3f0a-4f7e-9c0b-7a4f5b1a2c3d", "origin": map[string]any{"kind": "human"}, "timestamp": time.Now().UTC(),
+		"message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": text}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(r.agent.ConfigDir, "projects", "-scripted", r.opened+".jsonl"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(append(row, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMessageOfAnOpenTurnIsProvedByItsOwnContent(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		wrote string
+		sent  bool
+	}{
+		"nothing after the start of the turn": {},
+		"another prompt":                      {wrote: "Something else."},
+		"a prompt with more than the message": {wrote: "Do it. But first, ask."},
+		"the message itself":                  {wrote: "Do it.", sent: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.turn("m0", "Earlier work.").next()
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				open := diedWithAnOpenTurn(t, r, "m1")
+				if tc.wrote != "" {
+					wrotePrompt(t, r, tc.wrote)
+				}
+				r.launch()
+				started, ok := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted)
+				for try := 0; !ok && try < 5; try++ {
+					pass(time.Minute)
+					started, ok = r.turn("m1", "Do it.").next().(launcherwire.TurnStarted)
+				}
+				if !ok {
+					t.Fatal("the message m1 never started")
+				}
+				pass(time.Minute)
+				shown := r.agent.Shown(r.opened)
+				if !slices.Contains(shown, "Do it.") {
+					t.Fatalf("the message m1 is lost: the runner says that it started, and the conversation holds only %q", shown)
+				}
+				if proved := started.Turn == open; proved != tc.sent {
+					t.Fatalf("the turn that was open at the crash counts as the turn of m1: %t, want %t", proved, tc.sent)
+				}
+				if again := slices.Contains(r.prompts()[1:], "Do it."); again == tc.sent {
+					t.Fatalf("the message m1 was sent after the crash: %t, want %t", again, !tc.sent)
+				}
+			})
+		})
+	}
+}
+
+func TestOldMessageWithTheSameTextIsNotTheOneThatWaits(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.Until(finish)
+			}
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m0", "Run the tests.").next()
+		pass(time.Second)
+		r.turn("m1", "Do it.").next()
+		if answer, busy := r.turn("m2", "Run the tests.").next().(launcherwire.TurnBusy); !busy {
+			t.Fatalf("got the answer %+v, want busy", answer)
+		}
+		close(finish)
+		pass(time.Second)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.launch()
+		r.turn("m2", "Run the tests.").next()
+		if prompts := r.prompts(); prompts[len(prompts)-1] != "Run the tests." {
+			t.Fatalf("the message m2 is lost: its prompt sends the agent back to an older message with the same text, which had its turn: %q", prompts)
 		}
 	})
 }

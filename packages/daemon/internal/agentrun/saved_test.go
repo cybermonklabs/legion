@@ -1,9 +1,13 @@
 package agentrun_test
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -128,9 +132,10 @@ func TestReportWithoutAnAnswerComesAgain(t *testing.T) {
 		if tries < 10 || tries > 100 {
 			t.Fatalf("the report was sent %d times in an hour", tries)
 		}
-		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		wantReasons(t, r)
 		r.host.refuse("all", false)
 		pass(5 * time.Minute)
+		wantReasons(t, r, launcherwire.EndReasonCompleted)
 		if _, err := os.Stat(filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix)); err != nil {
 			t.Fatalf("the report has no answer: %v", err)
 		}
@@ -138,6 +143,337 @@ func TestReportWithoutAnAnswerComesAgain(t *testing.T) {
 		pass(time.Hour)
 		if got := len(r.host.ran("resend")); got != tries {
 			t.Fatalf("a report with an answer was sent %d times more", got-tries)
+		}
+	})
+}
+
+func TestEndWaitsUntilItsReportIsTaken(t *testing.T) {
+	t.Parallel()
+	for name, saved := range map[string]func() launcherwire.SavedRequest{
+		"a report": func() launcherwire.SavedRequest { return report() },
+		"a wait":   func() launcherwire.SavedRequest { return wait() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						r.save(saved())
+					}
+					return agentruntest.Outcome{}
+				}
+				away := func(away bool) {
+					r.host.refuse("all", away)
+					r.daemon.set(func(d *daemon) { d.noWaits = away })
+				}
+				r.launch()
+				first := r.turn("m0", "Before it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				away(true)
+				second := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Hour)
+				third := r.turn("m2", "And this.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Hour)
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				pass(time.Hour)
+				if ends := r.daemon.ends(); len(ends) != 1 || ends[0].Turn != first {
+					t.Fatalf("the daemon got %d ends while Dispatch was away, want only the end of the turn before: it now decides about a turn that saved %s which Dispatch never got", len(ends), name)
+				}
+				away(false)
+				pass(time.Hour)
+				var got []string
+				for _, end := range r.daemon.ends() {
+					got = append(got, end.Turn)
+				}
+				if want := []string{first, second, third}; !slices.Equal(got, want) {
+					t.Fatalf("after Dispatch came back, the daemon has the ends of the turns %q, want each once and in order: %q", got, want)
+				}
+			})
+		})
+	}
+}
+
+func TestWaitHoldsAnEndOnlyWhenTheDaemonTakesWaits(t *testing.T) {
+	t.Parallel()
+	for name, takes := range map[string]bool{"a daemon that takes none": false, "a daemon that takes them and is away": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var key string
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "m0" {
+						key = r.save(wait())
+					}
+					return agentruntest.Outcome{}
+				}
+				r.daemon.untaken, r.daemon.noWaits = !takes, takes
+				r.launch()
+				var turns []string
+				for _, message := range []string{"m0", "m1", "m2", "m3"} {
+					turns = append(turns, r.turn(message, message).next().(launcherwire.TurnStarted).Turn)
+					pass(time.Minute)
+				}
+				told := func() (got []string) {
+					for _, end := range r.daemon.ends() {
+						got = append(got, end.Turn)
+					}
+					return got
+				}
+				if takes {
+					if got := told(); len(got) != 0 {
+						t.Fatalf("the daemon got the ends of the turns %q before the wait of the first one", got)
+					}
+					r.daemon.set(func(d *daemon) { d.noWaits = false })
+					pass(time.Hour)
+				}
+				if got := told(); !slices.Equal(got, turns) {
+					t.Fatalf("a wait holds back the end of its turn and each later end: the daemon has the ends of the turns %q, want each once and in order: %q", got, turns)
+				}
+				if saved := r.daemon.ends()[0].Saved; !slices.Equal(saved, []string{key}) {
+					t.Fatalf("the first end names the saved requests %q, want the wait %s", saved, key)
+				}
+				if !takes {
+					if _, err := os.Stat(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)); err != nil {
+						t.Fatalf("the wait that no daemon took is lost: %v", err)
+					}
+					r.daemon.set(func(d *daemon) { d.untaken = false })
+					pass(time.Hour)
+					if len(r.daemon.waits) != 1 {
+						t.Fatalf("a daemon that takes waits got the saved one %d times, want once", len(r.daemon.waits))
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestReportCountsForItsOwnTurnOnly(t *testing.T) {
+	t.Parallel()
+	for name, crash := range map[string]bool{"in one run": false, "after a crash": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var key string
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch turn.Text() {
+					case "The first.":
+						key = r.save(report())
+					case "The third.":
+						if crash {
+							return turn.Hold()
+						}
+						return agentruntest.Overloaded()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				for _, message := range []string{"The first.", "The second.", "The third."} {
+					r.turn(message, message).next()
+					synctest.Wait()
+				}
+				if crash {
+					r.dies()
+				}
+				pass(time.Minute)
+				ends := r.daemon.ends()
+				if len(ends) < 3 || !slices.Equal(ends[0].Saved, []string{key}) || len(ends[1].Saved) != 0 {
+					t.Fatalf("the daemon got the ends %+v, want the report with the first turn alone", ends)
+				}
+				if len(ends[2].Saved) != 0 || len(r.prompts()) != 4 {
+					t.Fatalf("the work of the third turn is lost: the report of the first one, %s, counts for it (%q), so it gets no other try, and the prompts are %q", key, ends[2].Saved, r.prompts())
+				}
+			})
+		})
+	}
+}
+
+func TestKeyBelongsToOneTurnAcrossARestart(t *testing.T) {
+	t.Parallel()
+	for name, dies := range map[string]bool{"when the third turn ends": false, "when the launcher dies in the third turn": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				began := time.Now()
+				var key string
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch turn.Text() {
+					case "The first.":
+						key = r.save(report())
+					case "The third.":
+						if dies {
+							return turn.Hold()
+						}
+						return agentruntest.Overloaded()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "The first.").next()
+				synctest.Wait()
+				r.turn("m2", "The second.").next()
+				synctest.Wait()
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				r.turn("m3", "The third.").next()
+				synctest.Wait()
+				if dies {
+					r.dies()
+				}
+				ends := r.daemon.ends()
+				if len(ends) < 3 || !slices.Equal(ends[0].Saved, []string{key}) || ends[2].At.Sub(began) >= time.Second {
+					t.Fatalf("the daemon got the ends %+v, want those of three turns in the same second, and the report %s with the first one", ends, key)
+				}
+				if len(ends[2].Saved) != 0 {
+					t.Fatalf("the work of the third turn is lost: the report %s of the first turn counts for it too, after the restart", key)
+				}
+				pass(time.Minute)
+				if prompts := r.prompts(); len(prompts) != 4 {
+					t.Fatalf("the third turn saved no report, so its work goes on, and the prompts are %q", prompts)
+				}
+			})
+		})
+	}
+}
+
+func TestUnreadableRequestAcrossARestart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var log bytes.Buffer
+		r.settings.Log = slog.New(slog.NewTextHandler(&log, nil))
+		var key string
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "The first." {
+				key = r.save(report())
+				if err := os.WriteFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix), []byte("{"), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			return agentruntest.Outcome{}
+		}
+		r.daemon.down = true
+		r.launch()
+		var turns []string
+		for _, message := range []string{"The first.", "The second."} {
+			turns = append(turns, r.turn(message, message).next().(launcherwire.TurnStarted).Turn)
+			pass(time.Minute)
+		}
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		log.Reset()
+		r.daemon.set(func(d *daemon) { d.down, d.answer = false, agentrun.StartAnswer{Launch: firstLaunch} })
+		r.launch()
+		turns = append(turns, r.turn("The third.", "The third.").next().(launcherwire.TurnStarted).Turn)
+		pass(time.Minute)
+		if answer, waits := r.startTask().(launcherwire.MustWait); !waits || r.daemon.asked != 0 {
+			t.Fatalf("the agent may start its finished work again after the restart: got the answer %+v", answer)
+		}
+		var got []string
+		for _, end := range r.daemon.ends() {
+			got = append(got, end.Turn)
+		}
+		if !slices.Equal(got, turns) {
+			t.Fatalf("the daemon got the ends of the turns %q, want each once and in order: %q", got, turns)
+		}
+		if saved := r.daemon.ends()[0].Saved; !slices.Equal(saved, []string{key}) {
+			t.Fatalf("the first end names the saved requests %q, want %s", saved, key)
+		}
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		if logged := log.String(); !strings.Contains(logged, "level=ERROR") || !strings.Contains(logged, "key="+key) {
+			t.Fatalf("the log does not say that the request %s cannot be read:\n%s", key, logged)
+		}
+	})
+}
+
+func TestUnreadableReportHoldsTheTaskBack(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range map[string]func(*testing.T, *rig, string) (repair func() error){
+		"a file that is no request": func(t *testing.T, r *rig, key string) func() error {
+			path := filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data[:len(data)/2], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return func() error { return os.WriteFile(path, data, 0o600) }
+		},
+		"a directory that cannot be read": func(t *testing.T, r *rig, _ string) func() error {
+			kept := r.settings.Saved + ".kept"
+			if err := errors.Join(os.Rename(r.settings.Saved, kept), os.WriteFile(r.settings.Saved, nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			return func() error { return errors.Join(os.Remove(r.settings.Saved), os.Rename(kept, r.settings.Saved)) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
+				repair := spoil(t, r, r.save(report()))
+				if answer, waits := r.startTask().(launcherwire.MustWait); !waits || answer.Reason == "" || r.daemon.asked != 0 {
+					t.Fatalf("the agent may start its finished work again: a saved report could not be read, and the runner took that as no report (the daemon was asked %d times)", r.daemon.asked)
+				}
+				if err := repair(); err != nil {
+					t.Fatal(err)
+				}
+				if _, may := r.startTask().(launcherwire.MayStart); !may {
+					t.Fatal("the agent may not start after its report could be read and has its answer")
+				}
+			})
+		})
+	}
+}
+
+func TestUnreadableReportStaysWithItsTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var path string
+		var data []byte
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			path = filepath.Join(r.settings.Saved, r.save(report())+launcherwire.SavedRequestSuffix)
+			var err error
+			if data, err = os.ReadFile(path); err != nil {
+				t.Error(err)
+			}
+			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+				t.Error(err)
+			}
+			return agentruntest.Overloaded()
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour)
+		if prompts, ends := r.prompts(), r.daemon.ends(); len(prompts) != 1 || len(ends) != 1 || len(ends[0].Saved) != 1 {
+			t.Fatalf("a turn saved a report that cannot be read, and the runner went on as if it had none: the prompts are %q, and the daemon got the ends %+v", prompts, ends)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pass(time.Hour)
+		if _, err := os.Stat(strings.TrimSuffix(path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix); err != nil {
+			t.Fatalf("the report has no answer after it could be read again: %v", err)
 		}
 	})
 }

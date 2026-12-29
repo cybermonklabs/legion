@@ -9,6 +9,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
 )
 
 type store struct {
@@ -112,6 +113,21 @@ func (a *Agent) Shown(conversation string) []string {
 func (a *Agent) Put(conversation, text string) {
 	store{directory: a.ConfigDir, conversation: conversation}.write(map[string]any{
 		"type":       "attachment",
-		"attachment": map[string]any{"type": "queued_command", "prompt": []acp.ContentBlock{acp.TextBlock(text)}, "origin": map[string]any{"kind": "human"}},
+		"uuid":       uuid.NewString(),
+		"attachment": map[string]any{"type": "queued_command", "prompt": written([]acp.ContentBlock{acp.TextBlock(text)}), "origin": map[string]any{"kind": "human"}},
 	})
+}
+
+func written(blocks []acp.ContentBlock) []any {
+	content := []any{}
+	for _, block := range blocks {
+		if block.Image != nil {
+			content = append(content, map[string]any{"type": "image", "source": map[string]any{
+				"type": "base64", "data": block.Image.Data, "media_type": block.Image.MimeType,
+			}})
+			continue
+		}
+		content = append(content, block)
+	}
+	return content
 }

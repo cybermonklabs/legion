@@ -41,6 +41,7 @@ type rig struct {
 	stop     context.CancelFunc
 	ended    chan error
 	watch    func()
+	wrap     func(agentrun.Program) agentrun.Program
 }
 
 func newRig(t *testing.T) *rig {
@@ -97,7 +98,10 @@ func (r *rig) program() *claudecode.Claude {
 
 func (r *rig) launch() {
 	r.t.Helper()
-	program := r.program()
+	var program agentrun.Program = r.program()
+	if r.wrap != nil {
+		program = r.wrap(program)
+	}
 	r.runs++
 	r.settings.Run = "g" + strconv.Itoa(r.runs)
 	r.settings.Conversation = r.opened
@@ -149,6 +153,23 @@ func (r *rig) crash() {
 	if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
 		r.t.Fatalf("the runner returned %v after the end of its program, want ErrProgramEnded", err)
 	}
+}
+
+func (r *rig) dies() {
+	r.t.Helper()
+	died := r.settings.Journal + ".died"
+	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
+		r.t.Fatal(err)
+	}
+	told := r.daemon.ends()
+	if err := r.end(); err != nil {
+		r.t.Fatal(err)
+	}
+	r.daemon.set(func(d *daemon) { d.got = told })
+	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
+		r.t.Fatal(err)
+	}
+	r.launch()
 }
 
 func (r *rig) turn(message, text string) *stream[launcherwire.TurnAnswer] {
@@ -221,6 +242,20 @@ func wait() launcherwire.SavedWait {
 		Body: `{"waiting_on":"CI","wake_at":"2000-01-01T01:00:00Z","own_job":false}`, Issue: "LEG-7", Attempt: "a1",
 		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Second),
 	}
+}
+
+func (r *rig) lastPrompt() (blocks []acp.ContentBlock) {
+	r.t.Helper()
+	for _, request := range slices.Backward(r.agent.Requests()) {
+		if request.Method == acp.AgentMethodSessionPrompt {
+			var prompt acp.PromptRequest
+			if err := json.Unmarshal(request.Params, &prompt); err != nil {
+				r.t.Fatal(err)
+			}
+			return prompt.Prompt
+		}
+	}
+	return nil
 }
 
 type stream[A any] struct {
@@ -458,6 +493,8 @@ type daemon struct {
 	waits    []launcherwire.SavedWait
 	asked    int
 	down     bool
+	noWaits  bool
+	untaken  bool
 	answer   agentrun.StartAnswer
 	onEnd    func()
 	onChange func(agentrun.State)
@@ -512,8 +549,11 @@ func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 func (d *daemon) DeclareWait(_ context.Context, wait launcherwire.SavedWait) (int, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.untaken {
+		return 0, "", agentrun.ErrWaitNotTaken
+	}
 	d.waits = append(d.waits, wait)
-	if d.down {
+	if d.down || d.noWaits {
 		return 0, "", errDown
 	}
 	return 201, `{"declared":true}`, nil

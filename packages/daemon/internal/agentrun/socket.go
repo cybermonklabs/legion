@@ -216,7 +216,7 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 		return wait("This agent is being ended. There is nothing to start now.")
 	}
 	if r.sendReports(ctx) {
-		return wait("Dispatch has not confirmed a report that you saved. It is sent again until it has an answer. There is nothing to start until then.")
+		return wait("A report that you saved has no answer of Dispatch yet, or cannot be read. The launcher tries again until it has one. There is nothing to start until then.")
 	}
 	answer, err := r.daemon.StartTask(ctx)
 	switch {
