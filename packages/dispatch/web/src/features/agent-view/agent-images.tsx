@@ -9,8 +9,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { isAgentHistoryNoAnswer } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { surfaceMutedBg } from "../../theme/shell-classes";
+import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { formatArtifactBytes } from "../artifacts/file-words";
 import type { PictureSession } from "./agent-images-part";
 import { ImageFilename, ImageMark, ImagePreview, ImageRoot } from "./assistant-ui/image";
@@ -73,7 +72,7 @@ function ShownImage({
           {!bytes.isError ? (
             <span className="sr-only">Loading the image…</span>
           ) : refused ? (
-            <p className={`text-sm ${textMutedOnCanvas}`}>This image cannot be shown.</p>
+            <p className={`text-sm ${textMutedOnSurfaceMuted}`}>This image cannot be shown.</p>
           ) : (
             <QueryError
               alert={false}
