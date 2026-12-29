@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
-import { heldChoice, heldField } from "../../components/held-press";
+import { heldChoice, heldField, heldOrDisabled } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
   hasFocusVisibleRing,
@@ -121,7 +121,7 @@ export function EditTokenDialog({
               Cancel
             </button>
             {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
-            <button aria-disabled={saving || undefined} className={submitButton} type="submit">
+            <button className={submitButton} type="submit" {...heldOrDisabled(saving, false)}>
               {saving ? "Saving…" : "Save"}
             </button>
           </>

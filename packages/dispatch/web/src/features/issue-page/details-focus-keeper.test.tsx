@@ -585,7 +585,7 @@ function FailedRow({ read }: { read: () => Promise<string> }): ReactNode {
   );
 }
 
-test("a Retry whose read failed again is answered: a read that answers on its own and takes the line away leaves the focus on the page's body", async () => {
+test("a Retry whose read failed again keeps its press for the next answer: a read that answers on its own and takes the line away hands the focus on", async () => {
   const restore = chromiumLayout();
   const reads: ReturnType<typeof Promise.withResolvers<string>>[] = [];
   const read = () => {
@@ -614,7 +614,9 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
     await act(async () => reads[2]?.resolve("The row"));
     await settled();
     expect(retry.isConnected, "the read that answered left the line").toBe(false);
-    expect(focusName(), "a read the reader did not press for took Retry away").toBe(PAGE);
+    expect(focusName(), "the answer that Retry had asked for left the focus on the page").toBe(
+      "Copy link"
+    );
   } finally {
     box.unmount();
     client.clear();

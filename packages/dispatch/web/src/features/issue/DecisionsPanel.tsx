@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
+import { usePageRead } from "../../api/page-error";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { decisionUnsureAccent } from "../../theme/classes";
 import {
   card,
@@ -322,7 +324,9 @@ export function DecisionsPanel({
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const view = useQuery(issueDecisionsQuery(issueKey, true));
+  const decisions = issueDecisionsQuery(issueKey, true);
+  const view = useQuery(decisions);
+  const read = usePageRead(decisions.queryKey, view);
   const spec = artifacts.find((artifact) => artifact.primary && artifact.kind === "doc");
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(
     view.data?.entries
@@ -337,17 +341,11 @@ export function DecisionsPanel({
         shown: withStatementTexts(fromEntry(entry), statementExcerpt),
       }));
   }, [artifacts, issueKey, spec?.id, statementExcerpt, view.data?.entries]);
-  if (view.isPending) {
-    return <LoadingSkeleton label="Decisions loading" />;
+  if (read.replaced) {
+    return <PageError message="Could not load the decisions." reads={[read]} />;
   }
-  if (view.isError) {
-    return (
-      <QueryError
-        message="Could not load the decisions."
-        onRetry={() => void view.refetch()}
-        retrying={view.isFetching}
-      />
-    );
+  if (view.data === undefined) {
+    return <LoadingSkeleton label="Decisions loading" />;
   }
   const entries = view.data.entries ?? [];
   const questions = entries.filter((entry) => entry.answer_state === "open");
@@ -358,6 +356,7 @@ export function DecisionsPanel({
   const replaced = rows.filter((row) => row.decision.replaced);
   return (
     <div className="space-y-4">
+      <RefreshFailed reads={[read]} what="the decisions" />
       {entries.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`} {...{ elementtiming: "issue-panel-empty" }}>
           This issue has no decisions yet.

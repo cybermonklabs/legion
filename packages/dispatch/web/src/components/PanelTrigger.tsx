@@ -5,7 +5,7 @@ import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../t
 import { AnchoredPanel } from "./AnchoredPanel";
 import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
-import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, armHeldControl, armPickFrom, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 
 export const PANEL_FRAME =
@@ -79,8 +79,11 @@ export function PanelTrigger({
     }
   );
   const close = () => {
+    const opener = trigger.current;
     onOpenChange(false);
-    trigger.current?.focus();
+    if (opener === null) return;
+    opener.focus();
+    armPickFrom(opener);
   };
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
   const pressWhileOpen = pressClosesToTrigger ? close : () => onOpenChange(false);

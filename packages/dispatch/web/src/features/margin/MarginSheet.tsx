@@ -1,7 +1,9 @@
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
+import type { PageRead } from "../../api/page-error";
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import type { ButtonRead } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -63,8 +65,6 @@ export interface MarginSheetModel {
     discardKeptDraft: (away: AwayDraft) => void;
     onUnpin: (eventId: number) => void;
     onUnpinConversation: (id: string) => void;
-    onRetryAnsweredAsk: (() => void) | undefined;
-    onRetryComments: () => void;
     onRetryIssue: () => void;
     onToggleThread: (key: string) => void;
     onEditingChange: (id: string | undefined) => void;
@@ -73,17 +73,17 @@ export interface MarginSheetModel {
   composer: MarginComposer | undefined;
   items: {
     actionFailure: CommentActionFailure | undefined;
+    answeredAsksReads: readonly PageRead[];
     answeredAsksPending: boolean;
     arriving: boolean;
-    commentsError: boolean;
-    commentsFetching: boolean;
+    commentsFailure: PageRead | undefined;
+    decisionsFailure: PageRead | undefined;
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
-    issueError: boolean;
-    issueFetching: boolean;
+    issueFailure: ButtonRead | undefined;
     owner: MarginOwner | undefined;
     issuePending: boolean;
     keptDrafts: readonly AwayDraft[];
@@ -93,6 +93,7 @@ export interface MarginSheetModel {
     pendingActionIds: ReadonlySet<string>;
     pinned: DispatchEvent[];
     pinnedConversations: PinnedConversationCard[];
+    pinnedReads: readonly PageRead[];
     pinnedIds: string[];
     resolvedThreads: Thread[];
     foldedAskCount: number;
@@ -155,17 +156,17 @@ export function MarginSheet({
     composer,
     items: {
       actionFailure,
+      answeredAsksReads,
       answeredAsksPending,
       arriving,
-      commentsError,
-      commentsFetching,
+      commentsFailure,
+      decisionsFailure,
       commentsPending,
       decisions,
       historicalAsks,
       marginRef,
       isClosed,
-      issueError,
-      issueFetching,
+      issueFailure,
       owner,
       issuePending,
       keptDrafts,
@@ -173,6 +174,7 @@ export function MarginSheet({
       pendingActionIds,
       pinned,
       pinnedConversations,
+      pinnedReads,
       pinnedIds,
       needsYou,
       onSelectCard,
@@ -402,13 +404,14 @@ export function MarginSheet({
               {owner?.kind === "issue" && visibleArtifact === undefined && issuePending ? (
                 <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading margin…</p>
               ) : null}
-              {owner?.kind === "issue" && visibleArtifact === undefined && issueError ? (
+              {owner?.kind === "issue" &&
+              visibleArtifact === undefined &&
+              issueFailure !== undefined ? (
                 <div className="pt-3">
                   <QueryError
                     message="Could not load this issue's margin."
                     onRetry={actions.onRetryIssue}
-                    retryLabel={issueFetching ? "Retrying…" : "Retry"}
-                    retrying={issueFetching}
+                    reads={[issueFailure]}
                   />
                 </div>
               ) : null}
@@ -416,6 +419,7 @@ export function MarginSheet({
                 <PinnedTab
                   conversations={pinnedConversations}
                   events={pinned}
+                  reads={pinnedReads}
                   onUnpin={actions.onUnpin}
                   onUnpinConversation={actions.onUnpinConversation}
                   pinnedIds={pinnedIds}
@@ -478,11 +482,12 @@ export function MarginSheet({
           visibleArtifact !== undefined ? (
             <CommentsTab
               actionFailure={actionFailure}
+              answeredAsksReads={answeredAsksReads}
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
-              commentsError={commentsError}
-              commentsFetching={commentsFetching}
+              commentsFailure={commentsFailure}
+              decisionsFailure={decisionsFailure}
               commentsPending={commentsPending}
               decisions={decisions}
               expandedThreadKey={selection.expandedThreadKey}
@@ -500,8 +505,6 @@ export function MarginSheet({
               onAction={actions.onAction}
               onEdit={actions.onEdit}
               onRetryAction={actions.onRetryAction}
-              onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
-              onRetryComments={actions.onRetryComments}
               onSelectCard={onSelectCard}
               onToggleResolved={actions.onToggleResolved}
               onToggleThread={(key) => {

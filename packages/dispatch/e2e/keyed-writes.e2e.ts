@@ -988,6 +988,12 @@ test("alice's write queued behind her held one sends nothing once bob signs in f
     await page.goto(`/issues/${issue.key}`);
     await expect(page.getByRole("button", { name: "Edit labels" })).toBeVisible();
     await queueBehindAHeldStatus(page, issue.key, "alice-only");
+    const prompts: string[] = [];
+    page.on("dialog", (dialog) => {
+      prompts.push(dialog.type());
+      void dialog.accept();
+    });
+    const reloaded = page.waitForEvent("load");
 
     const other = await alice.newPage();
     const bobSignedIn = Date.now();
@@ -1002,6 +1008,9 @@ test("alice's write queued behind her held one sends nothing once bob signs in f
         })
       )
       .toBe("bob");
+    await reloaded;
+    await expect(page.getByText("Signed in as bob")).toBeVisible();
+    expect(prompts, "bob was asked about alice's writes").toEqual([]);
     await expect(pendingWrites(page)).toHaveCount(0);
     await expect.poll(() => keptWrites(page)).toBe(0);
     await page.clock.runFor(30_000);
@@ -1106,6 +1115,12 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
     await pickFromList(headerStatus(page), "Todo");
     await expect(pendingWrites(page).getByRole("status")).toHaveText("Saving 1 change…");
     await expect.poll(() => keptWrites(page)).toBe(1);
+    const prompts: string[] = [];
+    page.on("dialog", (dialog) => {
+      prompts.push(dialog.type());
+      void dialog.accept();
+    });
+    const reloaded = page.waitForEvent("load");
 
     const other = await alice.newPage();
     await other.goto(devSignInPath("bob"));
@@ -1121,6 +1136,9 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
       .toBe("bob");
     network.end();
 
+    await reloaded;
+    await expect(page.getByText("Signed in as bob")).toBeVisible();
+    expect(prompts, "bob was asked about alice's write").toEqual([]);
     await expect(pendingWrites(page)).toHaveCount(0, { timeout: 45_000 });
     await expect.poll(() => keptWrites(page)).toBe(0);
     expect(logins.every((login) => login === "alice")).toBe(true);

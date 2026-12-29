@@ -32,7 +32,7 @@ import {
   notingReads,
   type ReadHold,
 } from "../../api/query-client";
-import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
+import { pressOfSave, pressSaveStarts, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
   refusedByDispatch,
@@ -180,11 +180,14 @@ function endHold(context: MutationFunctionContext, refused = false): void {
   pressHolds.delete(context);
 }
 
-const madeUnder = new WeakMap<object, { readonly press: WritePress; readonly out: () => void }>();
+const madeUnder = new WeakMap<
+  object,
+  { readonly press: WritePress; readonly out: (landed: boolean) => void }
+>();
 
 function madeNow(made: object): void {
-  const press = pressOfWrite();
-  madeUnder.set(made, { out: pressWriteOut(press), press });
+  const press = pressOfSave();
+  madeUnder.set(made, { out: pressSaveStarts(press), press });
 }
 
 const landingReads = new WeakMap<MutationFunctionContext, Promise<void>[]>();
@@ -440,8 +443,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         const made = madeUnder.get(press);
         madeUnder.delete(press);
         const reads = mayHaveLanded ? (landingReads.get(context) ?? []) : [];
-        if (reads.length === 0) made?.out();
-        else void Promise.all(reads).then(made?.out);
+        if (reads.length === 0) made?.out(mayHaveLanded);
+        else void Promise.all(reads).then(() => made?.out(true));
       }
     },
     onSuccess:

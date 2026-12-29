@@ -7,7 +7,10 @@ import { type ReactNode, useState } from "react";
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
+import { AGENT_LIST_REFILLING, ApiError } from "../api/client";
+import { readFailed } from "../api/page-error";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { DetailsErrorLine } from "../features/issue-page/details-error";
 import { QueryError } from "./QueryError";
 
 function Read({ read }: { read: () => Promise<string> }): ReactNode {
@@ -106,3 +109,86 @@ test.each([
     stopFocusFixup();
   }
 });
+
+function ReadBelowWrite({ deleteAgain }: { deleteAgain: () => void }): ReactNode {
+  const [error, setError] = useState<Error | null>(new Error("down"));
+  return (
+    <main>
+      <button type="button">Back</button>
+      <QueryError
+        message="Dispatch did not say whether the source was deleted."
+        onRetry={deleteAgain}
+        retryLabel="Delete again"
+      />
+      {error === null ? null : (
+        <QueryError
+          message="Could not load the sources."
+          onRetry={() => setError(null)}
+          reads={[{ error, fetchStatus: "idle" }]}
+        />
+      )}
+    </main>
+  );
+}
+
+test("a read's Retry that goes hands the focus past the Retry of a write, which sends at the next key", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  let sent = 0;
+  const view = render(<ReadBelowWrite deleteAgain={() => (sent += 1)} />);
+  try {
+    const user = userEvent.setup();
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
+    await user.keyboard(" ");
+    expect(sent).toBe(0);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+  }
+});
+
+test.each([
+  ["QueryError", QueryError],
+  ["DetailsErrorLine", DetailsErrorLine],
+])(
+  "%s says that the agent list is refilling also while its Retry reads again",
+  async (_name, Line) => {
+    const second = Promise.withResolvers<string>();
+    let reads = 0;
+    const read = (): Promise<string> => {
+      reads += 1;
+      if (reads > 1) return second.promise;
+      return Promise.reject(
+        new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING })
+      );
+    };
+    function Subscribers(): ReactNode {
+      const query = useQuery({ queryFn: read, queryKey: ["subscribers"] });
+      if (!readFailed(query)) return <p>{query.data}</p>;
+      const { error, refetch } = query;
+      const again = Line === QueryError ? { reads: [query] } : { retrying: query.isFetching };
+      return <Line {...again} error={error} message="Unreachable" onRetry={() => void refetch()} />;
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Subscribers />
+      </QueryClientProvider>
+    );
+    try {
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Retry" }));
+      await screen.findByRole("button", { name: "Retrying…" });
+      expect(screen.getByTestId("agent-list-refilling")).toHaveTextContent(AGENT_LIST_REFILLING);
+      expect(screen.queryByText("Unreachable")).toBeNull();
+      await act(async () => second.resolve("Two agents"));
+      expect(await screen.findByText("Two agents")).toBeTruthy();
+    } finally {
+      disarm();
+      view.unmount();
+      client.clear();
+    }
+  }
+);

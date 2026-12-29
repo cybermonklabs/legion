@@ -45,7 +45,6 @@ import {
 } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerArtifactReviews,
@@ -81,11 +80,13 @@ import {
   myAnswersQuery,
   projectsQuery,
 } from "../../api/queries";
+import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   ApprovalGateLine,
   Artifact,
   ArtifactReview,
+  ArtifactVersionText,
   Ask,
   AskRead,
   AskSnooze,
@@ -5243,6 +5244,7 @@ test("beside the column, a live read that takes the last row away with nothing o
 
 test("Inbox shows an alert when Mark all read is stopped", async () => {
   const reads = listThreads(1);
+  const thread = spyOn(api, "getComment").mockReturnValue(new Promise<never>(() => {}));
   answerInboxReads().mockRejectedValue(
     new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
   );
@@ -5259,6 +5261,7 @@ test("Inbox shows an alert when Mark all read is stopped", async () => {
   } finally {
     realClock();
     unmount();
+    thread.mockRestore();
     reads();
   }
 });
@@ -7181,35 +7184,42 @@ test("a burst selects its landing before the pane and address change", async () 
 test.each([
   { from: "ask-a", key: "j", next: "ask-b" },
   { from: "ask-b", key: "k", next: "ask-a" },
-])("0 selects Other after $key while the next split pane is still pending", async ({ from, key, next }) => {
-  const restoreWidth = setInboxViewport({ width: 1024 });
-  const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
-    inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
-  ];
-  const mocks = [spyOn(api, "getInbox").mockResolvedValue(rows), mockAskReads(rows), mockIssueReads()];
-  const { posted, restore: restoreScheduler } = stubScheduler();
-  const { unmount } = renderInbox(`/?group=none&item=${from}`);
-  try {
-    const pane = within(await screen.findByTestId("inbox-pane"));
-    await pane.findByTestId(`ask-${from}`);
-    act(() => fireEvent.keyDown(document.body, { key }));
-    expect(selectedIds()).toEqual([next]);
-    expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
-    expect(posted.at(-1)?.signal.aborted).toBe(false);
+])(
+  "0 selects Other after $key while the next split pane is still pending",
+  async ({ from, key, next }) => {
+    const restoreWidth = setInboxViewport({ width: 1024 });
+    const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
+      inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
+    ];
+    const mocks = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+    ];
+    const { posted, restore: restoreScheduler } = stubScheduler();
+    const { unmount } = renderInbox(`/?group=none&item=${from}`);
+    try {
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      await pane.findByTestId(`ask-${from}`);
+      act(() => fireEvent.keyDown(document.body, { key }));
+      expect(selectedIds()).toEqual([next]);
+      expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
+      expect(posted.at(-1)?.signal.aborted).toBe(false);
 
-    act(() => fireEvent.keyDown(document.body, { key: "0" }));
-    const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
-    expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
-    expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
-  } finally {
-    unmount();
-    restoreScheduler();
-    restoreWidth();
-    for (const mock of mocks) mock.mockRestore();
+      act(() => fireEvent.keyDown(document.body, { key: "0" }));
+      const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
+      expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
+      expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
+    } finally {
+      unmount();
+      restoreScheduler();
+      restoreWidth();
+      for (const mock of mocks) mock.mockRestore();
+    }
   }
-});
+);
 
 test("pointer Dismiss writes the displayed thread while the next pane has not committed", async () => {
   const narrow = widenToReadingPane();
@@ -8118,6 +8128,87 @@ test("a live update that takes the open item away after the press redraw settled
     getInbox.mockRestore();
   }
 });
+
+test.each([
+  ["whose read then fails", false],
+  ["whose read had failed before", true],
+])(
+  "beside the list, another person's removal of the thread that the reader's own dismiss had opened, while that dismiss is out, leaves the focus on the body when the next thread, %s, draws its error",
+  async (_what, failedBefore) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const rows = [
+      replyRow("c1"),
+      replyRow("c5", { subject: "Second thread" }),
+      replyRow("c9", { subject: "Third thread" }),
+    ];
+    let served = rows;
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const getReplies = spyOn(api, "listMyReplies").mockImplementation(async () => ({
+      as_of: "2026-10-12T02:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: served,
+      total: served.length,
+    }));
+    const getIssue = mockIssueReads();
+    const getComment = mockCommentThreadReads([]);
+    const sent = Promise.withResolvers<void>();
+    const dismiss = answerInboxDismisses().mockImplementation(async () => {
+      await sent.promise;
+      return { dismissed: 1 };
+    });
+    const stopFixup = emulateChromiumFocusFixup();
+    const { queryClient, unmount } = renderInbox("/?item=reply:c1", {
+      client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+      main: true,
+    });
+    try {
+      const first = await screen.findByTestId("inbox-pane-scroller");
+      if (failedBefore) {
+        const failed = { queryFn: () => api.getComment("c9"), queryKey: ["comment", "c9"] };
+        await act(() => queryClient.fetchQuery(failed).catch(() => undefined));
+      }
+      act(() => first.focus());
+      await user.keyboard("e");
+      await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(selectedIds()).toEqual(["reply:c5"]));
+      for (const _ of [0, 1]) await afterFrameAndTasks();
+      expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+
+      served = rows.slice(2);
+      const event = {
+        actor: { id: "alice", kind: "user" },
+        created_at: "2026-10-12T02:01:00Z",
+        id: 1,
+        issue_key: null,
+        notify: false,
+        payload: { login: "alice" },
+        seq: 1,
+        type: "user_thread_state.updated",
+      } as DispatchEvent;
+      await act(async () => {
+        hearLiveEvent(queryClient, event, "alice");
+        refreshQueries(queryClient, eventRefreshTargets(event, "alice"));
+      });
+      await waitFor(() => expect(selectedIds()).toEqual(["reply:c9"]));
+      await screen.findByText("Could not load this thread.");
+      for (const _ of [0, 1]) await afterFrameAndTasks();
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      await act(async () => sent.resolve());
+      unmount();
+      queryClient.clear();
+      stopFixup();
+      narrow();
+      dismiss.mockRestore();
+      getReplies.mockRestore();
+      getComment.mockRestore();
+      getIssue.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
 
 function retracted(row: InboxRow): AskRead {
   return {
@@ -10014,7 +10105,9 @@ test("a question's document lost and read again leaves the column where the read
     fireEvent.wheel(editor.root);
     scroller.scrollTop = 240;
 
-    reads.getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
+    reads.getArtifact.mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "The document cannot be loaded" })
+    );
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
@@ -11042,12 +11135,27 @@ const REVIEW: ArtifactReview = {
   version: 4,
 };
 
-function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () => void {
+const REVIEWED_TEXT: ArtifactVersionText = {
+  authors: [{ id: "alice", kind: "user" }],
+  created_at: "2026-09-10T00:00:00Z",
+  markdown: "# Spec\n",
+  named: false,
+  number: 4,
+  summary: null,
+};
+
+/** `text`: what the document's version holds. Left out, its read stays out. */
+function mockReviewColumnReads(
+  rows: readonly InboxRow[] = REVIEWED_ROWS,
+  text?: ArtifactVersionText
+): () => void {
   const mocks = [
     mockAskReads(rows),
     mockIssueReads(),
     spyOn(api, "getArtifact").mockResolvedValue(REVIEWED_DOCUMENT),
-    spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {})),
+    spyOn(api, "getArtifactVersion").mockReturnValue(
+      text === undefined ? new Promise<never>(() => {}) : Promise.resolve(text)
+    ),
   ];
   return () => {
     for (const mock of mocks) mock.mockRestore();
@@ -11223,6 +11331,58 @@ test("Request changes from the column's chip marks its row as leaving until remo
     getInbox.mockRestore();
   }
 });
+
+test.each([
+  ["the reading column", true, REVIEWED_ROWS],
+  ["the reading view", false, REVIEWED_ROWS],
+  ["the reading view of their last question", false, REVIEWED_ROWS.slice(2, 3)],
+] as const)(
+  "a reader who pressed Approve in %s, and then o, stays on the page that o opened when the approval lands",
+  async (_where, wide, rows) => {
+    const user = userEvent.setup();
+    const restoreLayout = wide
+      ? widenToReadingPane()
+      : setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+    const row = approvalRow("ask-c", "CORE-3");
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([...rows]);
+    const reads = mockReviewColumnReads(rows, REVIEWED_TEXT);
+    const landing = Promise.withResolvers<Ask>();
+    const answerAsk = answerAskAnswers().mockReturnValue(landing.promise);
+    const { unmount } = renderInbox(wide ? "/?group=none&item=ask-c" : "/?group=none");
+    try {
+      if (!wide) {
+        await waitFor(() => expect(rowIds()).toEqual(rows.map(({ id }) => id)));
+        await user.keyboard(`${"j".repeat(rows.findIndex(({ id }) => id === "ask-c") + 1)}{Enter}`);
+      }
+      const item = await screen.findByTestId(wide ? "inbox-pane" : "inbox-reading-view");
+      if (!wide) await user.click(within(item).getByRole("button", { name: "More" }));
+      const approve = await within(item).findByRole("button", { name: "Approve" });
+      await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
+      act(() => approve.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      await user.keyboard("o");
+      const opened = address();
+      expect(opened).toStartWith("/issues/");
+
+      await act(async () =>
+        landing.resolve({
+          ...(row as Ask),
+          answer: { at: "2026-09-11T03:00:00Z", selected: ["Approve"], text: "", user: "alice" },
+          state: "answered",
+        })
+      );
+      await afterFrameAndTasks();
+      expect(address()).toBe(opened);
+    } finally {
+      unmount();
+      restoreLayout();
+      answerAsk.mockRestore();
+      reads();
+      getInbox.mockRestore();
+    }
+  }
+);
 
 test("when Dispatch refuses Request changes from the column's chip, the row and selection stay in place", async () => {
   const user = userEvent.setup();
@@ -11756,7 +11916,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     out: "Approving…",
     reads: () => {
       const getInbox = spyOn(api, "getInbox").mockResolvedValue([...RETRY_APPROVAL_ROWS]);
-      const restore = mockReviewColumnReads(RETRY_APPROVAL_ROWS);
+      const restore = mockReviewColumnReads(RETRY_APPROVAL_ROWS, REVIEWED_TEXT);
       return () => {
         restore();
         getInbox.mockRestore();
@@ -11813,7 +11973,9 @@ for (const surface of INBOX_RETRY_SURFACES) {
         expect(screen.queryByRole("alert")).toBeNull();
         const refused = Promise.withResolvers<never>();
         sent.mockImplementation(() => refused.promise);
-        await user.click(within(note).getByRole("button", { name: "Retry" }));
+        const retry = within(note).getByRole("button", { name: "Retry" });
+        await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+        await user.click(retry);
         await waitFor(() => expect(sent.mock.calls).toHaveLength(2));
         const refuse = async () => {
           await act(async () => {

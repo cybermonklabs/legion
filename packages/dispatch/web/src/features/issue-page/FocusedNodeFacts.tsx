@@ -11,6 +11,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
+import { useStateNow } from "../../api/page-error";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
@@ -196,6 +197,7 @@ function AskThreadFacts({
   });
   const held = threads.data?.find((row) => row.id === askId);
   const own = useQuery({ ...askThreadQuery(askId), enabled: open && held === undefined });
+  const ownNow = useStateNow(askThreadQuery(askId).queryKey);
   const ask = held ?? own.data?.ask;
   const thread = held?.thread ?? own.data;
   const retry = useRetryHandOff(firstControl);
@@ -209,7 +211,8 @@ function AskThreadFacts({
             message={ANSWER_LINES.ask_thread_unreadable}
             onRetry={retryRead(own)}
             {...retry}
-            retrying={own.isFetching}
+            retrying={own.fetchStatus !== "idle"}
+            stateNow={ownNow}
           />
         </div>
       ) : null}
@@ -398,6 +401,7 @@ function ItemControls({
     >
       <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
         <button
+          data-acts-at-once=""
           aria-pressed={pinned}
           className={control}
           onClick={() =>
@@ -414,6 +418,7 @@ function ItemControls({
         </button>
         {!isClosed && head && comment !== undefined ? (
           <button
+            data-acts-at-once=""
             aria-busy={pending || undefined}
             className={control}
             onClick={() =>
@@ -430,6 +435,7 @@ function ItemControls({
           <>
             {anchored ? (
               <button
+                data-acts-at-once=""
                 aria-busy={pending || undefined}
                 className={control}
                 onClick={() => actions.mutateItem({ id: item.id, kind: "accept" })}
@@ -440,6 +446,7 @@ function ItemControls({
               </button>
             ) : null}
             <button
+              data-acts-at-once=""
               aria-busy={pending || undefined}
               className={control}
               onClick={() => actions.mutateItem({ id: item.id, kind: "reject" })}
@@ -502,6 +509,7 @@ function ItemControls({
                 </span>
                 {isSafeRetry(delivery) ? (
                   <button
+                    data-acts-at-once=""
                     aria-busy={retry.isPending || undefined}
                     className={control}
                     onClick={() => {

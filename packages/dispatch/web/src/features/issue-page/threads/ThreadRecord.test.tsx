@@ -3,7 +3,7 @@ import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
@@ -24,6 +24,7 @@ import {
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import {
+  answerAskAnswers,
   answerCommentBodies,
   answerIssueComments,
   answerThreadReads,
@@ -31,12 +32,14 @@ import {
 import { sentRequest, stopSend } from "../../../__tests__/stop-late-write";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
-import type { Comment, CommentWithTrees, Message } from "../../../api/types";
+import type { Ask, Comment, CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
 import { inputClasses, pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { saveCommentEdit } from "../../conversation/send-request";
+import { heldLanding } from "../../inbox/held-landing-fixture";
+import { focusAt, openWholePage, pressFromKeys } from "../../margin/whole-page-fixture";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -48,7 +51,14 @@ import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import { commentThreadsQuery } from "./thread-reads";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import {
+  answerThreads,
+  drawThreads,
+  ISSUE,
+  KEY,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 const COMMENTS = (commentsInBody as unknown as CommentThreadPage).threads ?? [];
 const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
@@ -1248,3 +1258,134 @@ describe("the link of a record on text to its node (R8)", () => {
     }
   });
 });
+
+const OPEN_QUESTION = OPEN_ASK as unknown as Ask;
+
+const sendFromTheBox = "{Control>}{Enter}{/Control}";
+
+const PAGE_REREADS = {
+  "an edit's Save": {
+    press: async (user) => {
+      const root = entry(REMARK.comment.id) as HTMLElement;
+      await pressFromKeys(user, within(root).getByRole("button", { name: CONTROL_LABELS.edit }));
+      await user.type(await screen.findByLabelText("Edit comment"), " Again.");
+      await pressFromKeys(user, screen.getByRole("button", { name: "Save" }));
+    },
+    record: REMARK.comment.id,
+  },
+  "an edit, saved from its box": {
+    press: async (user) => {
+      const root = entry(REMARK.comment.id) as HTMLElement;
+      await pressFromKeys(user, within(root).getByRole("button", { name: CONTROL_LABELS.edit }));
+      await user.type(await screen.findByLabelText("Edit comment"), " Again.");
+      await user.keyboard(sendFromTheBox);
+    },
+    record: REMARK.comment.id,
+  },
+  "an entry's Reply": {
+    press: async (user) => {
+      const root = entry(REMARK.comment.id) as HTMLElement;
+      await pressFromKeys(user, within(root).getByRole("button", { name: CONTROL_LABELS.reply }));
+      await user.type(replyField(REMARK.comment.id), BODY);
+      const own = box(REMARK.comment.id) as HTMLElement;
+      await pressFromKeys(user, within(own).getByRole("button", { name: CONTROL_LABELS.send }));
+    },
+    record: REMARK.comment.id,
+  },
+  "an open question's Answer": {
+    press: async (user) => {
+      const root = within(entry(OPEN_QUESTION.id) as HTMLElement);
+      await user.type(root.getByLabelText("Your answer"), "Leave them out.");
+      await pressFromKeys(user, root.getByRole("button", { name: "Answer" }));
+    },
+    record: OPEN_QUESTION.id,
+  },
+  "an open question's Answer, sent from its box": {
+    press: async (user) => {
+      const root = within(entry(OPEN_QUESTION.id) as HTMLElement);
+      await user.type(root.getByLabelText("Your answer"), "Leave them out.");
+      await user.keyboard(sendFromTheBox);
+    },
+    record: OPEN_QUESTION.id,
+  },
+  "an open question's Ask back instead": {
+    press: async (user) => {
+      const root = within(entry(OPEN_QUESTION.id) as HTMLElement);
+      await user.type(root.getByLabelText("Your answer"), "Which threads, exactly?");
+      await user.click(root.getByRole("button", { name: "Answer" }));
+      await pressFromKeys(user, await root.findByRole("button", { name: "Ask back instead" }));
+    },
+    record: OPEN_QUESTION.id,
+  },
+  "the foot's Reply": {
+    press: async (user) => {
+      await user.type(replyField("foot"), BODY);
+      const foot = box("foot") as HTMLElement;
+      await pressFromKeys(user, within(foot).getByRole("button", { name: CONTROL_LABELS.send }));
+    },
+    record: REMARK.comment.id,
+  },
+  "the foot's Reply, sent from its box": {
+    press: async (user) => {
+      await user.type(replyField("foot"), BODY);
+      await user.keyboard(sendFromTheBox);
+    },
+    record: REMARK.comment.id,
+  },
+} satisfies Record<string, { press: (user: UserEvent) => Promise<void>; record: string }>;
+
+test.each(Object.keys(PAGE_REREADS) as (keyof typeof PAGE_REREADS)[])(
+  "%s in an opened thread hands the focus to the error's Back to inbox when Dispatch refuses the issue's read after it",
+  async (control) => {
+    const user = userEvent.setup();
+    const { press, record } = PAGE_REREADS[control];
+    answerThreads();
+    const whole = openWholePage("the new issue page", {
+      address: threadsAt(record),
+      asks: [OPEN_QUESTION],
+      comments: [REMARK.comment, ...(REMARK.replies ?? [])] as Comment[],
+      of: ISSUE,
+    });
+    const landing = heldLanding(() => whole.holdRereads("page"));
+    const sends = [
+      spyOn(api, "createComment").mockImplementation(() =>
+        landing.answer({
+          ...REMARK.comment,
+          id: "new-reply",
+          reply_to: REMARK.comment.id,
+        } as Comment)
+      ),
+      answerIssueComments().mockImplementation(() =>
+        landing.answer({
+          ...REMARK.comment,
+          ask_id: OPEN_QUESTION.id,
+          id: "new-reply",
+        } as Comment)
+      ),
+      answerCommentBodies().mockImplementation((id, { body }) =>
+        landing.answer({ blocks: null, body, id, indexed: false })
+      ),
+      answerAskAnswers().mockImplementation(() =>
+        landing.answer({
+          ...OPEN_QUESTION,
+          answer: { at: "2026-11-27T09:00:00Z", selected: [], text: "Yes.", user: "alice" },
+          state: "answered",
+        })
+      ),
+    ];
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await waitFor(() => expect(entry(record)).toBeDefined());
+      await press(user);
+      await landing.land();
+      await whole.refuseRereads(404);
+      const error = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(focusAt(error, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+      for (const send of sends) send.mockRestore();
+    }
+  }
+);

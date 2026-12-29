@@ -1,5 +1,10 @@
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
+import { usePageRead } from "../../api/page-error";
+import { askThreadQuery } from "../../api/queries";
+import { useErrorControl } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
+import { useReadButton } from "../../components/read-button";
 
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { quoteWaiting } from "../threads/quote-reply";
@@ -59,23 +64,37 @@ export function AskThreadDisclosure({
     toggle,
   });
   const unsentReply = useUnsentReply(ask);
-  if (thread.isError) {
-    const message =
-      thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
+  const read = usePageRead(askThreadQuery(ask.id).queryKey, thread);
+  const control = useErrorControl([read]);
+  const again = useReadButton({
+    reads: [read],
+    ref: useCallback(
+      (button: HTMLElement | null) => {
+        retry.current = button as HTMLButtonElement | null;
+        const left = control(button);
+        return () => {
+          retry.current = null;
+          if (typeof left === "function") left();
+        };
+      },
+      [control]
+    ),
+    start: () => void thread.refetch(),
+    words: { busy: "Replies unavailable — retrying…", idle: "Replies unavailable — retry" },
+  });
+  if (read.replaced) {
+    const message = read.error instanceof Error ? read.error.message : "Unable to load replies.";
     return (
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
         <button
           aria-expanded="false"
-          className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-          onClick={() => {
-            retried();
-            void thread.refetch();
-          }}
-          ref={retry}
+          className={`mt-3 min-h-11 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
+          {...again.props}
+          onClickCapture={retried}
           title={message}
           type="button"
         >
-          Replies unavailable — retry
+          {again.label}
         </button>
       </QuoteRecoveryPlace>
     );
@@ -136,6 +155,7 @@ export function AskThreadDisclosure({
       ref={recoveryPlace}
       region={region}
     >
+      <RefreshFailed className="mt-3" reads={[read]} what="the replies" />
       {composerFirst(order) ? (
         <>
           {composer}

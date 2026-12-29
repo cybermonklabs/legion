@@ -9,8 +9,10 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { focusedName } from "../../__tests__/held-press";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
@@ -34,6 +36,7 @@ import type {
 } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -164,7 +167,8 @@ function page(
   search = "",
   gate?: (options: { open?: boolean }) => Promise<void>,
   makeClient: () => QueryClient = () =>
-    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  inMain = false
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(BODY);
   const listed = (advances: readonly string[] | undefined) =>
@@ -233,20 +237,23 @@ function page(
     return editors.named("Description");
   };
   const { beforeEffects, step } = stepBeforeEffects();
+  const routes = (
+    <Routes>
+      <Route element={<PriorityPage />} path="/priorities/:id" />
+      <Route
+        element={<Link to={`/priorities/${id}`}>Back to the priority</Link>}
+        path={PRIORITIES_PATH}
+      />
+      <Route element={<Landed />} path="*" />
+    </Routes>
+  );
   const draw = (app: QueryClient) =>
     render(
       <MemoryRouter initialEntries={[`/priorities/${id}${search}`]}>
         <QueryClientProvider client={app}>
           <DocumentRuntime.Provider value={runtime}>
             <KeymapProvider>
-              <Routes>
-                <Route element={<PriorityPage />} path="/priorities/:id" />
-                <Route
-                  element={<Link to={`/priorities/${id}`}>Back to the priority</Link>}
-                  path={PRIORITIES_PATH}
-                />
-                <Route element={<Landed />} path="*" />
-              </Routes>
+              {inMain ? <main>{routes}</main> : routes}
               <PendingWritesIndicator />
               <BeforeEffectsOfRead read={prioritiesQuery()} step={step} />
               <Link to="/priorities/runbook">The runbook's page</Link>
@@ -476,6 +483,213 @@ test("the owner is a chip beside the title, which opens into its field and write
   expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
   expect(screen.getByRole("button", { name: "Owner LINUX controller" })).toBeDefined();
 });
+
+test("Owner keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup({ delay: null });
+  restores.push(emulateChromiumFocusFixup());
+  const { description, patch, priorities } = page();
+  const chip = await screen.findByRole("button", { name: "Owner BET and LINUX controllers" });
+  await description();
+  priorities.mockRejectedValue(noAnswer());
+  act(() => chip.focus());
+  await user.keyboard("{Enter}");
+  const owner = screen.getByRole("combobox", { name: "Owner" });
+  await onFakeClock(async () => {
+    await user.clear(owner);
+    await user.type(owner, "LINUX controller");
+  });
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  await screen.findByText("Could not refresh this priority. Showing what was last loaded.");
+  await afterFrameAndTasks();
+  const name = "Owner LINUX controller";
+  expectKept("this priority", screen.getByRole("button", { name }), name);
+});
+
+test("the title hands the focus to the error's Retry when Dispatch refuses the read after its save", async () => {
+  const user = userEvent.setup({ delay: null });
+  restores.push(emulateChromiumFocusFixup());
+  const { description, patch, priorities } = page();
+  const heading = await waitFor(titleHeading);
+  await description();
+  priorities.mockRejectedValue(refusal());
+  act(() => heading.focus());
+  await user.keyboard(" and quickly{Enter}");
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  await screen.findByText("Could not load the priority.");
+  await afterFrameAndTasks();
+  expectReplaced("Could not load the priority.");
+});
+
+const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+
+interface PriorityPress {
+  readonly editor: Awaited<ReturnType<ReturnType<typeof page>["description"]>>;
+  readonly user: UserEvent;
+  readonly view: ReturnType<typeof page>;
+}
+
+async function typeOwner(user: UserEvent, text: string): Promise<void> {
+  const chip = screen.getByRole("button", { name: "Owner BET and LINUX controllers" });
+  act(() => chip.focus());
+  await user.keyboard("{Enter}");
+  const owner = screen.getByRole("combobox", { name: "Owner" });
+  await user.clear(owner);
+  await user.keyboard(text);
+}
+
+async function toUseMyText(user: UserEvent, notice: string): Promise<() => Promise<void>> {
+  const kept = await screen.findByRole("alert", { name: `${notice}, changed by another person` });
+  const use = within(kept).getByRole("button", { name: "Use my text" });
+  act(() => use.focus());
+  return () => user.keyboard("{Enter}");
+}
+
+const PRIORITY_PRESSES = {
+  "Enter in Owner": async ({ user }: PriorityPress) => {
+    await onFakeClock(() => typeOwner(user, "LINUX controller"));
+    return () => user.keyboard("{Enter}");
+  },
+  "Owner, its typing at rest,":
+    async ({ user }: PriorityPress) =>
+    () =>
+      typeOwner(user, "LINUX controller"),
+  "Use my text over Owner": async ({ user, view }: PriorityPress) => {
+    await onFakeClock(async () => {
+      await typeOwner(user, "LINUX controller");
+      view.writtenElsewhere({ owner: "Another controller" });
+    });
+    return toUseMyText(user, "Owner");
+  },
+  "the title, its typing at rest,":
+    async ({ user }: PriorityPress) =>
+    async () => {
+      act(() => titleHeading().focus());
+      await user.keyboard(" and quickly");
+    },
+  "the description, its typing at rest,":
+    async ({ editor }: PriorityPress) =>
+    async () => {
+      act(() => {
+        editor.handle.view.focus();
+        writeAtEnd(editor.handle, " And quickly.");
+      });
+    },
+  "Use my text over the description": async ({ editor, user, view }: PriorityPress) => {
+    act(() => {
+      editor.handle.view.focus();
+      writeAtEnd(editor.handle, " Mine.");
+    });
+    view.writtenElsewhere({ description: "Written elsewhere." });
+    return toUseMyText(user, "Description");
+  },
+} as const;
+
+test.each([
+  ["Enter in Owner", 403, "saved now"],
+  ["Enter in Owner", 404, "saved before"],
+  ["Owner, its typing at rest,", 403, "saved now"],
+  ["Use my text over Owner", 404, "saved now"],
+  ["the title, its typing at rest,", 403, "saved now"],
+  ["the description, its typing at rest,", 403, "saved now"],
+  ["the description, its typing at rest,", 404, "saved before"],
+  ["Use my text over the description", 403, "saved now"],
+] as const)(
+  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, its write %s",
+  async (name, status, answer) => {
+    await refuseReadAfter(name, { answer, status });
+    expectReplaced("Could not load the priority.");
+  }
+);
+
+const TYPING_ON = {
+  "Owner, its typing at rest,": ({ user }: PriorityPress) => user.keyboard("s"),
+  "the description, its typing at rest,": async ({ editor }: PriorityPress) => {
+    act(() => writeAtEnd(editor.handle, " More."));
+    fireEvent.input(editor.handle.view.dom);
+  },
+  "the title, its typing at rest,": ({ user }: PriorityPress) => user.keyboard("s"),
+} as const;
+
+test.each(Object.keys(TYPING_ON) as (keyof typeof TYPING_ON)[])(
+  "%s saved, hands no focus on when Dispatch refuses the read after it while the reader types on",
+  async (name) => {
+    await refuseReadAfter(name, { typesOn: TYPING_ON[name] });
+    expect(document.activeElement).toBe(document.body);
+  }
+);
+
+test("the title, saved again at the next rest while its first press lasts, hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+  await refuseReadAfter("the title, its typing at rest,", {
+    goesOn: async ({ user, view }) => {
+      const saves = view.patch.mock.calls.length;
+      await user.keyboard("s");
+      await waitFor(() => expect(view.patch.mock.calls.length).toBeGreaterThan(saves));
+      await afterFrameAndTasks();
+    },
+  });
+  expectReplaced("Could not load the priority.");
+});
+
+test("the title, emptied after its save, which saves nothing at the pause, hands no focus on when Dispatch refuses the read after that save", async () => {
+  await refuseReadAfter("the title, its typing at rest,", {
+    goesOn: async ({ user, view }) => {
+      const saves = view.patch.mock.calls.length;
+      await user.clear(document.activeElement as HTMLTextAreaElement);
+      await act(() => new Promise((rested) => setTimeout(rested, SAVE_AFTER_MS + 100)));
+      expect(view.patch).toHaveBeenCalledTimes(saves);
+    },
+  });
+  expect(document.activeElement).toBe(document.body);
+});
+
+async function refuseReadAfter(
+  name: keyof typeof PRIORITY_PRESSES,
+  {
+    answer = "saved now",
+    goesOn,
+    status = 403,
+    typesOn,
+  }: {
+    readonly answer?: "saved now" | "saved before";
+    readonly goesOn?: (page: PriorityPress) => Promise<void>;
+    readonly status?: number;
+    readonly typesOn?: (page: PriorityPress) => Promise<void>;
+  }
+): Promise<void> {
+  const user = userEvent.setup({ delay: null });
+  restores.push(emulateChromiumFocusFixup());
+  const view = page("rocq-lean", [], true, "", undefined, appQueryClient, true);
+  const written = Promise.withResolvers<Priority>();
+  view.patch.mockReturnValue(written.promise);
+  await waitFor(titleHeading);
+  const editor = await view.description();
+  const press = await PRIORITY_PRESSES[name]({ editor, user, view });
+  const read = Promise.withResolvers<Priorities>();
+  view.priorities.mockClear();
+  view.priorities.mockReturnValue(read.promise);
+  await press();
+  await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  await act(async () => {
+    if (answer === "saved before") written.reject(savedBefore);
+    else written.resolve(saved("rocq-lean"));
+  });
+  await waitFor(() => expect(view.priorities).toHaveBeenCalled());
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  expect(document.activeElement).not.toBe(document.body);
+  await goesOn?.({ editor, user, view });
+  await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
+  while (typesOn !== undefined && screen.queryByText("Could not load the priority.") === null) {
+    await typesOn({ editor, user, view });
+    await afterFrameAndTasks();
+  }
+  await screen.findByText("Could not load the priority.");
+  await screen.findByRole("button", { name: "Retry" });
+  await afterFrameAndTasks();
+}
 
 test("a change made while an earlier change to the priority is out waits for it", async () => {
   const user = userEvent.setup({ delay: null });
@@ -1359,5 +1573,41 @@ test.each([
     expect(box.getAttribute("contenteditable")).toBe("false");
     expect(screen.getByText(/^Dispatch cannot read this description as markdown/)).toBeDefined();
     expect(patch).toHaveBeenCalledTimes(1);
+  }
+);
+
+test.each([
+  ["the reader's marks", "getMyState"],
+  ["the priorities", "listPriorities"],
+] as const)(
+  "Start next in the priority's issues table, saved before, hands the focus to the error's Retry when Dispatch refuses %s after it",
+  async (_what, refused) => {
+    const user = userEvent.setup();
+    restores.push(emulateChromiumFocusFixup());
+    const queued = ["CORE-2", "CORE-4"].map(
+      (key): IssueSummary => ({ ...issue(key, ["rocq-lean"]), labels: ["legion"], status: "todo" })
+    );
+    page("rocq-lean", queued, true, "", undefined, appQueryClient, true);
+    const patch = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      spyOn(api, refused).mockRejectedValue(refusal());
+      throw savedBefore;
+    });
+    restores.push(() => patch.mockRestore());
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-4" }));
+    const bar = screen.getByRole("toolbar", { name: "Selected issues" });
+    act(() => within(bar).getByRole("button", { name: "Start next" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    if (refused === "getMyState") {
+      const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+      await afterFrameAndTasks();
+      expect(focusedName(retry, "Retry loading issues")).toBe("Retry loading issues");
+      return;
+    }
+    await screen.findByText("Could not load the priority.");
+    await afterFrameAndTasks();
+    expectReplaced("Could not load the priority.");
   }
 );
