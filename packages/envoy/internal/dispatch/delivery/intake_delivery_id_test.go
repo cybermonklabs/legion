@@ -118,10 +118,14 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	seedDeployRun(t, ctx, pool, 77, base.Add(5*time.Hour), base.Add(6*time.Hour), DeliveryJobConclusionSuccess)
 
 	fake := deliveryGitHub(t, issue, base.Add(7*time.Hour))
-	var pullReads atomic.Int32
+	var pullReads, historyPages atomic.Int32
 	client := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/pulls/42") {
+		switch {
+		case r.URL.Path == "/repos/acme/widgets/pulls/42":
 			pullReads.Add(1)
+		case r.URL.Path == "/repos/acme/widgets/pulls/42/commits" && r.URL.Query().Get("per_page") != "1",
+			strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/compare/"):
+			historyPages.Add(1)
 		}
 		fake.mux.ServeHTTP(w, r)
 	}})
@@ -152,12 +156,15 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		t.Fatalf("the merged pull request's row was not written: %v", err)
 	}
 	firstPR, firstRun := appliedEffects(t, ctx, pool, "delivery-pr"), appliedEffects(t, ctx, pool, "delivery-run")
-	readsBefore := pullReads.Load()
+	readsBefore, pagesBefore := pullReads.Load(), historyPages.Load()
 
 	publishDelivery(t, natsClient, prTopic, "delivery-pr", merge)
 	awaitAcknowledged(t, natsClient)
-	if again := pullReads.Load() - readsBefore; again != 0 {
-		t.Errorf("the merge handed over again read the pull request or its commits %d times, want none: the delivery stored its row the first time", again)
+	if again := pullReads.Load() - readsBefore; again != 1 {
+		t.Errorf("the merge handed over again read the pull request %d times, want once: a redelivered merge classifies the pull request again", again)
+	}
+	if pages := historyPages.Load() - pagesBefore; pages != 0 {
+		t.Errorf("the merge handed over again read %d pages of its history, want none: the delivery stored its row the first time", pages)
 	}
 	publishDelivery(t, natsClient, runTopic, "delivery-run", run)
 	awaitAcknowledged(t, natsClient)
@@ -196,6 +203,92 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		if got := count(t, ctx, pool, effect.statement, effect.args...); got != 1 {
 			t.Errorf("%d %s, want 1", got, effect.what)
 		}
+	}
+}
+
+// TestAMergeDeliveredAgainAfterATaskLabelDeletesItsRow: the merge of #42 in the deploy repository,
+// labelled non-task, stores its delivery row and claims the delivery's pull_request effect. #42 is
+// then labelled task, a deploy ships it, and the same delivery comes again: it reads the pull
+// request once and none of its history and deletes the row, so the deploy writes no issue.deployed.
+func TestAMergeDeliveredAgainAfterATaskLabelDeletesItsRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	issue := seedHeadIssue(t, ctx, pool, 952)
+	var label atomic.Value
+	label.Store("non-task")
+	var pullReads, historyPages atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+		pullReads.Add(1)
+		mustEncode(t, w, map[string]any{
+			"number": 42, "title": issue + ": a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": label.Load()}},
+			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+			"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": "",
+			"head": map[string]any{"ref": "topic/widget"},
+		})
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("per_page") != "1" {
+			historyPages.Add(1)
+		}
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+	})
+	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+		historyPages.Add(1)
+		http.NotFound(w, r)
+	})
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	payload, err := json.Marshal(map[string]string{
+		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "42",
+		"title": issue + ": a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
+		"head_repo": "acme/widgets", "head_ref": "topic/widget", "base_ref": "main",
+		"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
+		"updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merge := &contracts.Envelope{SourceEventID: "merge", Payload: string(payload)}
+	if _, err := intake.route(ctx, &settings, merge); err != nil {
+		t.Fatalf("the merge of #42: %v", err)
+	}
+	if n := count(t, ctx, pool, `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and issue_key = $1`, issue); n != 1 {
+		t.Fatalf("the merge of #42 stored %d delivery rows credited to %s, want 1", n, issue)
+	}
+	if claims := appliedEffects(t, ctx, pool, "merge")[effectPullRequest]; claims != 1 {
+		t.Fatalf("the merge of #42 claimed its pull_request effect %d times, want once", claims)
+	}
+
+	label.Store("task")
+	merged := time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC)
+	seedDeployRun(t, ctx, pool, 79, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+		select 'acme/widgets', 42, $1, id from deploys where run_id = 79`, fmt.Sprintf("%040x", 4242)); err != nil {
+		t.Fatal(err)
+	}
+	readsBefore, pagesBefore := pullReads.Load(), historyPages.Load()
+	if _, err := intake.route(ctx, &settings, merge); err != nil {
+		t.Fatalf("the merge of #42 delivered again: %v", err)
+	}
+	if again := pullReads.Load() - readsBefore; again != 1 {
+		t.Errorf("the merge delivered again read the pull request %d times, want once: that read finds the task label", again)
+	}
+	if pages := historyPages.Load() - pagesBefore; pages != 0 {
+		t.Errorf("the merge delivered again read %d pages of its history, want none", pages)
+	}
+	if n := count(t, ctx, pool, `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42`); n != 0 {
+		t.Errorf("#42, labelled task since its merge, keeps %d delivery rows after the merge is delivered again, want none: a task pull request is outside the population", n)
+	}
+	if written, err := RecordDeployedEvents(ctx, pool, settings, events.NewBroker()); err != nil || written != 0 {
+		t.Errorf("the issue.deployed pass after the deploy that ships #42 wrote %d events, %v; want none", written, err)
+	}
+	if n := count(t, ctx, pool, `select count(*) from events where issue_key = $1 and type = $2`, issue, DeployedEventType); n != 0 {
+		t.Errorf("%s carries %d issue.deployed events, want none", issue, n)
 	}
 }
 

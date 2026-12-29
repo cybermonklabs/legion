@@ -715,10 +715,11 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, l
 	if err != nil {
 		return false, err
 	}
-	if claimed, err := effectClaimed(ctx, pool, effectPullRequest); err != nil || claimed {
+	claimed, err := effectClaimed(ctx, pool, effectPullRequest)
+	if err != nil {
 		return false, err
 	}
-	if historyErr != nil {
+	if !claimed && historyErr != nil {
 		return false, fmt.Errorf("complete merged PR %s#%d: its head write failed to read its commits: %w", repoFull, number, historyErr)
 	}
 
@@ -737,6 +738,9 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, l
 	}
 	if !isPopulation {
 		return false, DeletePullRequest(ctx, pool, repoFull, number)
+	}
+	if claimed {
+		return false, nil
 	}
 
 	return a.completePullRequest(ctx, clock, logger, pool, broker, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))

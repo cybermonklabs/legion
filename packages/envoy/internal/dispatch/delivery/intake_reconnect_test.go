@@ -75,9 +75,9 @@ const (
 	handlerFinishedMerged = "2024-01-01T02:00:00Z"
 )
 
-func writingGitHub(t *testing.T, hold bool) (fetches *atomic.Int64, release func(), github *githubapp.Client) {
+func writingGitHub(t *testing.T, hold bool) (fetches, historyPages *atomic.Int64, release func(), github *githubapp.Client) {
 	t.Helper()
-	fetches = &atomic.Int64{}
+	fetches, historyPages = &atomic.Int64{}, &atomic.Int64{}
 	held := make(chan struct{})
 	release = sync.OnceFunc(func() { close(held) })
 	var first sync.Once
@@ -107,12 +107,19 @@ func writingGitHub(t *testing.T, hold bool) (fetches *atomic.Int64, release func
 			"head": map[string]any{"ref": "topic", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
-	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("per_page") != "1" {
+			historyPages.Add(1)
+		}
 		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
 			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 		}}})
 	})
-	return fetches, release, fake.newHoldingClient()
+	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+		historyPages.Add(1)
+		http.NotFound(w, r)
+	})
+	return fetches, historyPages, release, fake.newHoldingClient()
 }
 
 func TestAHandlerThatFinishedDuringTheOutageIsRedoneByTheKeeperAndShowsOnce(t *testing.T) {
@@ -154,8 +161,8 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	holderClient := reconnectTestClient(t, proxy.URL(), bus.WithPromptReconnect())
 	keeperClient := reconnectTestClient(t, uri)
 
-	holderFetches, releaseHolder, holderGitHub := writingGitHub(t, true)
-	keeperFetches, _, keeperGitHub := writingGitHub(t, false)
+	holderFetches, _, releaseHolder, holderGitHub := writingGitHub(t, true)
+	keeperFetches, keeperHistoryPages, _, keeperGitHub := writingGitHub(t, false)
 	holderLeases := &cuttableLeases{pool: deliveryTestLeases(t, pool)}
 	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	holderClock := fakeIntakeClock()
@@ -229,9 +236,13 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 		t.Errorf("the process that keeps the durable handled the redelivered merge %d time(s), want the one redo the take-over hands it: the holder's acknowledgement was refused over the dead link, so the message is the next holder's",
 			redos)
 	}
-	if keeperFetched := keeperFetches.Load(); keeperFetched != 0 {
-		t.Errorf("the process that keeps the durable fetched the pull request %d time(s) in its redo, want none: the handling that finished during the outage stored the merge's effects, so the redo reads nothing",
+	if keeperFetched := keeperFetches.Load(); keeperFetched != 1 {
+		t.Errorf("the process that keeps the durable fetched the pull request %d time(s) in its redo, want 1: a redelivered merge reads the pull request again to classify it, since a pull request labelled task since loses its row",
 			keeperFetched)
+	}
+	if pages := keeperHistoryPages.Load(); pages != 0 {
+		t.Errorf("the process that keeps the durable read %d page(s) of the pull request's history in its redo, want none: the handling that finished during the outage stored the merge's effects, so the redo reads no history",
+			pages)
 	}
 	if rows := storedPullRequests(t, ctx, pool, handlerFinishedNumber); rows != 1 {
 		t.Errorf("acme/widgets#%d has %d rows after both processes handled it, want 1: every write of this handler is an upsert", handlerFinishedNumber, rows)
