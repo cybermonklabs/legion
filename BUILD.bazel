@@ -380,6 +380,8 @@ tool_harness_test(
         ".github/scripts/gh-read.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    parts = "--parts",
+    shard_count = 3,
     tools = [
         "git",
         "jq",
@@ -399,6 +401,8 @@ tool_harness_test(
         ".github/scripts/gh-read.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    parts = "--parts",
+    shard_count = 4,
     tools = [
         "git",
         "jq",
@@ -418,6 +422,8 @@ tool_harness_test(
         ".github/scripts/gh-read.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    parts = "--parts",
+    shard_count = 3,
     tools = [
         "git",
         "jq",
