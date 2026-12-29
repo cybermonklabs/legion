@@ -172,11 +172,16 @@ The three share one module, which pins their dependency versions, and one image;
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
   The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
 
-- `docs.LoadBeforeLock` takes a document's edit turn before loading and returns a release function that the caller holds through the edit's commit, so one process loads at most one uncommitted edit of that document at a time.
+- `docs.LoadBeforeLock` takes a document's edit turn and asks other processes to store their room updates before opening the edit's transaction or taking its owner's lock, even when this process has a resident room.
+  It then preloads a cold document and returns a release function that the caller holds through the edit's commit, so one process loads at most one uncommitted edit of that document at a time.
   The API releases the turn immediately after `CommitReading` succeeds, before its settlement scheduling, event publication, decision-block checks or response writes; errors release it on return.
   Conditional edits count toward the shared queue of 32; unconditional edits wait without a counted place and cannot be refused as busy.
-  A load error releases the turn and returns the error; a resident room needs no preload.
+  A failed or panicking question or preload releases the turn before returning; an acquisition failure keeps the document service's unavailable classification, while cancellation keeps its cause.
+  The prepared context skips the joined write's first flush only for that document, whether its room was resident or preloaded.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
+  Before evaluating a prepared conditional mutation, the write checks its guard against its fork merged with pending local and shared peer updates, including when the mutation inserts no text.
+  The write reuses those share answers for its loss check, so a silent member adds at most one 0.5 s wait under the lock.
+  Flush and share use the existing room-query contract, so both serving builds can answer during a rolling release.
   If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
   A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
   Shadow installation remains recorded even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.

@@ -67,7 +67,12 @@ func runDocumentRoomSyncDialing(
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
-		testwait.Returns(t, "the document service's room sync and its listener hub to stop", running.Wait)
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			running.Wait()
+		}()
+		testwait.ReceiveInCleanup(t, "the document service's room sync and its listener hub to stop", ended)
 	})
 	return connected
 }

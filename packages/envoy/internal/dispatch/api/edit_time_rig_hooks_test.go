@@ -236,16 +236,20 @@ type editServer struct {
 
 const editProject = "EDIT"
 
-func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *editServer {
+func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer, customize ...func(*testServerOptions)) *editServer {
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
-	handler, deps, _, stop := newStoppableTestServer(t, testServerOptions{
+	options := testServerOptions{
 		store: database, tracer: tracer, settle: time.Hour, logger: quiet,
 		docsTestOptions: docsTestOptions{
 			documentSocket: true, leavesOwedSettlements: true, documentLogger: quiet,
 		},
 		graphTestOptions: graphTestOptions{graphExcerptLogs: quiet},
-	})
+	}
+	for _, change := range customize {
+		change(&options)
+	}
+	handler, deps, _, stop := newStoppableTestServer(t, options)
 	testcleanup.Add(t, stop)
 	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
 }
