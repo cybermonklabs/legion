@@ -1379,6 +1379,13 @@ test("Show more is held while the page its press asked for is read, then takes a
     expect(more.getAttribute("aria-disabled"), "Show more stayed held once its page landed").toBe(
       null
     );
+
+    await userEvent.click(more);
+    await waitFor(() =>
+      expect(drawnEntries(), "Show more took no press once its page had landed").toHaveLength(
+        3 * PAGE_SIZE
+      )
+    );
   } finally {
     older.resolve([]);
     unmount?.();

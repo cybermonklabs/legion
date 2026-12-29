@@ -119,6 +119,7 @@ function ShowMore({
           }}
           onClick={onMore}
           variant="link"
+          wrap
           {...pageChrome}
         >
           {CONTROL_LABELS.show_more}
