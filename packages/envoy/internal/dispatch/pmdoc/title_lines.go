@@ -1,6 +1,9 @@
 package pmdoc
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 const titleLineFeed = "&#10;"
 
@@ -10,7 +13,7 @@ func RawTitles(doc *Node, markdown string) (int, error) {
 	if len(titlesOverLines(doc)) == 0 {
 		return 0, nil
 	}
-	titles := titlesOverLines(asWritten(doc))
+	titles, certain := titlesAndOneWritten(asWritten(doc))
 	if len(titles) == 0 {
 		return 0, nil
 	}
@@ -18,16 +21,16 @@ func RawTitles(doc *Node, markdown string) (int, error) {
 		return len(titles), nil
 	}
 	holds := func(raw bool) bool {
-		return strings.Contains(markdown, titleSuffix(titles[0], false, raw)) || strings.Contains(markdown, titleSuffix(titles[0], true, raw))
+		return certain != "" && (strings.Contains(markdown, titleSuffix(certain, false, raw)) || strings.Contains(markdown, titleSuffix(certain, true, raw)))
 	}
 	referenced, raw := holds(false), holds(true)
 	if referenced == raw {
 		// Another part of the document can hold a title's words, so they alone do not tell.
-		written, err := WithRawTitles(doc, markdown)
+		r, err := renderTitles(doc, maxSpanCells, false, false, false)
 		if err != nil {
 			return 0, err
 		}
-		raw = written == markdown
+		raw = r.b.Len() > MaxDocumentBytes
 	}
 	if !raw {
 		return 0, nil
@@ -49,27 +52,39 @@ func WithRawTitles(doc *Node, markdown string) (string, error) {
 
 // titlesOverLines is each title of doc that holds a line feed, one for each link or image. Front matter is written
 // without marks.
-func titlesOverLines(doc *Node) (titles []string) {
-	add := func(title string) {
-		if strings.Contains(title, "\n") {
-			titles = append(titles, title)
-		}
-	}
+func titlesOverLines(doc *Node) []string {
+	titles, _ := titlesAndOneWritten(doc)
+	return titles
+}
+
+// titlesAndOneWritten is titlesOverLines and the first of those titles that is certain to be written. A text under two
+// links can be written as its address alone, without the title of either.
+func titlesAndOneWritten(doc *Node) (titles []string, certain string) {
 	Walk(doc, func(node *Node) bool {
 		if node.Type == "frontmatter" {
 			return true
 		}
 		for index, child := range node.Children {
-			if image, ok := child.Attrs.Core.(ImageAttrs); ok {
-				add(image.Title.Value())
+			if image, ok := child.Attrs.Core.(ImageAttrs); ok && strings.Contains(image.Title.Value(), "\n") {
+				titles = append(titles, image.Title.Value())
+				certain = cmp.Or(certain, image.Title.Value())
 			}
+			before, links := len(titles), 0
 			for _, mark := range child.Marks {
-				if link, ok := mark.Attrs.Core.(LinkAttrs); ok && (index == 0 || !containsSameMark(node.Children[index-1].Marks, mark)) {
-					add(link.Title.Value())
+				if mark.Type != "link" {
+					continue
 				}
+				links++
+				title := attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()
+				if strings.Contains(title, "\n") && (index == 0 || !containsSameMark(node.Children[index-1].Marks, mark)) {
+					titles = append(titles, title)
+				}
+			}
+			if links == 1 && len(titles) > before {
+				certain = cmp.Or(certain, titles[before])
 			}
 		}
 		return true
 	})
-	return titles
+	return titles, certain
 }

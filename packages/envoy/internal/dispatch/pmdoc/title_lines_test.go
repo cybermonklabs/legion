@@ -22,7 +22,7 @@ func TestATitlesLineFeedReadsBackInEveryBlock(t *testing.T) {
 			continue
 		}
 		text := texts[index]
-		if held := titlesOverLines(doc); len(held) != 1 || held[0] != titles[index] {
+		if held, certain := titlesAndOneWritten(doc); len(held) != 1 || held[0] != titles[index] || certain != titles[index] {
 			t.Errorf("%q reads with the titles %q, want %q", text, held, titles[index])
 		}
 		if rendered := mustRender(t, doc); rendered != text {
@@ -117,23 +117,35 @@ func TestRawTitlesAreToldFromTheSameWordsElsewhere(t *testing.T) {
 
 func TestRawTitlesAsksATitleThatIsWritten(t *testing.T) {
 	t.Parallel()
+	address := titledText("https://a.test", "c\nd")
+	address.Marks = append(address.Marks, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.test")}}})
 	for name, unwritten := range map[string]*Node{
-		"on a lone line feed": {Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}, titledText("\n", "c\nd"), {Type: "text", Text: "y"}}},
-		"in front matter":     {Type: "frontmatter", Children: []*Node{titledText("---\nk: v\n---", "c\nd")}},
+		"on a lone line feed":                 {Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}, titledText("\n", "c\nd"), {Type: "text", Text: "y"}}},
+		"in front matter":                     {Type: "frontmatter", Children: []*Node{titledText("---\nk: v\n---", "c\nd")}},
+		"beside a link of the text to itself": {Type: "paragraph", Children: []*Node{address}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		for over, elsewhere := range map[int]string{0: "c\nd", 1: "c&#10;d"} {
+			t.Run(fmt.Sprintf("%s, %d bytes over", name, over), func(t *testing.T) {
+				t.Parallel()
+				doc := grownTo(t, "```\n \""+elsewhere+"\"\n```\n\n[x](u \"a&#10;b\")\n\n", MaxDocumentBytes+1)
+				doc.Children = append([]*Node{cloneNode(unwritten)}, doc.Children...)
+				EnsureBlockIDs(doc)
+				last := doc.Children[len(doc.Children)-1].Children[0]
+				last.Text = last.Text[:len(last.Text)-len(mustRenderReferenced(t, doc))+MaxDocumentBytes+over]
+				markdown := mustRender(t, doc)
+				if strings.Contains(markdown, "[x](u \"a\nb\")") != (over > 0) || strings.Contains(markdown, "(u \"c") {
+					t.Fatalf("Render() opens %.90q, want the second title alone, with its line feed as it is: %v", markdown, over > 0)
+				}
+				if held, err := RawTitles(doc, markdown); err != nil || (held > 0) != (over > 0) {
+					t.Errorf("RawTitles() = %d, %v, want some: %v", held, err, over > 0)
+				}
+			})
+		}
+		t.Run(name+", alone", func(t *testing.T) {
 			t.Parallel()
-			doc := grownTo(t, "```\n \"c&#10;d\"\n```\n\n[x](u \"a&#10;b\")\n\n", MaxDocumentBytes+1)
-			doc.Children = append([]*Node{unwritten}, doc.Children...)
-			EnsureBlockIDs(doc)
-			last := doc.Children[len(doc.Children)-1].Children[0]
-			last.Text = last.Text[:len(last.Text)-len(mustRenderReferenced(t, doc))+MaxDocumentBytes+1]
-			markdown := mustRender(t, doc)
-			if !strings.Contains(markdown, "[x](u \"a\nb\")") || strings.Contains(markdown, "(u \"c") {
-				t.Fatalf("Render() opens %.90q, want the second title alone, with its line feed", markdown)
-			}
-			if held, err := RawTitles(doc, markdown); err != nil || held != 1 {
-				t.Errorf("RawTitles() = %d, %v, want 1", held, err)
+			doc := &Node{Type: "doc", Children: []*Node{cloneNode(unwritten), {Type: "paragraph", Children: []*Node{{Type: "text", Text: "z"}}}}}
+			if held, err := RawTitles(doc, mustRender(t, doc)); err != nil || held != 0 {
+				t.Errorf("RawTitles() = %d, %v, want 0 for a text that holds no title", held, err)
 			}
 		})
 	}
