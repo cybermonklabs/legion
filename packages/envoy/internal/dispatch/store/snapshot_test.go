@@ -49,6 +49,8 @@ func TestASnapshotRefusesEveryNonReadBeforeSendingIt(t *testing.T) {
 				{"setting", `set transaction read write`},
 				{"import setting", `set transaction snapshot 'invalid'`},
 				{"RESET", `reset transaction_read_only`},
+				{"isolation", `set local transaction_isolation = 'read committed'`},
+				{"quoted isolation", `set "TRANSACTION_ISOLATION" = 'read committed'`},
 			} {
 				for _, way := range []string{"Exec", "Query", "QueryRow", "batch"} {
 					t.Run(row.name+"/"+way, func(t *testing.T) {
@@ -119,7 +121,7 @@ func TestReadSnapshotJudgesItsFirstMiddleAndLastBatch(t *testing.T) {
 					defer read.Rollback(ctx)
 					trips.take()
 					if stage == "middle" {
-						err = read.SendBatch(ctx, &batch).Close()
+						err = read.Transaction().SendBatch(ctx, &batch).Close()
 					} else {
 						err = read.Commit(ctx, &batch)
 					}

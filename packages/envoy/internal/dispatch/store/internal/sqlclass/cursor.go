@@ -73,11 +73,12 @@ func (r *reader) takeIdentifier() bool {
 }
 
 func (r *reader) takeCount() bool {
-	if sign := r.text(r.t); sign == "-" || sign == "+" {
+	signed := r.text(r.t) == "-" || r.text(r.t) == "+"
+	if signed {
 		r.advance()
 	}
-	count := r.text(r.t)
-	if count == "" || strings.Trim(count, "0123456789") != "" {
+	if count := r.text(r.t); count == "" || strings.Trim(count, "0123456789") != "" {
+		r.wrote = r.wrote || signed
 		return false
 	}
 	r.advance()

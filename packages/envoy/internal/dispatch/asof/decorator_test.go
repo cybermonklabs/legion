@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -551,6 +552,12 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if !refusedAtCut(err, "ReadSnapshot") {
 			t.Errorf("a snapshot at the cut: %v, want it refused", err)
 		}
+		if taken, err := traced.TakeReadSnapshot(atCut, time.Second); !refusedAtCut(err, "TakeReadSnapshot") {
+			if taken != nil {
+				taken.Release(ctx)
+			}
+			t.Errorf("a snapshot connection taken at the cut: %v, want it refused", err)
+		}
 		if held := traced.Stat().AcquiredConns(); held != 0 {
 			t.Errorf("the refused calls hold %d connections, want none", held)
 		}
@@ -619,6 +626,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			{"AcquireJudged", func() error { _, err := traced.AcquireJudged(held); return err }},
 			{"AcquireFunc", func() error { return traced.AcquireFunc(held, func(*pgxpool.Conn) error { return nil }) }},
 			{"ReadSnapshot", func() error { _, err := traced.ReadSnapshot(held, &pgx.Batch{}); return err }},
+			{"TakeReadSnapshot", func() error { _, err := traced.TakeReadSnapshot(held, time.Second); return err }},
 			{"CopyFrom", func() error {
 				_, err := traced.CopyFrom(held, pgx.Identifier{"asof_copied"}, []string{"n"}, pgx.CopyFromRows(nil))
 				return err

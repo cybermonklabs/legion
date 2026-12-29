@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func TestAnIssueListSnapshotHoldsItsConnectionUntilItsLastBatch(t *testing.T) {
+func TestAnIssueListSnapshotHoldsItsConnectionUntilReleased(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx, read, err := served.takeIssueListRead(context.Background())
@@ -18,6 +18,13 @@ func TestAnIssueListSnapshotHoldsItsConnectionUntilItsLastBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer read.release(ctx)
+	if !poolguard.HoldsPooledConnection(ctx) {
+		t.Error("taking the stream's connection left no hold")
+	}
+	before := database.Pool.Stat().AcquiredConns()
+	if before < 1 {
+		t.Fatal("taking the stream's connection acquired none")
+	}
 	if err := read.begin(ctx, func(batch *pgx.Batch) { batch.Queue("select 1") }); err != nil {
 		t.Fatal(err)
 	}
@@ -35,8 +42,21 @@ func TestAnIssueListSnapshotHoldsItsConnectionUntilItsLastBatch(t *testing.T) {
 	if err := read.send(ctx, &pgx.Batch{}, true); err != nil {
 		t.Fatal(err)
 	}
+	if !poolguard.HoldsPooledConnection(ctx) {
+		t.Fatal("the last batch released the stream's connection before shaping its trees")
+	}
+	if got := database.Pool.Stat().AcquiredConns(); got != before {
+		t.Fatalf("after the last batch acquired=%d, want the held %d", got, before)
+	}
+	if conn, err := database.Pool.Acquire(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
+		if conn != nil {
+			conn.Release()
+		}
+		t.Fatalf("after the last batch a second acquire answers %v, want ErrNestedAcquire", err)
+	}
+	read.release(ctx)
 	if poolguard.HoldsPooledConnection(ctx) {
-		t.Fatal("the last batch kept the stream's connection mark")
+		t.Fatal("release kept the stream's connection mark")
 	}
 	if conn, err := database.Pool.Acquire(ctx); err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -204,9 +205,7 @@ type refusedTimedBatch struct {
 	err error
 }
 
-func (r refusedTimedBatch) RewriteQuery(context.Context, *pgx.Conn, string, []any) (string, []any, error) {
-	return "", nil, r.err
-}
+func (r refusedTimedBatch) Value() (driver.Value, error) { return nil, r.err }
 
 //nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
@@ -225,12 +224,12 @@ func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
 			})
 			before := snapshotBackendPID(t, database.Pool)
 			logged := captureRequestLines(t)
-			refused := errors.New("batch rewrite refused")
+			refused := errors.New("batch argument encoding refused")
 			callbackRan := false
 			serveLogged(func(_ http.ResponseWriter, r *http.Request) {
 				ctx := poolguard.WithTransactionTracking(r.Context())
 				failed := &pgx.Batch{}
-				failed.Queue("select 1", refusedTimedBatch{err: refused}).Exec(func(pgconn.CommandTag) error {
+				failed.Queue("select $1::text", refusedTimedBatch{err: refused}).Exec(func(pgconn.CommandTag) error {
 					callbackRan = true
 					return nil
 				})
@@ -248,7 +247,7 @@ func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
 					_, err = database.Pool.ReadSnapshot(ctx, failed)
 				}
 				if !errors.Is(err, refused) {
-					t.Errorf("failed batch: %v, want its rewrite refusal", err)
+					t.Errorf("failed batch: %v, want its encoding refusal", err)
 				}
 				if poolguard.HoldsPooledConnection(ctx) {
 					t.Error("the failed batch retained its connection hold")

@@ -106,16 +106,17 @@ type classedTx struct {
 }
 
 type transactionState struct {
-	root         classedTx
-	active       *classedTx
-	beforeCommit BeforeCommit
-	release      func()
-	releaseConn  func()
-	readOnly     bool
-	sending      bool
-	snapshot     bool
-	savepoints   int
-	statements   []RecordedStatement
+	root            classedTx
+	active          *classedTx
+	beforeCommit    BeforeCommit
+	release         func()
+	releaseConn     func()
+	readOnly        bool
+	sending         bool
+	snapshot        bool
+	snapshotStarted bool
+	savepoints      int
+	statements      []RecordedStatement
 }
 
 var _ pgx.Tx = (*classedTx)(nil)
@@ -192,6 +193,7 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	t.state.savepoints++
+	t.state.snapshotStarted = true
 	name := "sp_" + strconv.Itoa(t.state.savepoints)
 	if _, err := t.inner.Exec(ctx, "savepoint "+name); err != nil {
 		return nil, err
@@ -326,23 +328,57 @@ func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (recorded *pgx.B
 			return nil, nil, err
 		}
 	}
+	classes, err := t.state.judgeBatch(batch)
+	if err != nil {
+		return nil, nil, err
+	}
+	recorded = batchOver(batch, refusingResults)
+	t.state.recordBatch(recorded, classes)
+	return recorded, t.state.send(), nil
+}
+
+func (s *transactionState) judgeBatch(batch *pgx.Batch) ([]Class, error) {
+	if err := refuseBatchBegin(batch); err != nil {
+		return nil, err
+	}
 	classes := make([]Class, len(batch.QueuedQueries))
 	for i, item := range batch.QueuedQueries {
-		class, err := t.state.admittedClass(item.SQL, item.Arguments)
+		class, err := s.admittedClass(item.SQL, item.Arguments)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		classes[i] = class
 	}
+	return classes, nil
+}
+
+func (s *transactionState) recordBatch(batch *pgx.Batch, classes []Class) {
 	for i, item := range batch.QueuedQueries {
-		t.state.record(item.SQL, classes[i])
+		s.record(item.SQL, classes[i])
 	}
-	return batchOver(batch, refusingResults), t.state.send(), nil
+}
+
+func (t *classedTx) commitReadBatch(ctx context.Context, batch *pgx.Batch) error {
+	if batch.Len() == 0 {
+		return t.Commit(ctx)
+	}
+	closing, sent, err := t.recordBatch(batch, false)
+	if err != nil {
+		return err
+	}
+	defer sent()
+	closing.Queue("commit")
+	err = t.inner.SendBatch(ctx, closing).Close()
+	if err == nil || t.inner.Conn().PgConn().TxStatus() == 'I' {
+		t.state.end()
+	}
+	return err
 }
 
 func writesRows(class Class) bool { return class == Write || class == Copy }
 
 func (s *transactionState) record(sql string, class Class) {
+	s.snapshotStarted = s.snapshotStarted || sql != ""
 	if writesRows(class) {
 		s.active.wrote = true
 	}

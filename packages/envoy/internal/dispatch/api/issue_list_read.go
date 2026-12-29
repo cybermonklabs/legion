@@ -17,27 +17,26 @@ const issueListRollbackBound = 5 * time.Second
 const preferIndexReads = `set_config('random_page_cost', '1.1', true)`
 
 type issueListRead struct {
-	pool     *store.Pool
 	snapshot *store.ReadSnapshot
 	tx       pgx.Tx
 }
 
 func (s *server) takeIssueListRead(ctx context.Context) (context.Context, *issueListRead, error) {
-	if err := poolguard.Check(ctx); err != nil {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	snapshot, err := s.deps.Store.Pool.TakeReadSnapshot(ctx, issueListRollbackBound)
+	if err != nil {
 		return ctx, nil, err
 	}
-	ctx = poolguard.WithTransactionTracking(ctx)
-	return ctx, &issueListRead{pool: s.deps.Store.Pool}, nil
+	return ctx, &issueListRead{snapshot: snapshot}, nil
 }
 
 func (read *issueListRead) begin(ctx context.Context, queue func(batch *pgx.Batch)) error {
 	batch := &pgx.Batch{}
 	queue(batch)
-	snapshot, err := read.pool.ReadSnapshotWithRollbackBound(ctx, batch, issueListRollbackBound)
-	if err != nil {
+	if err := read.snapshot.Begin(ctx, batch); err != nil {
 		return err
 	}
-	read.snapshot, read.tx = snapshot, snapshot.Transaction()
+	read.tx = read.snapshot.Transaction()
 	return nil
 }
 
@@ -49,9 +48,7 @@ func (read *issueListRead) send(ctx context.Context, batch *pgx.Batch, last bool
 }
 
 func (read *issueListRead) release(ctx context.Context) {
-	if read.snapshot != nil {
-		read.snapshot.Rollback(ctx)
-	}
+	read.snapshot.Release(ctx)
 }
 
 func (s *server) readIssuePageByKeys(ctx context.Context, query string, arguments []any, moved bool, beside func(batch *pgx.Batch, keys []string) []string) ([]displaymodel.IssueSummary, error) {

@@ -434,10 +434,13 @@ The release of a savepoint hands its record to the level outside, and a rollback
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
 A begin query or a commit query of a caller's own (`pgx.TxOptions`) is refused, and so is an `IsoLevel`, an `AccessMode` or a `DeferrableMode` that is none of `pgx`'s constants, since `pgx` sends each as it stands.
 Begin a transaction that needs a setting before its first statement with `Pool.BeginSet`, which sends the settings in one message behind the begin.
-`Snapshot` opens that type read-only at repeatable read and refuses every non-Read statement and every setting that `asof.Bind` does not admit before sending it.
+`Snapshot` opens that type read-only at repeatable read and refuses every non-Read statement, every setting that `asof.Bind` does not admit, and changes of `transaction_isolation` before sending them.
 Its savepoints keep those refusals.
+`ImportSnapshot` imports another Snapshot's exported view before the root's first statement.
 `ReadSnapshot` shares its begin and commit round trips with its first and last batches, judging all their items before either batch is sent.
 Its middle batches and rows have the same refusals.
+`TakeReadSnapshot` takes the checked connection first, `Begin` sends the opening batch, and `Commit` ends only the transaction.
+`Release` returns the connection, so a streamed issue list shapes its final display trees under its connection hold and gives the connection back before writing its final block.
 
 `DECLARE` carries the class of its query, and `WITH HOLD` is a Write because it can run the query during commit; `FETCH`, `MOVE` and `CLOSE` are Read because the declaration already carried the query's effects.
 An unknown cursor form is a Write.
