@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
@@ -87,9 +87,10 @@ type StatusCreator struct {
 // Parse validates and decodes a .dispatch/ci-checks.yaml file. An empty file
 // or a file holding only comments is a valid empty Map. Any rule violation is
 // returned as an error naming the rule and the offending name. No mapped name,
-// apps name or workflows name may be the window's or the bot's own check
-// (contracts.SelfDependentCheck), whose run is no check's CI proof, as a
-// Verification check's ci_check may not name either (docs.CICheckRule).
+// apps name or workflows name may be a check that Dispatch's or Legion's own
+// processes post (checknames.DispatchWritten), whose run is no check's CI
+// proof, as a Verification check's ci_check may not name one (docs.CICheckRule,
+// spec R32).
 func Parse(content []byte) (Map, error) {
 	if err := notes.CheckSize(Path, int64(len(content))); err != nil {
 		return Map{}, err
@@ -259,9 +260,9 @@ type Querier interface {
 // ReadHeads reads, in one statement, the version that each repository's head row names
 // (ci_check_map_heads joined to ci_check_maps), its renames and workflows included, keyed by the
 // lower-cased owner/name; a repository with no head row, or whose head row the importer retired, is
-// absent, and the empty Map applies to it. So is a repository whose version names the window's or
-// the bot's own check where Parse refuses one, as an importer that did not refuse it stored it. No
-// repository sends no statement.
+// absent, and the empty Map applies to it. So is a repository whose version names, where Parse
+// refuses one, a check that Dispatch's or Legion's own processes post (checknames.DispatchWritten),
+// as an importer that did not refuse it stored it. No repository sends no statement.
 func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, error) {
 	heads := map[string]Map{}
 	if len(repos) == 0 {
@@ -319,25 +320,25 @@ func emptyMap() Map {
 }
 
 func refuseSelfDependent(section, name string) error {
-	if contracts.SelfDependentCheck(name) {
-		return fmt.Errorf("%s: %s: %q is the merge window's or the merge bot's own check, which proves no check", Path, section, name)
+	if checknames.DispatchWritten(name) {
+		return fmt.Errorf("%s: %s: %q is a check that Dispatch's or Legion's own processes post: their own check proves no check", Path, section, name)
 	}
 	return nil
 }
 
 func namesSelfDependent(m Map) bool {
 	for name := range m.Apps {
-		if contracts.SelfDependentCheck(name) {
+		if checknames.DispatchWritten(name) {
 			return true
 		}
 	}
 	for _, targets := range m.Checks {
-		if slices.ContainsFunc(targets, contracts.SelfDependentCheck) {
+		if slices.ContainsFunc(targets, checknames.DispatchWritten) {
 			return true
 		}
 	}
 	for name := range m.Workflows {
-		if contracts.SelfDependentCheck(name) {
+		if checknames.DispatchWritten(name) {
 			return true
 		}
 	}

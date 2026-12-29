@@ -1,9 +1,11 @@
 package cievents
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -111,5 +113,58 @@ func TestTheRecordMarksEachGapACommitStatusAloneHolds(t *testing.T) {
 	w.readStatus(gaveUp, "ci/gave-up", mins(1), 502)
 	if gap := originOf(t, pool, gaveUp, GapRepairGaveUp, "ci/gave-up"); !gap.FromStatus {
 		t.Errorf("a status whose repair gave up is not marked a status's: %+v", gap)
+	}
+}
+
+// A commit status of a check that Dispatch's or Legion's own processes post is no evidence of any
+// check (spec R32), so one made before the lane's activation holds its own context alone: it does
+// not hold the head as a whole, so no head gap touches the name of a run made after the activation,
+// and a newer status that replaces it writes no hold of the head either. A status of an ordinary
+// context does both (the control).
+// Mutants: a status of one of the six held as a whole head gap's cause; the replacement of one of
+// the six writing a hold.
+func TestAStatusOfASelfPostedCheckMadeBeforeTheActivationHoldsNoOtherName(t *testing.T) {
+	pool, _ := bareTestPool(t)
+	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
+		t.Fatal(err)
+	}
+	activated := latestActivation(t, pool)
+	early, late := activated.Add(-time.Hour), activated.Add(time.Hour)
+	seq := uint64(1)
+	next := func() uint64 { seq++; return seq }
+	headGap := func(gaps []Gap) bool {
+		return slices.ContainsFunc(gaps, func(gap Gap) bool { return gap.Reason == GapHeadBeforeActivation })
+	}
+	for i, row := range []struct {
+		context string
+		held    bool
+	}{
+		{checknames.DispatchVerificationCheck, false},
+		{checknames.LegionVerificationCheck, false},
+		{checknames.LegionVerdictCheck, false},
+		{checknames.MergeOrderCheck, false},
+		{checknames.MergeWindowCheck, false},
+		{checknames.MergeBotCheck, false},
+		{"ci/early", true},
+	} {
+		sha := headSHA(90 + i)
+		run := testRun{id: int64(900 + 10*i), suite: int64(9000 + 100*i), sha: sha, repo: testRepo}
+		applyEach(t, pool, runAt(t, run, late, late, next()))
+		name := storedName(t, pool, run.id)
+		statusAt(t, pool, sha, row.context, int64(901+10*i), early, next())
+		if !nameHeld(t, pool, sha, row.context) {
+			t.Errorf("%s: its status made before the activation does not hold its own context: %v", row.context, reasonsAt(t, pool, sha))
+		}
+		if got := headGap(laneHead(t, pool, sha).Touching(name)); got != row.held {
+			t.Errorf("%s: a status made before the activation holds the run %q by the head gap %t, want %t", row.context, name, got, row.held)
+		}
+		statusAt(t, pool, sha, row.context, int64(902+10*i), late, next())
+		var holds int
+		if err := pool.QueryRow(t.Context(), `select count(*) from ci_lane_head_holds where head_sha = $1`, sha).Scan(&holds); err != nil {
+			t.Fatal(err)
+		}
+		if (holds != 0) != row.held || headHeld(t, pool, sha) != row.held {
+			t.Errorf("%s: its replacement wrote %d holds and holds the head %t, want held %t", row.context, holds, headHeld(t, pool, sha), row.held)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -14,6 +15,11 @@ import (
 const resultsCurrencyClientVersion = "17.1.0"
 
 var ciObservedOutputRunesText = routeDescriptionNumbers.Sprintf("%d", ciObservedOutputRunes)
+
+var selfPostedCICheckText = "A ci_check may not name a check that Dispatch's or Legion's own processes post (" +
+	checknames.DispatchWrittenList() + "): a write that would introduce such a ci_check is refused with " +
+	"400 INVALID_CI_CHECK, settlement removes one from a browser's write, and Dispatch applies no version of a " +
+	"repository's .dispatch/ci-checks.yaml that names one as a mapped name, an apps name or a workflows name. "
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
@@ -290,6 +296,7 @@ var _ = declareRoute(routeDecl{
 		"from the same record. In both modes one selection decides each check at each head. In event mode a run Dispatch writes " +
 		"itself is never CI evidence: the merge window's own runs, legion-verdict by the verdict App where the " +
 		"server names one, and the merge window's approval check by its App where the server names both. " +
+		selfPostedCICheckText +
 		"A run of a name counts only by the CI App of that name: the App that the " +
 		"repository's .dispatch/ci-checks.yaml names for the name under apps, else the file's app_id, else " +
 		"GitHub Actions (App 15368); a run of that name by any other App proves nothing. The run of the " +

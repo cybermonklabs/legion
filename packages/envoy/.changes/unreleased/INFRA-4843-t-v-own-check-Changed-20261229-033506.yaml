@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  A Verification check's `ci_check`, and a mapped name, an `apps` name or a `workflows` name in a
+  repository's `.dispatch/ci-checks.yaml`, may no longer name any check that Dispatch's or Legion's
+  own processes post: `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion
+  merge order`, `merge-window` or `merge-bot`. Before, only `merge-bot` and `merge-window` were
+  refused. A write that would introduce such a `ci_check` is refused with `400 INVALID_CI_CHECK`,
+  and settlement removes one from a browser's write. The merge window now
+  counts a commit status of one of those names in none of its check lists; only the check's run
+  counts. Such a status made before the CI lane's latest activation no longer leaves the other
+  checks of its head unread, though a hold an earlier release wrote for it stays until a full CI
+  backfill covers the head, and once in each process the window's repair takes again from the CI
+  record each stored view of an open head that leaves a check unread. The queue cap applies, and the approval
+  check is refused, under either name of the window's check, `merge-window` or `Legion merge
+  order`. The new setting
+  `DISPATCH_VERIFICATION_REPOS` (gcp input `verificationRepos`) names the repositories, as
+  `owner/name=PROJECT` entries in `DISPATCH_MERGE_WINDOW_REPOS`, where Dispatch is to write
+  `Dispatch verification`. Dispatch reads and checks it at startup, but writes no such check yet:
+  its writer comes in a later release. `merge-bot-check required-set` now names a ruleset
+  that requires no approving review and not `Dispatch verification` as one where a pull request
+  would merge on no approval at all.
+time: 2026-12-29T03:35:06Z
+custom:
+    Issue: INFRA-4843

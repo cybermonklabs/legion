@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The ci_check rule of `dispatch_issue`, `dispatch_artifact` and `dispatch_doc_edit`, and the
+  CHECK_PROVED_BY_CI rule of `dispatch_result` and `dispatch_results`, now name every check that
+  Dispatch's or Legion's own processes post, which a `ci_check` may not name:
+  `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`,
+  `merge-window` and `merge-bot`.
+time: 2026-12-29T03:35:06Z
+custom:
+  Issue: INFRA-4843

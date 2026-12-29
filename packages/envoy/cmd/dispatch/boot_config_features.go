@@ -118,6 +118,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeWindowCIGateWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
+	if mergeWindowReposValid {
+		boot.VerificationRepos, err = verificationRepos(env, boot.MergeWindowRepos)
+	} else {
+		err = verificationReposWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_VERIFICATION_REPOS", err)
 	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)

@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "verification",
+    srcs = ["repos.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/verification",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+    ],
+)
+
+go_test(
+    name = "verification_test",
+    srcs = ["repos_test.go"],
+    embed = [":verification"],
+    deps = ["@com_github_stretchr_testify//require"],
+)
