@@ -25,10 +25,10 @@ func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (c
 // of the tool that hung before it sent its request moves no session after the move was given up.
 //
 // A request that names in After another id than the stored path's is late and refused with
-// RefusedOtherPath. FromNone and the requests of a restore name none. So the operator who gives the path
-// a new id ends each request that is under way, also where nobody knows its Transfer any more. The new
-// id is no change: it has no place, and the path's last use, its person and its programs stay. A session
-// on Native whose row is gone has the id of its newest change.
+// RefusedOtherPath. So the operator who gives the path a new id ends each request that is under way and
+// names one, also where nobody knows its Transfer any more. FromNone and the requests of a restore name
+// none. The new id is no change: it has no place, and the path's last use, its person and its programs
+// stay. A session on Native whose row is gone has the id of its newest change.
 //
 // While a restore of the database is not finished, only the operator's two steps of it are judged,
 // FromAny and FromNone. Over a stored word that this release does not know, such a step first stores
@@ -461,9 +461,9 @@ func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (C
 // Read answers a session's stored path with its id, what its program can run, and each of its changes.
 //
 // It holds the session's row before it judges the row's age, as a login does. So a path that it leaves
-// out has ended, and no login that is under way keeps it with its id. All of the answer is of one moment:
-// Postgres refuses the read as a serialization failure where the row was changed while it waited, and
-// the read begins again.
+// out has ended, and no login that is under way keeps it with its id. The path and its changes are of one
+// moment: Postgres refuses the read as a serialization failure where the row was changed while it waited,
+// and the read begins again. Whether the logins by an old path have expired is judged by the running clock.
 func (s Store) Read(ctx context.Context, session string) (State, error) {
 	for {
 		state, err := s.readHeld(ctx, session)
