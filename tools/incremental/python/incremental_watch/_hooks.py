@@ -520,7 +520,10 @@ def _put_before(name: str) -> None:
             return answer
         finally:
             if place is not None:
-                told.found(place, _number(place, answer))
+                try:
+                    told.found(place, _number(place, answer))
+                except Exception as error:
+                    told.failed(error)
 
     _stand_in(name, real, look)
 

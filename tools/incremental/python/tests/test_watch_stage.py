@@ -580,6 +580,7 @@ def test_other_threads_are_heard_while_the_watch_does_something_of_its_own(
     [
         (lambda: open("words.txt").read(), "read"),
         (lambda: os.path.getsize("words.txt"), "read"),
+        (lambda: os.path.getsize("words.txt"), "found"),
         (lambda: os.environ.get("LEVEL"), "variable"),
         (lambda: importlib.util.find_spec("no_such_module"), "look_for"),
     ],
