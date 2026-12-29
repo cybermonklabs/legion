@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  A Send's write receipt has two more values. The accepting session's
+  `{"state": "not_written"}` at `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` records that
+  the message's row is not in its conversation, under the same rules as `written`: only that
+  session, only an accepted attempt, and `message.written` appended. Dispatch's delivery sweep sets
+  `unconfirmed` on a promise still `pending` five minutes after it was made once the listener
+  answers that the session is gone or knows no such session: the session may have saved the row
+  and ended before its receipt was stored, so `unconfirmed` never means not delivered. A live or
+  unresponsive session, or a listener that cannot be asked, settles nothing. A receipt only goes
+  forward: `written` or `not_written` replaces `pending` or `unconfirmed`, and nothing replaces
+  either of them, so a later contradicting report answers `200` with the stored value and writes
+  nothing. Migration `20261229034207_message_write_receipts_settled` widens the check in one
+  `ALTER TABLE` (`NOT VALID`, catalog-only), and `20261229034208_message_deliveries_open_receipts`
+  builds a partial index on `pending` attempts concurrently. A build before this one refuses
+  `not_written` with `400 STATE_INVALID` and never writes either value.
+time: 2026-12-29T04:02:06Z
+custom:
+    Issue: INFRA-10057

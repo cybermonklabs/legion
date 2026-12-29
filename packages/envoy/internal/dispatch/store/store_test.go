@@ -458,6 +458,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_post_text_changes",
 		"comment_deliveries_session",
 		"message_deliveries_session_taken",
+		"message_deliveries_open_receipts",
 		"delivery_intents_attempt",
 		"delivery_intents_dedupe_id",
 		"delivery_intents_pending",

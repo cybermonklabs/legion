@@ -66,7 +66,7 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	}
 	sent := s.sendOwedSideQuestions(ctx, owed)
 	s.resumeStoppedDefinitions(ctx)
-	err = s.settleUnsendableMentions(ctx)
+	err = errors.Join(s.settleUnsendableMentions(ctx), sweepPassError(ctx, s.settleUnconfirmedReceipts(ctx)))
 	sent()
 	return err
 }
