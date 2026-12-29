@@ -23,6 +23,9 @@ func enterRoleUserNamespace(int) func(*syscall.SysProcAttr) { return func(*sysca
 func waitForGroup(cmd *exec.Cmd) error {
 	err := cmd.Wait()
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
 	return err
 }
 
