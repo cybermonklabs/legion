@@ -484,6 +484,25 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     assert done.stdout == "['words.txt']\n", done.stderr
 
 
+def test_what_another_thread_of_the_load_asks_counts(root: pathlib.Path) -> None:
+    """Nothing on its stack says who started it."""
+    (root / "words.txt").write_text("")
+    (root / "project.py").write_text("""
+import concurrent.futures, os
+with concurrent.futures.ThreadPoolExecutor(1) as pool:
+    pool.submit(os.path.getsize, "words.txt").result()
+""")
+    program = """
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd()]
+        watch.load_begins(os.getcwd(), until=__file__)
+        import project
+        watch.load_is_over()
+        print([one["file"] for one in watch.questions()[0] if one.get("file", "")[-4:] == ".txt"])
+    """
+    assert in_a_process(root, program) == "['words.txt']\n"
+
+
 @pytest.mark.parametrize("begins", ["import host", "import host; host.begins()"])
 def test_a_program_that_begins_the_load_asks_for_the_project(
     begins: str, root: pathlib.Path
