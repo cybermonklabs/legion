@@ -126,3 +126,106 @@ test("FO26: a start without a saved list takes the service's list in and tells n
     { topic: "P", reason: "no_right" },
   ]);
 });
+
+test("FO6 v33: a failed notice save retains every waiting follow's mark until success", () => {
+  const { host, rig } = race(marked);
+  host.change(rig, [{ ...marked, id: "t2" }]);
+  const id = rig.state.saving?.id;
+  if (id === undefined) throw new Error("no notice save");
+  const count = rig.calls("list").length;
+  rig.event({ kind: "save-failed", id }).run().advance(4999);
+  expect(host.options.changes).toEqual([marked, { ...marked, id: "t2" }]);
+  expect([...rig.state.follows.changes.values()][0]?.wasFollowed).toBe(true);
+  expect([...rig.state.follows.changes.values()][0]?.before).toEqual([
+    { id: "t", kind: "follow", wasFollowed: true },
+  ]);
+  expect(rig.calls("list")).toHaveLength(count);
+  rig.advance(5000);
+  host.saveAll(rig);
+  expect(host.options.changes).toEqual([first, { ...first, id: "t2" }]);
+  expect([...rig.state.follows.changes.values()][0]?.wasFollowed).toBeUndefined();
+  expect([...rig.state.follows.changes.values()][0]?.before).toEqual([{ id: "t", kind: "follow" }]);
+  finish(host, rig);
+  expect(host.told()).toEqual({ on: ["T"], off: [] });
+});
+
+test("FO6 v33: an end during the notice save remains the newest wish through its stored answer", () => {
+  const { host, rig } = race(marked);
+  host.change(rig, [{ id: "end-t", topic: "T", kind: "unfollow" }]);
+  host.saveAll(rig);
+  rig.answer("list", { ...STORED, list: { ...winner, list_seq: 4n } });
+  host.saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({ request: { add: [], remove: ["T"] } });
+  rig.answer("list", { ...STORED, list: { ...winner, list_seq: 5n } });
+  host.saveAll(rig);
+  expect(host.options.changes).toEqual([]);
+  expect(host.options.savedList?.topics).toEqual(["U"]);
+  expect(host.told()).toEqual({ on: ["T"], off: [] });
+});
+
+for (const at of ["before-sign-in", "before-add-back"] as const) {
+  test(`FO6 v33: a repeated follow ${at} after notice save inherits its cleared mark`, () => {
+    const { host, rig } = race(marked);
+    host.saveAll(rig);
+    if (at === "before-add-back") {
+      rig.answer("list", { ...STORED, list: { ...winner, list_seq: 4n } });
+      host.saveAll(rig);
+    }
+    const latest = host.options.changes.at(-1);
+    if (latest === undefined) throw new Error("missing pending follow");
+    host.change(rig, [{ ...latest, id: "again-t" }]);
+    expect(host.options.changes.every((word) => word.wasFollowed === undefined)).toBe(true);
+    expect([...rig.state.follows.changes.values()][0]?.wasFollowed).toBeUndefined();
+    if (at === "before-sign-in") {
+      rig.answer("list", { ...STORED, list: { ...winner, list_seq: 4n } });
+      host.saveAll(rig);
+    }
+    rig.answer("list", { ...STORED, list: { ...winner, list_seq: 5n, topics: ["U", "T"] } });
+    host.saveAll(rig);
+    if (at === "before-add-back") {
+      rig.answer("list", { ...STORED, list: { ...winner, list_seq: 6n, topics: ["U", "T"] } });
+      host.saveAll(rig);
+    }
+    expect(host.options.changes).toEqual([]);
+    expect(host.told()).toEqual({ on: ["T"], off: [] });
+    expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
+  });
+}
+
+test("FO6 v33: an unmarked restart with no durably saved topic adopts the service list", () => {
+  const host = new SessionRecord({ changes: [], isNew: false });
+  host.start().answer("list", { status: "no_list" });
+  const again = host.start().answer("list", changed);
+  host.saveAll(again);
+  expect(again.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
+  expect(host.options.changes).toEqual([]);
+  expect(host.told()).toEqual({ on: [], off: [] });
+  again.answer("list", { ...STORED, list: { ...winner, list_seq: 4n } });
+  host.saveAll(again);
+  expect(again.calls("list")).toHaveLength(2);
+  expect(host.options.savedList?.topics).toEqual(["U"]);
+});
+
+for (const isSaved of [false, true]) {
+  test(`FO17 v33: a marked deferred host follow stays ordinary after restart ${isSaved ? "after" : "before"} its answer save`, () => {
+    const host = new SessionRecord({ changes: [], isNew: false });
+    let rig = host.start().answer("list", { status: "no_list" });
+    host.whole(rig, [marked]);
+    rig.answer("list", {
+      ...STORED,
+      list: { ...list, list_seq: 11n },
+      later: { topics: ["T"], retry_after_ms: 30_000 },
+    });
+    if (isSaved) host.saveAll(rig);
+    rig = host.start().answer("list", { ...STORED, list: { ...list, list_seq: 12n } });
+    expect(rig.state.follows.recovery).toBeUndefined();
+    expect(rig.state.follows.news.flatMap(({ news }) => news.takenOn)).toEqual([]);
+    host.saveAll(rig);
+    expect(host.options.changes).toEqual([marked]);
+    expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 13n, topics: ["T"] } });
+    host.saveAll(rig);
+    expect(host.options.changes).toEqual([]);
+    expect(host.told()).toEqual({ on: [], off: [] });
+  });
+}
