@@ -3,7 +3,7 @@
 # must fail: TestALegacyPathLapsesAfter31DaysAndANativeOneNever/deleted-after-a-change-to-native
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -90,7 +90,7 @@
+@@ -98,7 +98,7 @@
  	case !newest.To.Known():
  		return newest.To, "", ErrUnknownPath
  	}
@@ -11,4 +11,4 @@
 +	return "", "", nil
  }
  
- func (s Store) pathNow(ctx context.Context, q queryer, session string) (Path, error) {
+ type rowAndNewestChange struct {
