@@ -58,6 +58,14 @@ export function Page() {
       </Dialog>
       <div
         aria-live="off"
+        className="fixed top-4 right-4 z-(--layer-popup-in-modal) flex items-center gap-2 rounded-full border border-border bg-surface px-2 py-1 shadow-lg"
+        data-testid="bar"
+        role="toolbar"
+      >
+        <Button onClick={() => setNotice("The words were quoted.")}>Quote reply</Button>
+      </div>
+      <div
+        aria-live="off"
         className="fixed right-4 bottom-4 z-(--layer-notice) flex items-center gap-2 rounded-lg border border-border bg-surface p-2 shadow-lg"
         data-testid="notice"
         role="status"

@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 
 import { selectionBarKeys } from "../threads/quote-reply";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap, useKeymapScope } from "./keymap";
+import { dialogOpenWithin } from "./useDialog";
 
 function insideTheModal(modal: HTMLElement): boolean {
   const selection = window.getSelection();
@@ -11,11 +12,8 @@ function insideTheModal(modal: HTMLElement): boolean {
 }
 
 export function usePackageDialogKeys(): void {
-  const modal = useSyncExternalStore(
-    watchModals,
-    innermostModal,
-    (): HTMLElement | null => null
-  );
+  const open = useSyncExternalStore(watchModals, innermostModal, (): HTMLElement | null => null);
+  const modal = open !== null && dialogOpenWithin([open]) ? null : open;
   useKeymapScope(modal === null ? null : DIALOG_SCOPE);
   useKeymap(
     DIALOG_SCOPE,

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Dialog, DialogPopup, Popover, PopoverPopup } from "@legion/design/ui";
 import { cleanup, render, screen } from "@testing-library/react";
 
-import { floatLayer } from "./float-layer";
+import { floatLayer, openPackageDialog } from "./float-layer";
 
 afterEach(cleanup);
 
@@ -67,4 +67,20 @@ test("a floating part opened from a panel over a package dialog stands above the
   expect(layersOver("Words in a definition over the drawer")).toEqual(OVER_A_DIALOG);
   expect(layersOver("Words in a page panel")).toEqual(PAGE);
   expect(layersOver("Words in a definition on the page")).toEqual(PAGE);
+});
+
+test("a dialog of the design package that stays mounted while closed is not an open dialog", () => {
+  render(
+    <>
+      <p>Words on the page</p>
+      <Dialog open={false}>
+        <DialogPopup aria-label="Rename" keepMounted>
+          <p>Words in the closed dialog</p>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  expect(document.querySelector('[aria-modal="true"]')).not.toBeNull();
+  expect(openPackageDialog()).toBeNull();
+  expect(layersOver("Words in the closed dialog")).toEqual(PAGE);
 });

@@ -94,15 +94,22 @@ export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus)
   };
 }
 
-const NOTICE = '[class~="z-(--layer-notice)"]';
+const ABOVE_MODAL = [
+  '[class~="z-(--layer-notice)"]',
+  '[class~="z-(--layer-popup-in-modal)"]',
+  '[style*="--layer-popup-in-modal"]',
+].join(",");
+const IN_TAB_ORDER = ':not([tabindex="-1"])';
 const FOCUSABLE = [
   "a[href]",
   "button:not(:disabled)",
   "input:not(:disabled)",
   "select:not(:disabled)",
   "textarea:not(:disabled)",
-  '[tabindex]:not([tabindex="-1"])',
-].join(",");
+  "[tabindex]",
+]
+  .map((control) => `${control}${IN_TAB_ORDER}`)
+  .join(",");
 
 const openModals = new Set<HTMLElement>();
 const modalWatchers = new Set<() => void>();
@@ -110,7 +117,7 @@ const modalWatchers = new Set<() => void>();
 export function innermostModal(): HTMLElement | null {
   let innermost: HTMLElement | null = null;
   for (const modal of openModals) {
-    if (innermost === null || innermost.contains(modal)) innermost = modal;
+    if (innermost === null || !modal.contains(innermost)) innermost = modal;
   }
   return innermost;
 }
@@ -130,8 +137,8 @@ function focusablesIn(root: HTMLElement): HTMLElement[] {
 }
 
 function aboveModal(modal: HTMLElement): HTMLElement[] {
-  return [...document.querySelectorAll<HTMLElement>(NOTICE)]
-    .filter((notice) => !modal.contains(notice))
+  return [...document.querySelectorAll<HTMLElement>(ABOVE_MODAL)]
+    .filter((part) => !modal.contains(part) && part.closest(PANEL) === null)
     .flatMap(focusablesIn);
 }
 

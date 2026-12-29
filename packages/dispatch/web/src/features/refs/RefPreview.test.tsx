@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -603,6 +604,43 @@ test("Escape closes the open card", async () => {
     expect(screen.getByRole("tooltip")).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("Escape goes to the part that holds the focus, and leaves the open card open", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const view = render(
+    <>
+      <Harness />
+      <Menu defaultOpen>
+        <MenuTrigger>Choices</MenuTrigger>
+        <MenuPopup aria-label="Choices">
+          <MenuItem>Copy</MenuItem>
+        </MenuPopup>
+      </Menu>
+    </>
+  );
+  try {
+    const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
+    fireEvent.pointerOver(first, { pointerType: "mouse" });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    const item = screen.getByRole("menuitem", { name: "Copy" });
+    act(() => item.focus());
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu"), "the open menu kept the Escape").not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("tooltip"),
+      "the card took an Escape the focused part had answered"
+    ).toBeInTheDocument();
   } finally {
     view.unmount();
     getIssue.mockRestore();

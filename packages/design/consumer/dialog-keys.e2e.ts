@@ -19,23 +19,22 @@ test("a key pressed in a dialog reaches the page, which decides what it means", 
   await expect(page.getByTestId("page-keys")).toHaveText("q");
 });
 
-test("Tab leads from the dialog to the notice above it and back", async ({ page }) => {
+test("Tab leads from the dialog to the parts above it and back", async ({ page }) => {
   const dialog = await openDialog(page);
+  const quote = page.getByRole("button", { name: "Quote reply" });
   const retry = page.getByRole("button", { name: "Retry" });
   const discard = page.getByRole("button", { name: "Discard" });
-  await dialog.getByRole("button", { name: "Close" }).focus();
-  await page.keyboard.press("Tab");
-  await expect(retry).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(discard).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(dialog.getByRole("textbox", { name: "Name" })).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await expect(discard).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await expect(retry).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  const close = dialog.getByRole("button", { name: "Close" });
+  await close.focus();
+  for (const control of [quote, retry, discard, name]) {
+    await page.keyboard.press("Tab");
+    await expect(control).toBeFocused();
+  }
+  for (const control of [discard, retry, quote, close]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(control).toBeFocused();
+  }
 });
 
 test("Escape closes the part that holds the focus, not the dialog under it", async ({ page }) => {
