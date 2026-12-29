@@ -65,6 +65,10 @@ import { releaseSmokeDocument } from "./cross-build-delete-smoke";
 const rollbackB = { process: "b" } as const;
 
 async function observePreviousRelease(binary: string): Promise<string> {
+  const requested = process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
+  if (requested === undefined || !/^[0-9a-f]{40}$/u.test(requested)) {
+    unknown("DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE must name the full Dispatch B release commit");
+  }
   const archive = join(dirname(binary), "COMMIT");
   let installed: string;
   try {
@@ -73,8 +77,7 @@ async function observePreviousRelease(binary: string): Promise<string> {
     unknown(`could not read Dispatch B's release identity from ${archive}: ${String(error)}`);
   }
   if (!/^[0-9a-f]{40}$/u.test(installed)) unknown(`${archive} does not name a full commit`);
-  const requested = process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
-  if (requested !== undefined && installed !== requested) {
+  if (installed !== requested) {
     unknown(`Dispatch B's archive names ${installed}, but the run requested ${requested}`);
   }
   const served = await readProcessCommit("b");
