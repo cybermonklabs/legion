@@ -24,9 +24,10 @@ import (
 // pages it wrote before its transaction ends.
 //
 // No limit holds for the whole step. This one holds for each of its statements alone,
-// SearchIndexStepLockTimeout for each lock wait and SearchIndexStepIdleTimeout for each gap between
-// two statements, so in a rare case a step lasts longer than such a build waits, and the build
-// gives up.
+// SearchIndexStepLockTimeout for each lock wait and IdleTransactionTimeout for each gap between two
+// statements, so in a rare case a step lasts longer than such a build waits, and the build gives up.
+// A transaction_timeout would hold for all of it, but would end a session inside a join too, and the
+// pages that the join had written would be lost to the index until a REINDEX.
 const SearchIndexStepTimeout = 4 * time.Minute
 
 // SearchIndexStepLockTimeout bounds each lock wait of a step, of which two matter.
@@ -40,14 +41,6 @@ const SearchIndexStepTimeout = 4 * time.Minute
 // The second comes at the end, before a step publishes its join, and a spill holds that lock for
 // about a second. A step that gives up there has lost its join (ErrSearchIndexStepCut).
 const SearchIndexStepLockTimeout = 40 * time.Second
-
-// SearchIndexStepIdleTimeout is how long a step's session may sit idle inside its transaction,
-// between two of its statements, before PostgreSQL ends the session. A process that freezes there,
-// or loses its network, would otherwise keep the lease of the steps, and no process could join. It
-// covers those gaps alone: a session that joins, or waits for a lock, is not idle. A
-// transaction_timeout would end a session inside a join too, and the pages that the join had
-// written would be lost to the index until a REINDEX.
-const SearchIndexStepIdleTimeout = 30 * time.Second
 
 // SearchIndexStepApplicationName is the application_name of a step's transaction, and of nothing
 // else. pg_stat_activity shows a running step by it, and the reads that wait for each open
@@ -176,10 +169,8 @@ const searchIndexStepQuery = `
 func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step SearchIndexStep, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	lockTimeout := cmp.Or(s.searchIndexStepLockTimeout, SearchIndexStepLockTimeout)
-	idleTimeout := cmp.Or(s.searchIndexStepIdleTimeout, SearchIndexStepIdleTimeout)
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
 		"; " + StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout)) +
-		"; set local " + idleTransactionSetting + " = " + strconv.FormatInt(AtLeastMilliseconds(idleTimeout), 10) +
 		"; set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10)})
 	if err != nil {
 		return step, fmt.Errorf("begin a compaction step of %s: %w", index, err)

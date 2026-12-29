@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -116,6 +119,50 @@ func TestTheSearchIndexCompactionEndsWhereNoBM25IndexRanks(t *testing.T) {
 	testwait.Returns(t, "the job on a database without pg_textsearch", func() {
 		RunSearchIndexCompaction(ctx, &store.Store{Pool: database.Pool})
 	})
+}
+
+// A step whose process freezes between its statement and its COMMIT loses its session at the limit
+// that each session of the store has for sitting idle in a transaction, and another process's step
+// gets the lease. The join stands: the step had published it.
+//
+// Negative controls: where the pool's sessions have no such limit, or a step lifts it, the frozen
+// step keeps the lease for as long as it is frozen.
+func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	oweJoins(t, database)
+	gate := storetest.NewStatementGate()
+	frozen := withShortIdleBound(t, database, gate)
+	reached := false
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "commit" }, func(context.Context, *pgx.Conn) {
+		reached = true
+		testwait.Eventually(t, "another process's step to get the lease of the frozen one", func() bool {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			took, err := duty.TryTransactionLease(ctx, tx, "search-index-compaction")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return took
+		})
+	})
+	const index = "search_items_bm25"
+	step, err := frozen.CompactSearchIndex(ctx, index)
+	if !reached || !store.ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
+		t.Fatalf("the frozen step answered %+v, %v (it reached its COMMIT: %v), want its session ended for sitting idle", step, err, reached)
+	}
+	levels, err := database.SearchIndexLevels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(levels, func(l store.SearchIndexLevels) bool { return l.Index == index })
+	if at < 0 || len(step.LevelsBefore) == 0 || levels[at].Levels[0] >= step.LevelsBefore[0] {
+		t.Errorf("after the frozen step the indexes read %+v, want its join of %s to stand over %v", levels, index, step.LevelsBefore)
+	}
 }
 
 type scriptedStep struct {
