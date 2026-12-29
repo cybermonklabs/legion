@@ -281,7 +281,7 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	behind := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	testwait.Eventually(t, "the Dispatch floor past the given-up event and the one behind it", func() bool {
-		position, err := consumers.DispatchPosition(context.Background())
+		position, err := consumers.DispatchPosition(context.Background(), 0)
 		return err == nil && position.AckFloorStream >= int64(behind.Sequence)
 	})
 	if given := waitGivenUp(t, pool, dispatchConsumerName(spec.Project), failing.Sequence); given.GiveUpReason != record.GiveUpBound {
