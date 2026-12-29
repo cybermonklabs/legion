@@ -1,0 +1,13 @@
+# nats-hub-link-listener-unseen: a file that holds the link's listener alone passes as open.
+# package: ./natslayout/
+# must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/with_the_link's_listener_alone
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -257,7 +257,6 @@
+ 	}
+ 	return sortParts(
+ 		hubFilePart{"the tag " + ClosedHubTag, ClosedFromTags(h.tags())},
+-		hubFilePart{"the link's listener", h.holdsAny("leafnodes", "leaf")},
+ 		hubFilePart{"the account " + HubLinkAccount, account},
+ 		hubFilePart{"the link's crossings", crossings},
+ 	)

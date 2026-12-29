@@ -1,0 +1,13 @@
+# nats-hub-link-tag-unseen: a file that holds the tag closed alone passes as open.
+# package: ./natslayout/
+# must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/with_the_tag_closed_alone
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -256,7 +256,6 @@
+ 		crossings = crossings || slices.ContainsFunc(rows, importsFromHubLink)
+ 	}
+ 	return sortParts(
+-		hubFilePart{"the tag " + ClosedHubTag, ClosedFromTags(h.tags())},
+ 		hubFilePart{"the link's listener", h.holdsAny("leafnodes", "leaf")},
+ 		hubFilePart{"the account " + HubLinkAccount, account},
+ 		hubFilePart{"the link's crossings", crossings},
