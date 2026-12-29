@@ -446,6 +446,8 @@ export async function writeStandinProfile(
       ...providers.map(({ provider }) => `  - ${provider}/*`),
       ...registered.map((provider) => `  - ${provider}/*`),
       "disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]",
+      "composer:",
+      "  predictions: false",
       "modelRoles:",
       ...STANDIN_MODEL_ROLES.map((name) => `  ${name}: ${role}`),
       ...config,
