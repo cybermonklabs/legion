@@ -366,6 +366,63 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.now = r.now.Add(r.tester.Settings.Deadline + 16*time.Minute)
 		wantNoResult(t, r.read(), "no terminal condition")
 	})
+	t.Run("completed_before_read_after_deadline", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name          string
+			afterDeadline time.Duration
+			dropWorkload  bool
+			wantLoss      string
+		}{
+			{name: "within_grace", afterDeadline: 14 * time.Minute},
+			{name: "within_grace_without_workload", afterDeadline: 14 * time.Minute, dropWorkload: true},
+			{name: "past_grace", afterDeadline: 16 * time.Minute, wantLoss: "the Job reached its terminal condition 16m0s after its deadline, past the limit of 15m0s"},
+			{name: "past_grace_without_workload", afterDeadline: 16 * time.Minute, dropWorkload: true, wantLoss: "the Job reached its terminal condition 16m0s after its deadline, past the limit of 15m0s"},
+			{name: "missing_completion_time"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newBuildRig(t)
+				r.read()
+				plan := r.jobsOf(BuildRolePlan)[0]
+				r.admit(plan)
+				deadline := r.now.Add(r.tester.Settings.Deadline)
+				r.read()
+				r.now = deadline.Add(tc.afterDeadline)
+				r.completeServiceJob(plan, r.planObjects())
+				name, uid := r.jobName(plan), r.jobUID(plan)
+				r.mgr.edit(name, func(j *fakeBuildJob) {
+					if tc.dropWorkload {
+						j.workload = BuildWorkload{}
+					}
+					if tc.afterDeadline == 0 {
+						j.job.CompletedAt = time.Time{}
+					}
+				})
+				r.now = deadline.Add(17 * time.Minute)
+				read := r.read()
+				parts := r.jobsOf(BuildRolePart)
+				if tc.wantLoss != "" {
+					wantNoResult(t, read, tc.wantLoss)
+					if len(parts) != 0 || len(r.bkt.reads) != 0 {
+						t.Fatalf("the late plan started part Jobs %v or read objects %v", parts, r.bkt.reads)
+					}
+					if !slices.Equal(r.mgr.deletes, []string{name + "/" + uid}) {
+						t.Fatalf("manager deletes = %v, want a single delete of %s with UID %s", r.mgr.deletes, name, uid)
+					}
+					return
+				}
+				if read.State != BuildPending || len(parts) != 2 {
+					t.Fatalf("state %v (%s), parts %v; want two part Jobs", read.State, read.Reason, parts)
+				}
+				for i, part := range parts {
+					r.completeServiceJob(part, r.partObjects(i+1, 0, nil))
+				}
+				if read := r.read(); read.State != BuildPassed {
+					t.Fatalf("state %v (%s), want passed", read.State, read.Reason)
+				}
+			})
+		}
+	})
 	t.Run("admitted_after_61", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
