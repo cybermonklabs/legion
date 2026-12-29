@@ -30,6 +30,7 @@ const longPullRequestHistory = `
 	insert into delivery_pull_requests (repo, number, title, url, author, created_at)
 		select 'acme/free', n, 'work', 'pull', 'octocat', now() from generate_series(1000, 2999) n union all values ('Acme/Free', 1000, 'work', 'pull', 'octocat', now());
 	insert into pull_request_items (repo, number) select 'acme/free', n from generate_series(1000, 2999) n;
+	insert into pull_request_items (repo, number) values ('acme/free', 1), ('acme/free', 999999999), ('acme/free', 1000000000), ('acme/free', 2147483647);
 	insert into pull_request_item_heads (repo, number, head_sha, read_via)
 		select lower(h.repo), h.number, h.head_sha, coalesce(h.read_via, '') from pull_request_heads h
 		union select lower(f.repo), f.number, f.head_sha, coalesce(h.read_via, '') from pull_request_former_heads f join pull_request_heads h on h.repo = f.repo and h.number = f.number;
@@ -84,7 +85,7 @@ func stampLookups(t *testing.T) []stampLookup {
 	)
 	refs := func(kind string) []string {
 		var rows []string
-		for _, ref := range []string{"1000", "1001", "01000", " 1000", "1000 ", "+1000", "-1000", "1e3", "1000.0", "", "abc", "2147483648", "9223372036854775808", "99999999999999999999"} {
+		for _, ref := range []string{"1000", "1001", "1", "999999999", "1000000000", "2147483647", "01000", " 1000", "1000 ", "+1000", "-1000", "1e3", "1000.0", "", "abc", "2147483648", "9223372036854775808", "99999999999999999999"} {
 			for _, repo := range []string{"acme/free", "ACME/Free", "acme/none"} {
 				rows = append(rows, `{"kind": "`+kind+`", "repo": "`+repo+`", "ref": "`+ref+`"}`)
 			}
@@ -121,10 +122,12 @@ func stampLookups(t *testing.T) []stampLookup {
 		},
 		{
 			name: "the pull requests of a list", child: "merge_bot_stagings", edge: targetOf(t, "merge_bot_stagings", "pull_request_items", "jsonb_array_elements"),
-			plain: ofRepository + "p.number in (select " + listedPullRequestNumber + " from jsonb_array_elements(" + stagingPullRequests + ") listed(number))",
+			plain: ofRepository + "exists (select from jsonb_array_elements(" + stagingPullRequests + ") listed(number) where listed.number::text = p.number::text)",
 			rows: []string{
 				`{"repo": "ACME/free", "members": [{"number": 1000, "lower": 1002}, {"number": "1003"}, {"number": {"number": 1007}}, {"number": null}, "1008", {"none": 1009}, null]}`,
 				`{"repo": "acme/free", "members": [{"number": 4294968296}, {"number": 1000.0}]}`, `{"repo": "acme/free", "members": []}`,
+				`{"repo": "acme/free", "members": [{"number": 1}, {"number": 999999999}, {"number": 1000000000}, {"number": 2147483647}]}`,
+				`{"repo": "acme/free", "members": [{"number": "1000000000"}, {"number": 1000000000.0}, {"number": 2147483648}, {"number": 0}, {"number": -1}]}`,
 			},
 		},
 	}
@@ -355,5 +358,48 @@ func TestNoConditionOfARepositoryRowFailsOnAnOddRow(t *testing.T) {
 	}
 	if fails("delivery_changes", "delivery_runs", "t.ref::bigint = p.run_id", oddRows(t, database, "delivery_changes")) == nil {
 		t.Error("the check passes a condition that casts a word that is no number")
+	}
+}
+
+func TestListedPullRequestNumbersAcceptOnlyCanonicalPositiveInt32(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, tc := range []struct {
+		name, number string
+		want         int
+	}{
+		{"minimum", "1", 1},
+		{"nine-digits", "999999999", 999999999},
+		{"ten-digits", "1000000000", 1000000000},
+		{"maximum", "2147483647", 2147483647},
+		{"overflow", "2147483648", 0},
+		{"very-long", strings.Repeat("9", 1024), 0},
+		{"zero", "0", 0},
+		{"negative", "-1", 0},
+		{"string", `"1000000000"`, 0},
+		{"plus", `"+1000000000"`, 0},
+		{"leading-zero", `"01000000000"`, 0},
+		{"leading-space", `" 1000000000"`, 0},
+		{"trailing-space", `"1000000000 "`, 0},
+		{"fraction", "1000000000.0", 0},
+		{"exponent-text", `"1e9"`, 0},
+		{"null", "null", 0},
+		{"object", `{"number":1000000000}`, 0},
+		{"array", "[1000000000]", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got *int
+			if err := database.Pool.QueryRow(t.Context(), "select "+listedPullRequestNumber+
+				" from (select $1::jsonb as number) listed", json.RawMessage(tc.number)).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == 0 {
+				if got != nil {
+					t.Errorf("listed %s names %d, want no pull request", tc.number, *got)
+				}
+			} else if got == nil || *got != tc.want {
+				t.Errorf("listed %s does not name pull request %d", tc.number, tc.want)
+			}
+		})
 	}
 }

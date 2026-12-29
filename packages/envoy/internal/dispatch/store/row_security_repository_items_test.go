@@ -518,6 +518,126 @@ func TestAChangedItemSearchesForItsRowsUnderEachSpelling(t *testing.T) {
 	}
 }
 
+func TestRepositoryRowsKeepPositiveInt32PullRequestClaims(t *testing.T) {
+	t.Parallel()
+	for _, producer := range []string{"installed-80713", "renderer"} {
+		t.Run(producer, func(t *testing.T) {
+			t.Parallel()
+			database := openRepositories(t)
+			if producer == "renderer" {
+				for _, table := range []string{"delivery_changes", "merge_bot_stagings"} {
+					rendered, err := RowSecurityClasses.stampSQL(table)
+					if err != nil {
+						t.Fatal(err)
+					}
+					changeRow(t, database, rendered)
+				}
+				rendered, err := RowSecurityClasses.propagateSQL("pull_request_items", activePropagationTables(RowSecurityClasses))
+				if err != nil {
+					t.Fatal(err)
+				}
+				changeRow(t, database, rendered)
+			}
+			read := func(t *testing.T, table, repo, ref string, id string, wantTargets []string, wantRequired, wantUnread bool) {
+				t.Helper()
+				var got string
+				const columns = `concat_ws(' ', coalesce(target_project_keys::text, 'null'),
+					coalesce(source_rule_required::text, 'null'), coalesce(words_unread::text, 'null'))`
+				statement, args := "select "+columns+` from delivery_changes
+					where kind = 'pull_request' and repo = $1 and ref = $2 order by seq limit 1`, []any{repo, ref}
+				if table == "merge_bot_stagings" {
+					statement, args = "select "+columns+` from merge_bot_stagings where id = $1::uuid`, []any{id}
+				}
+				if err := database.Pool.QueryRow(t.Context(), statement, args...).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				if want := fmt.Sprintf("{%s} %t %t", strings.Join(wantTargets, ","), wantRequired, wantUnread); got != want {
+					t.Errorf("%s %s#%s holds %q, want %q", table, repo, ref, got, want)
+				}
+			}
+			staging := func(t *testing.T, repo, members string) string {
+				t.Helper()
+				var id string
+				if err := database.Pool.QueryRow(t.Context(), `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, ended_at)
+					values ($1, gen_random_uuid(), gen_random_uuid(), 'base', $2::jsonb, '[]', now()) returning id::text`, repo, members).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			for _, number := range []int{1, 999999999, 1000000000, 2147483647} {
+				t.Run(fmt.Sprint(number), func(t *testing.T) {
+					for _, claim := range []struct{ name, repo, issue, project string }{
+						{"readable", "acme/int32-readable", "VISA-1", "VISA"},
+						{"hidden", "acme/int32-hidden", "HIDE-1", "HIDE"},
+					} {
+						t.Run(claim.name, func(t *testing.T) {
+							ref := fmt.Sprint(number)
+							members := `[{"number":` + ref + `}]`
+							changeRow(t, database, `insert into delivery_changes (kind, repo, ref) values ('pull_request', $1, $2)`, claim.repo, ref)
+							id := staging(t, claim.repo, members)
+							read(t, "delivery_changes", claim.repo, ref, "", []string{}, true, true)
+							read(t, "merge_bot_stagings", claim.repo, ref, id, []string{}, true, true)
+							storePullRequest(t, database, claim.repo, number, claim.issue, false)
+							read(t, "delivery_changes", claim.repo, ref, "", []string{claim.project}, false, false)
+							read(t, "merge_bot_stagings", claim.repo, ref, id, []string{claim.project}, false, false)
+							changeRow(t, database, `delete from delivery_changes where kind = 'pull_request' and repo = $1 and ref = $2`, claim.repo, ref)
+							changeRow(t, database, `insert into delivery_changes (kind, repo, ref) values ('pull_request', $1, $2)`, claim.repo, ref)
+							id = staging(t, claim.repo, members)
+							read(t, "delivery_changes", claim.repo, ref, "", []string{claim.project}, false, false)
+							read(t, "merge_bot_stagings", claim.repo, ref, id, []string{claim.project}, false, false)
+						})
+					}
+				})
+			}
+			const repo = "acme/int32-readable"
+			for _, invalid := range []struct{ name, ref, member string }{
+				{"overflow", "2147483648", "2147483648"},
+				{"very-long", strings.Repeat("9", 1024), strings.Repeat("9", 1024)},
+				{"plus", "+1000000000", `"+1000000000"`},
+				{"leading-zero", "01000000000", `"01000000000"`},
+				{"leading-space", " 1000000000", `" 1000000000"`},
+				{"trailing-space", "1000000000 ", `"1000000000 "`},
+				{"fraction", "1000000000.0", "1000000000.0"},
+				{"exponent-text", "1e9", `"1e9"`},
+				{"string", `"1000000000"`, `"1000000000"`},
+				{"zero", "0", "0"},
+				{"negative", "-1", "-1"},
+			} {
+				t.Run(invalid.name, func(t *testing.T) {
+					changeRow(t, database, `insert into delivery_changes (kind, repo, ref) values ('pull_request', $1, $2)`, repo, invalid.ref)
+					id := staging(t, repo, "[]")
+					changeRow(t, database, `update merge_bot_stagings set members = $2::jsonb where id = $1::uuid`,
+						id, `[{"number":`+invalid.member+`}]`)
+					read(t, "delivery_changes", repo, invalid.ref, "", []string{}, true, false)
+					read(t, "merge_bot_stagings", repo, invalid.ref, id, []string{}, true, invalid.name != "zero")
+				})
+			}
+			t.Run("missing-item-locks", func(t *testing.T) {
+				for _, number := range []int{1, 999999999, 1000000000, 2147483647} {
+					t.Run(fmt.Sprint(number), func(t *testing.T) {
+						inRolledBack(t, database, func(tx pgx.Tx) {
+							const missingRepo = "acme/int32-missing"
+							ownerExec(t, tx, `insert into delivery_changes (kind, repo, ref) values ('pull_request', $1, $2)`, missingRepo, fmt.Sprint(number))
+							for _, repo := range []string{missingRepo, missingRepo + "-other"} {
+								var free bool
+								if err := database.Pool.QueryRow(t.Context(),
+									fmt.Sprintf("select pg_try_advisory_xact_lock(%d, %s)", ValueLockNamespace,
+										ValueLockKey("pull_request_items", "$1::text || '#' || $2::integer")), repo, number).Scan(&free); err != nil {
+									t.Fatal(err)
+								}
+								if wantFree := repo != missingRepo; free != wantFree {
+									t.Errorf("beside the uncommitted change of %s#%d, the item lock of %s is free: %t, want %t",
+										missingRepo, number, repo, free, wantFree)
+								}
+							}
+						})
+					})
+				}
+			})
+		})
+	}
+}
+
 func targetOnlyRelations(classes RowSecurityList) []string {
 	return slices.DeleteFunc(stampedRelations(classes), func(name string) bool { return !classes[name].TargetOnly })
 }
