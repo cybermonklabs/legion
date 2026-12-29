@@ -7,6 +7,14 @@ const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
 const retry = new Set(["retry", "repeat", "repeats"]);
+const factories = new Set(["each", "if", "skipIf", "todoIf", "failingIf", "serialIf", "concurrentIf"]);
+const registrationModifiers = new Set([...factories, "skip", "only", "todo", "serial", "concurrent", "failing"]);
+const jestHelpers = new Set([
+  "advanceTimersByTime", "advanceTimersToNextTimer", "clearAllMocks", "clearAllTimers",
+  "fn", "getTimerCount", "isFakeTimers", "mock", "now", "resetAllMocks", "restoreAllMocks",
+  "runAllTimers", "runOnlyPendingTimers", "setSystemTime", "spyOn", "useFakeTimers", "useRealTimers",
+]);
+const computedMember = "<computed>";
 
 function scan(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
@@ -61,21 +69,35 @@ function scan(file, text) {
       return simple(expr.arguments[0]);
     }
   }
+  function elementName(argument) {
+    if (!argument) return null;
+    const key = ts.skipOuterExpressions(argument);
+    const value = initializer(key);
+    const name = value ? ts.skipOuterExpressions(value) : key;
+    return ts.isStringLiteralLike(name) ? name.text : null;
+  }
   function callee(expr) {
-    if (directModule(expr) === "bun:test") return "*";
+    return calleeBinding(expr)?.name;
+  }
+  function calleeBinding(expr) {
+    if (directModule(expr) === "bun:test") return { name: "*" };
     if (ts.isIdentifier(expr)) return aliases.get(symbol(expr));
     if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
-      const left = callee(expr.expression);
-      const right = expr.name
-        ? simple(expr.name)
-        : ts.isStringLiteralLike(expr.argumentExpression)
-          ? expr.argumentExpression.text
-          : null;
-      if (!left) return undefined;
-      if (right !== null) return left === "*" ? right : `${left}.${right}`;
-      return left === "*" || roots.has(left.split(".")[0]) ? `${left === "*" ? "" : `${left}.`}unknown` : undefined;
+      const binding = calleeBinding(expr.expression);
+      if (!binding?.name) return undefined;
+      const { name: left, computedNamespace } = binding;
+      const right = ts.isPropertyAccessExpression(expr)
+        ? expr.name.text
+        : elementName(expr.argumentExpression);
+      if (right === null && left !== "*" && !roots.has(left.split(".")[0])) return undefined;
+      const member = right === null || right.includes(".") ? computedMember : right;
+      return {
+        name: left === "*" ? member : `${left}.${member}`,
+        computedNamespace: computedNamespace ||
+          (left === "*" && ts.isElementAccessExpression(expr) && !ts.isStringLiteralLike(expr.argumentExpression)),
+      };
     }
-    if (ts.isCallExpression(expr)) return callee(expr.expression);
+    if (ts.isCallExpression(expr)) return calleeBinding(expr.expression);
     if (
       ts.isParenthesizedExpression(expr) ||
       ts.isAsExpression(expr) ||
@@ -83,7 +105,7 @@ function scan(file, text) {
       ts.isNonNullExpression(expr) ||
       ts.isTypeAssertionExpression(expr)
     )
-      return callee(expr.expression);
+      return calleeBinding(expr.expression);
     return undefined;
   }
   function collect(node) {
@@ -97,7 +119,7 @@ function scan(file, text) {
       ) {
         for (const item of node.importClause.namedBindings.elements) {
           if (simple(item.propertyName ?? item.name) === "caseHookTimeout")
-            aliases.set(symbol(item.name), "caseHookTimeout");
+            aliases.set(symbol(item.name), { name: "caseHookTimeout" });
         }
       }
       if (
@@ -107,7 +129,7 @@ function scan(file, text) {
       ) {
         for (const item of node.importClause.namedBindings.elements) {
           const builtin = simple(item.propertyName ?? item.name);
-          if (builtin === "rowWithLimit") aliases.set(symbol(item.name), builtin);
+          if (builtin === "rowWithLimit") aliases.set(symbol(item.name), { name: builtin });
         }
       }
       if (name === "@legion/test-fixtures/deadline" && !node.importClause?.isTypeOnly) {
@@ -115,18 +137,18 @@ function scan(file, text) {
         if (binding && ts.isNamedImports(binding)) {
           for (const item of binding.elements) {
             if (!item.isTypeOnly && simple(item.propertyName ?? item.name) === "isParallelWorker") {
-              aliases.set(symbol(item.name), "isParallelWorker");
+              aliases.set(symbol(item.name), { name: "isParallelWorker" });
             }
           }
         }
       }
       if (name === "bun:test" && !node.importClause?.isTypeOnly) {
         const binding = node.importClause?.namedBindings;
-        if (binding && ts.isNamespaceImport(binding)) aliases.set(symbol(binding.name), "*");
+        if (binding && ts.isNamespaceImport(binding)) aliases.set(symbol(binding.name), { name: "*" });
         if (binding && ts.isNamedImports(binding)) {
           for (const item of binding.elements)
             if (!item.isTypeOnly)
-              aliases.set(symbol(item.name), simple(item.propertyName ?? item.name));
+              aliases.set(symbol(item.name), { name: simple(item.propertyName ?? item.name) });
         }
       }
     }
@@ -135,15 +157,15 @@ function scan(file, text) {
   }
   collect(source);
   for (const node of binds) {
-    const value = callee(node.initializer);
-    if (!value) continue;
+    const value = calleeBinding(node.initializer);
+    if (!value?.name) continue;
     if (ts.isIdentifier(node.name)) {
       aliases.set(symbol(node.name), value);
     } else if (ts.isObjectBindingPattern(node.name)) {
       for (const item of node.name.elements) {
         if (!ts.isIdentifier(item.name)) continue;
         const property = simple(item.propertyName ?? item.name);
-        aliases.set(symbol(item.name), value === "*" ? property : `${value}.${property}`);
+        aliases.set(symbol(item.name), { name: value.name === "*" ? property : `${value.name}.${property}` });
       }
     }
   }
@@ -379,9 +401,9 @@ function scan(file, text) {
   let setterValue = false;
   function exposed(node) {
     if (ts.isIdentifier(node) && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node)
-      return aliases.get(types.getShorthandAssignmentValueSymbol(node.parent));
+      return aliases.get(types.getShorthandAssignmentValueSymbol(node.parent))?.name;
     if (ts.isIdentifier(node) && ts.isExportSpecifier(node.parent))
-      return aliases.get(types.getExportSpecifierLocalTargetSymbol(node.parent));
+      return aliases.get(types.getExportSpecifierLocalTargetSymbol(node.parent))?.name;
     return callee(node);
   }
   function exposes(node) {
@@ -435,8 +457,10 @@ function scan(file, text) {
   function inspect(node, scopes = [], dirty = false) {
     if (!ts.isCallExpression(node))
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
-    const api = callee(node.expression);
-    const [root, modifier] = api?.split(".") ?? [];
+    const binding = calleeBinding(node.expression);
+    const api = binding?.name;
+    const [root, ...members] = api?.split(".") ?? [];
+    const modifier = members[0];
     if (
       !api &&
       ["test", "it", "describe"].includes(simple(node.expression)) &&
@@ -444,16 +468,22 @@ function scan(file, text) {
     ) {
       computedNames = true;
     }
-    if (api?.split(".").includes("unknown") && !roots.has(root)) {
+    const unresolved = root === computedMember || members.includes(computedMember);
+    if (binding?.computedNamespace || unresolved)
       problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
+    if (!roots.has(root) || (root === "jest" && jestHelpers.has(modifier)))
+      return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
+    if (
+      members.length &&
+      !unresolved &&
+      api !== "jest.setTimeout" &&
+      !(["test", "it", "describe"].includes(root) && members.every((member) => registrationModifiers.has(member)))
+    ) {
+      const call = node.getText(source).replace(/\s+/g, " ");
+      problems.push(`${file}:${lineOf(node)}: unknown Bun test method: ${call}`);
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     }
-    if (
-      !roots.has(root) ||
-      (modifier &&
-        /^(?:each|if|skipIf|todoIf|failingIf|serialIf|concurrentIf)$/.test(modifier) &&
-        !ts.isCallExpression(node.expression))
-    ) {
+    if (factories.has(members.at(-1)) && !ts.isCallExpression(node.expression)) {
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     }
     const [title, body, third] = node.arguments;
@@ -482,13 +512,13 @@ function scan(file, text) {
     if (!kind) return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     const computedName =
       (kind === "row" || kind === "describe") &&
-      (api.split(".").includes("each") ||
+      (members.includes("each") ||
         !title ||
         !(ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title)));
     if (computedName) {
       computedNames = true;
     }
-    const table = kind === "row" && api.split(".").includes("each");
+    const table = kind === "row" && members.includes("each");
     const slot = kind === "hook" ? 1 : kind === "default" ? 0 : optionsSlot;
     let operand = node.arguments[slot];
     const spread = node.arguments.find(ts.isSpreadElement);
@@ -521,6 +551,10 @@ function scan(file, text) {
       }
       operand = found;
     }
+    const modifiers = ts.isCallExpression(node.expression) ? node.expression.arguments : [];
+    modifiers.forEach((arg) => {
+      inspect(arg, scopes, dirty);
+    });
     if (kind === "describe") {
       if (operand)
         problems.push(
@@ -532,8 +566,6 @@ function scan(file, text) {
       });
       return;
     }
-    if (api.split(".").includes("unknown"))
-      problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
     // The ordinal is the site's position within this describe path and hook phase.
     // Changing the callback must not create a new allowance or lose the old one.
     const identity =
@@ -575,8 +607,7 @@ function scan(file, text) {
         bindings !== null &&
         plainOf(node, api),
     });
-    const modifiers = ts.isCallExpression(node.expression) ? node.expression.arguments : [];
-    [...node.arguments, ...modifiers].forEach((arg) => {
+    node.arguments.forEach((arg) => {
       inspect(arg, scopes, dirty);
     });
   }

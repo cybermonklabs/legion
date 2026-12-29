@@ -104,6 +104,16 @@ class BunTimeoutMoveTest(TestCase):
             "q": ("50_000", 'if (globalThis.q) setDefaultTimeout(5_000);\ntest("q", () => {});\n'),
             "n": ("40_000", 'describe("n", () => {\n  setDefaultTimeout(5_000);\n});\ntest("n", () => {});\n'),
         }
+        jest = 'import {jest, test} from "bun:test";\nconst setTimeout = "setTimeout" as const;\n'
+        jest_default = jest + "jest[setTimeout](5_000);\n" + row("existing")
+        namespace_row = 'import * as bun from "bun:test";\nconst test = "test" as const;\nbun[test]("two", () => {}, 5_000);\n'
+        describe_table = (
+            'import {beforeEach, describe, setDefaultTimeout, test} from "bun:test";\n'
+            'setDefaultTimeout(60_000);\nbeforeEach(() => {});\n'
+        )
+        other = {"other.test.ts": 'import {test} from "bun:test";\n' + row("other")}
+        each = 'test.each([1])("nested %s", () => {});\n'
+        each_reset = each.replace("[1]", "[(setDefaultTimeout(5_000), 1)]")
         scenarios = [
             ("a true move, each new file with its own default and hook", old, split, {}, []),
             ("an added declaration with a changed value", old, {
@@ -271,6 +281,37 @@ class BunTimeoutMoveTest(TestCase):
                 rose("r.test.ts", 2, "default", default, 5000, 60000),
                 rose("r.test.ts", 3, "row", '["req",1]', 5000, 60000),
             ]),
+            ("an edited default through a const-bound Jest member",
+             {"one.test.ts": jest_default}, {"one.test.ts": jest_default.replace("5_000", "60_000")}, {}, [
+                rose("one.test.ts", 3, "default", '["jest",1]', 5000, 60000),
+                rose("one.test.ts", 4, "row", '["existing",1]', 5000, 60000),
+            ]),
+            ("an unrecognized Jest member and a known Jest helper",
+             {"one.test.ts": jest + "jest.unknown(5_000);\n" + row("existing")},
+             {"one.test.ts": jest + "jest.unknown(60_000);\njest.fn(() => {});\n" + row("existing")}, {}, [
+                "test/one.test.ts:3: unknown Bun test method: jest.unknown(60_000)",
+            ]),
+            ("an edited row through a const-bound namespace member",
+             {"one.test.ts": namespace_row}, {"one.test.ts": namespace_row.replace("5_000", "60_000")}, {}, [
+                rose("one.test.ts", 3, "row", two, 5000, 60000),
+            ]),
+            ("a reset inside a describe table, dropped in the move", {
+                "old.test.ts": describe_table + each_reset.replace("test.each", "describe.each") + row("existing"),
+            }, {"one.test.ts": describe_table + row("existing")}, {}, [
+                rose("one.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("one.test.ts", 4, "row", '["existing",1]', 5000, 60000),
+            ]),
+            ("a move that neither graph runs", {**other, **old}, {**other, "a.test.ts": old["old.test.ts"]},
+             {"unselected": {"old.test.ts"}, "head_unselected": {"a.test.ts"}}, [
+                rose("a.test.ts", 2, "default", default, 5000, 60000),
+                rose("a.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("a.test.ts", 4, "row", one, 5000, 60000),
+                rose("a.test.ts", 5, "row", two, 5000, 60000),
+            ]),
+            ("a reset before registration inside the last each table",
+             {"one.test.ts": source("60_000", each_reset)}, {"one.test.ts": source("60_000", each)}, {}, [
+                rose("one.test.ts", 4, "row", '["nested %s","each",1]', 5000, 60000),
+            ]),
         ]
         parsed = {}
         scanner_calls = []
@@ -325,7 +366,8 @@ class BunTimeoutMoveTest(TestCase):
                     if "tables" in options else contextlib.nullcontext()
                 )
                 with contextlib.redirect_stdout(io.StringIO()), bounds:
-                    check(graph(head, options.get("timeout"), options.get("twice", ())), "HEAD",
+                    check(graph(head.keys() - options.get("head_unselected", set()), options.get("timeout"),
+                                options.get("twice", ())), "HEAD",
                           graph(base.keys() - options.get("unselected", set()), options.get("timeout")), problems)
                 results[name] = problems
         for name, _, _, _, expected in scenarios:
