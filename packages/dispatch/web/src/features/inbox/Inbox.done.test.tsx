@@ -1097,13 +1097,15 @@ test("Show more reads the next page of answers and draws it", async () => {
 
 test("Done distinguishes a proved session from a shared personal token", async () => {
   const restoreViewport = besideTheColumn();
+  const claimed = { session: "proxy-session", token_id: "shared-token" };
+  const proved = { session: "proxy-session", session_proven: true };
   doneReads({
     answers: () =>
       answersPage([
         answerEntry({
           answer: {
             ...SHIP_ANSWER,
-            act: { session: "proxy-session", session_proven: true, token_id: "shared-token" },
+            act: claimed,
           },
           ask_id: "ask-proxy",
           event_id: 401,
@@ -1117,7 +1119,7 @@ test("Done distinguishes a proved session from a shared personal token", async (
         answerEntry({
           answer: {
             ...SHIP_ANSWER,
-            act: { session: "proxy-session", session_proven: true, token_id: "shared-token" },
+            act: claimed,
           },
           ask_id: "ask-corrected",
           at: "2026-10-08T02:00:00Z",
@@ -1128,7 +1130,7 @@ test("Done distinguishes a proved session from a shared personal token", async (
         answerEntry({
           answer: {
             ...SHIP_ANSWER,
-            act: { session: "other-session", session_proven: true, token_id: "shared-token" },
+            act: { ...claimed, session: "other-session" },
           },
           ask_id: "ask-same-token",
           event_id: 402,
@@ -1142,6 +1144,11 @@ test("Done distinguishes a proved session from a shared personal token", async (
           ask_id: "ask-cover",
           event_id: 405,
         }),
+        answerEntry({
+          answer: { ...SHIP_ANSWER, act: proved },
+          ask_id: "ask-proved-session",
+          event_id: 407,
+        }),
         answerEntry({ ask_id: "ask-owner", event_id: 403 }),
       ]),
     dismissed: [
@@ -1149,9 +1156,13 @@ test("Done distinguishes a proved session from a shared personal token", async (
       {
         ...replyRow("proxy-dismissal", { dismissed_at: "2026-10-08T00:00:00Z" }),
         dismissal: {
-          act: { session: "proxy-session", session_proven: true, token_id: "shared-token" },
+          act: claimed,
           event_id: 406,
         },
+      },
+      {
+        ...replyRow("proved-dismissal", { dismissed_at: "2026-10-08T00:00:00Z" }),
+        dismissal: { act: proved, event_id: 408 },
       },
     ],
   });
@@ -1162,9 +1173,11 @@ test("Done distinguishes a proved session from a shared personal token", async (
         "ask-corrected",
         "ask-cover",
         "ask-owner",
+        "ask-proved-session",
         "ask-proxy",
         "ask-same-token",
         "reply:dismissed",
+        "reply:proved-dismissal",
         "reply:proxy-dismissal",
       ],
     },
@@ -1174,7 +1187,7 @@ test("Done distinguishes a proved session from a shared personal token", async (
     },
     {
       filter: "&answered_by=session%3Aproxy-session",
-      rows: ["ask-corrected", "ask-proxy", "reply:proxy-dismissal"],
+      rows: ["ask-proved-session", "reply:proved-dismissal"],
     },
   ];
   try {
@@ -1182,7 +1195,6 @@ test("Done distinguishes a proved session from a shared personal token", async (
       const { unmount } = renderInbox(`/?show=done${filter}`);
       try {
         await waitFor(() => expect(rowIds().sort()).toEqual(rows));
-        expect(row("ask-proxy").querySelector("[data-done-token]")).not.toBeNull();
       } finally {
         unmount();
       }
