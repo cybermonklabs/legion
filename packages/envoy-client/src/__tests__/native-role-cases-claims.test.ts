@@ -188,6 +188,19 @@ describe("claims", () => {
     }
   });
 
+  test("K5: a late first release still blocks the wish after a repeat was told to wait", async () => {
+    const bench = await held();
+    bench.service.plan("release", { request: { lateBy: 26_000 } }, TOLD);
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(11);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(14);
+    expect(bench.asked("claim")).toEqual([]);
+    await bench.run(2);
+    expect(bench.asked("claim")).toEqual(["claim reviewer soft"]);
+    expect(isKept(bench)).toBe(true);
+  });
+
   const refusals: Readonly<Record<string, (bench: Bench) => Promise<void>>> = {
     "and nothing else happens": async () => {},
     "over a break": async (bench) => {
@@ -350,6 +363,28 @@ describe("claims", () => {
     await bench.forgetAsked().run(100);
     expect(bench.asked("claim")).toEqual(["claim reviewer soft"]);
     expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  test("K8: a new session owes the latest unsaved gap rather than the ended session's old queue", async () => {
+    const bench = await held();
+    bench.host = () => "open";
+    for (const at of [100, 200]) {
+      bench.service.role("reviewer").gapAt = at;
+      bench.service.push("reviewer");
+      await bench.run(1);
+      expect(bench.hears()).toEqual([`gap ${at}`]);
+    }
+    bench.program.crash();
+    bench.start({ session: NEXT_SESSION, previous: SESSION });
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer held", "gap 200"]);
+    bench.answer("gap 200", "not-now");
+    await bench.run(6);
+    expect(bench.hears()).toEqual(["gap 200"]);
+    bench.answer("gap 200", "handled");
+    bench.service.push("reviewer");
+    await bench.run(10);
+    expect(bench.hears()).toEqual([]);
   });
 
   test("K9: late claims are found after releases and repeated reconnects", async () => {

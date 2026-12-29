@@ -27,6 +27,7 @@ export class Bench {
   readonly service: StandInRoleService;
   readonly said: string[] = [];
   readonly logged: string[] = [];
+  onLog: () => void = () => {};
   presence: Partial<EnvoyPresence> = {};
   readonly hub = new MemoryHub(this.clock);
   #mark = 0;
@@ -67,7 +68,10 @@ export class Bench {
       host,
       clock: this.clock,
       random: options.random ?? (() => 0),
-      log: (level, text) => this.logged.push(`${level}: ${text}`),
+      log: (level, text) => {
+        this.logged.push(`${level}: ${text}`);
+        this.onLog();
+      },
       presence: () => ({
         protocol: 1,
         session_id: SESSION,
@@ -94,7 +98,9 @@ export class Bench {
             current: () => stated === rights,
             follow: (tell) => {
               changed = tell;
-              return () => {};
+              return () => {
+                if (changed === tell) changed = () => {};
+              };
             },
           };
         }),

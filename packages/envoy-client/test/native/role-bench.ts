@@ -71,11 +71,9 @@ export class Bench {
     const { session = SESSION, process = "process-1", roles = [REVIEWER], previous } = options;
     let rights = options.rights === "none" ? undefined : (options.rights ?? rightsTo("ACME"));
     let connected = true;
-    let connection = 0;
     const current = () => {
       if (rights === undefined) throw new Error("a call without rights");
-      const sentIn = connection;
-      return { session, process, rights, connected: () => connected && sentIn === connection };
+      return { session, process, rights, connected: () => connected };
     };
     const mail = new RoleMail({
       session,
@@ -128,7 +126,6 @@ export class Bench {
       signInAgain: (next) => {
         mail.rightsEnd();
         rights = next;
-        connection += 1;
         this.clock.setTimer(0, () => {
           if (next === undefined) mail.noRights();
           else mail.rights();

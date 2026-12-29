@@ -1,3 +1,4 @@
+import type { Envelope } from "@legion/contracts";
 import type {
   RoleCatchupAnswer,
   RoleCatchupRequest,
@@ -159,6 +160,7 @@ export interface RoleInputs {
   readonly name: { readonly role: string; readonly project: string };
   readonly me: Lease["me"];
   readonly read: (mail: RoleMailCopy) => CopyReading;
+  readonly shows: (envelope: Envelope) => boolean;
   readonly random: () => number;
   readonly end: () => EndTimes | undefined;
 }
@@ -527,7 +529,7 @@ class Step {
       const { state, newer, unreadable } = takePage(mail, after, answer, inputs.read);
       this.#set({ mail: state });
       for (const told of newer) this.#tell({ kind: "newer", ...told });
-      for (let i = 0; i < unreadable; i += 1) this.#tell({ kind: "unreadable" });
+      for (const told of unreadable) this.#tell({ kind: "unreadable", copy: told });
       return;
     }
     this.#set({ readWait: recall(wait, now) });
@@ -712,7 +714,9 @@ class Step {
     this.#set({ mail: state });
     if (at !== undefined) this.#due.push(at);
     if (give === undefined) return;
-    this.#acts.push({ kind: "give", ...give });
+    if (give.item.kind === "gap" || this.#role.inputs.shows(give.item.envelope))
+      this.#acts.push({ kind: "give", ...give });
+    else this.#set({ mail: takeAnswer(state, give.call, "never", this.#now).state });
     this.#due.push(this.#now);
   }
 

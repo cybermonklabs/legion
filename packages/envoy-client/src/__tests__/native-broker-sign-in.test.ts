@@ -1,60 +1,73 @@
 import { expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
-import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
-import { MemoryHub } from "../../test/native/memory-nats";
+import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
+import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { brokerSignIn } from "../native/broker-sign-in";
-import type { BrokerNatsCredential, NatsToken } from "../nats-credential";
+import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
 
 const key = await newDpopKey();
-function rig() {
+const REFUSED = "'Authorization Violation'";
+
+function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boolean } = {}) {
   const clock = new Timeline(1800000000000, 30);
   const hub = new MemoryHub(clock);
-  let token: BrokerToken = {
-    accessToken: "token-1",
-    tokenType: "DPoP",
-    expiresAt: new Date(Date.now() + 3600000),
-    credentialId: "test",
-    credentialExpiresAt: null,
-    scope: "read",
-    approveRequest: null,
-    path: "",
-    pathProblem: "",
-    authority: rightsTo("ACME"),
+  let made = 0;
+  let onTrade = () => {};
+  const next = (authority: BrokerToken["authority"]): NatsToken => {
+    made += 1;
+    return {
+      token: {
+        accessToken: `token-${made}`,
+        tokenType: "DPoP",
+        expiresAt: new Date(Date.now() + (about.expiresInMs ?? 3600000)),
+        credentialId: "test",
+        credentialExpiresAt: null,
+        scope: "read",
+        approveRequest: null,
+        path: "",
+        pathProblem: "",
+        authority,
+      },
+      key,
+      session: SESSION,
+      ...(about.renewsAtOnce && { renewsAt: Date.now() }),
+    };
   };
-  let generation = 1;
-  let presented = "";
-  let renew = () => {};
-  const credential: BrokerNatsCredential = {
-    ready: async () => {},
-    authenticator: () => {
-      presented = token.accessToken;
-      return { auth_token: presented };
+  let inHand = next(rightsTo("ACME"));
+  const dropped: string[] = [];
+  const tokens: NatsTokenFunctions = {
+    trade: async () => {
+      onTrade();
+      return inHand;
     },
-    expiresAt: () => token.expiresAt,
-    renew: async () => renew(),
-    needsReconnect: () => presented !== token.accessToken,
-    tokenGeneration: () => generation,
-    tokenSession: () => SESSION,
-    asksAgain: () => false,
-    awaitsAdmission: () => false,
-    refused: () => undefined,
-    admitted: () => {},
-    admissions: () => ({ count: 0, dialedAt: undefined }),
+    held: () => inHand,
+    drop: ({ token }) => dropped.push(token.accessToken),
   };
   return {
     clock,
     hub,
-    credential,
-    token: (): NatsToken => ({ token, key, session: SESSION }),
-    change: (authority: BrokerToken["authority"] = rightsTo("ACME", "OPS")) => {
-      generation += 1;
-      token = { ...token, accessToken: `token-${generation}`, authority };
+    dropped,
+    options: {
+      env: {},
+      session: SESSION,
+      tokens,
+      servers: ["nats://unused"],
+      connectionName: "host",
+      warn: () => {},
+      clock,
     },
-    renews: (run: () => void) => {
-      renew = run;
+    change: (authority: BrokerToken["authority"] = rightsTo("ACME", "OPS")) => {
+      inHand = next(authority);
+    },
+    trades: (run: () => void) => {
+      onTrade = run;
     },
   };
 }
@@ -72,12 +85,7 @@ test("A10: changed token during dial closes its connection before returning the 
   const connections: NatsConnection[] = [];
   const presented: string[] = [];
   const signIn = brokerSignIn({
-    credential: () => r.credential,
-    token: r.token,
-    servers: ["nats://unused"],
-    connectionName: "host",
-    warn: () => {},
-    clock: r.clock,
+    ...r.options,
     dial: async (options) => {
       presented.push(await authenticate(options));
       const connection = r.hub.connect();
@@ -96,6 +104,8 @@ test("A10: changed token during dial closes its connection before returning the 
   expect(signed.rights?.projects).toEqual(["ACME", "OPS"]);
   expect(signed.current()).toBe(true);
   r.change();
+  expect(signed.current()).toBe(true);
+  r.change(rightsTo("OPS"));
   expect(signed.current()).toBe(false);
   await signed.connection.close();
 });
@@ -104,12 +114,7 @@ test("A10: reading a changed snapshot before authentication cannot mix token and
   const r = rig();
   const tokens: string[] = [];
   const signed = await brokerSignIn({
-    credential: () => r.credential,
-    token: r.token,
-    servers: ["nats://unused"],
-    connectionName: "host",
-    warn: () => {},
-    clock: r.clock,
+    ...r.options,
     dial: async (options) => {
       if (tokens.length === 0) r.change();
       tokens.push(await authenticate(options));
@@ -125,12 +130,7 @@ test("A5: a token with no authority enables no role mail", async () => {
   const r = rig();
   r.change(null);
   const signed = await brokerSignIn({
-    credential: () => r.credential,
-    token: r.token,
-    servers: ["nats://unused"],
-    connectionName: "host",
-    warn: () => {},
-    clock: r.clock,
+    ...r.options,
     dial: async (options) => {
       await authenticate(options);
       return r.hub.connect();
@@ -140,17 +140,259 @@ test("A5: a token with no authority enables no role mail", async () => {
   await signed.connection.close();
 });
 
+test("A5: a token without rights is renewed on its connection until one states them", async () => {
+  const r = rig({ renewsAtOnce: true });
+  r.change(null);
+  let dials = 0;
+  const signIn = brokerSignIn({
+    ...r.options,
+    dial: async (options) => {
+      dials += 1;
+      await authenticate(options);
+      return Object.assign(r.hub.connect(), { reconnect: () => authenticate(options) });
+    },
+  });
+  const signed = await signIn();
+  let renewals = 0;
+  r.trades(() => {
+    renewals += 1;
+    r.change(renewals < 3 ? null : rightsTo("ACME"));
+  });
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const unfollow = signed.follow?.(resolve);
+  await promise;
+  unfollow?.();
+  expect(renewals).toBe(3);
+  expect(dials).toBe(1);
+  r.trades(() => {});
+  expect((await signIn()).rights?.projects).toEqual(["ACME"]);
+  await signed.connection.close();
+});
+
+test("A5: a warning that the host throws on does not end the renewal", async () => {
+  const r = rig({ renewsAtOnce: true, expiresInMs: 500 });
+  r.change(null);
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  process.on("unhandledRejection", reject);
+  const signed = await brokerSignIn({
+    ...r.options,
+    warn: () => {
+      throw new Error("the log is full");
+    },
+    dial: async (options) => {
+      await authenticate(options);
+      return r.hub.connect();
+    },
+  })();
+  let tries = 0;
+  r.trades(() => {
+    tries += 1;
+    if (tries === 1) throw new Error("the broker is away");
+    r.change(rightsTo("ACME"));
+  });
+  const unfollow = signed.follow?.(resolve);
+  try {
+    await promise;
+  } finally {
+    process.off("unhandledRejection", reject);
+    unfollow?.();
+    await signed.connection.close();
+  }
+  expect(tries).toBe(2);
+});
+
+test("A5: a token from a file states no rights, and is not followed for them", async () => {
+  const r = rig();
+  const dir = mkdtempSync(join(tmpdir(), "role-key-"));
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  writeFileSync(join(dir, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }), {
+    mode: 0o600,
+  });
+  writeFileSync(
+    join(dir, "token"),
+    JSON.stringify({
+      access_token: "file-token",
+      token_type: "DPoP",
+      expires_at: new Date(Date.now() + 3600000).toISOString(),
+      session: SESSION,
+    })
+  );
+  const signed = await brokerSignIn({
+    ...r.options,
+    env: {
+      AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+      CIPHER_TOKEN_FILE: join(dir, "token"),
+      AGENT_SECRETS_SESSION: SESSION,
+      AGENT_SECRETS_KEY_DIR: dir,
+    },
+    dial: async () => r.hub.connect(),
+  })();
+  rmSync(dir, { recursive: true });
+  expect(signed.rights).toBeUndefined();
+  expect(signed.follow).toBeUndefined();
+  await signed.connection.close();
+});
+
+test("A10: the hub's refusals drop the token that the connection presents, not one before it", async () => {
+  const r = rig();
+  const dials: MemoryConnection[] = [];
+  const signed = await brokerSignIn({
+    ...r.options,
+    dial: async (options) => {
+      await authenticate(options);
+      if (dials.length === 0) r.change();
+      const connection = r.hub.connect();
+      dials.push(connection);
+      return connection;
+    },
+  })();
+  const unfollow = signed.follow?.(() => {});
+  for (const _ of [1, 2]) {
+    dials[1]?.report(new errors.AuthorizationError(REFUSED));
+    await Bun.sleep(1);
+  }
+  expect(r.dropped).toEqual(["token-2"]);
+  unfollow?.();
+  await signed.connection.close();
+});
+
+test("A10: a hub that refuses every dial has one token dropped until a connection stands", async () => {
+  const r = rig();
+  let works = false;
+  const signIn = brokerSignIn({
+    ...r.options,
+    dial: async (options) => {
+      await authenticate(options);
+      if (!works) throw new errors.AuthorizationError(REFUSED);
+      return r.hub.connect();
+    },
+  });
+  const attempt = async () => {
+    const ends = signIn().then(
+      (signed) => signed.connection.close(),
+      () => "refused"
+    );
+    await r.clock.runUntil(r.clock.now() + 60_000);
+    return ends;
+  };
+  for (const _ of [1, 2, 3]) expect(await attempt()).toBe("refused");
+  expect(r.dropped).toEqual(["token-1"]);
+  works = true;
+  await attempt();
+  works = false;
+  await attempt();
+  expect(r.dropped).toEqual(["token-1", "token-1"]);
+});
+
+test("A10: a connection that opened is closed where the token in hand cannot be read", async () => {
+  const r = rig();
+  let isOpen = false;
+  const signingIn = brokerSignIn({
+    ...r.options,
+    tokens: {
+      ...r.options.tokens,
+      held: (name) => {
+        if (isOpen) throw new Error("no token can be read");
+        return r.options.tokens.held(name);
+      },
+    },
+    dial: async (options) => {
+      await authenticate(options);
+      isOpen = true;
+      return r.hub.connect();
+    },
+  })();
+  await expect(signingIn).rejects.toThrow("no token can be read");
+  expect(r.hub.connected).toBe(0);
+});
+
+test("rule 14: a host's token client keeps its methods and its state", async () => {
+  const r = rig();
+  class Client implements NatsTokenFunctions {
+    readonly #tokens = r.options.tokens;
+    trade(signal?: AbortSignal, waitForReady?: boolean) {
+      return this.#tokens.trade(signal, waitForReady);
+    }
+    held(session: string) {
+      return this.#tokens.held(session);
+    }
+    drop(token: NatsToken) {
+      this.#tokens.drop(token);
+    }
+  }
+  let connection: MemoryConnection | undefined;
+  const signed = await brokerSignIn({
+    ...r.options,
+    tokens: new Client(),
+    dial: async (options) => {
+      await authenticate(options);
+      const made = r.hub.connect();
+      connection = made;
+      return made;
+    },
+  })();
+  const unfollow = signed.follow?.(() => {});
+  for (const _ of [1, 2]) {
+    connection?.report(new errors.AuthorizationError(REFUSED));
+    await Bun.sleep(1);
+  }
+  expect(r.dropped).toEqual(["token-1"]);
+  unfollow?.();
+  await signed.connection.close();
+});
+
+test("A11: an old connection whose token has lapsed never presents one of other rights", async () => {
+  const r = rig({ expiresInMs: 200 });
+  let dialled: ConnectionOptions | undefined;
+  const signed = await brokerSignIn({
+    ...r.options,
+    dial: async (options) => {
+      dialled = options;
+      await authenticate(options);
+      return r.hub.connect();
+    },
+  })();
+  await Bun.sleep(210);
+  r.change();
+  if (dialled === undefined) throw new Error("no dial");
+  await expect(authenticate(dialled)).rejects.toThrow("no broker token");
+  r.change(rightsTo("ACME"));
+  expect(await authenticate(dialled)).toBe("token-3");
+  await signed.connection.close();
+});
+
+test("A11: a renewal that lands other rights leaves the old connection its own token", async () => {
+  const r = rig({ renewsAtOnce: true });
+  let dialled: ConnectionOptions | undefined;
+  const warned: string[] = [];
+  const signed = await brokerSignIn({
+    ...r.options,
+    warn: (text) => warned.push(text),
+    dial: async (options) => {
+      dialled = options;
+      await authenticate(options);
+      return r.hub.connect();
+    },
+  })();
+  r.trades(() => r.change());
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const unfollow = signed.follow?.(resolve);
+  await promise;
+  await Bun.sleep(1);
+  expect(signed.current()).toBe(false);
+  if (dialled === undefined) throw new Error("no dial");
+  expect(await authenticate(dialled)).toBe("token-1");
+  expect(warned).toEqual([]);
+  unfollow?.();
+  await signed.connection.close();
+});
+
 test("A11: an old connection redials with its old snapshot while replacement sign-in hangs", async () => {
   const r = rig();
   const options: ConnectionOptions[] = [];
   const gate = Promise.withResolvers<NatsConnection>();
   const signIn = brokerSignIn({
-    credential: () => r.credential,
-    token: r.token,
-    servers: ["nats://unused"],
-    connectionName: "host",
-    warn: () => {},
-    clock: r.clock,
+    ...r.options,
     dial: async (dialOptions) => {
       options.push(dialOptions);
       await authenticate(dialOptions);

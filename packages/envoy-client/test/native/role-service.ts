@@ -80,7 +80,6 @@ class Mailbox extends RoleService {
 
 export class CaseService {
   readonly asked: Asked[] = [];
-  readonly faults: string[] = [];
   readonly refused: string[] = [];
   readonly reasons: RoleRefuseRequest["reason"][] = [];
   instead: ((verb: Verb) => string | undefined) | undefined;
@@ -318,8 +317,10 @@ export class CaseService {
     }
     if (answer.result === "done" && (verb === "receipt" || verb === "refuse")) {
       const copy = "copy" in body ? body.copy : "";
-      const there = role.mail.some((stored) => stored.copy.copy === copy);
-      role.mail = role.mail.filter((stored) => stored.copy.copy !== copy);
+      const endsCopy = (stored: (typeof role.mail)[number]) =>
+        stored.copy.copy === copy && maySee(body.project) && maySee(stored.about);
+      const there = role.mail.some(endsCopy);
+      role.mail = role.mail.filter((stored) => !endsCopy(stored));
       if (verb === "refuse" && there && "reason" in body) {
         this.refused.push(body.reason.kind);
         this.reasons.push(body.reason);

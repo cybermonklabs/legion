@@ -21,6 +21,7 @@ export const PRESENCE: EnvoyPresence = {
 };
 
 for (const [field, text, wanted] of [
+  ["dir", "/secret\n\u001b[31m\ud800", "/secret  [31m�"],
   ["title", "secret\n\u001b[31m\ud800", "secret  [31m�"],
   ["title", "😀".repeat(257), "😀".repeat(256)],
   ["dir", `/${"é".repeat(2048)}`, `/${"é".repeat(2047)}`],
@@ -70,6 +71,31 @@ test("P15: each tmux text fits without dropping the place", () => {
     layout: "x�",
   });
   expect(lines).toHaveLength(3);
+});
+
+test("P15: a list and a place made anew for each heartbeat are logged once", () => {
+  const lines: string[] = [];
+  const read = fittingPresence(
+    () => ({
+      ...PRESENCE,
+      capabilities: ["ordinary", "not a word"],
+      tmux_place: {
+        socket: "/tmp/tmux",
+        server_pid: "1",
+        session_name: "s",
+        window_id: "@1",
+        window_index: -1,
+        window_name: "w",
+        pane_id: "%1",
+        pane_index: 0,
+        zoomed: false,
+      },
+    }),
+    (_, line) => lines.push(line.split(" ")[0] ?? "")
+  );
+  read();
+  read();
+  expect(lines).toEqual(["capabilities", "tmux_place"]);
 });
 
 for (const field of ["session_id", "client_instance_id"] as const) {

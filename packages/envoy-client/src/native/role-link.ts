@@ -30,6 +30,7 @@ import {
   type NatsConnection,
   PermissionViolationError,
 } from "@nats-io/nats-core";
+import { natsFailureReason } from "../errors";
 import type { HeartbeatAnswer } from "./heartbeat";
 import type { FittedPresence } from "./presence";
 import { Listener, ReplyInbox, randomToken } from "./reply-inbox";
@@ -147,7 +148,7 @@ export class RoleLink implements Omit<RoleWire, "close"> {
     try {
       return decode();
     } catch (error) {
-      this.#options.warn(`the answer to ${what} cannot be read: ${String(error)}`);
+      this.#options.warn(`the answer to ${what} cannot be read: ${natsFailureReason(error)}`);
       return undefined;
     }
   }
@@ -175,7 +176,7 @@ export class RoleLink implements Omit<RoleWire, "close"> {
       if (this.#refused.has(refused)) return;
       this.#refused.add(refused);
     }
-    this.#options.warn(`the role connection has an error: ${error.message}`);
+    this.#options.warn(`the role connection has an error: ${natsFailureReason(error)}`);
   }
 }
 

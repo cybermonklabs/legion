@@ -138,8 +138,12 @@ Their mailbox service extends the lease model of the orders tests, adding pages,
 The replacement listens on its context's live and reply subjects before the first heartbeat and role claims.
 It reports the initial disconnected state before it dials, bounds a sign-in attempt to 20 seconds, and varies repeated pauses up to 30 seconds.
 The old connection keeps the session's heartbeat while a replacement sign-in waits, but sends no role call under ended rights.
-`brokerSignIn` binds authentication, authority and context to one broker token and key snapshot.
-It discards a dial that completes after that snapshot changed, and an old connection redials with its own snapshot until the replacement stands.
+A connection whose sign-in states no rights stays open without a role call, since the renewal of its token runs on it and nobody else renews one; the first token that states rights replaces it.
+A token from a file states none and is not renewed, so its connection closes.
+`brokerSignIn` gives each connection a broker credential of its own, whose tokens all state the rights that the connection's context names, so what it presents, renews and drops is one token.
+It discards a dial that completes after those rights changed, and an old connection redials only with a token of its own rights until the replacement stands.
+A hub that refuses every dial has one token dropped until a connection stands, however many credentials the dials take.
+A sign-in becomes the current one only after its last callback has returned; until then whoever holds the connection closes it.
 Role calls carry the shared authority header and a context-bound role reply address.
 Heartbeats have no NATS reply subject: the service answers their request id on the context's catchup inbox.
 Replies enter the library asynchronously, never from inside a send.
@@ -276,7 +280,6 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 - The host's `log`, `tell` and `tellSession` can throw, and no role stops for that.
 
 - A session whose sign-in states no rights makes no call for a role, and its mail stays with the listener.
-  A token that comes from a file states none.
 
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
@@ -284,8 +287,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
   A host's `never` supplies no arbitrary reason: it becomes `host_refused`, or `agent_input_refused` with the instruction's refusal case.
-  A message that cannot be read is refused as `unreadable`, and the host hears once per copy during a hold, with no content.
-  Before giving a readable message, the library checks its payload's delivery mode against the capabilities of the last presence written.
+  A message that cannot be read is refused as `unreadable`, and the host hears its id once during a hold, with no content.
+  Each time a message is due for the host, also after it was put off, the library checks its payload's delivery mode against the capabilities of the last presence written.
   The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
   A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
 

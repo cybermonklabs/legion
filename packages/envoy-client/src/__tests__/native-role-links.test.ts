@@ -4,13 +4,14 @@ import {
   sessionServiceReplyPrefix,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { MemoryHub } from "../../test/native/memory-nats";
+import { errors } from "@nats-io/nats-core";
+import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { Bench, REVIEWER, rightsTo, SESSION, TESTER } from "../../test/native/hub-bench";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
-import { RoleLinks, type SignedIn } from "../native/role-links";
+import { openRoleMail, RoleLinks, type SignedIn } from "../native/role-links";
 
-for (const failure of ["refused", "hanging", "dropped"] as const) {
+for (const failure of ["refused", "hanging", "dropped", "ended"] as const) {
   test(`P14: ${failure} dials are bounded and jitter their pauses for ten minutes`, async () => {
     const bench = new Bench();
     const attempts: number[] = [];
@@ -20,10 +21,12 @@ for (const failure of ["refused", "hanging", "dropped"] as const) {
       random: () => (random = (random + 0.37) % 1),
       signIn: async () => {
         attempts.push(bench.clock.now());
-        if (!works && failure === "refused") throw new Error("refused");
+        const isTooOften = attempts.length > 100;
+        if (!works && (failure === "refused" || isTooOften)) throw new Error("refused");
         if (!works && failure === "hanging") return Promise.withResolvers<SignedIn>().promise;
         const connection = bench.hub.connect();
-        if (!works) await connection.close();
+        if (!works && failure === "dropped") await connection.close();
+        if (!works && failure === "ended") bench.clock.setTimer(5, () => void connection.close());
         return {
           connection,
           rights: rightsTo("ACME"),
@@ -245,8 +248,90 @@ test("A5: missing rights send no heartbeat or role call and tell the host once",
   await bench.run(600);
   expect(bench.said).toEqual(["no-rights"]);
   expect(bench.service.seen).toEqual([]);
-  expect(bench.hub.connected).toBe(1);
   program.crash();
+});
+
+test("A5: a later token that states rights begins the roles, with no dial until then", async () => {
+  const bench = new Bench();
+  const program = bench.start({ rights: "none" });
+  await bench.run(24 * 3600);
+  expect(bench.hub.dials).toBe(2);
+  expect(bench.said).toEqual(["no-rights"]);
+  program.signInAgain(rightsTo("ACME"));
+  await bench.run(1);
+  expect(bench.said).toEqual(["no-rights", "reviewer held"]);
+  expect(bench.hub.dials).toBe(3);
+  expect(bench.hub.connected).toBe(2);
+  program.crash();
+});
+
+test("A5: a renewed token without rights stops the roles until the next one states them", async () => {
+  const bench = new Bench();
+  const program = bench.start();
+  await bench.run(1);
+  for (const _ of [1, 2]) {
+    program.signInAgain(undefined);
+    await bench.run(600);
+    bench.forgetAsked();
+    await bench.run(600);
+    expect(bench.asked()).toEqual([]);
+    program.signInAgain(rightsTo("ACME"));
+    await bench.run(1);
+    bench.service.store("back");
+    await bench.run(1);
+    expect(bench.said.at(-1)).toBe("back");
+  }
+  expect(bench.said.filter((word) => word === "no-rights")).toHaveLength(2);
+  expect(bench.hub.connected).toBe(2);
+  program.crash();
+});
+
+test("A5: a lost connection without rights is dialed again, and the host hears it once", async () => {
+  const bench = new Bench();
+  const dials: { readonly at: number; readonly connection: SignedIn["connection"] }[] = [];
+  let rights: SignedIn["rights"];
+  const program = bench.start({
+    signIn: async () => {
+      const connection = bench.hub.connect();
+      dials.push({ at: bench.clock.now(), connection });
+      return { connection, rights, current: () => true, follow: () => () => {} };
+    },
+  });
+  for (let i = 0; i < 5; i += 1) {
+    await bench.run(0);
+    await dials.at(-1)?.connection.close();
+    await bench.run(31);
+  }
+  expect(dials).toHaveLength(6);
+  expect(bench.said).toEqual(["no-rights"]);
+  rights = rightsTo("ACME");
+  await dials.at(-1)?.connection.close();
+  await bench.run(31);
+  expect(bench.said).toEqual(["no-rights", "reviewer held"]);
+  program.crash();
+});
+
+test("A5: the end closes a connection without rights, and a sign-in that can never state them", async () => {
+  const bench = new Bench();
+  const program = bench.start({ rights: "none" });
+  await bench.run(1);
+  expect(bench.hub.connected).toBe(2);
+  program.crash();
+  await bench.run(1);
+  expect(bench.hub.connected).toBe(1);
+
+  const fromFile = new Bench();
+  const other = fromFile.start({
+    signIn: async () => ({
+      connection: fromFile.hub.connect(),
+      rights: undefined,
+      current: () => true,
+    }),
+  });
+  await fromFile.run(600);
+  expect(fromFile.hub.dials).toBe(2);
+  expect(fromFile.hub.connected).toBe(1);
+  other.crash();
 });
 
 test("rule 14: a reply naming another heartbeat request confirms nothing", async () => {
@@ -333,6 +418,303 @@ test("rule 14: capabilities describe only the presence actually written", async 
   links.beat(false, () => {});
   expect(links.capabilities()).toEqual(["connected-only"]);
   links.close();
+});
+
+test("P14: a logger that throws and a sign-in that throws at once stop no later dial", async () => {
+  const bench = new Bench();
+  const lost: unknown[] = [];
+  const hear = (reason: unknown) => lost.push(reason);
+  process.on("unhandledRejection", hear);
+  let dials = 0;
+  bench.onLog = () => {
+    throw new Error("the log is full");
+  };
+  bench.presence = { title: "\n" };
+  const program = bench.start({
+    signIn: () => {
+      dials += 1;
+      if (dials < 5) throw new Error("no sign-in");
+      return Promise.resolve({
+        connection: bench.hub.connect(),
+        rights: rightsTo("ACME"),
+        current: () => true,
+        follow: () => () => {},
+      });
+    },
+  });
+  await bench.run(120);
+  await Bun.sleep(0);
+  process.off("unhandledRejection", hear);
+  expect(dials).toBe(5);
+  expect(bench.said).toEqual(["reviewer held"]);
+  expect(bench.service.presences.at(-1)?.title).toBe(" ");
+  expect(lost).toEqual([]);
+  program.crash();
+});
+
+for (const isFirst of [true, false]) {
+  test(`A10: rights that end while the token is taken up are never used, ${isFirst ? "at the start" : "beside an old connection"}`, async () => {
+    const bench = new Bench();
+    const connections: SignedIn["connection"][] = [];
+    const stopped: number[] = [];
+    const next = Promise.withResolvers<void>();
+    let changed = () => {};
+    const program = bench.start({
+      signIn: async () => {
+        const dial = connections.length + (isFirst ? 1 : 0);
+        if (dial === 2) await next.promise;
+        const connection = bench.hub.connect();
+        connections.push(connection);
+        return {
+          connection,
+          rights: rightsTo("ACME", `P${dial}`),
+          current: () => true,
+          follow: (tell) => {
+            changed = tell;
+            if (dial === 1) tell();
+            return () => stopped.push(dial);
+          },
+        };
+      },
+    });
+    await bench.run(1);
+    if (!isFirst) changed();
+    const refused = tokenAnswerContextId(rightsTo("ACME", "P1"), SESSION);
+    await bench.run(100);
+    expect(bench.hub.published.some(({ subject }) => subject.includes(refused))).toBe(false);
+    expect(connections.map((connection) => connection.isClosed())).toEqual(
+      isFirst ? [true] : [false, true]
+    );
+    expect(stopped).toEqual([1]);
+    expect(bench.service.isLive(SESSION, "process-1")).toBe(!isFirst);
+    next.resolve();
+    await bench.run(1);
+    expect(bench.said.at(-1)).toBe("reviewer held");
+    expect(bench.hub.connected).toBe(2);
+    program.crash();
+    expect(bench.hub.connected).toBe(1);
+  });
+}
+
+test("E1: a program that ends while the token is taken up leaves no connection and no renewal", async () => {
+  const bench = new Bench();
+  let stopped = 0;
+  const program = bench.start({
+    signIn: async () => ({
+      connection: bench.hub.connect(),
+      rights: rightsTo("ACME"),
+      current: () => true,
+      follow: () => {
+        program.crash();
+        return () => {
+          stopped += 1;
+        };
+      },
+    }),
+  });
+  await bench.run(60);
+  expect(bench.hub.dials).toBe(2);
+  expect(bench.hub.connected).toBe(1);
+  expect(stopped).toBe(1);
+  expect(bench.hub.published).toEqual([]);
+});
+
+for (const next of ["the same rights", "no rights"] as const) {
+  test(`E1: an end inside the word that the old connection is gone is the last word, with ${next}`, async () => {
+    const clock = new Timeline(0, 20);
+    const hub = new MemoryHub(clock);
+    const words: string[] = [];
+    let changed = () => {};
+    const links = new RoleLinks({
+      session: SESSION,
+      process: "p1",
+      clock,
+      log: () => {},
+      presence: () => HUB_PRESENCE,
+      signIn: async () => ({
+        connection: hub.connect(),
+        rights: hub.dials === 2 && next === "no rights" ? undefined : rightsTo("ACME"),
+        current: () => true,
+        follow: (tell) => {
+          changed = tell;
+          return () => {};
+        },
+      }),
+    });
+    const word = (name: string) => () => words.push(name);
+    links.start({
+      up: word("up"),
+      heartbeatUp: word("heartbeatUp"),
+      down: () => {
+        words.push("down");
+        if (words.length > 1) links.close();
+      },
+      rightsEnd: word("rightsEnd"),
+      rights: word("rights"),
+      noRights: word("noRights"),
+      push: () => {},
+    });
+    await clock.runUntil(10);
+    changed();
+    await clock.runUntil(20);
+    expect(words).toEqual(["down", "up", "rightsEnd", "down"]);
+    expect(hub.connected).toBe(0);
+  });
+}
+
+test("E1: a renewal that throws at its end keeps no connection open", async () => {
+  const bench = new Bench();
+  let changed = () => {};
+  const program = bench.start({
+    signIn: async () => ({
+      connection: bench.hub.connect(),
+      rights: rightsTo("ACME", `P${bench.hub.dials}`),
+      current: () => true,
+      follow: (tell) => {
+        changed = tell;
+        return () => {
+          throw new Error("the renewal has gone");
+        };
+      },
+    }),
+  });
+  await bench.run(1);
+  changed();
+  await bench.run(1);
+  expect(bench.hub.dials).toBe(3);
+  expect(bench.hub.connected).toBe(2);
+  program.crash();
+  expect(bench.hub.connected).toBe(1);
+});
+
+test("A10: rights that end inside the word that the old connection is gone bring no role call", async () => {
+  const clock = new Timeline(0, 20);
+  const hub = new MemoryHub(clock);
+  const words: string[] = [];
+  const next = Promise.withResolvers<SignedIn>();
+  let changed = () => {};
+  const links = new RoleLinks({
+    session: SESSION,
+    process: "p1",
+    clock,
+    log: () => {},
+    presence: () => HUB_PRESENCE,
+    signIn: async () => {
+      if (hub.dials === 2) return next.promise;
+      return {
+        connection: hub.connect(),
+        rights: rightsTo("ACME"),
+        current: () => true,
+        follow: (tell) => {
+          changed = tell;
+          return () => {};
+        },
+      };
+    },
+  });
+  const word = (name: string) => () => words.push(name);
+  links.start({
+    up: word("up"),
+    heartbeatUp: word("heartbeatUp"),
+    down: () => {
+      words.push("down");
+      if (words.length > 1) changed();
+    },
+    rightsEnd: word("rightsEnd"),
+    rights: word("rights"),
+    noRights: word("noRights"),
+    push: () => {},
+  });
+  await clock.runUntil(10);
+  changed();
+  await clock.runUntil(20);
+  expect(words).toEqual(["down", "up", "rightsEnd", "down", "rightsEnd", "heartbeatUp"]);
+  links.close();
+});
+
+test("P14: no line of the log holds what a server sent back", async () => {
+  const bench = new Bench();
+  const reflected = 'CONNECT {"auth_token":"canary"}';
+  let connection: MemoryConnection | undefined;
+  const program = bench.start({
+    signIn: async () => {
+      if (bench.hub.dials < 2) {
+        bench.hub.dials += 1;
+        throw new errors.AuthorizationError(reflected);
+      }
+      const made = bench.hub.connect();
+      connection = made;
+      return { connection: made, rights: rightsTo("ACME"), current: () => true };
+    },
+  });
+  await bench.run(5);
+  connection?.report(new errors.ProtocolError(reflected));
+  connection?.report(new errors.PermissionViolationError(reflected, "publish", reflected));
+  await bench.run(1);
+  bench.service.instead = (verb) =>
+    verb === "catchup"
+      ? JSON.stringify({ protocol: 1, result: "claim_again", [`\n${reflected}`]: reflected })
+      : undefined;
+  bench.service.store("m1");
+  await bench.run(1);
+  expect(bench.logged).toEqual([
+    "warn: the session has no connection for its roles, and dials again: the server refused the connection (its text is withheld)",
+    "warn: the role connection has an error: the server refused the connection (its text is withheld)",
+    "warn: the role connection has an error: the server refused a permission (its text is withheld)",
+    "warn: the answer to a catchup cannot be read: Error (message withheld)",
+  ]);
+  program.crash();
+});
+
+test("P14: an attempt that fails on an open connection closes it", async () => {
+  const clock = new Timeline(0, 20);
+  const hub = new MemoryHub(clock);
+  const links = new RoleLinks({
+    session: SESSION,
+    process: "p1",
+    clock,
+    log: () => {},
+    presence: () => HUB_PRESENCE,
+    signIn: async () => ({
+      connection: hub.connect(),
+      rights: rightsTo("ACME"),
+      current: () => true,
+      follow: () => {
+        throw new Error("the token cannot be followed");
+      },
+    }),
+  });
+  links.start({
+    up: () => {},
+    down: () => {},
+    heartbeatUp: () => {},
+    rightsEnd: () => {},
+    rights: () => {},
+    noRights: () => {},
+    push: () => {},
+  });
+  await clock.runUntil(600_000);
+  expect(hub.dials).toBeGreaterThan(15);
+  expect(hub.connected).toBe(0);
+  links.close();
+});
+
+test("P15: a session id that no native session can have is refused before a dial", () => {
+  let dials = 0;
+  const open = () =>
+    openRoleMail({
+      session: "a.b",
+      process: "p1",
+      host: { give: () => {}, tell: () => {}, tellSession: () => {} },
+      log: () => {},
+      presence: () => HUB_PRESENCE,
+      signIn: () => {
+        dials += 1;
+        return Promise.withResolvers<SignedIn>().promise;
+      },
+    });
+  expect(open).toThrow("a.b");
+  expect(dials).toBe(0);
 });
 
 test("P14: a timed-out dial that completes later is closed without publishing", async () => {

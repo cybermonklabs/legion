@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { encodeRoleCatchupAnswer } from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
 import { MINUTE, names, REVIEWER, SESSION, TESTER } from "../../test/native/role-bench";
 import { again, held, heldWithOpen, newBench } from "../../test/native/role-cases";
@@ -101,10 +102,12 @@ describe("reading", () => {
     bench.service.push("reviewer");
     await bench.run(1);
     expect(bench.hears()).toEqual(["reviewer unreadable", "reviewer unreadable", "m3"]);
-    expect(bench.notices.slice(-2)).toEqual([
-      { role: REVIEWER, notice: { kind: "unreadable" } },
-      { role: REVIEWER, notice: { kind: "unreadable" } },
-    ]);
+    expect(bench.notices.slice(-2)).toEqual(
+      [1n, 2n].map((id) => ({
+        role: REVIEWER,
+        notice: { kind: "unreadable", copy: id.toString(16).padStart(64, "0") },
+      }))
+    );
     expect(JSON.stringify(bench.notices)).not.toContain("secret");
     await bench.run(10);
     expect(bench.service.refused).toEqual(["unreadable", "unreadable"]);
@@ -270,5 +273,91 @@ describe("delivery capabilities", () => {
     await bench.run(1);
     expect(bench.hears()).toEqual(["plain"]);
     expect(bench.service.reasons).toEqual([{ kind: "host_refused" }]);
+  });
+
+  const asking = (name: string) => ({
+    body: JSON.stringify({
+      ...JSON.parse(envelopeText(name)),
+      payload: '{"delivery":{"mode":"aside"}}',
+    }),
+  });
+
+  test("rule 3: a put off copy that is refused after a reconnect frees the copy behind it", async () => {
+    const bench = newBench();
+    bench.capabilities = ["aside"];
+    bench.host = (name) => (name === "A" ? "not-now" : "handled");
+    bench.service.store("A", asking("A"));
+    bench.start();
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer held", "A, maybe again"]);
+    bench.program.break();
+    bench.capabilities = [];
+    bench.service.store("B");
+    await bench.run(1);
+    bench.program.comeBack();
+    await bench.run(10);
+    expect(bench.hears()).toEqual(["B"]);
+    expect(bench.service.reasons).toEqual([{ kind: "host_refused" }]);
+    expect(bench.service.waiting()).toBe(0);
+  });
+
+  for (const waits of ["queued behind 16 open calls", "put off"] as const) {
+    test(`rule 3: a copy that is ${waits} is checked against the capabilities when it is given`, async () => {
+      const bench = newBench();
+      const isQueued = waits !== "put off";
+      bench.capabilities = ["aside"];
+      bench.host = () => (isQueued ? "open" : "not-now");
+      if (isQueued) for (const name of names(1, 16)) bench.service.store(name);
+      bench.service.store("A", asking("A"));
+      bench.service.store("B");
+      bench.start();
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["reviewer held", ...again(isQueued ? names(1, 16) : ["A"])]);
+      bench.capabilities = [];
+      bench.host = () => "handled";
+      if (isQueued) bench.answer("m1", "handled");
+      await bench.run(6);
+      expect(bench.hears()).toEqual(["B, maybe again"]);
+      expect(bench.service.reasons).toEqual([{ kind: "host_refused" }]);
+      expect(bench.asked("refuse")).toHaveLength(1);
+    });
+  }
+
+  test("R9: one newer copy under two sequences of a page is told once", async () => {
+    const bench = await held();
+    bench.service.store("later", { body: '{"format":2}' });
+    const stored = bench.service.role("reviewer").mail[0];
+    if (stored === undefined) throw new Error("the newer copy was not stored");
+    const copies = [1n, 2n].map((seq) => ({ ...stored.copy, seq }));
+    const page = { result: "page", next: 2n, more: false, gap_at: null, copies } as const;
+    bench.service.plan("catchup", { answer: { raw: encodeRoleCatchupAnswer(page) } });
+    await bench.run(10);
+    expect(bench.hears()).toEqual(["reviewer newer 2"]);
+    expect(bench.service.reasons).toEqual([]);
+  });
+
+  test("R10: one unreadable copy under two sequences of a page is told once", async () => {
+    const bench = await held();
+    bench.service.store("broken", { body: "{" });
+    const stored = bench.service.role("reviewer").mail[0];
+    if (stored === undefined) throw new Error("the unreadable copy was not stored");
+    const copies = [1n, 2n].map((seq) => ({ ...stored.copy, seq }));
+    const raw = encodeRoleCatchupAnswer({
+      result: "page",
+      next: 2n,
+      more: false,
+      gap_at: null,
+      copies,
+    });
+    bench.service.plan("catchup", { answer: { raw } });
+    await bench.run(10);
+    expect(bench.hears()).toEqual(["reviewer unreadable"]);
+    expect(bench.notices.at(-1)).toEqual({
+      role: REVIEWER,
+      notice: { kind: "unreadable", copy: stored.copy.copy },
+    });
+    expect(JSON.stringify(bench.notices)).not.toContain("broken");
+    expect(bench.service.reasons).toEqual([{ kind: "unreadable" }]);
+    expect(bench.service.waiting()).toBe(0);
   });
 });

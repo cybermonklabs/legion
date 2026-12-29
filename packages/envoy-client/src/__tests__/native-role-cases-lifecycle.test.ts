@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { encodeRoleCatchupAnswer } from "@legion/contracts/envoy-native";
 import {
   MINUTE,
   names,
@@ -76,7 +77,102 @@ describe("host and gaps", () => {
     role.gapAt = 200;
     bench.service.push("reviewer");
     await bench.run(6);
-    expect(bench.hears().sort()).toEqual(["gap 100", "gap 100", "gap 200"]);
+    expect(bench.hears()).toEqual(["gap 100", "gap 100", "gap 200"]);
+  });
+
+  test("G2: a newer gap waits behind an older one while the host has no free place", async () => {
+    const bench = await heldWithOpen(...names(1, 16));
+    for (const at of [100, 200]) {
+      bench.service.role("reviewer").gapAt = at;
+      bench.program.break();
+      await bench.run(1);
+      bench.program.comeBack();
+      await bench.run(1);
+      expect(bench.hears()).toEqual([]);
+    }
+    bench.answer("m1", "handled");
+    expect(bench.hears()).toEqual(["gap 100"]);
+    bench.answer("gap 100", "handled");
+    expect(bench.hears()).toEqual(["gap 200"]);
+    bench.answer("gap 200", "handled");
+  });
+
+  for (const change of ["lost hold", "connection", "rights", "other holder"] as const) {
+    test(`G2: both unsaved gaps stay owed in order after a ${change}`, async () => {
+      const bench = await held();
+      const role = bench.service.role("reviewer");
+      bench.host = () => "not-now";
+      role.gapAt = 100;
+      bench.service.push("reviewer");
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["gap 100"]);
+      role.gapAt = 200;
+      if (change === "lost hold") bench.service.loseLeases();
+      if (change === "connection") bench.program.break();
+      if (change === "rights") bench.program.signInAgain(rightsTo("ACME", "OPS"));
+      if (change === "other holder") bench.service.give("reviewer", OTHER_SESSION);
+      await bench.run(change === "connection" ? 1 : 100);
+      if (change === "other holder") {
+        bench.hears();
+        await bench.run(10);
+        expect(bench.hears()).toEqual([]);
+        role.hold = undefined;
+        bench.program.mail.want(REVIEWER);
+      }
+      if (change === "connection") bench.program.comeBack();
+      bench.host = () => "handled";
+      bench.hears();
+      await bench.run(100);
+      expect(bench.hears().filter((word) => word.startsWith("gap"))).toEqual([
+        "gap 100",
+        "gap 200",
+      ]);
+      bench.service.push("reviewer");
+      await bench.run(10);
+      expect(bench.hears()).toEqual([]);
+    });
+  }
+
+  test("G2: a page that a new read overtakes still leaves its gap owed", async () => {
+    const bench = await heldWithOpen("m1");
+    const page = (next: bigint, more: boolean, gap_at: number | null) => ({
+      answer: { raw: encodeRoleCatchupAnswer({ result: "page", next, more, gap_at, copies: [] }) },
+    });
+    bench.service.plan("catchup", page(1n, true, null), {
+      request: { lateBy: 1_000 },
+      ...page(2n, false, 100),
+    });
+    bench.program.loseConnection();
+    await bench.run(0.5);
+    bench.host = () => "handled";
+    bench.answer("m1", "not-now");
+    bench.service.role("reviewer").gapAt = 200;
+    await bench.run(30);
+    expect(bench.asked("catchup").map((text) => text.split(" ").at(-1))).toEqual(["0", "1", "0"]);
+    expect(bench.hears()).toEqual(["m1", "gap 100", "gap 200"]);
+  });
+
+  test("G2: a gap that comes after a crash covers the one that the crash left unsaved", async () => {
+    const bench = await held();
+    const role = bench.service.role("reviewer");
+    bench.host = () => "not-now";
+    role.gapAt = 100;
+    bench.service.push("reviewer");
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["gap 100"]);
+    bench.program.crash();
+    role.gapAt = 200;
+    bench.start({ process: "process-2" });
+    await bench.run(6 * MINUTE);
+    expect(new Set(bench.hears())).toEqual(
+      new Set(["reviewer pending", "reviewer held", "gap 200"])
+    );
+    bench.host = () => "handled";
+    await bench.run(10);
+    expect(bench.hears()).toEqual(["gap 200"]);
+    bench.service.push("reviewer");
+    await bench.run(10);
+    expect(bench.hears()).toEqual([]);
   });
 
   test("G3: an empty page reports its gap after a push and a reconnect", async () => {
@@ -105,6 +201,28 @@ describe("receipts", () => {
     await bench.run(6 * MINUTE);
     expect(bench.hears()).toEqual(["reviewer pending", "reviewer held", ...again(["m1"])]);
     expect(bench.service.waiting()).toBe(0);
+  });
+
+  test("C3: a first receipt unanswered for ten minutes holds up no later copy", async () => {
+    const bench = await heldWithOpen("m1");
+    bench.service.isSilentTo = (text) => text.startsWith("receipt") && text.endsWith(" m1");
+    bench.answer("m1", "handled");
+    bench.host = () => "handled";
+    for (const name of names(2, 5)) bench.service.store(name);
+    await bench.run(1);
+    expect(bench.hears().filter((word) => word.startsWith("m"))).toEqual(names(2, 5));
+    expect(bench.service.waiting()).toBe(1);
+    expect(bench.asked("receipt").filter((text) => !text.endsWith(" m1"))).toHaveLength(4);
+    const confirmed = bench.asked("receipt").filter((text) => !text.endsWith(" m1"));
+    await bench.run(10 * MINUTE - 1);
+    expect(bench.hears().filter((word) => word.startsWith("m"))).toEqual([]);
+    expect(bench.service.waiting()).toBe(1);
+    expect(bench.asked("receipt").filter((text) => !text.endsWith(" m1"))).toEqual(confirmed);
+    bench.service.isSilentTo = () => false;
+    await bench.run(MINUTE);
+    const repeats = bench.asked("receipt").filter((text) => text.endsWith(" m1"));
+    expect(bench.service.waiting()).toBe(0);
+    expect(repeats.length).toBeGreaterThan(2);
   });
 
   test("C4: three claim again answers make one claim and renew all receipts", async () => {

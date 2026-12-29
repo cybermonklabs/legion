@@ -410,6 +410,36 @@ describe("a gap", () => {
     expect(row.wait(10 * SECOND).since()).toEqual([]);
   });
 
+  for (const [name, between] of [
+    ["a break", cut],
+    ["a lost hold", (state: HandOver) => hold(lose(state))],
+    ["another holder", (state: HandOver) => hold(drop(state))],
+  ] as const) {
+    test(`G2: an older gap that waits goes before a newer one, with ${name} between them`, () => {
+      const row = new Row().store(...names(16)).run();
+      row.gapAt = 7;
+      row.push().since();
+      row.state = between(row.state);
+      row.gapAt = 9;
+      row.push();
+      for (const open of names(16)) row.answer(open, "handled").settle(open);
+      const gaps = row
+        .run()
+        .since()
+        .filter((given) => given.startsWith("gap"));
+      expect(gaps).toEqual(["gap 7", "gap 9"]);
+    });
+  }
+
+  test("G2: a message that waits again before an older gap lets no newer gap overtake it", () => {
+    const row = new Row().store("m1").run().answer("m1", "not-now");
+    row.gapAt = 7;
+    row.push().since();
+    row.gapAt = 9;
+    row.push();
+    expect(row.wait(5 * SECOND).since()).toEqual(["m1", "gap 7", "gap 9"]);
+  });
+
   test("G2: a newer gap comes too while the older one is put off", () => {
     const row = new Row();
     row.gapAt = 7;

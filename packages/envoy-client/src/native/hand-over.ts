@@ -136,10 +136,11 @@ export function takePage(
   readonly state: HandOver;
   readonly refusals: readonly Extract<Ending, { kind: "refuse" }>[];
   readonly newer: readonly NewerCopy[];
-  readonly unreadable: number;
+  readonly unreadable: readonly string[];
 } {
   if (state.owed && after !== 0n) {
-    return { state: { ...state, reading: false }, refusals: [], newer: [], unreadable: 0 };
+    const row = putGap(state, page.gap_at, state.savedGap, after);
+    return { state: { ...state, ...row, reading: false }, refusals: [], newer: [], unreadable: [] };
   }
   const end = page.more ? page.next : undefined;
   const brought = new Set(page.copies.map((mail) => mail.copy));
@@ -156,30 +157,32 @@ export function takePage(
   const refusals: Extract<Ending, { kind: "refuse" }>[] = [];
   const newer: NewerCopy[] = [];
   const unreadable: string[] = [];
+  const toldNewer = new Set(state.toldNewer);
+  const toldUnreadable = new Set(state.toldUnreadable);
   for (const mail of page.copies) {
     if (inWork.has(mail.copy)) continue;
     const reading = read(mail);
     if ("newer" in reading) {
-      if (!state.toldNewer.has(mail.copy)) newer.push({ mail, format: reading.newer });
+      if (!toldNewer.has(mail.copy)) newer.push({ mail, format: reading.newer });
+      toldNewer.add(mail.copy);
     } else if ("known" in reading) {
       known.push({ key: mail.copy, item: { kind: "copy", mail, envelope: reading.known } });
     } else {
       refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
-      if (reading.never.kind === "unreadable" && !state.toldUnreadable.has(mail.copy)) {
-        unreadable.push(mail.copy);
+      if (reading.never.kind === "unreadable") {
+        if (!toldUnreadable.has(mail.copy)) unreadable.push(mail.copy);
+        toldUnreadable.add(mail.copy);
       }
     }
   }
   const row = put({ ...state, entries }, known, isStoredBefore);
-  const { gap_at: at } = page;
-  const isNewGap = at !== null && at > state.savedGap;
   return {
     state: {
       ...state,
-      ...(isNewGap ? putNext(row, { key: `gap ${at}`, item: { kind: "gap", at } }) : row),
+      ...putGap(row, page.gap_at, state.savedGap, after),
       endings: [...state.endings, ...refusals],
-      toldNewer: new Set([...state.toldNewer, ...newer.map(({ mail }) => mail.copy)]),
-      toldUnreadable: new Set([...state.toldUnreadable, ...unreadable]),
+      toldNewer,
+      toldUnreadable,
       reading: false,
       next: end,
       owed: false,
@@ -187,8 +190,19 @@ export function takePage(
     },
     refusals,
     newer,
-    unreadable: unreadable.length,
+    unreadable,
   };
+}
+
+function putGap(
+  row: Row<RoleItem>,
+  at: number | null,
+  saved: number,
+  after: bigint
+): Row<RoleItem> {
+  if (at === null || at <= saved) return row;
+  const isEarlier = (item: RoleItem) => item.kind === "gap" || item.mail.seq <= after;
+  return putNext(row, { key: `gap ${at}`, item: { kind: "gap", at } }, isEarlier);
 }
 
 export function giveNext(
