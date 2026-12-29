@@ -364,6 +364,17 @@ CASES = {
         ],
         kept=dict.fromkeys(("nothing changes", "nothing changes there"), ("Garden.Read", "Garden.Kind", "Garden.List")),
     ),
+    "error-of-a-load": Case(
+        "compile-time code loads a library below a directory that is missing, and a file comes where the directory was",
+        files(**{"Garden/Look.lean": WITH + TRY('Lean.loadDynlib "item/libx.so"')}),
+        [
+            ("nothing changes", nothing),
+            ("a file is where the directory was missing", write("item", "one\n")),
+            ("nothing changes there", nothing),
+            ("that file goes", remove("item")),
+        ],
+        kept=dict.fromkeys(("nothing changes", "nothing changes there"), THREE),
+    ),
     "another-checkout": Case(
         "a module finds a whole path in a file, and reads there, and then the project is in another directory",
         files(
