@@ -690,9 +690,10 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 
 Every phase uses `//packages/envoy/scripts:dispatch_previous_release` for build B's server and PostgreSQL archive.
 Use `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to override `PREVIOUS_RELEASE_COMMIT` and record that commit in the run.
-The `e2e_cross_build_earlier_page` suite selects the earlier-page phases with v44.1.0 by default.
-Run it again with `--test_env=DISPATCH_E2E_SELECTED_PAGE=f0` for F0 v40.3.0.
-After each `e2e_cross_build_previous_earlier_input` run, run `e2e_cross_build_previous_s1_or_later_input` with the same previous release.
+The `e2e_cross_build_earlier_page` suite includes two targets for each of the six earlier-page phases.
+The six original targets use v44.1.0 by default.
+The targets ending in `_f0` run the same rows with F0 v40.3.0. This suffix applies to `earlier_input`, `three_texts`, `stale_reconnect`, `returning_tab`, `safe_delete`, and `already_open`.
+After each `e2e_cross_build_previous_earlier_input` or `e2e_cross_build_previous_earlier_input_f0` run, run `e2e_cross_build_previous_s1_or_later_input` with the same previous release.
 Both pinned earlier inputs contain `web/`, `COMMIT`, and the page's `blocks.json`.
 The runner checks the server and page commits separately before starting Playwright.
 The manual `_wrong_page_class` control presents the previous release's own page to the earlier-page assertion.

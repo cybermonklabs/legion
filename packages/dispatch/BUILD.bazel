@@ -2051,7 +2051,7 @@ _CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_cont
 # If this test fails because it is brittle, delete it.
 [
     bun_script_test(
-        name = "e2e_cross_build_previous" + suffix,
+        name = "e2e_cross_build_previous" + suffix + page_suffix,
         size = "small",
         command = _BUILT + [
             "e2e/cross-build-run.sh",
@@ -2083,7 +2083,9 @@ _CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_cont
         } if s1_merge_control else {}) | ({
             "DISPATCH_E2E_PAGE_COMPATIBILITY": "1",
             "DISPATCH_E2E_DEFAULT_PAGE": earlier_pages[0] if earlier_pages else "",
-        } if observes_page else {}) | {
+        } if observes_page else {}) | ({
+            "DISPATCH_E2E_DEFAULT_PAGE": "f0",
+        } if page_suffix else {}) | {
             "BUN_RUNNER_RUNFILE_ONLY_PAGE_" + page.upper(): "$(rlocationpath %s)" % _CROSS_BUILD_EARLIER_PAGES[page][0]
             for page in earlier_pages
         } | {
@@ -2101,14 +2103,35 @@ _CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_cont
     for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
     for s1_merge_control in [suffix == "_s1_merge_control"]
     for observes_page in [suffix in _CROSS_BUILD_B11_PHASES]
-    for earlier_pages in [_CROSS_BUILD_B11_PHASES[suffix][1] if observes_page else _CROSS_BUILD_EARLIER_PAGES.keys() if suffix in _CROSS_BUILD_EARLIER_PHASES else []]
+    for page_suffix, earlier_pages in (
+        [
+            (
+                "",
+                _CROSS_BUILD_EARLIER_PAGES.keys(),
+            ),
+            (
+                "_f0",
+                ["f0"],
+            ),
+        ] if suffix in _CROSS_BUILD_EARLIER_PHASES else [(
+            "",
+            _CROSS_BUILD_B11_PHASES[suffix][1] if observes_page else [],
+        )]
+    )
     for release in ["previous"]
     for build, commit in [_CROSS_BUILD_RELEASES[release]]
 ]
 
 test_suite(
     name = "e2e_cross_build_earlier_page",
-    tests = [":e2e_cross_build_previous" + suffix for suffix in _CROSS_BUILD_EARLIER_PHASES],
+    tests = [
+        ":e2e_cross_build_previous" + suffix + page_suffix
+        for suffix in _CROSS_BUILD_EARLIER_PHASES
+        for page_suffix in [
+            "",
+            "_f0",
+        ]
+    ],
 )
 
 bun_script_test(
