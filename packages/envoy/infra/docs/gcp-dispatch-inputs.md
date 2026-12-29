@@ -1259,6 +1259,17 @@ Size the three build inputs by the database, not by the pod: the builds run in P
 settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
 `settings_meaning_prewarm.go` give the sizing rules.
 
+The optional plain input `keywordHelperConnections` renders `DISPATCH_KEYWORD_HELPER_CONNECTIONS` in
+the same way: on the `envoy-dispatch` container, in every mode that runs Dispatch, and only when
+given. Unset, Dispatch uses `0` and a keyword read stays on one connection. The component accepts `0`
+or an even positive integer. Above `0` it refuses more than the shared pool of the app that runs
+`api` has left after five connections for each of `meaningSlots` (four slots when unset) and those
+that stay free for the app's other work: 4 where the app does not run `worker`; where it does, 7 with
+`migrateStep` and 9 without, and 4 more for each `meaningGraphBuildCpus` above 1. So the most is 22
+with every input unset. The rule is a copy of Dispatch's own (`keywordHelperConnections` and
+`checkKeywordHelperConnections` in `packages/envoy/cmd/dispatch/settings_search.go`) that no test
+compares with it.
+
 The component has no input for `DISPATCH_SEARCH_HEDGE_AFTER` and never renders it. Dispatch refuses
 to boot with that setting beside `DISPATCH_MEANING_VECTOR_ARMS=on`.
 
