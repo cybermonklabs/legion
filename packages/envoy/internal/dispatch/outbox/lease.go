@@ -789,6 +789,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 			due = true
 		case <-o.wake:
 			due = true
+		case <-time.After(time.Second):
+			due = true
 		case <-controllerClaims.ready:
 			o.makeControllerFeedsDue(ctx, controllerClaims.take())
 			due = true
