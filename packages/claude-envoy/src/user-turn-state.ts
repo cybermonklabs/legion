@@ -79,6 +79,7 @@ export interface UserTurnState {
   messageOf(row: string): string | undefined
   rowsOf(messageId: string): string[]
   delivered(row: string, messageId: string): Promise<void>
+  refusalsSettled(): Promise<void>
   idle(): Promise<void>
 }
 
@@ -186,6 +187,9 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       if (rows.get(row) === messageId) return lastWrite
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
       return write()
+    },
+    async refusalsSettled() {
+      while (refusing.size > 0) await Promise.allSettled(refusing.values())
     },
     idle: () => settled,
   }
