@@ -879,6 +879,49 @@ func (c *accessCase) consumer(t *testing.T) *jetstream.ConsumerInfo {
 	return info
 }
 
+func (c *accessCase) observeAcknowledgement(t *testing.T, other *accessCase) func(*testing.T, uint64) {
+	t.Helper()
+	unlock := c.rig.deps.consumers.locks.lock(accessSession)
+	defer unlock()
+	unlockOther := other.rig.deps.consumers.locks.lock(accessSession)
+	defer unlockOther()
+	info := c.consumer(t)
+	conn := c.rig.harness.client.Conn
+	sub, err := conn.SubscribeSync("$JS.EVENT.METRIC.CONSUMER.ACK." + bus.Stream + "." + info.Name)
+	if err != nil {
+		t.Fatalf("subscribe to the session consumer's acknowledgements: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the acknowledgement subscription: %v", err)
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream to sample the session consumer's acknowledgements: %v", err)
+	}
+	cfg := info.Config
+	cfg.SampleFrequency = "100%"
+	if _, err := js.UpdateConsumer(testwait.Context(t), bus.Stream, cfg); err != nil {
+		t.Fatalf("sample every acknowledgement of the session consumer: %v", err)
+	}
+	return func(t *testing.T, seq uint64) {
+		t.Helper()
+		msg, err := sub.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("receive the session consumer's acknowledgement of sequence %d: %v", seq, err)
+		}
+		var acknowledged struct {
+			StreamSeq uint64 `json:"stream_seq"`
+		}
+		if err := json.Unmarshal(msg.Data, &acknowledged); err != nil {
+			t.Fatalf("decode the session consumer's acknowledgement: %v", err)
+		}
+		if acknowledged.StreamSeq != seq {
+			t.Fatalf("the session consumer acknowledged sequence %d, want %d", acknowledged.StreamSeq, seq)
+		}
+	}
+}
+
 func (c *accessCase) storeWaiting(t *testing.T) contracts.Envelope {
 	t.Helper()
 	before := c.consumer(t).Delivered.Consumer
@@ -1004,7 +1047,9 @@ func TestAnEdgeKeepsATopicWhileARegistrationSwapsAProject(t *testing.T) {
 // registration through the other swaps INFRA for PRIV, and an event of a repository that INFRA and
 // PRIV share reaches the first, which relays the session: as another replica of the same machine, or
 // since a claim with the older token moved the relay there. That claim is refused, or it lands and
-// the event comes before it has recorded its projects. The session gets the event, and goes on
+// the event comes before it has recorded its projects. Once it records them, the first listener
+// delivers the event and the server processes its acknowledgement while the registration still
+// waits. In the other rows the event waits for the registration to end. The session goes on
 // following the repository.
 func TestAnEdgeKeepsAGithubEventWhileARegistrationRunsThroughAnotherListener(t *testing.T) {
 	t.Parallel()
@@ -1039,6 +1084,7 @@ func TestAnEdgeKeepsAGithubEventWhileARegistrationRunsThroughAnotherListener(t *
 
 			swap := c.swapThrough(t, other)
 			var stored contracts.Envelope
+			var frames []relayedFrame
 			if row.claim == http.StatusOK {
 				landed, record, claimed := make(chan struct{}), make(chan struct{}), make(chan *httptest.ResponseRecorder, 1)
 				goOn := sync.OnceFunc(func() { close(record) })
@@ -1053,8 +1099,14 @@ func TestAnEdgeKeepsAGithubEventWhileARegistrationRunsThroughAnotherListener(t *
 				go func() { claimed <- claims(older, accessSession) }()
 				testwait.Receive(t, "the claim to land", landed)
 				stored = c.storeWaiting(t)
+				acknowledged := c.observeAcknowledgement(t, other)
 				goOn()
 				requireStatus(t, testwait.Receive(t, "the claim's answer", claimed), row.claim, "the claim with the older token")
+				frames = c.standIn.receive(t, 1)
+				if got := frames[0].listener(); got != c.rig.relays.inbox {
+					t.Fatalf("the event arrived through listener %q, want the claiming listener %q while the registration still waits", got, c.rig.relays.inbox)
+				}
+				acknowledged(t, frames[0].seq)
 			} else {
 				if row.claim != 0 {
 					requireStatus(t, claims(older, accessSession), row.claim, "the claim with the older token")
@@ -1068,7 +1120,9 @@ func TestAnEdgeKeepsAGithubEventWhileARegistrationRunsThroughAnotherListener(t *
 			if row.machine == "test-machine" {
 				c.register(t, http.StatusOK, c.token("OSS", "PRIV"), append(c.topics("OSS", "PRIV"), sharedEvents)...)
 			}
-			frames := c.standIn.receive(t, 1)
+			if row.claim != http.StatusOK {
+				frames = c.standIn.receive(t, 1)
+			}
 			requireFrames(t, frames, stored)
 			requireFrameGap(t, frames[0], false)
 			c.requireNone(t)
