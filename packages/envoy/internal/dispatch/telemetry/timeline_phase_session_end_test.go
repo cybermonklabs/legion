@@ -87,7 +87,7 @@ func TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt(t *testing.T) {
 // TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh: TL-54 is TL-41's shape. The
 // release before 20261227063300_stage_visits_phase_session_end stored the launch that a recovery post
 // stated for 10:00 with the start of the post, 20:00, and the 11:30 hand-off as a visit of its own.
-// The migration keeps both visits; the statement that REFERENCE.md gives an agent to run once for the
+// The migrations keep both visits; the statement that REFERENCE.md gives an agent to run once for the
 // recovery posts ("Each issue's timeline") marks the issue, and the refresh after it corrects it.
 func TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh(t *testing.T) {
 	f := newTimelineFixture(t)
@@ -101,7 +101,7 @@ func TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh(t *testing.
 
 // TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh: TL-55 is TL-51's shape. The
 // same release stored the visit of the hand-off after the phase visit with the start of its session's
-// first record, 09:05, inside the phase visit. The migration keeps that start; the statement that
+// first record, 09:05, inside the phase visit. The migrations keep that start; the statement that
 // REFERENCE.md gives for the phase visits marks the issue, and after the next refresh the visit has no
 // start.
 func TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh(t *testing.T) {
@@ -126,8 +126,8 @@ func architectPhase(f *timelineFixture, issue string) {
 }
 
 // upgradedStoreWith stores the visits of f's issue on the release before
-// 20261227063300_stage_visits_phase_session_end, applies that migration alone, and requires old, the
-// issue's visits as that release stored them, before and after the migration, which marks no issue.
+// 20261227063300_stage_visits_phase_session_end, applies every later migration, and requires old, the
+// issue's visits as that release stored them, before and after the migrations, which mark no issue.
 // It adds TL-56, which neither of REFERENCE.md's statements marks: its launch states its time in no
 // recovery post, and no hand-off joined its phase visit.
 // The target's prepared store holds every migration before that one. Its server starts the refreshes
@@ -167,10 +167,10 @@ func upgradedStoreWith(t *testing.T, f *timelineFixture, old string) *telemetryt
 	}
 
 	requireStoredVisits(t, store, "on the release before 20261227063300_stage_visits_phase_session_end", old)
-	migrateThrough(t, store, 20261227063300)
-	requireStoredVisits(t, store, "after the migration", old)
+	store.MigrateSchema(t)
+	requireStoredVisits(t, store, "after the migrations", old)
 	if marked := markedSinceRefresh(t, store); marked != "[]" {
-		t.Fatalf("the migration marks %s, want no issue", marked)
+		t.Fatalf("the migrations mark %s, want no issue", marked)
 	}
 	return store
 }

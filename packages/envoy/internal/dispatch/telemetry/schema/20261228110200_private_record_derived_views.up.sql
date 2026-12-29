@@ -700,6 +700,11 @@ CREATE OR REPLACE VIEW events.issue_intervals
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT * EXCEPT (audience) FROM events.issue_intervals_by_audience WHERE audience = 'authorized';
 
+CREATE OR REPLACE VIEW events.private_record_issues
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT DISTINCT project, issue_key FROM events.dispatch_records
+WHERE startsWith(subject, 'private.');
+
 ALTER TABLE events.issue_timeline_rows
     ADD COLUMN IF NOT EXISTS public_visits Array(Tuple(issue_type String, issue_done Bool, stage String, visit UInt16, vid String,
         started_at Nullable(DateTime64(3, 'UTC')), start_record String, ended_at Nullable(DateTime64(3, 'UTC')), end_record String,
@@ -714,12 +719,14 @@ ALTER TABLE events.issue_timeline_rows
         next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC'))),
         public_next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC'))))) AFTER segments,
     ADD COLUMN IF NOT EXISTS public_segments Array(Tuple(issue_type String, position UInt32, from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC'),
-        minutes Float64, kind String, segment String, state String, person String, detail String, ref String, open UInt8)) AFTER public_visits;
+        minutes Float64, kind String, segment String, state String, person String, detail String, ref String, open UInt8)) AFTER public_visits,
+    ADD COLUMN IF NOT EXISTS public_ready Bool DEFAULT false AFTER public_segments;
 
 ALTER TABLE events.visit_segment_rows
     ADD COLUMN IF NOT EXISTS public_segments Array(Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')),
         ended_at Nullable(DateTime64(3, 'UTC')), open UInt8, sessions Array(String), segment String,
-        spans Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC'))), cut_end DateTime64(3, 'UTC'))) AFTER segments;
+        spans Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC'))), cut_end DateTime64(3, 'UTC'))) AFTER segments,
+    ADD COLUMN IF NOT EXISTS public_ready Bool DEFAULT false AFTER public_segments;
 
 ALTER TABLE events.visit_segment_rows_refresh MODIFY QUERY
 WITH ['ci', 'merge_queue', 'spec_lock', 'other'] AS kinds,
@@ -743,7 +750,7 @@ SELECT project, issue_key,
         arrayMap(r -> (r.1, r.2), arrayFilter(r -> r.3 = k, runs)), t1), is_public = 0 AND started_at IS NOT NULL) AS segments,
     groupArrayIf((stage, visit, vid, started_at, ended_at, open, sessions, kinds[k],
         arrayMap(r -> (r.1, r.2), arrayFilter(r -> r.3 = k, runs)), t1), is_public = 1 AND started_at IS NOT NULL) AS public_segments,
-    any(repos) AS repos, any(computed_at) AS computed_at, any(ci_computed_at) AS ci_computed_at, now64(3, 'UTC') AS stored_at
+    any(public_ready) AS public_ready, any(repos) AS repos, any(computed_at) AS computed_at, any(ci_computed_at) AS ci_computed_at, now64(3, 'UTC') AS stored_at
 FROM (
     SELECT * EXCEPT (pieces, firsts),
         arrayMap(n -> (pieces[firsts[n]].1, if(n = length(firsts), pieces[length(pieces)].2, pieces[firsts[n + 1]].1), pieces[firsts[n]].3),
@@ -767,7 +774,7 @@ FROM (
                         SELECT * EXCEPT (claims), arrayFilter(x -> x.1 < t1 AND x.2 > t0, claims) AS inside
                         FROM (
                             SELECT project, issue_key, v.is_public AS is_public, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at,
-                                v.ended_at AS ended_at, v.open AS open, v.sessions AS sessions, computed_at, ci_computed_at, repos,
+                                v.ended_at AS ended_at, v.open AS open, v.sessions AS sessions, public_ready, computed_at, ci_computed_at, repos,
                                 assumeNotNull(v.started_at) AS t0,
                                 if(v.ended_at IS NULL,
                                     greatest(t0, arrayMax(arrayMap(x -> greatest(x.1, x.2), arrayFilter(x -> x.2 > t0, claims)))) + INTERVAL 1 MILLISECOND,
@@ -779,7 +786,7 @@ FROM (
                                         arrayMap(v -> CAST((toUInt8(0), v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.open, v.sessions), visit_row),
                                             arrayFilter(v -> v.started_at IS NOT NULL, t.visits)),
                                         arrayMap(v -> CAST((toUInt8(1), v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.open, v.sessions), visit_row),
-                                            arrayFilter(v -> v.started_at IS NOT NULL, t.public_visits))) AS visits,
+                                            arrayFilter(v -> v.started_at IS NOT NULL, t.public_visits))) AS visits, t.public_ready AS public_ready,
                                     t.segment_claims AS segment_claims,
                                     t.computed_at AS computed_at, c.ci_claims AS ci_claims, c.computed_at AS ci_computed_at,
                                     arrayDistinct(arrayConcat(arrayMap(p -> p.repo, t.pull_requests), arrayMap(w -> w.repo, c.ci_waits))) AS repos
@@ -825,7 +832,7 @@ WITH
     (SELECT arrayMap(x -> (toString(tupleElement(x, 1)), tupleElement(x, 2)), batch)) AS batch_issues,
     if(length(stale) > 250, stale[251].3, (now64(3, 'UTC') - INTERVAL 10 SECOND, '', '')) AS through
 SELECT project, issue_key, groupArrayArray(visit_rows) AS visits, arraySort(x -> x.2, groupArrayArray(segment_rows)) AS segments,
-    groupArrayArray(public_visit_rows) AS public_visits, arraySort(x -> x.2, groupArrayArray(public_segment_rows)) AS public_segments,
+    groupArrayArray(public_visit_rows) AS public_visits, arraySort(x -> x.2, groupArrayArray(public_segment_rows)) AS public_segments, true AS public_ready,
     groupArrayArray(lives)[1] AS life, groupArrayArray(span_rows) AS spans, groupArrayArray(pull_request_rows) AS pull_requests,
     groupArrayArray(claim_rows) AS segment_claims, through, now64(3, 'UTC') AS computed_at
 FROM (
@@ -875,7 +882,8 @@ SELECT project, issue_key, s.issue_type AS issue_type, s.position AS position, s
     s.kind AS kind, s.segment AS segment, s.state AS state, s.person AS person, s.detail AS detail, s.ref AS ref,
     s.open AS open, computed_at
 FROM events.issue_timeline_rows FINAL
-ARRAY JOIN if({audience:String} = 'authorized', segments, public_segments) AS s;
+ARRAY JOIN if({audience:String} = 'authorized'
+    OR NOT public_ready AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.private_record_issues), segments, public_segments) AS s;
 
 CREATE OR REPLACE VIEW events.issue_timeline
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -930,12 +938,13 @@ FROM (
                     (toUInt32(greatest(e.3, 0)), toUInt8(1), n.2, n.4, n.5)),
                 next_sweep, arrayReverseFill(e -> e.3 < 0, next_sweep))))))), next_rows) AS visit_successors
     FROM (
-        SELECT project, issue_key, public_visits AS visits,
+        SELECT project, issue_key, if(NOT public_ready AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.private_record_issues),
+                t.visits, t.public_visits) AS visits,
             arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]),
-                arrayFlatten(arrayMap(y -> y.checks, public_visits))) AS public_results,
+                arrayFlatten(arrayMap(y -> y.checks, visits))) AS public_results,
             arrayMap(y -> arrayDistinct(arrayMap(c -> (c.check_issue, c.check, c.commit),
-                arrayFilter(c -> c.commit != '' AND has(public_keys, splitByChar('-', c.check_issue)[1]), y.checks))), public_visits) AS visit_keys
-        FROM events.issue_timeline_rows FINAL
+                arrayFilter(c -> c.commit != '' AND has(public_keys, splitByChar('-', c.check_issue)[1]), y.checks))), visits) AS visit_keys
+        FROM events.issue_timeline_rows AS t FINAL
         WHERE project IN (SELECT project_key FROM events.public_projects)
     )
 )
@@ -964,7 +973,8 @@ SELECT * EXCEPT (s, role_gap, base_gap) FROM (
         FROM (
             SELECT project, issue_key,
                 arrayMap(x -> CAST((x.stage, x.visit, x.vid, x.started_at, x.start_record), visit_row),
-                    if({audience:String} = 'authorized', t.visits, t.public_visits)) AS visits,
+                    if({audience:String} = 'authorized' OR NOT public_ready AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.private_record_issues),
+                        t.visits, t.public_visits)) AS visits,
                 CAST([], concat('Array(', start_row, ')')) AS starts
             FROM events.issue_timeline_rows AS t FINAL
             UNION ALL
@@ -1021,7 +1031,8 @@ SELECT project, issue_key, v.issue_type AS issue_type, v.stage AS stage,
     minIf(v.started_at, v.open = 1) AS open_since,
     max(computed_at) AS computed_at
 FROM events.issue_timeline_rows AS t FINAL
-ARRAY JOIN if({audience:String} = 'authorized', t.visits, t.public_visits) AS v
+ARRAY JOIN if({audience:String} = 'authorized'
+    OR NOT public_ready AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.private_record_issues), t.visits, t.public_visits) AS v
 GROUP BY project, issue_key, issue_type, stage;
 
 CREATE OR REPLACE VIEW events.issue_stage_figures
@@ -1046,28 +1057,30 @@ SELECT project, issue_type, kind, segment,
     sum(window_minutes) / 60 AS hours,
     hours / (sum(sum(window_minutes)) OVER (PARTITION BY project, issue_type) / 60) AS share
 FROM (
+    WITH {audience:String} = 'authorized' OR NOT public_ready AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.private_record_issues) AS from_all_records
     SELECT project, issue_type, 'stage' AS kind, stage AS segment, minutes AS length_minutes,
         CAST(NULL AS Nullable(Float64)) AS window_minutes
     FROM events.issue_timeline_rows FINAL
-    ARRAY JOIN if({audience:String} = 'authorized', visits.issue_type, public_visits.issue_type) AS issue_type,
-        if({audience:String} = 'authorized', visits.stage, public_visits.stage) AS stage,
-        if({audience:String} = 'authorized', visits.ended_at, public_visits.ended_at) AS ended_at,
-        if({audience:String} = 'authorized', visits.minutes, public_visits.minutes) AS minutes
+    ARRAY JOIN if(from_all_records, visits.issue_type, public_visits.issue_type) AS issue_type,
+        if(from_all_records, visits.stage, public_visits.stage) AS stage,
+        if(from_all_records, visits.ended_at, public_visits.ended_at) AS ended_at,
+        if(from_all_records, visits.minutes, public_visits.minutes) AS minutes
     WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String}
         AND throwIf(position({issues:String}, '-') = 0, 'issues is a LIKE pattern of issue keys, such as ACME-%') = 0
         AND ended_at >= since AND ended_at < until AND minutes IS NOT NULL
     UNION ALL
+    WITH {audience:String} = 'authorized' OR NOT public_ready AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.private_record_issues) AS from_all_records
     SELECT project, issue_type, kind, segment,
         if(kind = 'wait' AND NOT open AND to_at >= since AND to_at < until, toNullable(minutes), NULL),
         toNullable(dateDiff('millisecond', greatest(from_at, since), least(if(open, as_of, to_at), until)) / 60000)
     FROM events.issue_timeline_rows FINAL
-    ARRAY JOIN if({audience:String} = 'authorized', segments.issue_type, public_segments.issue_type) AS issue_type,
-        if({audience:String} = 'authorized', segments.kind, public_segments.kind) AS kind,
-        if({audience:String} = 'authorized', segments.segment, public_segments.segment) AS segment,
-        if({audience:String} = 'authorized', segments.minutes, public_segments.minutes) AS minutes,
-        if({audience:String} = 'authorized', segments.from_at, public_segments.from_at) AS from_at,
-        if({audience:String} = 'authorized', segments.to_at, public_segments.to_at) AS to_at,
-        if({audience:String} = 'authorized', segments.open, public_segments.open) AS open
+    ARRAY JOIN if(from_all_records, segments.issue_type, public_segments.issue_type) AS issue_type,
+        if(from_all_records, segments.kind, public_segments.kind) AS kind,
+        if(from_all_records, segments.segment, public_segments.segment) AS segment,
+        if(from_all_records, segments.minutes, public_segments.minutes) AS minutes,
+        if(from_all_records, segments.from_at, public_segments.from_at) AS from_at,
+        if(from_all_records, segments.to_at, public_segments.to_at) AS to_at,
+        if(from_all_records, segments.open, public_segments.open) AS open
     WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String}
         AND from_at < until AND if(open, as_of, to_at) > since
 )
@@ -1108,22 +1121,24 @@ FROM (
         AND throwIf(position({issues:String}, '-') = 0, 'issues is a LIKE pattern of issue keys, such as ACME-%') = 0
         AND life.done_at IS NOT NULL AND at >= since AND at < until
     UNION ALL
+    WITH {audience:String} = 'authorized' OR NOT public_ready AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.private_record_issues) AS from_all_records
     SELECT project, issue_type, 'open', assumeNotNull(started_at), dateDiff('millisecond', assumeNotNull(started_at), as_of) / 60000, ''
     FROM events.issue_timeline_rows FINAL
-    ARRAY JOIN if({audience:String} = 'authorized', visits.issue_type, public_visits.issue_type) AS issue_type,
-        if({audience:String} = 'authorized', visits.started_at, public_visits.started_at) AS started_at,
-        if({audience:String} = 'authorized', visits.open, public_visits.open) AS open,
-        if({audience:String} = 'authorized', visits.issue_done, public_visits.issue_done) AS issue_done,
-        if({audience:String} = 'authorized', visits.wait_at, public_visits.wait_at) AS wait_at
+    ARRAY JOIN if(from_all_records, visits.issue_type, public_visits.issue_type) AS issue_type,
+        if(from_all_records, visits.started_at, public_visits.started_at) AS started_at,
+        if(from_all_records, visits.open, public_visits.open) AS open,
+        if(from_all_records, visits.issue_done, public_visits.issue_done) AS issue_done,
+        if(from_all_records, visits.wait_at, public_visits.wait_at) AS wait_at
     WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String}
         AND open AND started_at IS NOT NULL AND NOT issue_done AND empty(wait_at)
     UNION ALL
+    WITH {audience:String} = 'authorized' OR NOT public_ready AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.private_record_issues) AS from_all_records
     SELECT project, issue_type, 'waiting', until, 0, ''
     FROM events.issue_timeline_rows FINAL
-    ARRAY JOIN if({audience:String} = 'authorized', visits.issue_type, public_visits.issue_type) AS issue_type,
-        if({audience:String} = 'authorized', visits.open, public_visits.open) AS open,
-        if({audience:String} = 'authorized', visits.issue_done, public_visits.issue_done) AS issue_done,
-        if({audience:String} = 'authorized', visits.wait_at, public_visits.wait_at) AS wait_at
+    ARRAY JOIN if(from_all_records, visits.issue_type, public_visits.issue_type) AS issue_type,
+        if(from_all_records, visits.open, public_visits.open) AS open,
+        if(from_all_records, visits.issue_done, public_visits.issue_done) AS issue_done,
+        if(from_all_records, visits.wait_at, public_visits.wait_at) AS wait_at
     WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String}
         AND open AND NOT issue_done AND notEmpty(wait_at)
     UNION ALL
@@ -1151,7 +1166,8 @@ SELECT project, issue_key, s.stage AS stage, s.visit AS visit, s.vid AS vid, s.s
     CAST(if(s.ended_at IS NULL, arrayFilter(r -> r.2 > r.1, arrayMap(r -> (r.1, if(r.2 >= s.cut_end, as_of, least(r.2, as_of))), s.spans)), s.spans),
         'Array(Tuple(DateTime64(3, \'UTC\'), DateTime64(3, \'UTC\')))') AS spans, repos
 FROM events.visit_segment_rows FINAL
-ARRAY JOIN if({audience:String} = 'authorized', segments, public_segments) AS s;
+ARRAY JOIN if({audience:String} = 'authorized'
+    OR NOT public_ready AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.private_record_issues), segments, public_segments) AS s;
 
 CREATE OR REPLACE VIEW events.stored_visit_segments
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -1179,8 +1195,3 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT DISTINCT toLowCardinality(project) AS project, issue_key
 FROM events.dispatch_record_publications
 WHERE project != '' AND issue_key != '';
-
-INSERT INTO events.timeline_changes (project, issue_key)
-SELECT DISTINCT project, issue_key
-FROM events.issue_timeline_rows FINAL
-WHERE empty(public_visits) AND empty(public_segments) AND (notEmpty(visits) OR notEmpty(segments));

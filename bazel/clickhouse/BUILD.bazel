@@ -135,7 +135,7 @@ clickhouse_state(
 
 clickhouse_state(
     name = "state_before_private_records",
-    before = "20261228110000",
+    before = "20261228110100",
     memory = "858993459",
 )
 

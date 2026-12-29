@@ -67,6 +67,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_private_record_derivatives_test": [
         "TestPrivateRecordPublicDerivatives",
     ],
+    "telemetry_containers_private_record_derivatives_late_refresh_test": [
+        "TestARefreshThatBeganBeforeTheUpgradeAndEndsAfterIt",
+    ],
+    "telemetry_containers_private_record_derivatives_marks_test": [
+        "TestAPublicReadChoosesByEachRowsMark",
+    ],
     "telemetry_containers_private_record_derivatives_migration_test": [
         "TestPrivateRecordPublicDerivativesUpgrade",
     ],
@@ -510,6 +516,8 @@ _PART_BUDGETS = {
     "telemetry_containers_phase_session_end_test": ("small", 60),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
     "telemetry_containers_private_credit_refresh_test": ("small", 60),
+    "telemetry_containers_private_record_derivatives_late_refresh_test": ("small", 60),
+    "telemetry_containers_private_record_derivatives_marks_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_migration_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_proof_marks_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_stopped_upgrade_test": ("small", 60),
@@ -652,6 +660,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_one_record_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_phase_session_end_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_private_record_derivatives_late_refresh_test": ("clickhouse_before_private_records", 1500),
+    "telemetry_containers_private_record_derivatives_marks_test": ("clickhouse_volume_timeline", 2500),
     "telemetry_containers_private_record_derivatives_migration_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_private_record_derivatives_proof_marks_test": ("clickhouse_volume_timeline", 2500),
     "telemetry_containers_private_record_derivatives_stopped_upgrade_test": ("clickhouse_before_private_records", 1500),
@@ -748,6 +758,7 @@ go_test(
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "private_records_test.go",
+        "private_records_unmarked_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
         "public_view_isolation_test.go",

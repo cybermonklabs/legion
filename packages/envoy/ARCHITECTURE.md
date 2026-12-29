@@ -259,7 +259,8 @@ The three share one module, which pins their dependency versions, and one image;
   Stage derivation applies that rule before choosing each run's latest payload, merging launches or calculating intervals, using one audience-aware calculation for authorized and public reads.
   The heavy rule views carry the audience as a grouping key in one plain calculation, so a bounded refresh computes both arrays without nested parameterized-view analysis.
   Shared inputs feed both audiences; reader wrappers and stored tuple fields omit the discriminator.
-  Existing bounded refreshes store public visits, intervals and visit-segment cuts separately from authorized arrays; missing public arrays read empty, never as authorized data.
+  Existing bounded refreshes store public visits, intervals and visit-segment cuts separately from authorized arrays, and mark each row that has them (`public_ready`).
+  A row from before that split keeps its public history: the public reads its authorized arrays, but only while the store holds no private record of its issue, which each read asks again.
   The worker marks the affected issue changed before it stores the proof, because a stored proof is never captured again.
   The proof's view marks the issue once more, so a refresh that ran between the two does not leave it out.
   Current public-project, repository and check-result gates remain read-time restrictions.

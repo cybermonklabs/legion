@@ -312,7 +312,7 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
 	storedBlockerObjects)
 
-var definerOnlyObjects = []string{"dispatch_record_publications", "dispatch_records_public_eligible", "dispatch_records_for",
+var definerOnlyObjects = []string{"dispatch_record_publications", "private_record_issues", "dispatch_records_public_eligible", "dispatch_records_for",
 	"issue_events_by_audience", "stage_visits_by_audience", "issue_intervals_by_audience", "issue_timeline_by_audience", "stage_visit_versions_by_audience",
 	"issue_segment_figures_by_audience", "issue_stage_figures_by_audience", "stage_stats_by_audience", "issue_type_summaries_by_audience", "stored_visit_segments_by_audience"}
 
