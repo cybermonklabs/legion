@@ -62,11 +62,14 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 		{"none", `{"type":"launcher_start_task_answer","id":"task-1","state":"none"}`, LauncherStartTaskAnswer{ID: "task-1", State: StartTaskNone}},
 		{"the end of a turn", `{"type":"launcher_turn_ended","id":"end-1","generation":9,"session":"ses_1","end":{"turn":"turn-1","number":1,"reason":"completed","at":"2026-12-29T07:00:00Z"}}`,
 			turnEnded()},
-		{"the end of a failed turn", `{"type":"launcher_turn_ended","id":"end-2","generation":9,"session":"ses_1","end":{"turn":"turn-2","number":2,"reason":"failed","at":"2026-12-29T07:00:00Z",` +
+		{"the end of a turn that saved a report", `{"type":"launcher_turn_ended","id":"end-2","generation":9,"session":"ses_1","end":{"turn":"turn-2","number":2,"reason":"failed","at":"2026-12-29T07:00:00Z",` +
 			`"launch":{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"},"saved":["key-1"],"model":"claude-opus-5-6","costUsd":0.25,` +
-			`"error":{"code":"overloaded","message":"529 Overloaded","retryable":true,"retryAt":"2026-12-29T07:00:00Z"},"nextTry":"2026-12-29T07:00:00Z"}}`,
+			`"error":{"code":"","message":"529 Overloaded"}}}`,
 			LauncherTurnEnded{ID: "end-2", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: launcherwire.EndReasonFailed, At: at,
-				Launch: launch, Saved: []string{"key-1"}, Model: "claude-opus-5-6", CostUSD: 0.25,
+				Launch: launch, Saved: []string{"key-1"}, Model: "claude-opus-5-6", CostUSD: 0.25, Error: &LauncherTurnError{Message: "529 Overloaded"}}}},
+		{"the end of a failed turn with a next try", `{"type":"launcher_turn_ended","id":"end-3","generation":9,"session":"ses_1","end":{"turn":"turn-3","number":3,"reason":"failed","at":"2026-12-29T07:00:00Z",` +
+			`"error":{"code":"overloaded","message":"529 Overloaded","retryable":true,"retryAt":"2026-12-29T07:00:00Z"},"nextTry":"2026-12-29T07:00:00Z"}}`,
+			LauncherTurnEnded{ID: "end-3", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-3", Number: 3, Reason: launcherwire.EndReasonFailed, At: at,
 				Error: &LauncherTurnError{Code: "overloaded", Message: "529 Overloaded", Retryable: &retryable, RetryAt: at}, NextTry: at}}},
 		{"a saved end", `{"type":"launcher_turn_ended_answer","id":"end-1"}`, LauncherTurnEndedAnswer{ID: "end-1"}},
 		{"an end that is not saved", `{"type":"launcher_turn_ended_answer","id":"end-1","error":"the store is away"}`, LauncherTurnEndedAnswer{ID: "end-1", Error: "the store is away"}},
@@ -110,7 +113,10 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		"an order":                 order(func(*LauncherStart) {}),
 		"an order without a model": order(func(f *LauncherStart) { f.Agent.Model = "" }),
 		"an order of a new conversation of the controller": order(func(f *LauncherStart) { f.Agent.Conversation, f.Agent.Issue = "", "" }),
-		"an end":                   end(func(*LauncherTurnEnded) {}),
+		"an end": end(func(*LauncherTurnEnded) {}),
+		"a failed end with a next try": end(func(f *LauncherTurnEnded) {
+			f.End.Reason, f.End.NextTry = launcherwire.EndReasonFailed, f.End.At
+		}),
 		"an answer with a launch":  answer(func(*LauncherStartTaskAnswer) {}),
 		"an answer without a task": (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskNone}).Validate(),
 		"a question":               (LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}).Validate(),
@@ -139,6 +145,12 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"an end with an unknown reason", "reason", end(func(f *LauncherTurnEnded) { f.End.Reason = "tired" })},
 		{"an end without its time", "at", end(func(f *LauncherTurnEnded) { f.End.At = time.Time{} })},
 		{"an error of a turn that did not fail", "error", end(func(f *LauncherTurnEnded) { f.End.Error = &LauncherTurnError{Message: "no"} })},
+		{"a next try after a stop", "nextTry", end(func(f *LauncherTurnEnded) {
+			f.End.Reason, f.End.NextTry = launcherwire.EndReasonStopped, f.End.At
+		})},
+		{"a next try after a saved report", "nextTry", end(func(f *LauncherTurnEnded) {
+			f.End.Reason, f.End.NextTry, f.End.Saved = launcherwire.EndReasonFailed, f.End.At, []string{"key-1"}
+		})},
 		{"a question without a session", "session", (LauncherStartTask{ID: "task-1", Generation: 9}).Validate()},
 		{"an answer without an id", "id", answer(func(f *LauncherStartTaskAnswer) { f.ID = "" })},
 		{"an unknown answer", "state", answer(func(f *LauncherStartTaskAnswer) { f.State = "perhaps" })},

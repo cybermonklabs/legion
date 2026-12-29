@@ -96,7 +96,7 @@ type LauncherTurnEnded struct {
 
 // LauncherTurnEnd is a saved end. Number counts the ends of the session from 1. Launch is the one that
 // the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
-// when the launcher tries again by itself.
+// when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 type LauncherTurnEnd struct {
 	Turn    string                 `json:"turn"`
 	Number  uint64                 `json:"number"`
@@ -110,8 +110,9 @@ type LauncherTurnEnd struct {
 	NextTry time.Time              `json:"nextTry,omitzero"`
 }
 
+// LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
 type LauncherTurnError struct {
-	Code      string    `json:"code,omitempty"`
+	Code      string    `json:"code"`
 	Message   string    `json:"message"`
 	Retryable *bool     `json:"retryable,omitempty"`
 	RetryAt   time.Time `json:"retryAt,omitzero"`
@@ -196,6 +197,8 @@ func (f LauncherTurnEnded) Validate() error {
 		return fmt.Errorf("%w: launcher_turn_ended carries no at", ErrMalformedFrame)
 	case end.Error != nil && end.Reason != launcherwire.EndReasonFailed:
 		return fmt.Errorf("%w: launcher_turn_ended carries an error for a turn that ended as %s", ErrMalformedFrame, end.Reason)
+	case !end.NextTry.IsZero() && (end.Reason != launcherwire.EndReasonFailed || len(end.Saved) != 0):
+		return fmt.Errorf("%w: launcher_turn_ended carries a nextTry for a turn that ended as %s with %d saved", ErrMalformedFrame, end.Reason, len(end.Saved))
 	case end.Launch != nil && !end.Launch.whole():
 		return fmt.Errorf("%w: launcher_turn_ended carries a launch that lacks a field", ErrMalformedFrame)
 	}
