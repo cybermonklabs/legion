@@ -75,6 +75,9 @@ export function databaseAddress(url: string): DatabaseAddress {
   let hostaddr = "";
   for (const param of parts.params ?? []) {
     const name = paramName(param);
+    if (name === "service") {
+      refuse("it names a service, whose entry can give libpq another server's hostaddr");
+    }
     if (name !== "host" && name !== "port" && name !== "hostaddr") continue;
     const value = decode(param.slice(param.indexOf("=") + 1), `its query string's ${name}`);
     if (name === "host") host = value;

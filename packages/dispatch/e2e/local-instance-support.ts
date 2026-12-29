@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 import type { Ask, InboxRow } from "../web/src/api/types";
 import { groupKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
+import { type DatabaseAddress, DatabaseUrlRefused, databaseAddress } from "./pg-url";
 
 export class Interrupted extends Error {}
 
@@ -295,26 +296,21 @@ export function startCheck(
   };
 }
 
-const loopbackHosts = ["127.0.0.1", "localhost", "[::1]", "::1"];
+const loopbackHosts = ["127.0.0.1", "localhost", "::1"];
 
 export function databaseUrlRefusal(raw: string): string | undefined {
-  let named: string;
+  const rule =
+    "DATABASE_URL must be a postgres:// URL naming one loopback host (127.0.0.1, localhost or " +
+    "[::1]) or a Unix socket, since this command truncates its database";
+  let address: DatabaseAddress;
   try {
-    const url = new URL(raw);
-    named = url.searchParams.get("host") ?? decodeURIComponent(url.hostname);
-  } catch {
-    return "DATABASE_URL must be a single postgres:// URL naming a loopback host or a Unix socket: this command truncates it";
+    address = databaseAddress(raw);
+  } catch (error) {
+    if (error instanceof DatabaseUrlRefused) return `${rule}: ${error.message}`;
+    throw error;
   }
-  const remote = named
-    .split(",")
-    .map((host) => host.trim())
-    .filter((host) => host !== "" && !host.startsWith("/"))
-    .filter((host) => !loopbackHosts.includes(host.toLowerCase()));
-  if (remote.length === 0) return undefined;
-  return (
-    "DATABASE_URL must name a loopback Postgres (127.0.0.1, localhost or [::1]) or a Unix " +
-    `socket, not ${remote.join(", ")}: this command truncates it`
-  );
+  if ("path" in address || loopbackHosts.includes(address.host.toLowerCase())) return undefined;
+  return `${rule}: it names ${address.host}`;
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;

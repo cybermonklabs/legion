@@ -8,6 +8,8 @@ import { splitDatabaseUrl } from "./pg-url";
 
 const execFileAsync = promisify(execFile);
 
+const redirectingVariables = ["PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"];
+
 export const harnessApplicationName = "dispatch-e2e-harness";
 
 function psqlCommand(
@@ -17,7 +19,7 @@ function psqlCommand(
 ): { args: string[]; env: NodeJS.ProcessEnv } {
   const split = splitDatabaseUrl(url);
   const env: NodeJS.ProcessEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => name !== "PGHOSTADDR")
+    Object.entries(process.env).filter(([name]) => !redirectingVariables.includes(name))
   );
   if (split.password !== undefined) env.PGPASSWORD = split.password;
   env.PGAPPNAME = applicationName;

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 : "${DATABASE_URL:?DATABASE_URL must name an isolated Dispatch e2e database}"
 mode="${1:-}"
 e2e_port="${DISPATCH_E2E_PORT:-8777}"
@@ -73,8 +74,7 @@ fi
 broker_server="${BASH_REMATCH[1]}"
 broker_database="${BASH_REMATCH[3]}_broker"
 broker_database_url="${broker_server}/${broker_database}${BASH_REMATCH[4]}"
-psql_without_hostaddr() { env -u PGHOSTADDR psql "$@"; }
-broker_psql() { pg_url_run "$DATABASE_URL" psql_without_hostaddr -X -q -v ON_ERROR_STOP=1 "$@"; }
+broker_psql() { pg_url_run "$DATABASE_URL" psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 broker_psql -c "drop database if exists \"$broker_database\" with (force)" \
   -c "create database \"$broker_database\""
 
