@@ -13,6 +13,7 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import { nextStep } from "../../search/next-step";
 import type { OfferRow } from "../../search/offer";
+import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { EndAction } from "../run-states";
 import {
   type KeptRun,
@@ -566,6 +567,17 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setDraft(kept.draft ?? "");
     toBox();
   };
+
+  const askedOpen = useSyncExternalStore(subscribeOpenAsk, openRunAsked);
+  const toOpen = askedOpen === undefined ? undefined : mine.find((kept) => kept.id === askedOpen);
+  const openWanted = useRef<StoredRun | undefined>(undefined);
+  openWanted.current = toOpen !== undefined && toOpen.id !== id ? toOpen : undefined;
+  useEffect(() => {
+    const wanted = openWanted.current;
+    if (wanted === undefined) return;
+    forgetOpenAsk();
+    open(wanted);
+  }, [askedOpen]);
 
   const words = input.words;
   const step = (line: RunLine): StepRow | undefined =>

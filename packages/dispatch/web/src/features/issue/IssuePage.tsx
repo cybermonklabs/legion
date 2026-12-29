@@ -35,6 +35,7 @@ import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
+import { PlanDrawingPage, PlannedChanges } from "../going/page/Planned";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
@@ -86,7 +87,9 @@ export function IssuePage(): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
-      <IssueDetail key={route.key} route={route} />
+      <PlanDrawingPage>
+        <IssueDetail key={route.key} route={route} />
+      </PlanDrawingPage>
     </FollowingReaderActsProvider>
   );
 }
@@ -525,6 +528,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         priorityWrite={priorityWrite}
         state={issueState}
       />
+      <PlannedChanges item={issueKey} newIssues={false} />
       <IssueTabs
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}

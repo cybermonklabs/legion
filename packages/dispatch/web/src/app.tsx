@@ -48,6 +48,7 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { GoingOnPage } from "./features/going/page/GoingOnPage";
 import { SidePanel, usePanelCovers } from "./features/going/panel/SidePanel";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
@@ -1209,6 +1210,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <SidePanel inset={panelInset} />
+        <div className="pointer-events-none fixed inset-x-0 bottom-3 z-40 flex flex-col items-center gap-2 px-4">
+          <ErrorBoundary region="the command bar's page parts" resetKey={location.pathname}>
+            <GoingOnPage barOpen={barOpen} onOpen={() => setBarOpen(true)} />
+          </ErrorBoundary>
+        </div>
         {inboxDrawer !== "unopened" ? (
           <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
             <Suspense fallback={null}>
