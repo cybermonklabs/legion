@@ -68,8 +68,6 @@ func LogicalNaming() Naming {
 // DaemonConsumerKind identifies a durable named for the full Dispatch project key.
 type DaemonConsumerKind uint8
 
-// Keep the longer kinds first when one kind ends with another. The first
-// matching suffix determines the owner of a logical name.
 const (
 	DaemonPrivateDispatch DaemonConsumerKind = iota
 	DaemonPrivateProject
@@ -125,36 +123,12 @@ func checkDispatchKey(logical string) error {
 	return nil
 }
 
-func daemonKey(project string) func(logical string) error {
-	token, _ := listenerwire.LegionProjectToken(project)
-	return func(logical string) error {
-		if name, ok := strings.CutPrefix(logical, daemonDurablePrefix); ok {
-			for _, kind := range daemonKinds {
-				if owner, found := strings.CutSuffix(name, "-"+kind); found {
-					if owner == project {
-						return CheckKey(logical)
-					}
-					break
-				}
-			}
-		}
-		if token != "" && logical == DaemonHandoffName(token) {
-			return CheckKey(logical)
-		}
-		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s, or %s%s-answers",
-			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds[:], ", "), daemonDurablePrefix, token)
-	}
-}
-
 func FamilyNaming(family, logical string) (Naming, error) {
 	if err := CheckStoreFamily(family); err != nil {
 		return Naming{}, err
 	}
 	var naming Naming
-	switch project, daemon := strings.CutPrefix(family, daemonFamilyPrefix); {
-	case daemon:
-		naming = LogicalNaming()
-		naming.CheckKey = daemonKey(project)
+	switch {
 	case family == DispatchFamily:
 		naming = LogicalNaming()
 		naming.CheckKey = checkDispatchKey

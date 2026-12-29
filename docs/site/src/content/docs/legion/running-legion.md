@@ -1181,19 +1181,16 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`consumer_names`** (optional) is how the daemon names its durable consumers,
-  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five more that `scoped_nats_intake` opens
-  and the hand-off consumer `legion-go-<token>-answers`, where `<token>` is the project's letters
-  and digits in lower case.
-  `fixed` (the default) keeps those names.
-  `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's `intake_consumers` table selects.
-  An absent key or one with no value (null) uses the default. The loader refuses an empty string or any other value.
-  Set `fresh` once the operator's
-  consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its next NATS
-  reconnect, once the cutover has marked its project's store done, and one on `fresh` refuses to
-  open its consumers until then. On `fresh`, each consumer's calls go on a NATS connection of its
-  own, `<logical>/<id>`, which presents the daemon's own credential. The boot logs the mode before
-  any NATS connect, and `legion state` reports it as `settings.consumer_names`.
+- **`consumer_names`** (optional) accepts only `fixed`, the default.
+  The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`.
+  With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`.
+  Scoped wake probes use `-wake-project`.
+  The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
+  An absent key or one with no value (null) uses the default.
+  The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
+  Write `consumer_names: fixed`, or remove the key.
+  An empty string or any other value is refused.
+  `legion state` reports `fixed` as `settings.consumer_names`.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
