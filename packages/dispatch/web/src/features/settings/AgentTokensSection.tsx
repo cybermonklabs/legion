@@ -534,11 +534,14 @@ export function AgentTokensSection(): ReactNode {
                   revoking them.
                 </p>
               ) : null}
-              <ul className="space-y-2">
+              <ul className="space-y-2 xl:any-pointer-coarse:space-y-4">
                 {replaceable.map((token) => {
                   const made = new Date(token.created_at).toLocaleString();
                   return (
-                    <li className="flex flex-wrap items-center gap-x-2 gap-y-1" key={token.id}>
+                    <li
+                      className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-2"
+                      key={token.id}
+                    >
                       <Button
                         aria-label={`Revoke the one created ${made}`}
                         onClick={heldPress(replacing, () => void replaceLost(token)).onClick}
