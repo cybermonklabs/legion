@@ -91,6 +91,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   Pull-request CI runs this medium test separately when the affected-target selection includes it.
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
+  `bazel test //bazel/go:check_go_modules_listed` keeps the list of modules outside `go.work` that `check_go_work_sum` names complete.
+  It fails unless each `go.mod` of `//:tree` outside a `testdata` directory is a module of `go.work`, a module `check_go_work_sum` names, or a module its own `--unchecked` arguments name, and unless each module those lists name has its `go.mod` there.
+  The unchecked modules replace no module with a directory of this repository, so a change to a module of `go.work` does not change what `go mod tidy` writes for them.
 
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
   The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also the packages its target names and its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.

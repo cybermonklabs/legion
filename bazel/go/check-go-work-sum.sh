@@ -3,8 +3,6 @@ set -euo pipefail
 
 skeleton=$1
 worker_drops=$2
-# Each further argument is the directory of a module outside go.work that commits a go.sum; its
-# go.sum is held to GOWORK=off go mod tidy as a used module's is.
 shift 2
 outside=("$@")
 root=$TEST_TMPDIR/workspace
