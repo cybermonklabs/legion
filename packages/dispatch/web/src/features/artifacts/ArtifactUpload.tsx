@@ -25,6 +25,7 @@ import {
 import type { Artifact, Version } from "../../api/types";
 import {
   ARM_ON_PRESS,
+  holdHandOff,
   pressOfWrite,
   useFocusPlace,
   type WritePress,
@@ -457,7 +458,12 @@ export function useArtifactUpload(
       : upload.stopped((variables) => variables.file === pendingFile);
   const send = async (file: File, base: UploadBase | Promise<UploadBase>): Promise<void> => {
     const said = summary.trim();
-    upload.mutate({ base: await base, file, name, summary: said === "" ? undefined : said });
+    const release = holdHandOff();
+    try {
+      upload.mutate({ base: await base, file, name, summary: said === "" ? undefined : said });
+    } finally {
+      release();
+    }
   };
   const receive = (file: File | undefined) => {
     if (file === undefined || refusal !== null) {

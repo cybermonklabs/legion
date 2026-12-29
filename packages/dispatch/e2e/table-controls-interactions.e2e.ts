@@ -45,6 +45,7 @@ import {
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
+import { afterPress, holdRequests } from "./held-press";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import {
@@ -1128,15 +1129,20 @@ test("no page-own press on the project List, the Artifacts tab or the Inbox's re
 
     where = `Artifacts tab at ${at}`;
     await page.goto(`/issues/${issue}/artifacts`);
+    const notes = `notes-${size.width}.md`;
+    const baseRead = await holdRequests(page, "GET", new RegExp(`/artifacts/${notes}/text`));
     await page.getByLabel("Upload artifact").setInputFiles({
       buffer: Buffer.from(`# Notes at ${at}\n`),
       mimeType: "text/markdown",
-      name: `notes-${size.width}.md`,
+      name: notes,
     });
     const summary = main.getByRole("textbox", { exact: true, name: "Summary (optional)" });
     await expect(summary, `${where}: the file was not staged`).toBeVisible();
     await main.getByRole("button", { exact: true, name: "Upload" }).focus();
     await page.keyboard.press("Enter");
+    await expect.poll(baseRead.count, `${where}: the read of the file's base was not held`).toBe(1);
+    await afterPress(page);
+    await baseRead.release();
     await expect(summary, `${where}: the upload left the file staged`).toHaveCount(0);
     await after(where, "Enter on a staged file's Upload");
   }

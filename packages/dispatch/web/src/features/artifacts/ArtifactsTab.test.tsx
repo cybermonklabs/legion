@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
@@ -394,6 +395,39 @@ test("a staged file's Upload and Cancel hand the focus to the bar's Upload as th
     screen.getByRole("button", { name: "Cancel" }).focus();
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("textbox", { name: "Summary (optional)" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: "Upload" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    ownerArtifactText.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("a staged file's Upload pressed while the read of its base is out hands the focus to the bar's Upload as the line goes", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+  const base = Promise.withResolvers<never>();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockReturnValue(base.promise);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(madeResponse());
+
+  try {
+    await screen.findByText("No artifacts yet.");
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["notes"], "notes.md", { type: "text/markdown" })
+    );
+    const summary = await screen.findByRole("textbox", { name: "Summary (optional)" });
+    screen.getByRole("button", { name: "Upload" }).focus();
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(uploadArtifact).not.toHaveBeenCalled();
+    await act(async () =>
+      base.reject(new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }))
+    );
+    await waitFor(() => expect(summary).not.toBeInTheDocument());
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
     expect(within(bar()).getByRole("button", { name: "Upload" })).toHaveFocus();
   } finally {
     view.unmount();
