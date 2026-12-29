@@ -2489,8 +2489,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string()
         .describe(
           "Required with issue for every pass from a run, whatever the check's when. A fail can omit it. " +
-            "Omit it with project, and with carried_from, which copies the source pass's control. Say how you broke the behavior and saw the check fail. " +
-            "Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough."
+            "Omit it with project, and with carried_from, which copies the source pass's control. " +
+            "For a check that runs code, give the run of its test that failed before the code existed, or the tests this run named and how many it executed. " +
+            "For a check that observes the world, give the reading an empty, missing or unreadable result produces and say that the check fails on it."
         )
         .optional(),
       failed: z
