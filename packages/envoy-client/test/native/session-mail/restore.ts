@@ -27,7 +27,6 @@ function restoreLog(state: ServiceState, stored: Moment["log"], id: string, now:
   }
   if (id !== stored.id) {
     for (const entry of log.lists.values()) entry.list = { ...entry.list, log_id: id };
-    for (const [name, message] of log.messages) log.messages.set(name, { ...message, log_id: id });
     log.entries = log.entries.map((read) =>
       read.kind === "message"
         ? { ...read, message: { ...read.message, log_id: id } }

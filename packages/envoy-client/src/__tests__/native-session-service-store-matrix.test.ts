@@ -36,7 +36,7 @@ interface Fixture {
   readonly probe: (counts: boolean) => Promise<void>;
 }
 
-const CELLS: Record<string, Record<Column, readonly [counts: boolean, calls: string]>> = {
+const CELLS = {
   "fan-out place": {
     log: [true, "273: the returned log must reach fan-out's place"],
     newLog: [false, "273: another log identity has no old-number wait"],
@@ -100,7 +100,8 @@ const CELLS: Record<string, Record<Column, readonly [counts: boolean, calls: str
     fanout: [false, "274: the earlier row names a list that stands"],
     newFanout: [false, "274,370: the lost row is a loss of its own"],
   },
-};
+} as const satisfies Record<string, Record<Column, readonly [counts: boolean, calls: string]>>;
+type Fact = keyof typeof CELLS;
 
 function floorProbe(
   { service, program }: Bench,
@@ -128,7 +129,7 @@ function floorProbe(
   };
 }
 
-async function prepare(fact: string, b: Bench): Promise<Fixture> {
+async function prepare(fact: Fact, b: Bench): Promise<Fixture> {
   const { service, program, store, pass } = b;
   if (fact === "fan-out row") {
     const empty = service.moment();
@@ -220,6 +221,7 @@ async function prepare(fact: string, b: Bench): Promise<Fixture> {
     };
   }
 
+  fact satisfies "a topic taken off";
   service.holdFanout(true);
   service.topic(A, { refused: "no_right" });
   expect((await program.known()).taken_off).toEqual(new Map([["no_right", [A]]]));
@@ -251,9 +253,9 @@ const IDENTITY = {
   fanout: "fanout_id",
 } as const;
 
-const ROWS = Object.entries(CELLS).flatMap(([fact, cells]) =>
+const ROWS = (Object.keys(CELLS) as Fact[]).flatMap((fact) =>
   (Object.keys(COLUMNS) as Column[]).map((column) => {
-    const [counts, calls] = cells[column];
+    const [counts, calls] = CELLS[fact][column];
     const title = `${fact}, ${column}: ${counts ? "still counts" : "counts no longer"} (${calls})`;
     return { title, fact, column, counts };
   })
@@ -265,6 +267,7 @@ test.each(ROWS)("$title", async ({ fact, column, counts }) => {
   expect(b.service.moment().records.sessions.get(SESSION)?.gaps ?? []).toEqual([]);
   const [store, id]: readonly [keyof Moment, string?] = COLUMNS[column];
   b.service.restore({ [store]: earlier[store] }, id === undefined ? {} : { [store]: id });
+  if (column === "newLog") b.service.holdFanout(false);
   const heartbeat = await b.program.known();
   if (id !== undefined) {
     expect(heartbeat.gaps).toBe(true);

@@ -73,15 +73,15 @@ export function hasRoom({ gaps }: SessionRecord, mailbox: string): boolean {
 
 function join(
   record: SessionRecord,
-  older: SessionMailPageGap,
-  newer: SessionMailPageGap
+  [older, newer]: readonly [SessionMailPageGap, SessionMailPageGap],
+  ended: readonly SessionMailGap[]
 ): SessionMailPageGap {
   const { kind, session, mailbox_id } = older;
   const loss = asOne(older, newer);
   const others = record.gaps.filter((gap) => gap !== older && gap !== newer);
   const gap = distinct(
     { kind, session, mailbox_id, ...loss, since: loss.since - 1 },
-    [...others, older, newer],
+    [...others, older, newer, ...ended],
     -1
   );
   record.gaps = [...others, gap];
@@ -99,15 +99,15 @@ export function noteGap(
   const pair = gaps.length > MOST_GAPS ? newestPair(gaps) : undefined;
   if (gaps.length > MOST_GAPS && pair === undefined) throw new Error("the record has no room");
   record.gaps = gaps;
-  return pair === undefined ? named : join(record, ...pair);
+  return pair === undefined ? named : join(record, pair, ended);
 }
 
 /** @internal A lost list joins an open `lost` gap of the same mailbox. */
 export function noteLostList(
   record: SessionRecord,
   gap: SessionMailPageGap,
-  ended?: readonly SessionMailGap[]
+  ended: readonly SessionMailGap[] = []
 ): SessionMailPageGap {
   const open = newestLost(record.gaps, gap.mailbox_id).at(-1);
-  return open === undefined ? noteGap(record, gap, ended) : join(record, open, gap);
+  return open === undefined ? noteGap(record, gap, ended) : join(record, [open, gap], ended);
 }

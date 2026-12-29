@@ -14,7 +14,6 @@ import { Transport } from "./transport";
 import type {
   Clock,
   Delivery,
-  Entry,
   Fault,
   Frame,
   LiveFault,
@@ -37,7 +36,7 @@ export class SessionService {
     this.#state =
       state === undefined
         ? {
-            log: { id: "log-1", last: 0n, lists: new Map(), messages: new Map(), entries: [] },
+            log: { id: "log-1", last: 0n, lists: new Map(), entries: [] },
             records: { id: "records-1", sessions: new Map(), lists: new Map() },
             mailboxes: { id: "mailbox-1", last: 0n, entries: new Map() },
             fanout: { id: "fanout-1", place: { log_id: "log-1", log_seq: 0n }, rows: new Map() },
@@ -65,12 +64,17 @@ export class SessionService {
             writeSerial: 0,
           }
         : structuredClone(state);
-    this.#ledger = new Ledger(this.#state, clock, (session, message) => {
-      const entry = this.#fanout.read(session, message);
-      if (entry !== undefined) this.#sendLive(session, entry);
-    });
-    this.#fanout = new Fanout(this.#ledger);
+    this.#ledger = new Ledger(this.#state, clock, () => this.#fanout.read());
     this.#transport = new Transport(this.#ledger);
+    this.#fanout = new Fanout(this.#ledger, (session, entry) => {
+      for (const frame of this.#fanout.frames(session, entry))
+        this.#transport.queue({
+          kind: "delivery",
+          at: frame.at,
+          frame,
+          order: this.#state.order++,
+        });
+    });
   }
 
   get settings() {
@@ -133,19 +137,19 @@ export class SessionService {
 
   restore(stores: Partial<Moment>, ids: StoreIds = {}, through = 0n): void {
     restore(this.#state, stores, ids, through, this.clock.now());
-    this.#ledger.readLog();
+    this.#fanout.read();
   }
 
   growLog(through: bigint): void {
     if (through < this.#state.log.last) throw new Error("the log only grows without a restore");
     if (through > this.#state.log.last) growLog(this.#state, this.clock.now(), through);
-    this.#ledger.readLog();
+    this.#fanout.read();
   }
 
   /** @internal A held fan-out reads no new log entry; release reads the queued entries in order. */
   holdFanout(isHeld: boolean): void {
     this.settings.isFanoutHeld = isHeld;
-    this.#ledger.readLog();
+    this.#fanout.read();
   }
 
   topic(topic: string, rule?: TopicRule): void {
@@ -164,15 +168,11 @@ export class SessionService {
   }
 
   copyAgain(session: string, id: string): void {
-    const message = this.#state.log.messages.get(id);
-    if (message === undefined) throw new Error("no message in the log");
-    const entry = this.#fanout.copy(session, message);
-    if (entry === undefined) throw new Error("no list to copy by");
-    this.#sendLive(session, entry);
+    if (this.#fanout.copyAgain(session, id) === undefined) throw new Error("no list to copy by");
   }
 
   storeGap(session: string, options: { readonly last_lost_log_seq?: bigint } = {}): void {
-    this.#sendLive(session, this.#fanout.gap(session, options.last_lost_log_seq));
+    this.#fanout.gap(session, options.last_lost_log_seq);
   }
 
   loseCopy(session: string, seq: bigint): void {
@@ -240,15 +240,5 @@ export class SessionService {
 
   text(): string {
     return stateText(this.#state, this.clock.now());
-  }
-
-  #sendLive(session: string, entry: Entry): void {
-    for (const frame of this.#fanout.frames(session, entry))
-      this.#transport.queue({
-        kind: "delivery",
-        at: frame.at,
-        frame,
-        order: this.#state.order++,
-      });
   }
 }
