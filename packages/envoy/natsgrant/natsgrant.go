@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -500,6 +501,19 @@ func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
 
+// DispatchOutboxInbox is the inbox prefix of the one connection envoy-dispatch's outbox sends on,
+// for the Dispatch whose user holds Dispatch(machineID) (cmd/dispatch's dispatch-outbox client,
+// bus.DialReplyPath), so every answer its sends wait for arrives under it: the stream's
+// acknowledgement of each topic send and role forward, a fast batch's flow acknowledgements and
+// commit, and the answers to that connection's JetStream API calls. It is the outbox token of
+// Dispatch's reply prefix (DispatchReplyPrefix), outside _INBOX., where a session's grant
+// publishes, and no grant but Dispatch's reaches it. Under a grant without that prefix the server
+// refuses the connection's subscriptions: the outbox sends nothing, and a Dispatch whose inbox was
+// never confirmed reports itself not ready.
+func DispatchOutboxInbox(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".outbox"
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
@@ -661,6 +675,13 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
+// DispatchMachineID reports whether id is a machine id Dispatch can run as (ENVOY_MACHINE_ID): an
+// id MachineIDToken and bus.CheckListenerMachineID take whose outbox inbox (DispatchOutboxInbox)
+// bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
+func DispatchMachineID(id string) bool {
+	return MachineIDToken(id) && bus.CheckListenerMachineID(id) == nil && bus.QuotedAsItIs(DispatchOutboxInbox(id))
+}
+
 func Daemon() Permissions {
 	return built(Permissions{
 		Publish: []string{
@@ -697,6 +718,14 @@ func Host(machineID string) Permissions {
 
 func configuresStream(entry string) bool {
 	return strings.HasPrefix(entry, jsAPI+"STREAM.CREATE.") || strings.HasPrefix(entry, jsAPI+"STREAM.UPDATE.")
+}
+
+// BrokerWake publishes only the brokers' wake lane and subscribes only the inbox that they share.
+func BrokerWake() Permissions {
+	return built(Permissions{
+		Publish:   []string{native.BrokerWakePrefix + "*"},
+		Subscribe: []string{bus.BrokerWakeInbox + ".>"},
+	})
 }
 
 func Measure() Permissions {
@@ -860,6 +889,43 @@ func CaptureRead() Permissions {
 		},
 		Subscribe: []string{CaptureReadInbox + ".>"},
 	})
+}
+
+// CalloutUserLife is the longest the hub's auth callout keeps a user it admits, whatever its
+// credential allows. nats-server closes a connection when its user ends.
+const CalloutUserLife = 900 * time.Second
+
+// AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the
+// account that serves the request.
+const AuditSubject = "$JS.EVENT.ADVISORY.API"
+
+const AuditReadInbox = ReplyRoot + "._audit_read"
+
+// AuditRead is the audit reader's grant. Each audit event holds a request, its answer, and the
+// caller's user, host and connection name, so the grant reads other clients' requests in every
+// project. The reader publishes nothing: the publish entry is there because nats-server reads an
+// empty allow list as every subject.
+func AuditRead() Permissions {
+	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+}
+
+// AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create
+// and at a restore, since it holds a path separator, so the delete always finds no stream.
+const AuditDrillStream = "audit/drill"
+
+const AuditDrillInbox = ReplyRoot + "._audit_drill"
+
+const AuditDrillControlInbox = ReplyRoot + "._audit_drill_control"
+
+func AuditDrill() Permissions { return auditDrill(AuditDrillInbox) }
+
+func AuditDrillControl() Permissions { return auditDrill(AuditDrillControlInbox) }
+
+func auditDrill(inbox string) Permissions {
+	return Permissions{
+		Publish:   []string{jsAPI + "STREAM.DELETE." + AuditDrillStream, inbox + ".>"},
+		Subscribe: []string{inbox + ".>"},
+	}
 }
 
 const TopologyInbox = ReplyRoot + "._topology"

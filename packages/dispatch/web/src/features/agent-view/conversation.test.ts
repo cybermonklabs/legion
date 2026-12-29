@@ -23,11 +23,13 @@ import {
   currentModel,
   dispatchTurns,
   EMPTY_CONVERSATION,
+  liveFrame,
   matchTurnBody,
   mergeHistory,
   mergeReplay,
   sessionCommands,
   sessionSettingsView,
+  type ToolThreadPart,
   toThreadMessages,
   turnSaysBody,
 } from "./conversation";
@@ -324,6 +326,59 @@ describe("the live conversation", () => {
         },
       ]);
     }
+  });
+
+  test("a tool call's title reaches the thread with its call", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      {
+        kind: "message",
+        message: {
+          at: 50,
+          id: "a50",
+          parts: [
+            {
+              argsText: '{"command":"bun test"}',
+              title: "Run the unit tests",
+              toolCallId: "c1",
+              toolName: "bash",
+              type: "tool-call",
+            },
+          ],
+          role: "assistant",
+          streaming: false,
+        },
+        seq: 1,
+        v: 1,
+      },
+    ]);
+    const titled: ToolThreadPart = {
+      argsText: '{"command":"bun test"}',
+      isError: false,
+      result: undefined,
+      title: "Run the unit tests",
+      toolCallId: "c1",
+      toolName: "bash",
+      type: "tool-call",
+    };
+    expect(toThreadMessages(state)[0]?.content).toEqual([titled]);
+  });
+
+  test("a tool call whose title is not text is dropped with its message", () => {
+    const frame = {
+      kind: "message",
+      message: {
+        at: 50,
+        id: "a50",
+        parts: [
+          { argsText: "{}", title: 7, toolCallId: "c1", toolName: "bash", type: "tool-call" },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    } as unknown as AgentStreamFrame;
+    expect(isRenderableFrame(frame)).toBe(false);
   });
 
   test("a message still streaming renders as running", () => {
@@ -1154,6 +1209,25 @@ describe("the session's to-do list and subagents", () => {
     const before = applyFrames(EMPTY_CONVERSATION, [plan(5, "pending"), subagents(6, "running")]);
     expect(applyFrames(before, [plan(7, "paused"), subagents(8, "napping")])).toBe(before);
   });
+
+  test("a frame that lists one subagent twice keeps its later row, in that row's place", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      {
+        kind: "subagents",
+        seq: 5,
+        subagents: [
+          { id: "Scout", state: "running", title: "Read the code" },
+          { id: "Tests", state: "running", title: "Write the tests" },
+          { id: "Scout", state: "completed", title: "Read the code" },
+        ],
+        v: 1,
+      },
+    ]);
+    expect(state.subagents?.subagents).toEqual([
+      { id: "Tests", state: "running", title: "Write the tests" },
+      { id: "Scout", state: "completed", title: "Read the code" },
+    ]);
+  });
 });
 
 describe("what the header shows of the session's settings", () => {
@@ -1251,5 +1325,50 @@ describe("what the header shows of the session's settings", () => {
       thinkingPicker: true,
     });
     expect(currentModel(state)).toBe("anthropic/old-model");
+  });
+});
+
+describe("a part of a type the view does not know", () => {
+  const text = { text: "Here is the chart.", type: "text" };
+  const call = { argsText: "{}", toolCallId: "c1", toolName: "read", type: "tool-call" };
+  const image = { mediaType: "image/png", type: "image" };
+  const mixed = {
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      parts: [text, image, call],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  };
+
+  test("is left out, and the message keeps its known parts on each path a frame comes by", () => {
+    const kept = { ...mixed, message: { ...mixed.message, parts: [text, call] } };
+    expect<unknown>(liveFrame(mixed)).toEqual(kept);
+    expect<unknown>(applyFrame(EMPTY_CONVERSATION, mixed).messages).toEqual([kept.message]);
+    expect<unknown>(applyFrames(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
+    expect<unknown>(mergeReplay(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
+    expect<unknown>(mergeHistory(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
+    expect(toThreadMessages(applyFrames(EMPTY_CONVERSATION, [mixed]))[0]?.content).toEqual([
+      { text: "Here is the chart.", type: "text" },
+      { argsText: "{}", isError: false, toolCallId: "c1", toolName: "read", type: "tool-call" },
+    ]);
+  });
+
+  test("still refuses a message with a known part that is malformed, or a part with no type", () => {
+    const bad = [
+      { type: "text" },
+      { text: "no type" },
+      { type: 7 },
+      { ...call, toolName: 7 },
+      null,
+    ];
+    for (const part of bad) {
+      const frame = { ...mixed, message: { ...mixed.message, parts: [text, image, part] } };
+      expect(applyFrames(EMPTY_CONVERSATION, [frame]).messages).toEqual([]);
+    }
   });
 });

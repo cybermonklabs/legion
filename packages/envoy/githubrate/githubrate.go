@@ -104,6 +104,7 @@ type Counter struct {
 
 type registration struct {
 	installation string
+	app          string
 	at           time.Time
 
 	credential string
@@ -142,6 +143,13 @@ func NewCounterWithClock(now func() time.Time) *Counter {
 }
 
 func (c *Counter) Register(token, installation string) {
+	c.RegisterInstallation(token, installation, "")
+}
+
+// RegisterInstallation names the installation a token was minted on and the App that minted it,
+// so each answer to a call that carries it is counted under that installation and observed under
+// both (QuotaSource).
+func (c *Counter) RegisterInstallation(token, installation, app string) {
 	if token == "" || installation == "" {
 		return
 	}
@@ -149,7 +157,7 @@ func (c *Counter) Register(token, installation string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	c.register(hash, registration{installation: installation, at: now})
+	c.register(hash, registration{installation: installation, app: app, at: now})
 }
 
 func (c *Counter) register(hash [sha256.Size]byte, fresh registration) {
@@ -276,6 +284,7 @@ type callSpan struct {
 	quotaAt        time.Time
 	quotaDigest    bearerDigest
 	installation   string
+	app            string
 }
 
 type callSpanKey struct{}
@@ -317,7 +326,7 @@ func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
 	held, registered := c.tokens[span.quotaDigest.sum]
 	c.mu.Unlock()
 	if registered && held.credential == "" && !held.at.After(at) && at.Sub(held.at) <= tokenLife {
-		span.installation = held.installation
+		span.installation, span.app = held.installation, held.app
 	}
 }
 
@@ -408,6 +417,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		answer = answerBucket(headers)
 	}
 	app, _ := ctx.Value(appKey{}).(string)
+	quotaInstallation, quotaApp := span.installation, span.app
 	c.mu.Lock()
 	now := c.now()
 	held, registered := c.tokens[digest.sum]
@@ -419,6 +429,9 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	case app != "":
 		call.Installation = app
+		if quotaInstallation == "" {
+			quotaInstallation, quotaApp = app, strings.TrimPrefix(app, AppKey(""))
+		}
 		if paid && headers != nil {
 			c.appJWT[call.Caller]++
 		}
@@ -427,7 +440,8 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	var source QuotaSource
 	observe := span.quota != nil && digest.present && response != nil && response.StatusCode != http.StatusNotModified
 	if observe {
-		source = quotaSource(span.installation, call.Resource)
+		source = quotaSource(quotaInstallation, call.Resource)
+		source.App = quotaApp
 		if paid {
 			span.quota.observeWindow(source, answer, headers, span.quotaAt)
 		}
@@ -557,8 +571,14 @@ func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
 
 // Observe records GitHub's answer on resource and returns the reading to publish for it: the
 // answer's reset, or the established window's when the answer is idle or conflicts with it, with
-// the largest used count GitHub named for that exact reset alone. The error says the answer's
-// reset conflicts with the established window.
+// the largest used count and the limit GitHub named for that exact reset alone. The counter keeps
+// no count of a reset that has passed (record), nor of a reset no answer named a used count above 0
+// for, so when the reading names the reset of GitHub's answer and the counter holds no count of it, the
+// reading carries the answer's own used count and limit, used 0 too. A bucket with a limit of 0 or
+// a used count below 0 (answerBucket's mark of a missing header) is no answer and carries nothing.
+// When no answer GitHub gave names a count for the reading's reset, Used and Limit are 0: GitHub
+// never names a limit of 0 (CoreBucket, GraphQLBucket), so a limit of 0 says the reading has no
+// count. The error says the answer's reset conflicts with the established window.
 func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -573,6 +593,8 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 	held := Bucket{Reset: reset}
 	if r := ownReset(c.resets[window{installation: installation, counter: resource}], reset); r != nil {
 		held.Used, held.Limit = r.used, r.limit
+	} else if bucket.Limit > 0 && bucket.Used >= 0 && bucket.Reset.Equal(reset) {
+		held.Used, held.Limit = bucket.Used, bucket.Limit
 	}
 	if !accepted {
 		return held, fmt.Errorf("conflicting %s rate reading: reset %s does not match established reset %s",

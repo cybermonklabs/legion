@@ -20,10 +20,10 @@ import { useFollowing } from "./following";
 import { useTakeViewPress, useViewPress } from "./view-press";
 
 export function ViewRowSlot({
-  contentsPaned = false,
+  contentsPaned,
   issue,
   route,
-}: SlotProps & { readonly contentsPaned?: boolean }): ReactNode {
+}: SlotProps & { readonly contentsPaned: boolean }): ReactNode {
   const { hash, search } = useLocation();
   const { filter } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   return <ViewRowCounts contentsPaned={contentsPaned} filter={filter} issue={issue} />;

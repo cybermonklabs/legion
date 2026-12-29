@@ -586,6 +586,7 @@ test("Inbox preserves server priority order within Waiting on you", async () => 
   try {
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
     expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
+    expect(within(emptyState).queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByText(/Blocked on you:/)).not.toBeInTheDocument();
   } finally {
     emptyView.unmount();
@@ -2743,7 +2744,7 @@ test("?assignee=unassigned lists nothing, and the two rows without explicit reci
   const getAsk = mockAskReads(rows);
   const unheld = renderInbox("/?assignee=unassigned");
   try {
-    expect(await screen.findByText("Nothing matches this filter")).toBeTruthy();
+    expect(await screen.findByText("Nothing matches these filters")).toBeTruthy();
     expect(rowIds()).toEqual([]);
     expect((await filterTrigger(user)).textContent).toBe("Assignee · Unassigned");
   } finally {
@@ -2769,7 +2770,7 @@ test("an address naming somebody who has never signed in lists nothing and refus
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?assignee=zoe@example.com");
   try {
-    expect(await screen.findByText("Nothing matches this filter")).toBeTruthy();
+    expect(await screen.findByText("Nothing matches these filters")).toBeTruthy();
     expect(rowIds()).toEqual([]);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect((await filterTrigger(user)).textContent).toBe("Assignee · zoe@example.com");
@@ -3065,7 +3066,7 @@ test("a failed people read says so and leaves the assignee filter working from t
   const listUsers = spyOn(api, "listUsers").mockRejectedValue(new Error("users unreachable"));
   const { unmount } = renderInbox("/?assignee=carol@example.com");
   try {
-    await screen.findByText("Nothing matches this filter");
+    await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     await screen.findByText("Could not load the people list.");
     expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "✓carol@example.com0"]);
@@ -3091,7 +3092,7 @@ test("a selected person the people list does not hold is still a row of the assi
   const listUsers = mockPeople();
   const { unmount } = renderInbox("/?assignee=carol@example.com");
   try {
-    await screen.findByText("Nothing matches this filter");
+    await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     expect(await assigneeOptionTexts()).toEqual([
       "Unassigned0",
@@ -6700,7 +6701,7 @@ test("a view of thread rows says nothing needs the reader only once its thread r
   }
 });
 
-test("a view of thread rows whose thread read answers none says nothing needs the reader", async () => {
+test("a view of thread rows whose thread read answers none says nothing matches its filters", async () => {
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
@@ -6714,7 +6715,7 @@ test("a view of thread rows whose thread read answers none says nothing needs th
 
     await threads.land([]);
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-    expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
     expect(rowIds()).toEqual([]);
   } finally {
@@ -6763,7 +6764,7 @@ test("a view whose assignee filter names somebody else says nothing matches it w
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-    expect(within(emptyState).getByText("Nothing matches this filter")).toBeTruthy();
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
     expect(rowIds()).toEqual([]);
   } finally {
@@ -6774,7 +6775,7 @@ test("a view whose assignee filter names somebody else says nothing matches it w
   }
 });
 
-test("a view whose Urgency filter leaves out none says nothing needs the reader without waiting for the thread read", async () => {
+test("a view whose Urgency filter leaves out every row says nothing matches its filters without waiting for the thread read", async () => {
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "med" })];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
@@ -6785,12 +6786,64 @@ test("a view whose Urgency filter leaves out none says nothing needs the reader 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-    expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
+    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
     expect(rowIds()).toEqual([]);
   } finally {
     unmount();
     threads.restore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a remembered field filter that leaves out every row says so at the plain address, and its Clear filters from the keyboard brings the rows back with the focus on the list", async () => {
+  const user = userEvent.setup();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "med" })];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  localStorage.setItem("dispatch.inbox.view:alice", "?urgency=high");
+  const { unmount } = renderInbox("/");
+  try {
+    const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
+    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
+    expect(filterAddress()).toBe("/?urgency=high");
+    const clear = within(emptyState).getByRole("button", { name: "Clear filters" });
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    expect(filterAddress()).toBe("/");
+    expect(screen.queryByRole("region", { name: "Inbox empty state" })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Inbox list" }));
+  } finally {
+    unmount();
+    localStorage.removeItem("dispatch.inbox.view:alice");
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a matching row that arrives while the focus rests on the empty state's Clear filters moves the focus nowhere", async () => {
+  const quiet = inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "med" });
+  const urgent = inboxIssue("ask-b", "CORE-2", "Ship the fix tonight?", { urgency: "high" });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([quiet]);
+  const getAsk = mockAskReads([quiet, urgent]);
+  const { queryClient, unmount } = renderInbox("/?urgency=high");
+  try {
+    const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+    const clear = within(emptyState).getByRole("button", { name: "Clear filters" });
+    act(() => clear.focus());
+    getInbox.mockResolvedValue([quiet, urgent]);
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["inbox"] }));
+
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    expect(filterAddress()).toBe("/?urgency=high");
+    expect(document.activeElement).not.toBe(screen.getByRole("region", { name: "Inbox list" }));
+  } finally {
+    unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -6840,7 +6893,7 @@ test("a view of Threads with no priority waits for its thread read before showin
 
     await threads.land([]);
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-    expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
+    expect(within(emptyState).getByText("Nothing matches these filters")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
   } finally {
     unmount();

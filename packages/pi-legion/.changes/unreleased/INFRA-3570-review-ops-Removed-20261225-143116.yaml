@@ -1,0 +1,8 @@
+kind: Removed
+body: >-
+  The `legion` tool has no `submit_review` and no `assign_review`, and `handoff_complete` takes no
+  `merged_pull_request`: a reviewer posts its own GitHub review, a reviewer reviews the revision
+  its task names, and a merge reaches Legion from Dispatch.
+time: 2026-12-25T14:31:16Z
+custom:
+    Issue: INFRA-3570

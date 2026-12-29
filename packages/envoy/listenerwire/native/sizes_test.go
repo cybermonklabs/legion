@@ -30,6 +30,7 @@ func maximalPresence() native.Presence {
 		PluginVersion:    wide(native.PresencePluginVersionMaxBytes),
 		MachineID:        wide(native.PresenceMachineIDMaxBytes),
 		Host:             wide(native.PresenceHostMaxBytes),
+		MachineLabel:     wide(native.PresenceMachineLabelMaxBytes),
 		Dir:              wide(native.PresenceDirMaxBytes),
 		Title:            wide(native.PresenceTitleMaxBytes),
 		Capabilities:     capabilities,
@@ -95,6 +96,7 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	for name, mutate := range map[string]func(*native.Presence){
 		"session id":         func(p *native.Presence) { p.SessionID += "s" },
 		"client instance id": func(p *native.Presence) { p.ClientInstanceID += `"` },
+		"machine label":      func(p *native.Presence) { p.MachineLabel += `"` },
 		"dir":                func(p *native.Presence) { p.Dir += `"` },
 		"title":              func(p *native.Presence) { p.Title += `"` },
 		"capability count":   func(p *native.Presence) { p.Capabilities = append(p.Capabilities, "x") },
