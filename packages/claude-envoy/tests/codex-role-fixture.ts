@@ -673,6 +673,7 @@ Database.prototype.run = function (query, ...args) {
           return store
         },
         hold: () => runtime?.hold,
+        process: () => ({ pid: process.pid }),
         signal: stopping.signal,
       })
       const inbox = codexInboxDirectory(home, threadId)

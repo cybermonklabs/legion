@@ -6,6 +6,8 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import {
+  type CodexQueueReader,
+  codexQueueReader,
   queueCodexRelayDelivery,
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
@@ -33,6 +35,7 @@ const { nativeBinary, registerManagedTests, scratch } = nativeRelayFixture()
 
 const consumedText = "First relay input, consumed before the app server dies."
 const pendingText = "Second relay input, accepted while the first turn is held."
+const takenText = "Third relay input, taken out of the queue again."
 const RolloutUserItem = z.object({
   type: z.literal("event_msg"),
   payload: z.object({
@@ -198,6 +201,7 @@ test.skipIf(nativeBinary === undefined)(
         }
       },
     })
+    let reader: CodexQueueReader | undefined
     try {
       await writeFile(
         join(home, "config.toml"),
@@ -216,6 +220,11 @@ test.skipIf(nativeBinary === undefined)(
         { mode: 0o600 },
       )
       const first = await startNativeApp(binary, home, workspace, join(root, "first.sock"))
+      reader = codexQueueReader({
+        executable: binary,
+        codexHome: home,
+        env: { HOME: home, PATH: process.env["PATH"] },
+      })
       const expectedPending = (id: string) => [
         { clientUserMessageId: id, input: [{ type: "text" as const, text: pendingText }] },
       ]
@@ -300,6 +309,24 @@ test.skipIf(nativeBinary === undefined)(
           false,
         )
         expect(await readRecoverableCodexRelayDeliveries(home, thread.id)).toEqual([])
+
+        const isTaken = (text: string): boolean => text === takenText
+        await queueCodexRelayDelivery(
+          first.remote,
+          home,
+          thread.id,
+          takenText,
+          "relay-taken",
+          stop.signal,
+        )
+        expect(await reader.holds(thread.id, isTaken)).toBe(true)
+        expect(await reader.take(thread.id, isTaken)).toBe(true)
+        expect(await reader.holds(thread.id, isTaken)).toBe(false)
+        expect(await reader.holds(thread.id, (text) => text === pendingText)).toBe(true)
+        expect(await reader.holds("019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b", () => true)).toBe(false)
+        expect(
+          Queued.parse(await first.rpc("thread/queue/list", { threadId: thread.id })).data,
+        ).toEqual(expectedPending(pendingId))
         await first.kill()
         expect(first.app.signalCode).toBe("SIGKILL")
       } finally {
@@ -369,11 +396,14 @@ test.skipIf(nativeBinary === undefined)(
             pendingRelayConsumedAfterResume: true,
           }),
         )
+        await second.rpc("thread/archive", { threadId: thread.id })
+        expect(await reader.holds(thread.id, () => true)).toBe(false)
       } finally {
         await second.close()
       }
     } finally {
       stop.abort()
+      reader?.end()
       held.resolve()
       await model.stop(true)
     }

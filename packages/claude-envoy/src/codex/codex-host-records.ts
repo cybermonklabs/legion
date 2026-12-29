@@ -8,12 +8,14 @@ import {
   readCardMarks,
 } from "@legion/envoy-client/host/card-correlation"
 import {
+  decideDelivery,
   exactName,
   findRepeat,
   type HandledIdentity,
   heldAs,
   namesOf,
   repeats,
+  STILL_HELD,
 } from "@legion/envoy-client/host/identity"
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
 import type {
@@ -26,6 +28,7 @@ import type {
   PersonRowAttribution,
   RecordView,
   RowReference,
+  Unavailable,
 } from "@legion/envoy-client/host/records"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import {
@@ -45,7 +48,12 @@ import {
   readDispatchItemLabel,
   uuidV7Time,
 } from "./codex-inbox"
-import { type CodexRecordRow, createCodexRecordRows, rolloutRowKey } from "./codex-record-rows"
+import {
+  type CodexRecordRow,
+  type CodexTurn,
+  createCodexRecordRows,
+  rolloutRowKey,
+} from "./codex-record-rows"
 import { jsonObject } from "./codex-rollouts"
 import { codexHostRecordsFile } from "./codex-thread-id"
 
@@ -69,6 +77,11 @@ export interface CodexQueueRun {
   readonly outcome: CodexRunOutcome
 }
 
+export type CodexHeldInput = HostRecordPayloads["queued-input"] & {
+  readonly id: string
+  readonly at: number
+}
+
 export interface CodexHostRecords extends HostFileRecords {
   nameThread(): Promise<HostRead<readonly string[]>>
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
@@ -79,6 +92,32 @@ export interface CodexHostRecords extends HostFileRecords {
     runId?: string,
   ): Promise<HostRead<CodexQueueRun>>
   recordRunOutcome(run: CodexQueueRun, outcome: CodexRunOutcome): Promise<HostWrite>
+  /** Saves, before the queue run, that `thread` is given the message. Gives the record's id. */
+  recordHeld(
+    identity: HandledIdentity,
+    input: string,
+    thread: string,
+    process: CodexHeldInput["process"],
+  ): Promise<HostRead<string>>
+  /**
+   * The last gift of the message to a thread's queue, while no record says that the message was handled.
+   * `refused` names the gifts that Codex did not take.
+   */
+  heldInput(
+    identity: HandledIdentity,
+    refused: ReadonlySet<string>,
+  ): Promise<HostRead<CodexHeldInput>>
+  /** The latest turn of `thread`, read before the lines that can show the message. */
+  whereShown(
+    identity: HandledIdentity,
+    thread: string,
+  ): Promise<
+    | {
+        readonly kind: "found"
+        readonly value: { readonly turn: CodexTurn | undefined; readonly isShown: boolean }
+      }
+    | Unavailable
+  >
   importRuns(runs: readonly CodexQueueRun[]): Promise<HostWrite>
   acceptedIdentity(
     messageId: string,
@@ -103,7 +142,7 @@ export interface CodexHostRecordsOptions {
   readonly now?: () => number
 }
 
-const inputDigest = (text: string): string => createHash("sha256").update(text).digest("hex")
+export const inputDigest = (text: string): string => createHash("sha256").update(text).digest("hex")
 
 const unavailable = (error: unknown) => ({
   kind: "unavailable" as const,
@@ -529,6 +568,45 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     },
     recordRunOutcome: (run, outcome) =>
       records.append(binding, runRecords(binding, { ...run, outcome }, now())),
+    async recordHeld(identity, input, inThread, process) {
+      const id = randomUUID()
+      const saved = await records.append(binding, [
+        {
+          format: 1,
+          required: false,
+          ...binding,
+          id,
+          recordedAt: now(),
+          kind: "queued-input",
+          payload: { identity, thread: inThread, digest: inputDigest(input), process },
+        },
+      ])
+      return saved.kind === "committed" ? { kind: "found", value: id } : saved
+    },
+    async heldInput(identity, refused) {
+      const read = await records.read(binding)
+      if (read.kind !== "found") return read
+      const view = read.value
+      const held = view.records.findLast(({ record }) => {
+        if (record?.kind !== "queued-input" || refused.has(record.id)) return false
+        const queued = record.payload.identity
+        return (
+          repeats(heldAs(queued, STILL_HELD), identity, now()) &&
+          decideDelivery(view, queued, undefined, now()).kind !== "handled"
+        )
+      })?.record
+      return held?.kind === "queued-input"
+        ? { kind: "found", value: { ...held.payload, id: held.id, at: held.recordedAt } }
+        : { kind: "absent" }
+    },
+    async whereShown(identity, inThread) {
+      const turn = await rollouts.latestTurn(inThread)
+      if (turn.kind !== "found") return turn
+      const row = await records.findRow(binding, identity)
+      return row.kind === "unavailable"
+        ? row
+        : { kind: "found", value: { turn: turn.value, isShown: row.kind === "found" } }
+    },
     async importRuns(runs) {
       const read = await records.read(binding)
       if (read.kind === "unavailable") return read

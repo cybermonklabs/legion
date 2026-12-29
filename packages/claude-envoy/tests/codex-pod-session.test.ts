@@ -9,8 +9,11 @@ import {
   codexConversations,
   hookContextRow,
   inputRows,
+  type QueueRun,
   type RelayedFrame,
   type Rollout,
+  turnInterrupted,
+  turnLeftOpen,
   turnStarted,
   writeRollout,
 } from "./codex-record-fixture"
@@ -25,6 +28,7 @@ const FIRST = "01a2b5d3-56bd-7681-b489-339810d0ce49"
 const NEXT = "01a2b5eb-c405-7902-98a7-2a8fe916f19d"
 const SEND = "019c0000-0000-7000-8000-000000000001"
 const ROLE = "team.keeper"
+const LOOKS_MS = 4_000
 
 type Conversation = ReturnType<typeof open>
 
@@ -94,7 +98,7 @@ test("a new thread of a pod's session is not shown again what an older one showe
   expect(await run.fates(frames)).toEqual({ recorded: "done", unrecorded: "done", asked: "done" })
 })
 
-test("a /new goes on with the pod's session, and each message that waits or comes during it shows once, in the new thread", async () => {
+test("a /new goes on with the pod's session, and each message that waits or comes during it shows once: in the older thread where its queue has it, else in the new one", async () => {
   const run = openPod()
   const role = roleStateFile(run.state, POD_SESSION)
   mkdirSync(dirname(role), { recursive: true })
@@ -103,36 +107,72 @@ test("a /new goes on with the pod's session, and each message that waits or come
   await run.start(first)
   const handled = run.mail("evt-handled", "shown in the first thread")
   await show(run, first, handled)
+  const words = {
+    waiting: "in the first thread's queue at the /new",
+    asked: "Ship it.",
+    direct: "to the session during the /new",
+    toRole: "to the role during the /new",
+    toTopic: "to the topic during the /new",
+  }
   const frames = {
-    waiting: run.mail("evt-waiting", "in the first thread's queue at the /new"),
-    asked: run.person(SEND, "Ship it."),
-    direct: run.mail("evt-direct", "to the session during the /new"),
-    toRole: run.mail("evt-role", "to the role during the /new", `${ROLE_TOPIC_PREFIX}${ROLE}`),
-    toTopic: run.topicPost("evt-topic", "to the topic during the /new"),
+    waiting: run.mail("evt-waiting", words.waiting),
+    asked: run.person(SEND, words.asked),
+    direct: run.mail("evt-direct", words.direct),
+    toRole: run.mail("evt-role", words.toRole, `${ROLE_TOPIC_PREFIX}${ROLE}`),
+    toTopic: run.topicPost("evt-topic", words.toTopic),
   }
-  const waiting = []
+  const taken: QueueRun[] = []
+  const takeRuns = async (): Promise<void> => {
+    while (run.queuedRuns() > 1 + taken.length) {
+      const queued = await run.nextRun()
+      queued.end()
+      taken.push(queued)
+    }
+  }
+  const waitingSent = []
   for (const frame of [frames.waiting, frames.asked]) {
-    waiting.push(run.send(frame))
-    const queued = await run.nextRun()
-    queued.end()
-    expect(queued.thread).toBe(FIRST)
+    const before = taken.length
+    waitingSent.push(run.send(frame))
+    await run.until("the message in the first thread's queue", async () => {
+      await takeRuns()
+      return taken.length > before
+    })
   }
+  const waiting = [...taken]
 
   const next = run.rollout({ thread: NEXT, made: 2 })
   const before = run.registrations.at(-1)?.instance
   const claims = run.roleClaims.length
   await run.record(next)
   for (const frame of [frames.direct, frames.toRole, frames.toTopic]) run.send(frame)
-  let runs = 3
   await run.until("the new thread to register and take its role back", async () => {
-    for (; run.queuedRuns() > runs; runs += 1) (await run.nextRun()).end()
+    await takeRuns()
     const moved = run.registrations.at(-1)?.instance !== before
     return moved && run.subscribed() && run.roleClaims.length > claims
   })
-  expect(waiting.flatMap((sent) => sent.answers())).not.toContain("done")
+  expect(waitingSent.flatMap((sent) => sent.answers())).not.toContain("done")
 
-  for (const frame of Object.values(frames)) await show(run, next, frame)
-  const shown = run.queuedRuns()
+  const looked: ReadonlyMap<string, ReturnType<Conversation["send"]>> = new Map([
+    ["waiting", run.send(frames.waiting)],
+    ["asked", run.send(frames.asked)],
+  ])
+  await span(LOOKS_MS, "a message that must stay in its queue leaves no later fact to wait for")
+  expect(waiting.map((queued) => queued.waits())).toEqual([true, true])
+
+  for (const name of Object.keys(words) as (keyof typeof words)[]) {
+    const sent = looked.get(name) ?? run.send(frames[name])
+    let given: QueueRun | undefined
+    await run.until(`${name} to be with a thread`, async () => {
+      await takeRuns()
+      given = taken.find(({ message }) => message.includes(words[name]))
+      return given
+    })
+    if (given === undefined) throw new Error(`${name} is with no thread`)
+    const journal = given.thread === FIRST ? first : next
+    journal.append(...inputRows(given.message, given.clientId))
+    await run.until(`the answer of ${name}`, () => sent.answers().includes("done"))
+  }
+  expect(waiting.map(({ thread }) => thread)).toEqual([FIRST, FIRST])
   expect(await run.fates({ handled, ...frames })).toEqual({
     handled: "done",
     waiting: "done",
@@ -141,10 +181,100 @@ test("a /new goes on with the pod's session, and each message that waits or come
     toRole: "done",
     toTopic: "done",
   })
-  expect(run.queuedRuns()).toBe(shown)
+  expect(run.queuedRuns()).toBe(1 + Object.keys(frames).length)
   expect(run.releases).toEqual([])
   expect(run.roleClaims.at(-1)).toMatchObject({ role: ROLE, session_id: POD_SESSION })
   expect(run.registrations.at(-1)?.topics).toContain(ISSUE_MESSAGE_TOPIC)
+})
+
+async function moveTo(run: Conversation, next: Rollout): Promise<void> {
+  const before = run.registrations.at(-1)?.instance
+  await run.record(next)
+  await run.until(
+    "the new thread to register",
+    () => run.registrations.at(-1)?.instance !== before && run.subscribed(),
+  )
+}
+
+test.each([
+  "was interrupted",
+  "Codex has unloaded",
+  "Codex unloaded before the new thread's first prompt",
+] as const)(
+  "a message in the queue of an older thread that %s is taken out of it, and shows once, in the new thread",
+  async (state) => {
+    const run = openPod()
+    const first = run.rollout({ made: 1 })
+    await run.start(first)
+    if (state === "was interrupted") first.append(turnStarted, turnInterrupted)
+    const frames = {
+      card: run.mail("evt-waiting", "in the older thread's queue at the /new"),
+      asked: run.person(SEND, "Ship it."),
+    }
+    const older = []
+    for (const frame of Object.values(frames)) {
+      run.send(frame)
+      const queued = await run.nextRun()
+      queued.end()
+      older.push(queued)
+    }
+
+    const next = run.rollout({ thread: NEXT, made: 2 })
+    if (state === "Codex unloaded before the new thread's first prompt") {
+      await run.unload(FIRST)
+      await run.end()
+      await run.start(next)
+    } else await moveTo(run, next)
+    if (state === "Codex has unloaded") await run.unload(FIRST)
+    for (const frame of Object.values(frames)) await show(run, next, frame)
+    expect(older.map((queued) => queued.waits())).toEqual([false, false])
+    expect(await run.fates(frames)).toEqual({ card: "done", asked: "done" })
+    expect(run.queuedRuns()).toBe(4)
+  },
+)
+
+test("a message whose turn a kill ended in the older thread shows once, in the new thread", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const frame = run.mail("evt-killed", "in the older thread's turn at the kill")
+  run.send(frame)
+  const queued = await run.nextRun()
+  queued.end()
+  queued.take()
+  first.append(turnLeftOpen())
+  await run.kill()
+
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await run.start(next, { preload: run.clockAhead() })
+  await show(run, next, frame)
+  expect(await run.relay(frame)).toBe("done")
+  expect(run.queuedRuns()).toBe(2)
+})
+
+test("a message that an interrupted thread takes up just as it is taken out of its queue stays with that thread", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  first.append(turnStarted, turnInterrupted)
+  const frame = run.mail("evt-taken-up", "in the older thread's queue at the /new")
+  run.send(frame)
+  const queued = await run.nextRun()
+  queued.end()
+  await moveTo(run, run.rollout({ thread: NEXT, made: 2 }))
+
+  const sent = run.send(frame)
+  await run.until("the message to be taken out", () => !queued.waits())
+  const reads = run.holdQueueReads()
+  await reads.arrived()
+  first.append(turnStarted)
+  reads.release()
+  await span(LOOKS_MS, "a second hand-over that must not come leaves no later fact to wait for")
+  expect(run.queuedRuns()).toBe(1)
+
+  first.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  expect(run.queuedRuns()).toBe(1)
 })
 
 test("in the shared app server, the next thread gets what still waits as the older one unloads, and nothing that it handled", async () => {
@@ -187,7 +317,9 @@ test("in the shared app server, the next thread gets what still waits as the old
   expect(answers("_INBOX.waiting")).toBe(0)
 
   send(2, "_INBOX.waiting", 2)
-  next.append(...inputRows(await queuedIn(next, "_INBOX.waiting")))
+  const waiting = await queuedIn(next, "_INBOX.waiting")
+  expect(run.waitingIn(A)).not.toContain(waiting)
+  next.append(...inputRows(waiting))
   await run.until("the waiting message's answer", () => answers("_INBOX.waiting") > 0)
   const handled = answers("_INBOX.handled")
   send(3, "_INBOX.handled", 2)

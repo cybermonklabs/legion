@@ -44,6 +44,7 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
+import { queueAppServer, queuedCalls } from "./codex-queue-standin"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -379,6 +380,7 @@ function startCodex(
     codex,
     [
       "#!/bin/sh",
+      queueAppServer(queuedDirectory),
       `call=$(mktemp -d '${queuedDirectory}/XXXXXX') || exit 1`,
       `for arg in "$@"; do printf '%s\\0' "$arg"; done > "$call/args.part" || exit 1`,
       `mv "$call/args.part" "$call/args"`,
@@ -755,5 +757,9 @@ function startCodex(
     stderr,
     toolSignal: stopped.signal,
     until: untilFact,
+    waitingIn: (thread: string): readonly string[] =>
+      queuedCalls(queuedDirectory).flatMap((queued) =>
+        queued.thread === thread ? [queued.text] : [],
+      ),
   }
 }

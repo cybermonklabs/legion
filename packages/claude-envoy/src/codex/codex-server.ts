@@ -1634,6 +1634,11 @@ function startCodexThreadRuntime(
       of: storeOf,
       hold: (sessionId) =>
         recordRuntime?.binding.sessionId === sessionId ? recordRuntime.hold : undefined,
+      process: () => ({
+        pid: codexPid,
+        started: record.codex_started ?? undefined,
+        generation: record.generation,
+      }),
       signal: stopping.signal,
     })
     let following: string | undefined
@@ -1925,6 +1930,7 @@ function startCodexThreadRuntime(
         }
       },
       queue,
+      isWithCodex: (thread, item, waits) => takes.isWithCodex(command(), thread, item, waits),
       sessionId: runningSession,
       warn,
     })
