@@ -115,7 +115,7 @@ def race_2153_tests(binaries, module, package, runs, rest, skip, required, shard
             args = ["$(rootpath %s)" % binaries, module, package] + checked + args,
             data = [
                 binaries,
-                "//%s/%s:test_files" % (module, package),
+                "//%s/%s:all_files" % (module, package),
             ] + ([adapter, check] if checked else []),
             services = ["postgres"],
             tags = [

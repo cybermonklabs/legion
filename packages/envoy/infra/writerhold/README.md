@@ -11,8 +11,9 @@ While a hold is set, three things are true:
   it is still open;
 - the operator's own grant (`natsgrant.Operator`) holds exactly what the hold's command needs.
 
-The hold row, its log and each hold's journal live in the broker's Postgres. The operator reads
-and writes them only through the broker's signed routes, `/v1/nats-hold/*` (package
+The hold row, its log and each hold's journal live in the Postgres database that
+`BROKER_NATS_LOGIN_DATABASE_URL` names, or in the broker's own where that is unset. The operator
+reads and writes them only through the broker's signed routes, `/v1/nats-hold/*` (package
 `internal/holdrecord`). Every row and record is signed with the operator's hold key, and the
 broker and the auth service each keep a floor that refuses an older signed record put back.
 

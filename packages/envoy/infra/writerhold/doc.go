@@ -9,8 +9,9 @@
 // so `streams census`, and a hub-restore abort with daemon stores to reconcile, end UNKNOWN until a
 // build sets them.
 //
-// The hold row and its journal live in the secrets broker's Postgres, signed by the operator's key,
-// and are read and written through internal/holdrecord alone; nothing the hold trusts is in NATS.
+// The hold row and its journal live in the Postgres database that BROKER_NATS_LOGIN_DATABASE_URL
+// names, or in the secrets broker's own where that is unset, signed by the operator's key, and are
+// read and written through internal/holdrecord alone; nothing the hold trusts is in NATS.
 // The auth service reads the row at every decision and, while it holds held, refuses every client
 // but the operator (natscallout's outsideTheHold). This package runs the hold's steps against the
 // hub itself, each a reading of the hub's own state:

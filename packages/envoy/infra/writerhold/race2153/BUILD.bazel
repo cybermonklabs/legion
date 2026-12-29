@@ -66,7 +66,6 @@ go_test(
     size = "small",
     srcs = ["run_fixture_test.go"],
     fixture_binary = True,
-    package_test_files = False,
     tags = [
         "ci-inner",
         "manual",

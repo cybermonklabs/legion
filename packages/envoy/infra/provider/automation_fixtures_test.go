@@ -14,7 +14,6 @@ import (
 const censusGateToken = "envoy-infra:index:CensusGate"
 const censusCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const censusSessionKey = "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I"
-const censusTestRule = `{"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}],"Marks":[{"Build":{"Version":"2.15.4","GitCommit":"abc1234"},"Members":["fix-closed-client-teardown"]}]}`
 
 func censusLiteralReading(connections []map[string]any) map[string]any {
 	if connections == nil {

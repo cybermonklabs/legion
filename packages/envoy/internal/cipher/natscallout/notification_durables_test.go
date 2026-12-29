@@ -10,19 +10,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // Every grant the auth service answers names a durable of the notification stream only by a
 // wildcard or as natsgrant.NotificationDurables lists it, by its name or its family's prefix:
-// each kind config declares, under every operator phase, read from the grants themselves
+// each kind with a grant at the hub, under every operator phase, read from the grants themselves
 // (admittedServiceGrants), and the grants no kind reaches, the hosts' and a session's. The writer
 // hold's census keeps a consumer of each listed durable (packages/envoy/infra/streams), so a kind a
 // merge adds whose grant reads another durable fails here, before a hold deletes that durable.
 func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 	t.Parallel()
-	kinds := config.NATSServiceKinds()
+	kinds := hubServiceKinds(t)
 	phases := operatorPhases
 	grants := map[string][]natsgrant.Permissions{}
 	for _, kind := range kinds {

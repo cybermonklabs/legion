@@ -20,6 +20,7 @@ type counts struct {
 	deadline     bool
 	firstHead    headName
 	lastHead     headName
+	owed         *owedRead
 }
 
 type headName struct {

@@ -294,8 +294,8 @@ func (s *Stack[B, I]) startAuth(t testing.TB, what string, deps natscallout.Deps
 }
 
 // SetTokenLife sets how long every platform token the stack verifies from now on lives from its
-// issue: a test of an expiry shortens it. The auth service answers a service's user with its
-// token's expiry, and the operator's with at most 10 minutes past its decision.
+// issue: a test of an expiry shortens it. The auth service ends a user no later than its token, a
+// service's within 15 minutes of the hub's request and the operator's within 10.
 func (s *Stack[B, I]) SetTokenLife(life time.Duration) {
 	s.tokens.mu.Lock()
 	defer s.tokens.mu.Unlock()
