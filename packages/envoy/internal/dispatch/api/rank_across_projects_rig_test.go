@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -123,6 +124,52 @@ func (r *crossRankTrace) of(name string) []crossRankStatement {
 	return out
 }
 
+type statementHook struct {
+	request, sql  string
+	before, after func()
+}
+
+type statementHooked struct{}
+
+func (h *statementHook) names(ctx context.Context, sql string) bool {
+	request, _ := ctx.Value(crossRankRequest{}).(string)
+	return request == h.request && strings.Contains(sql, h.sql)
+}
+
+func (h *statementHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !h.names(ctx, data.SQL) {
+		return ctx
+	}
+	if h.before != nil {
+		h.before()
+	}
+	return context.WithValue(ctx, statementHooked{}, true)
+}
+
+func (h *statementHook) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(statementHooked{}) != nil && h.after != nil {
+		h.after()
+	}
+}
+
+func (h *statementHook) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	named := slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return h.names(ctx, queued.SQL) })
+	if named && h.before != nil {
+		h.before()
+	}
+	return ctx
+}
+
+func (*statementHook) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*statementHook) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (h *statementHook) on(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(crossRankMark(r.Context(), h.request)))
+	})
+}
+
 type crossRankRig struct {
 	t        *testing.T
 	h        http.Handler
@@ -138,6 +185,13 @@ func newCrossRankRig(t *testing.T, trace *crossRankTrace) *crossRankRig {
 	}
 	h, db, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace})
 	return &crossRankRig{t: t, h: h, db: db, projects: map[string]bool{}, trace: trace}
+}
+
+func (r *crossRankRig) elsewhere() *crossRankRig {
+	r.t.Helper()
+	other := *r
+	other.h, _, _ = newTestServer(r.t, testServerOptions{store: storetest.Reopened(r.t, r.db, func(*pgxpool.Config) {}), settle: time.Hour})
+	return &other
 }
 
 func (r *crossRankTrace) txBackend(name string) uint32 {
@@ -389,26 +443,48 @@ func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
 	return tx
 }
 
-const crossRankKeyLock = `locktype = 'advisory' and objsubid = 1
-	and database = (select oid from pg_database where datname = current_database())
-	and classid = ((($1::bigint) >> 32) & 4294967295)::oid and objid = (($1::bigint) & 4294967295)::oid`
+func (r *crossRankTrace) rankTries(name, project string) int {
+	tries := 0
+	for _, s := range r.of(name) {
+		named := slices.ContainsFunc(s.Args, func(arg any) bool {
+			projects, _ := arg.([]string)
+			return slices.Contains(projects, project)
+		})
+		if named && strings.Contains(s.SQL, "issue-rank:") {
+			tries++
+		}
+	}
+	return tries
+}
 
-func (r *crossRankRig) rankKeyWaiter(project, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
+func (r *crossRankRig) awaitRankTries(project, name string, answer <-chan *httptest.ResponseRecorder) {
 	r.t.Helper()
-	key := r.rankKey(project)
-	return testwait.Until(r.t, name+" to wait for the board rank key of "+project, func() (uint32, bool) {
+	before := r.trace.rankTries(name, project)
+	testwait.Until(r.t, name+" to find the board rank key of "+project+" held and try it again", func() (int, bool) {
 		select {
 		case early := <-answer:
-			r.t.Fatalf("%s answered %d %s before it waited for the board rank key of %s", name, early.Code, early.Body, project)
+			r.t.Fatalf("%s answered %d %s while the board rank key of %s was held", name, early.Code, early.Body, project)
+		default:
+		}
+		tries := r.trace.rankTries(name, project) - before
+		return tries, tries >= 2
+	})
+}
+
+func (r *crossRankRig) awaitBlockedBy(name, by string, answer <-chan *httptest.ResponseRecorder) {
+	r.t.Helper()
+	testwait.Until(r.t, name+" to wait for a lock of "+by, func() (uint32, bool) {
+		select {
+		case early := <-answer:
+			r.t.Fatalf("%s answered %d %s before it waited for %s", name, early.Code, early.Body, by)
 		default:
 		}
 		pid := r.trace.txBackend(name)
-		var waiting bool
-		if err := r.db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where not granted and pid = $2 and `+crossRankKeyLock+`)`,
-			key, pid).Scan(&waiting); err != nil {
+		var blocked bool
+		if err := r.db.Pool.QueryRow(context.Background(), `select $1::int = any(pg_blocking_pids($2::int))`, r.trace.txBackend(by), pid).Scan(&blocked); err != nil {
 			r.t.Fatal(err)
 		}
-		return pid, pid != 0 && waiting
+		return pid, pid != 0 && blocked
 	})
 }
 
