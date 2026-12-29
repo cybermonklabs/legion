@@ -148,7 +148,12 @@ func updateAge(observed time.Time) time.Duration {
 	return time.Since(observed)
 }
 
-func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+type gateTransaction interface {
+	store.Queryer
+	store.OpenTransaction
+}
+
+func gateAppend(ctx context.Context, logger *slog.Logger, tx gateTransaction, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -181,9 +186,9 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 	switch {
 	case historyReplaced(stand, read.latest, read.generation, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			holds, holdsErr := storedHistoryHolds(ctx, logger, q, room, latest, updates, maxPending)
-			if holdsErr != nil {
-				return 0, 0, false, holdsErr
+			holds, err := replacedHistoryHolds(ctx, logger, tx, room, latest, updates, maxPending)
+			if err != nil {
+				return 0, 0, false, err
 			}
 			if holds {
 				return latest, admitted, true, nil
@@ -196,6 +201,22 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 			ErrRoomBehindHead, room, through, latest)
 	}
 	return latest, admitted, false, nil
+}
+
+func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx gateTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {
+	lost := store.AllowIdleDuring(ctx, tx, coldReadTimeout, func() {
+		err = loadTimedOut(store.Within(ctx, logTo(logger), coldReadTimeout, "an append's read of the stored document", func(ctx context.Context) (err error) {
+			holds, err = storedHistoryHolds(ctx, logger, tx, room, head, updates, maxPending)
+			return err
+		}))
+	})
+	switch {
+	case err != nil:
+		return false, err
+	case lost != nil:
+		return false, fmt.Errorf("%w: %w", errWaitingTransaction, lost)
+	}
+	return holds, nil
 }
 
 func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
