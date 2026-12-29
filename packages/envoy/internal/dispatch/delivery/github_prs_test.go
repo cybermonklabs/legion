@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -204,7 +206,8 @@ var (
 // read (`GET /repos/{o}/{r}/pulls/{n}`) or a commit's pull request list
 // (`GET /repos/{o}/{r}/commits/{sha}/pulls`) answered without them, as GitHub always gives them
 // (fillPullIDs). Every other request is answered as next answers it.
-func withPullIDs(next http.HandlerFunc) http.HandlerFunc {
+func withPullIDs(t *testing.T, next http.HandlerFunc) http.HandlerFunc {
+	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
 		pull := fakePullPath.FindStringSubmatch(r.URL.Path)
 		list := fakeCommitPullsPath.FindStringSubmatch(r.URL.Path)
@@ -212,14 +215,38 @@ func withPullIDs(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		recorded := httptest.NewRecorder()
+		recorded := &pullResponseRecorder{ResponseRecorder: httptest.NewRecorder(), writer: w}
 		next(recorded, r)
-		if pull != nil {
-			writePullWithIDs(w, recorded, pull[1], pull[2])
+		if recorded.hijacked {
 			return
 		}
-		writeCommitPullsWithIDs(w, recorded, list[1])
+		if recorded.hijackErr != nil {
+			t.Errorf("fake GitHub could not take the connection for %s: %v", r.URL.Path, recorded.hijackErr)
+			http.Error(w, "fake GitHub could not take the connection", http.StatusInternalServerError)
+			return
+		}
+		if pull != nil {
+			writePullWithIDs(w, recorded.ResponseRecorder, pull[1], pull[2])
+			return
+		}
+		writeCommitPullsWithIDs(w, recorded.ResponseRecorder, list[1])
 	}
+}
+
+type pullResponseRecorder struct {
+	*httptest.ResponseRecorder
+	writer    http.ResponseWriter
+	hijacked  bool
+	hijackErr error
+}
+
+func (r *pullResponseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffers, err := http.NewResponseController(r.writer).Hijack()
+	r.hijackErr = err
+	if err == nil {
+		r.hijacked = true
+	}
+	return conn, buffers, err
 }
 
 func writePullWithIDs(w http.ResponseWriter, recorded *httptest.ResponseRecorder, path, numberText string) {
@@ -307,7 +334,7 @@ func newAppClient(t *testing.T, spec githubtest.Spec, options ...githubapp.Optio
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	if spec.Handle != nil {
-		spec.Handle = withPullIDs(spec.Handle)
+		spec.Handle = withPullIDs(t, spec.Handle)
 	}
 	base := githubtest.Server(t, spec)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, options...)
