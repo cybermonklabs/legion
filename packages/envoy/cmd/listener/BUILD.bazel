@@ -835,6 +835,7 @@ go_test(
         "plain_send_no_receiver_test.go",
         "port_refusal_test.go",
         "presence_observer_test.go",
+        "private_access_hooks_test.go",
         "private_access_test.go",
         "private_copy_test.go",
         "private_faults_test.go",
