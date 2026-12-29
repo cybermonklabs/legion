@@ -1,10 +1,9 @@
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   type CanonicalScope,
   type EnvoyPresence,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
@@ -19,8 +18,6 @@ import type { RoleGiven, RoleHost } from "../native/host";
 import { openRoleMail, RoleLinks } from "../native/role-links";
 import { RoleMail } from "../native/role-mail";
 import { HOST_CALLS_MAX } from "../native/row";
-
-setDefaultTimeout(HANG_GUARD_MS);
 
 const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
 const REVIEWER = { role: "reviewer", project: "ACME" };
