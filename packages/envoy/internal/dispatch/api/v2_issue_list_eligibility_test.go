@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -80,6 +81,19 @@ func TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees(t *testing.T) {
 		t.Fatalf("the unmet blockers are %v, want %s and %s among %s's and %s's alone, or no read could show the one or leak the other",
 			every, f.hidden.issue, openBlocker, waiting, f.seenWaiting)
 	}
+	planPayload, err := json.Marshal(map[string]any{
+		"issue": waiting, "tasks": []map[string]any{
+			{"id": "a", "child_issue": openBlocker},
+			{"id": "b", "child_issue": f.hidden.issue},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, f.rig.database, "a recorded plan beside the issue events", `
+		insert into events (seq, type, actor, payload, notify)
+		values (0, $1, '{"kind":"user","id":"alice"}', $2::text::jsonb, false)
+	`, model.PlanRecordedEventType, string(planPayload))
 	for _, reader := range []struct {
 		login string
 		sees  bool
@@ -174,12 +188,18 @@ func TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees(t *testing.T) {
 					events, reader.login, f.hidden.issue)
 			}
 		}
+		type v1Event struct {
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}
 		for _, target := range []string{"/api/v1/issues/" + waiting + "/events", "/api/v1/events/log"} {
-			issues, notices := 0, 0
-			for _, event := range decodeBody[[]struct {
-				Type    string          `json:"type"`
-				Payload json.RawMessage `json:"payload"`
-			}](t, answered(http.MethodGet, target, nil)) {
+			page := awaitHorizonRead(t, f.rig.database, "GET "+target+" as "+reader.login+", with the recorded plan in the log", func() []v1Event {
+				return decodeBody[[]v1Event](t, answered(http.MethodGet, target, nil))
+			}, func(page []v1Event) bool {
+				return target != "/api/v1/events/log" || slices.ContainsFunc(page, func(event v1Event) bool { return event.Type == model.PlanRecordedEventType })
+			}, func(page []v1Event) string { return fmt.Sprintf("%d events, no recorded plan", len(page)) })
+			issues, notices, plans := 0, 0, 0
+			for _, event := range page {
 				switch event.Type {
 				case "issue.created", "issue.updated", "issue.closed":
 					issues++
@@ -194,10 +214,28 @@ func TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees(t *testing.T) {
 					if err := json.Unmarshal(event.Payload, &payload); err != nil || payload.Eligible == nil || payload.UnmetBlockers == nil {
 						t.Errorf("GET %s as %s answers the notice %s (%v), want its eligible and unmet_blockers", target, reader.login, event.Payload, err)
 					}
+				case model.PlanRecordedEventType:
+					plans++
+					var payload struct {
+						Tasks []struct {
+							ChildIssue string `json:"child_issue"`
+						} `json:"tasks"`
+					}
+					hidden := ""
+					if reader.sees {
+						hidden = f.hidden.issue
+					}
+					if err := json.Unmarshal(event.Payload, &payload); err != nil || len(payload.Tasks) != 2 ||
+						payload.Tasks[0].ChildIssue != openBlocker || payload.Tasks[1].ChildIssue != hidden {
+						t.Errorf("GET %s as %s answers the plan %s (%v), want the children %q and %q", target, reader.login, event.Payload, err, openBlocker, hidden)
+					}
 				}
 			}
 			if issues == 0 || notices == 0 {
 				t.Errorf("GET %s as %s answers %d events of an issue and %d eligibility notices, want some of each", target, reader.login, issues, notices)
+			}
+			if target == "/api/v1/events/log" && plans != 1 {
+				t.Errorf("GET %s as %s answers %d recorded plans beside the issue events, want one", target, reader.login, plans)
 			}
 		}
 	}
