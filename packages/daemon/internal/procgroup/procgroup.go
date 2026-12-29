@@ -155,3 +155,21 @@ func Run(cmd *exec.Cmd, start Starter) error {
 	defer done()
 	return cmd.Wait()
 }
+
+const FreshTries = 3
+
+const GroupRefusal = "EPERM starting a child with Setpgid or Setsid; gVisor returns it when a nested PID namespace made a process group with the child's number in a session led from the child's PID namespace (sessions.go, createSession and CreateProcessGroup)"
+
+func StartFresh(build func() *exec.Cmd, start func(*exec.Cmd) error, retrying func(error)) (*exec.Cmd, error) {
+	for try := 1; ; try++ {
+		cmd := build()
+		err := start(cmd)
+		if err == nil || !errors.Is(err, syscall.EPERM) || !onlyGroupRefuses(cmd.SysProcAttr) {
+			return cmd, err
+		}
+		if try == FreshTries {
+			return cmd, fmt.Errorf("%w: %s on attempt %d of %d, each from a fresh child", err, GroupRefusal, try, FreshTries)
+		}
+		retrying(fmt.Errorf("%w: %s on attempt %d of %d; starting a fresh child", err, GroupRefusal, try, FreshTries))
+	}
+}

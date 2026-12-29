@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 )
@@ -200,18 +201,27 @@ func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, r
 	bounded, cancel := pg.clock.WithTimeout(ctx, run.bound)
 	defer cancel()
 	out, _ := log.writers(testPGProgram)
-	cmd := exec.CommandContext(bounded, pg.program, run.command)
-	cmd.WaitDelay = time.Second
-	if run.group {
-		killGroupAtBound(cmd)
+	build := func() *exec.Cmd {
+		cmd := exec.CommandContext(bounded, pg.program, run.command)
+		cmd.WaitDelay = time.Second
+		if run.group {
+			killGroupAtBound(cmd)
+		}
+		cmd.Env = append(append(append(os.Environ(), pg.env...),
+			TestPGVariable+"="+pg.dsn,
+			testPGDirVariable+"="+testPGDir(cfg.RolesDir),
+			testPGLogVariable+"="+testPGLog(cfg.RolesDir),
+		), run.env...)
+		cmd.Stdout, cmd.Stderr = out, out
+		return cmd
 	}
-	cmd.Env = append(append(append(os.Environ(), pg.env...),
-		TestPGVariable+"="+pg.dsn,
-		testPGDirVariable+"="+testPGDir(cfg.RolesDir),
-		testPGLogVariable+"="+testPGLog(cfg.RolesDir),
-	), run.env...)
-	cmd.Stdout, cmd.Stderr = out, out
-	pid, err := guard.start(cmd)
+	var pid int
+	cmd, err := procgroup.StartFresh(build, func(cmd *exec.Cmd) (err error) {
+		pid, err = guard.start(cmd)
+		return err
+	}, func(err error) {
+		log.linef("launcher: test database: start %s %s: %v", testPGProgram, run.command, err)
+	})
 	if err != nil {
 		return fmt.Errorf("start %s %s: %w", testPGProgram, run.command, err)
 	}
