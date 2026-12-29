@@ -26,6 +26,7 @@ func roomHeadThrough(t *testing.T, ctx context.Context, q store.Queryer, artifac
 	if err != nil {
 		t.Fatalf("%s: read the document's room head: %v", what, err)
 	}
+	t.Logf("%s: the stored room head reads %+v", what, head)
 	return head
 }
 
@@ -42,11 +43,13 @@ func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, gene
 	if !ok {
 		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
 	}
+	t.Logf("%s: the kept room head reads %+v", what, kept)
 	requireRoomHead(t, kept, RoomHead{Generation: generation, Head: head}, what)
 }
 
 func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
 	t.Helper()
+	t.Logf("%s: the kept room head reads %+v and the stored one %+v", what, kept, row)
 	if kept.Generation > row.Generation || (kept.Generation == row.Generation && kept.Head > row.Head) {
 		t.Fatalf("%s: the kept room head (%d, %d) stands ahead of the row (%d, %d)",
 			what, kept.Generation, kept.Head, row.Generation, row.Head)
@@ -337,9 +340,11 @@ type readerStatements struct {
 }
 
 func (c *readerStatements) during(read func()) int64 {
+	before := c.count.Load()
 	c.reader.Store(goroutinetest.ID())
+	defer c.reader.Store(0)
 	read()
-	return c.count.Load()
+	return c.count.Load() - before
 }
 
 func (c *readerStatements) started(statements int) {
@@ -525,7 +530,10 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 			t.Fatalf("load the document's room: %v", err)
 		}
 		waitForLandedAppends(t, service, artifactID)
-		row := roomHeadThrough(t, ctx, database.Pool, artifactID, "the loaded room's row")
+		var row RoomHead
+		if sent := statements.during(func() { row = roomHeadThrough(t, ctx, database.Pool, artifactID, "the loaded room's row") }); sent != 1 {
+			t.Fatalf("reading the stored room head made %d statements, want 1", sent)
+		}
 		if !row.Recorded || row.Removed {
 			t.Fatalf("the seeded document's room head = %+v, want a recorded, present row", row)
 		}
@@ -539,6 +547,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if made != 0 {
 			t.Fatalf("reading the kept value made %d statements, want none", made)
 		}
+		t.Log("reading the stored room head made 1 statement, and reading the kept one made none")
 		if !ok {
 			t.Fatal("the resident room answered no kept value")
 		}
