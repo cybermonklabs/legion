@@ -18,7 +18,7 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
 				return err
 			}
-			return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, reason, issue.Generation))
+			return e.enqueueClose(ctx, tx, issue, reason)
 		}
 	case phase.AwaitingChildren, phase.Planning, phase.Implementing, phase.Step:
 		if issue.DispatchStatus == "todo" {
@@ -32,6 +32,14 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 		return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: reason})
 	}
 	return nil
+}
+
+func (e *Engine) enqueueClose(ctx context.Context, tx pgx.Tx, issue record.Issue, reason string) error {
+	write := record.CloseRequest(issue.DispatchStatus, reason, issue.Generation)
+	if record.OutOfWorkflow(issue.DispatchStatus) {
+		write.CloseReadSeq = issue.LastDispatchSeq
+	}
+	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
 func repairStatus(status string) string {
