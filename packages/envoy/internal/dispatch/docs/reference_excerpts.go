@@ -764,43 +764,29 @@ const (
 )
 
 func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	owner, _, err := lockArtifactOwner(ctx, tx, document.FromID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return excerptSkipped, nil
+	outcome := excerptSkipped
+	err := s.underDocumentOwner(ctx, document.FromID, store.BackgroundStep{Name: "reference-excerpts", Hold: -1}, func(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
+		if s.afterExcerptLock != nil {
+			s.afterExcerptLock(document.FromID)
 		}
-		return excerptRecorded, err
-	}
-	if s.afterExcerptLock != nil {
-		s.afterExcerptLock(document.FromID)
-	}
-	if owner.Retired {
-		return excerptSkipped, nil
-	}
-	latest, err := savedVersionNumber(ctx, tx, document.FromID)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	if latest > document.Version {
-		return excerptSkipped, nil
-	}
-	stored, stamp, declared, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
-		return excerptReadMismatch, nil
-	}
-	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
-		return excerptRecorded, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return excerptRecorded, err
-	}
-	return excerptRecorded, nil
+		if owner.Retired {
+			return nil
+		}
+		latest, err := savedVersionNumber(ctx, tx, document.FromID)
+		if err != nil || latest > document.Version {
+			return err
+		}
+		stored, stamp, declared, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+		if err != nil {
+			return err
+		}
+		if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
+			outcome = excerptReadMismatch
+			return nil
+		}
+		outcome = excerptRecorded
+		_, err = refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts)
+		return err
+	})
+	return outcome, err
 }
