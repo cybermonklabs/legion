@@ -65,7 +65,12 @@ export function SubagentTranscript({
   const look = SUBAGENT_LOOKS[state];
   const now = useNow(!ended && subagent.startedAt !== undefined);
   const ran = ranWords(subagent, now);
-  const transcript = useSubagentTranscript(sessionId, transcriptCursor, JSON.stringify(subagent));
+  const transcript = useSubagentTranscript(
+    sessionId,
+    transcriptCursor,
+    JSON.stringify(subagent),
+    front
+  );
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const parent = useAgentText(sessionId).sessionText(sessionId, undefined);
   const messages = useMemo(

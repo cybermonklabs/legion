@@ -7,6 +7,7 @@ import {
   EMPTY_CONVERSATION,
   mergeHistory,
 } from "./conversation";
+import { isRenderableFrame } from "./renderable-frame";
 import { type EarlierTurns, type HistoryPageFrames, readHistoryPage } from "./useAgentStream";
 
 export type SubagentRead = "failed" | "loading" | "no-answer" | "read";
@@ -20,52 +21,102 @@ export interface SubagentTranscriptView {
   readonly retry: () => void;
 }
 
-interface HeldPages {
-  readonly pages: readonly HistoryPageFrames[];
+interface HeldRows {
+  readonly earlier: HistoryPageFrames["earlier"];
+  readonly newest: readonly unknown[] | undefined;
+  readonly older: readonly unknown[];
   readonly prepended: number;
   readonly replaced: number;
 }
 
-const NO_PAGES: HeldPages = { pages: [], prepended: 0, replaced: 0 };
+const NOTHING_HELD: HeldRows = {
+  earlier: undefined,
+  newest: undefined,
+  older: [],
+  prepended: 0,
+  replaced: 0,
+};
 
-function messageIds(frames: readonly unknown[]): ReadonlySet<string> {
-  return new Set(applyFrames(EMPTY_CONVERSATION, frames).messages.map(({ id }) => id));
+function rowKey(frame: unknown): string | undefined {
+  if (!isRenderableFrame(frame)) return undefined;
+  if (frame.kind === "message") return `m:${frame.message.id}`;
+  return frame.kind === "tool-result" ? `r:${frame.result.toolCallId}` : undefined;
 }
 
-function withNewest(held: HeldPages, newest: HistoryPageFrames): HeldPages {
-  const [before, ...older] = held.pages;
-  if (before === undefined) return { ...held, pages: [newest] };
-  const shown = messageIds(newest.frames);
-  const kept = [...messageIds(before.frames)];
-  if (kept.every((id) => shown.has(id))) return { ...held, pages: [newest, ...older] };
-  if (kept.some((id) => shown.has(id))) return { ...held, pages: [newest, before, ...older] };
-  return { pages: [newest], prepended: held.prepended, replaced: held.replaced + 1 };
+function rowKeys(frames: readonly unknown[]): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const frame of frames) {
+    const key = rowKey(frame);
+    if (key !== undefined) keys.add(key);
+  }
+  return keys;
 }
 
-function conversationOf(pages: readonly HistoryPageFrames[]): AgentConversation {
-  const [newest, ...older] = pages;
-  let conversation = applyFrames(EMPTY_CONVERSATION, newest?.frames ?? []);
-  for (const page of older) conversation = mergeHistory(conversation, page.frames);
-  return conversation;
+function rowsBeside(frames: readonly unknown[], held: ReadonlySet<string>): unknown[] {
+  return frames.filter((frame) => {
+    const key = rowKey(frame);
+    return key !== undefined && !held.has(key);
+  });
+}
+
+function withNewest(held: HeldRows, newest: HistoryPageFrames): HeldRows {
+  const shown = rowKeys(newest.frames);
+  const before = [...rowKeys(held.newest ?? [])].filter((key) => key.startsWith("m:"));
+  if (before.length > 0 && !before.some((key) => shown.has(key))) {
+    return {
+      ...NOTHING_HELD,
+      earlier: newest.earlier,
+      newest: newest.frames,
+      replaced: held.replaced + 1,
+    };
+  }
+  const older = [...rowsBeside(held.newest ?? [], shown), ...rowsBeside(held.older, shown)];
+  return {
+    ...held,
+    earlier: older.length === 0 ? newest.earlier : held.earlier,
+    newest: newest.frames,
+    older,
+  };
+}
+
+function withEarlier(held: HeldRows, page: HistoryPageFrames): HeldRows {
+  const have = rowKeys([...(held.newest ?? []), ...held.older]);
+  return {
+    ...held,
+    earlier: page.earlier,
+    older: [...held.older, ...rowsBeside(page.frames, have)],
+    prepended: held.prepended + 1,
+  };
+}
+
+function conversationOf(held: HeldRows): AgentConversation {
+  const newest = applyFrames(EMPTY_CONVERSATION, held.newest ?? []);
+  return held.older.length === 0 ? newest : mergeHistory(newest, held.older);
 }
 
 export function useSubagentTranscript(
   sessionId: string,
   cursor: string,
-  entry: string
+  entry: string,
+  front: boolean
 ): SubagentTranscriptView {
-  const [held, setHeld] = useState<HeldPages>(NO_PAGES);
+  const [held, setHeld] = useState<HeldRows>(NOTHING_HELD);
   const [read, setRead] = useState<SubagentRead>("loading");
   const [attempt, setAttempt] = useState(0);
+  const [readFor, setReadFor] = useState<string | null>(null);
   const [earlierLoad, setEarlierLoad] = useState<"error" | "idle" | "loading">("idle");
+  const reading = useRef<AbortController | null>(null);
   const earlierRequest = useRef<AbortController | null>(null);
   const heldNow = useRef(held);
   useLayoutEffect(() => {
     heldNow.current = held;
   }, [held]);
 
+  const wanted = `${attempt}\n${entry}`;
   useEffect(() => {
+    if (!front || reading.current !== null || readFor === wanted) return;
     const request = new AbortController();
+    reading.current = request;
     void api
       .getAgentStreamHistory(sessionId, cursor, request.signal)
       .then((answer) => readHistoryPage(answer, sessionId))
@@ -79,34 +130,39 @@ export function useSubagentTranscript(
           if (request.signal.aborted) return;
           setRead(isAgentHistoryNoAnswer(error) ? "no-answer" : "failed");
         }
-      );
-    return () => request.abort();
-  }, [attempt, cursor, entry, sessionId]);
+      )
+      .finally(() => {
+        if (request.signal.aborted) return;
+        reading.current = null;
+        setReadFor(wanted);
+      });
+  }, [cursor, front, readFor, sessionId, wanted]);
 
-  useEffect(() => () => earlierRequest.current?.abort(), []);
+  useEffect(
+    () => () => {
+      reading.current?.abort();
+      reading.current = null;
+      earlierRequest.current?.abort();
+    },
+    []
+  );
 
-  const before = held.pages.at(-1)?.earlier;
   const loadEarlier = useCallback(
     async (beforePrepend: () => void) => {
-      const { pages, replaced } = heldNow.current;
-      const oldest = pages.at(-1);
-      if (typeof oldest?.earlier !== "string" || earlierRequest.current !== null) return;
+      const { earlier, replaced } = heldNow.current;
+      if (typeof earlier !== "string" || earlierRequest.current !== null) return;
       const request = new AbortController();
       earlierRequest.current = request;
       setEarlierLoad("loading");
       try {
         const page = readHistoryPage(
-          await api.getAgentStreamHistory(sessionId, oldest.earlier, request.signal),
+          await api.getAgentStreamHistory(sessionId, earlier, request.signal),
           sessionId
         );
         if (request.signal.aborted) return;
-        if (heldNow.current.replaced === replaced && heldNow.current.pages.at(-1) === oldest) {
+        if (heldNow.current.replaced === replaced) {
           beforePrepend();
-          setHeld((previous) => ({
-            ...previous,
-            pages: [...previous.pages, page],
-            prepended: previous.prepended + 1,
-          }));
+          setHeld((previous) => withEarlier(previous, page));
         }
         setEarlierLoad("idle");
       } catch {
@@ -118,10 +174,11 @@ export function useSubagentTranscript(
     [sessionId]
   );
 
-  const conversation = useMemo(() => conversationOf(held.pages), [held.pages]);
+  const conversation = useMemo(() => conversationOf(held), [held]);
+  const { earlier } = held;
   const earlierTurns = useMemo<EarlierTurns | undefined>(
     () =>
-      typeof before === "string"
+      typeof earlier === "string"
         ? {
             disabled: earlierLoad === "loading",
             error: earlierLoad === "error",
@@ -129,7 +186,7 @@ export function useSubagentTranscript(
             load: loadEarlier,
           }
         : undefined,
-    [before, earlierLoad, loadEarlier]
+    [earlier, earlierLoad, loadEarlier]
   );
   const retry = useCallback(() => {
     setRead("loading");
