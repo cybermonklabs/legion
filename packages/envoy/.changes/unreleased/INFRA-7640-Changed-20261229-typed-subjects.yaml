@@ -1,5 +1,5 @@
 kind: Changed
-body: Dispatch uses generated subject builders for document and project events, role destinations and its GitHub, Legion and kept-message filters, preserving their existing names.
+body: Dispatch uses subject builders for document and project events, role destinations and its GitHub, Legion and kept-message filters, preserving their existing names. Kept-message subjects stay in the bus package. The issue-update description no longer says that a managing architect can park a child waiting in todo.
 time: 2026-12-29T08:00:00Z
 custom:
   Issue: INFRA-7640

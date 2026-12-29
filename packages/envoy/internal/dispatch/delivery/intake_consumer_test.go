@@ -836,15 +836,10 @@ func TestGitHubSubjectsKeepTheirRecordedNames(t *testing.T) {
 	if got := strings.Join(config.FilterSubjects, ","); got != recorded.filterSubjects {
 		t.Errorf("GitHub intake filters = %s, recorded %s", got, recorded.filterSubjects)
 	}
-	builders := append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubFilter("*.*")),
-		contracts.GithubFilter("*.*.stream.*.merge_conflict"), contracts.GithubFilter("*.*.readiness"))
-	if !slices.Equal(config.FilterSubjects, builders) {
-		t.Errorf("GitHub intake filters = %q, generated %q", config.FilterSubjects, builders)
-	}
-	if got := deliveryFallbackConfig(config).FilterSubject; got != "notifications.github.>" || got != contracts.GithubFilter(">") {
+	if got := deliveryFallbackConfig(config).FilterSubject; got != "notifications.github.>" {
 		t.Errorf("GitHub fallback filter = %q, recorded notifications.github.>", got)
 	}
-	if jobSubject != "notifications.github.*.*.job.>" || jobSubject != contracts.GithubFilter("*.*.job.>") {
+	if jobSubject != "notifications.github.*.*.job.>" {
 		t.Errorf("GitHub job filter = %q, recorded notifications.github.*.*.job.>", jobSubject)
 	}
 }

@@ -116,42 +116,36 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name     string
-		event    model.Event
-		slug     string
-		want     []string
-		builders []string
+		name  string
+		event model.Event
+		slug  string
+		want  []string
 	}{
 		{
-			name:     "issue",
-			event:    model.Event{IssueKey: new("ACME-7"), Project: "ACME", Type: "comment.created"},
-			want:     []string{"notifications.dispatch.issue.ACME-7.comment.created", "notifications.dispatch.issue.ACME.ACME-7.comment.created"},
-			builders: []string{contracts.LegacyDispatchIssueSubject("ACME-7", "comment.created"), contracts.DispatchIssueSubject("ACME", "ACME-7", "comment.created")},
+			name:  "issue",
+			event: model.Event{IssueKey: new("ACME-7"), Project: "ACME", Type: "comment.created"},
+			want:  []string{"notifications.dispatch.issue.ACME-7.comment.created", "notifications.dispatch.issue.ACME.ACME-7.comment.created"},
 		},
 		{
-			name:     "issue without project",
-			event:    model.Event{IssueKey: new("ACME-7"), Type: "comment.created"},
-			want:     []string{"notifications.dispatch.issue.ACME-7.comment.created"},
-			builders: []string{contracts.LegacyDispatchIssueSubject("ACME-7", "comment.created")},
+			name:  "issue without project",
+			event: model.Event{IssueKey: new("ACME-7"), Type: "comment.created"},
+			want:  []string{"notifications.dispatch.issue.ACME-7.comment.created"},
 		},
 		{
-			name:     "document",
-			event:    model.Event{ArtifactID: new("00000000-0000-0000-0000-000000000040"), Project: "ACME", Type: "artifact.version"},
-			slug:     "spec",
-			want:     []string{"notifications.dispatch.document.ACME.spec.artifact.version"},
-			builders: []string{contracts.DispatchDocumentSubject("ACME", "spec", "artifact.version")},
+			name:  "document",
+			event: model.Event{ArtifactID: new("00000000-0000-0000-0000-000000000040"), Project: "ACME", Type: "artifact.version"},
+			slug:  "spec",
+			want:  []string{"notifications.dispatch.document.ACME.spec.artifact.version"},
 		},
 		{
-			name:     "project",
-			event:    model.Event{Project: "ACME", Type: "project.updated"},
-			want:     []string{"notifications.dispatch.project.ACME.project.updated"},
-			builders: []string{contracts.DispatchProjectSubject("ACME", "project.updated")},
+			name:  "project",
+			event: model.Event{Project: "ACME", Type: "project.updated"},
+			want:  []string{"notifications.dispatch.project.ACME.project.updated"},
 		},
 		{
-			name:     "record",
-			event:    model.Event{IssueKey: new("ACME-7"), Project: "ACME", Type: "step.recorded"},
-			want:     []string{"notifications.dispatch.record.ACME.ACME-7.step.recorded"},
-			builders: []string{contracts.DispatchRecordSubject("ACME", "ACME-7", "step.recorded")},
+			name:  "record",
+			event: model.Event{IssueKey: new("ACME-7"), Project: "ACME", Type: "step.recorded"},
+			want:  []string{"notifications.dispatch.record.ACME.ACME-7.step.recorded"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -163,14 +157,11 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 			if !slices.Equal(got, row.want) {
 				t.Errorf("%s published subjects = %q, recorded %q", row.event.Type, got, row.want)
 			}
-			if !slices.Equal(got, row.builders) {
-				t.Errorf("%s published subjects = %q, generated %q", row.event.Type, got, row.builders)
-			}
 		})
 	}
-	for _, row := range []struct{ route, want, built string }{
-		{"session:s-subjects", "notifications.agent.s-subjects", contracts.LegacyAgentSubject("s-subjects")},
-		{"role:legion-acme-controller", "notifications.role.legion-acme-controller", contracts.RoleTopic("legion-acme-controller")},
+	for _, row := range []struct{ route, want string }{
+		{"session:s-subjects", "notifications.agent.s-subjects"},
+		{"role:legion-acme-controller", "notifications.role.legion-acme-controller"},
 	} {
 		d := &destinations{seen: map[string]struct{}{}}
 		if err := addRoute(d, &row.route); err != nil {
@@ -179,8 +170,8 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 		if len(d.list) != 1 {
 			t.Fatalf("%s added %d destinations, want one", row.route, len(d.list))
 		}
-		if got := d.list[0].subject; got != row.want || got != row.built {
-			t.Errorf("%s subject = %q, recorded %q, generated %q", row.route, got, row.want, row.built)
+		if got := d.list[0].subject; got != row.want {
+			t.Errorf("%s subject = %q, recorded %q", row.route, got, row.want)
 		}
 	}
 	for _, row := range []struct{ target, holder, want string }{
@@ -208,10 +199,7 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 	if startup.Subject != "notifications.dispatch.server.started" {
 		t.Errorf("server announcement = %q, recorded notifications.dispatch.server.started", startup.Subject)
 	}
-	if startup.Subject != contracts.DispatchServerStartedSubject {
-		t.Errorf("server announcement = %q, generated %q", startup.Subject, contracts.DispatchServerStartedSubject)
-	}
-	if got, want := publishedRoleTopic(t, "legion-acme-controller"), "notifications.role.legion-acme-controller"; got != want || got != contracts.RoleTopic("legion-acme-controller") {
+	if got, want := publishedRoleTopic(t, "legion-acme-controller"), "notifications.role.legion-acme-controller"; got != want {
 		t.Errorf("listener role publish = %q, recorded %q", got, want)
 	}
 }

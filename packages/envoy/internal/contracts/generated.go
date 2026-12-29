@@ -1222,10 +1222,7 @@ func LegionWakeSubject(token string) string {
 	return "notifications.legion." + token + ".wake"
 }
 
-// LegionStateSuffix ends the state lane of every Legion deployment.
 // LegionStateSubject names one deployment's lane, or every deployment's lane for token "*".
-const LegionStateSuffix = ".state"
-
 func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
 }
@@ -1249,16 +1246,6 @@ func MergeBotRunSubject(token, event string) string {
 // GithubFilter names a GitHub subject filter without sanitizing its wildcards.
 func GithubFilter(pattern string) string {
 	return "notifications.github." + pattern
-}
-
-// KeptFilter names a filter on the listener's kept lanes.
-func KeptFilter(pattern string) string {
-	return "notifications.envoy.kept." + pattern
-}
-
-// KeptRoleSubject names a role's default kept lane.
-func KeptRoleSubject(role string) string {
-	return "notifications.envoy.kept.role." + role
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one

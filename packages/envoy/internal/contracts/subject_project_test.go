@@ -161,8 +161,6 @@ func TestTheGeneratedBuildersWriteTheSharedFixturesNames(t *testing.T) {
 		"dispatchProjectSubject":  func(args []string) string { return DispatchProjectSubject(args[0], args[1]) },
 		"roleTopic":               func(args []string) string { return RoleTopic(args[0]) },
 		"githubFilter":            func(args []string) string { return GithubFilter(args[0]) },
-		"keptFilter":              func(args []string) string { return KeptFilter(args[0]) },
-		"keptRoleSubject":         func(args []string) string { return KeptRoleSubject(args[0]) },
 		"agentSubject":            func(args []string) string { return AgentSubject(args[0], args[1]) },
 		"legacyAgentSubject":      func(args []string) string { return LegacyAgentSubject(args[0]) },
 		"roleSubject":             func(args []string) string { return RoleSubject(args[0], args[1]) },

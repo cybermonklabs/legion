@@ -249,9 +249,6 @@ import {
   dispatchProjectSubject,
   dispatchRecordSubject,
   githubFilter,
-  keptFilter,
-  keptRoleSubject,
-  LEGION_STATE_SUFFIX,
   LEGION_WORKER_SUFFIX,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
@@ -373,14 +370,7 @@ const dispatchProjectSubjectText = goConcat(
 const githubFilterText = goConcat(splitAtSentinels(githubFilter(filterSentinel), filterSentinel), [
   "pattern",
 ]);
-const keptFilterText = goConcat(splitAtSentinels(keptFilter(filterSentinel), filterSentinel), [
-  "pattern",
-]);
 const roleSentinel = "zzrolezz";
-const keptRoleSubjectText = goConcat(
-  splitAtSentinels(keptRoleSubject(roleSentinel), roleSentinel),
-  ["role"]
-);
 const dispatchIssueSubjectText = goConcat(
   splitAtSentinels(
     dispatchIssueSubject(projectSentinel, issueSentinel, typeSentinel),
@@ -1525,10 +1515,7 @@ func LegionWakeSubject(token string) string {
 	return ${legionWakeSubjectText}
 }
 
-// LegionStateSuffix ends the state lane of every Legion deployment.
 // LegionStateSubject names one deployment's lane, or every deployment's lane for token "*".
-const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
-
 func LegionStateSubject(token string) string {
 	return ${legionStateSubjectText}
 }
@@ -1552,16 +1539,6 @@ func MergeBotRunSubject(token, event string) string {
 // GithubFilter names a GitHub subject filter without sanitizing its wildcards.
 func GithubFilter(pattern string) string {
 	return ${githubFilterText}
-}
-
-// KeptFilter names a filter on the listener's kept lanes.
-func KeptFilter(pattern string) string {
-	return ${keptFilterText}
-}
-
-// KeptRoleSubject names a role's default kept lane.
-func KeptRoleSubject(role string) string {
-	return ${keptRoleSubjectText}
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one

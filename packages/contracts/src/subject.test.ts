@@ -9,8 +9,6 @@ import {
   dispatchProjectSubject,
   dispatchRecordSubject,
   githubFilter,
-  keptFilter,
-  keptRoleSubject,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
@@ -38,8 +36,6 @@ const builders: Record<string, (...args: string[]) => string> = {
     dispatchDocumentSubject(project, slug, type),
   dispatchProjectSubject: (project = "", type = "") => dispatchProjectSubject(project, type),
   githubFilter: (pattern = "") => githubFilter(pattern),
-  keptFilter: (pattern = "") => keptFilter(pattern),
-  keptRoleSubject: (role = "") => keptRoleSubject(role),
   dispatchRecordSubject: (project = "", key = "", type = "") =>
     dispatchRecordSubject(project, key, type),
   agentSubject: (project = "", session = "") => agentSubject(project, session),

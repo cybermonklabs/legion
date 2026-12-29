@@ -203,14 +203,6 @@ export function githubFilter(pattern: string): string {
   return `${GITHUB_TOPIC_PREFIX}${pattern}`;
 }
 
-export function keptFilter(pattern: string): string {
-  return `notifications.envoy.kept.${pattern}`;
-}
-
-export function keptRoleSubject(role: string): string {
-  return `notifications.envoy.kept.role.${role}`;
-}
-
 export const GITHUB_CI_KIND = "ci" as const;
 
 export const GITHUB_STREAM_KIND = "stream" as const;

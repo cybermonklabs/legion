@@ -89,21 +89,6 @@
       "want": "notifications.github.>"
     },
     {
-      "fn": "keptFilter",
-      "args": ["expired.>"],
-      "want": "notifications.envoy.kept.expired.>"
-    },
-    {
-      "fn": "keptRoleSubject",
-      "args": ["legion-acme-controller"],
-      "want": "notifications.envoy.kept.role.legion-acme-controller"
-    },
-    {
-      "fn": "keptFilter",
-      "args": [">"],
-      "want": "notifications.envoy.kept.>"
-    },
-    {
       "fn": "legionStateSubject",
       "args": ["*"],
       "want": "notifications.legion.*.state"
