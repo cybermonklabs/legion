@@ -17,9 +17,7 @@ Send work that falls short of the approved spec back for correction. Before acce
 
 ### Write the spec
 
-On an issue with no parent where a person has written in its conversation tree, hold the interview of step 1 in that tree as `skill://dispatch-writing-specs` says, in place of `skill://brainstorming`.
-Put the Design of step 3 in the plan.
-Skip steps 4 and 5: the person accepts each requirement and check in the tree.
+On an issue with no parent where a person has written in its conversation tree, hold the interview of step 1 in that tree as `skill://dispatch-writing-specs` says, in place of `skill://brainstorming`; put the Design of step 3 in the plan; and skip steps 4 and 5, since the person accepts each requirement and check in the tree.
 
 1. **Interview.** Read the root `STRATEGY.md` and `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each affected component, and any design sources named by your repository's architect role instructions, where they exist. Use `skill://brainstorming` to get intent, requirements and checks. Show user-facing changes in a mockup or running build. If the order of concurrent actions could break a requirement, model how the system behaves in the relevant orders.
 2. **Research before design.** Use `skill://dispatching-parallel-agents`. Get one answer from each of four fresh subagents before choosing the design:

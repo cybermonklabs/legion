@@ -1,6 +1,6 @@
 ---
 name: dispatch-writing-specs
-description: "Use when writing or changing a spec (including its verification) or its implementation plan in a session with Dispatch, also when a person posts or answers in an issue's conversation tree."
+description: "Use when writing or changing a spec (including its verification) or its implementation plan in a session with Dispatch, also when a person posts or answers in the conversation tree of an issue with no parent."
 metadata:
   plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
 ---
@@ -10,9 +10,9 @@ metadata:
 Agree on the design in Dispatch.
 Brainstorming covers the design.
 
-**Done when:** The spec states the agreed outcomes and limits, and `verification.md` names the evidence and failures for them.
+On an issue with no parent where a person has written in its conversation tree (the post's event names `under`), read `skill://dispatch-writing-specs/references/conversation-tree.md` now and follow it in place of everything here before "The plan".
 
-On an issue with no parent where a person has written in its conversation tree (the post's event names `under`), read `skill://dispatch-writing-specs/references/conversation-tree.md` now and follow it in place of every section before "The plan".
+**Done when:** The spec states the agreed outcomes and limits, and `verification.md` names the evidence and failures for them.
 
 ## The conversation
 

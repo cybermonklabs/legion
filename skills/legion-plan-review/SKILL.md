@@ -24,7 +24,7 @@ No blocker makes the work impossible, and the architect has answered each questi
    | --- | --- | --- |
    | The document (first round only) | `skill://ce-doc-review` with `mode:non-interactive` and its copy's path | Its own copy of the plan. |
    | The goal and each requirement | `task(agent="plan-reviewer")` | The plan version, the agreed spec and its checks: its Verification document, or the accepted check nodes where the spec is written in the issue's conversation tree. Identify the owner's task block. Exclude that task from review and check that each other task block names it as `parent`. |
-   | The architecture | `task(agent="plan-reviewer")`, for architecture alone | The plan, the spec's Design and the implementations and guides it cites. Give the components' `ARCHITECTURE.md` files and the relevant parts of the project's product description. |
+   | The architecture | `task(agent="plan-reviewer")`, for architecture alone | The plan, the Design and the implementations and guides it cites. Give the components' `ARCHITECTURE.md` files and the relevant parts of the project's product description. |
    | The feedback loop | `task(agent="fresh-reader")`. Copy the four questions and finding criteria from `skill://legion-fast-feedback/references/plan-review.md` into the brief. | The plan and the measured durations of the repository's CI and each named check. |
 
    Ask the architecture lens to:
