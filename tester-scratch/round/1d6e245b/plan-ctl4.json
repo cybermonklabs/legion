@@ -1,0 +1,765 @@
+{
+ "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+ "tree": "8fe07022ddc1034b6495339793274a8219383adb",
+ "positive": [],
+ "controls": [
+  {
+   "label": "c01",
+   "mutant": "c01",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches",
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.PublishBatchAsync"
+   ]
+  },
+  {
+   "label": "c02",
+   "mutant": "c02",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.publishBatch"
+   ]
+  },
+  {
+   "label": "c04",
+   "mutant": "c04",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func batchMessage"
+   ]
+  },
+  {
+   "label": "c08",
+   "mutant": "c08",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnOldServerGetsNoFastBatch"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.batchGate"
+   ]
+  },
+  {
+   "label": "c09",
+   "mutant": "c09",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnOldServerGetsNoFastBatch",
+    "TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.batchGate"
+   ]
+  },
+  {
+   "label": "c10",
+   "mutant": "c10",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func DialReplyPath"
+   ]
+  },
+  {
+   "label": "c11",
+   "mutant": "c11",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+    "TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ]
+  },
+  {
+   "label": "c12",
+   "mutant": "c12",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestALostOutboxConnectionLeavesDispatchReady"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ]
+  },
+  {
+   "label": "c13",
+   "mutant": "c13",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func openReplyPath"
+   ]
+  },
+  {
+   "label": "c14",
+   "mutant": "c14",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/async.go: func Client.fencedWindowUntil"
+   ]
+  },
+  {
+   "label": "c15",
+   "mutant": "c15",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestTheReplyPathStateTable"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func replyRecord.apply"
+   ]
+  },
+  {
+   "label": "c16",
+   "mutant": "c16",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestALostOutboxConnectionLeavesDispatchReady"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ]
+  },
+  {
+   "label": "c17",
+   "mutant": "c17",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/window_answers.go: func answerSlot.give",
+    "internal/bus/window_answers.go: func answerBook.stop"
+   ]
+  },
+  {
+   "label": "c18",
+   "mutant": "c18",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func replyRecord.apply"
+   ]
+  },
+  {
+   "label": "c19",
+   "mutant": "c19",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPath.refused",
+    "internal/bus/reply_path.go: type replyRecord",
+    "internal/bus/reply_path.go: func replyRecord.apply"
+   ]
+  },
+  {
+   "label": "c20",
+   "mutant": "c20",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestEveryEventCommittedBeforeATakeGoesAlone",
+    "TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.publish"
+   ]
+  },
+  {
+   "label": "c20b",
+   "mutant": "c20b",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: type Outbox",
+    "internal/dispatch/outbox/lease.go: func Outbox.publish"
+   ]
+  },
+  {
+   "label": "c21",
+   "mutant": "c21",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/duty/hold.go: const 2",
+    "internal/dispatch/duty/hold.go: type Hold",
+    "internal/dispatch/duty/hold.go: func TryHold",
+    "internal/dispatch/outbox/lease.go: func Outbox.publish"
+   ]
+  },
+  {
+   "label": "c22",
+   "mutant": "c22",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.scan"
+   ]
+  },
+  {
+   "label": "c24",
+   "mutant": "c24",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch_read.go: const readBatchSQL",
+    "internal/dispatch/outbox/batch_read.go: func readRows"
+   ]
+  },
+  {
+   "label": "c26",
+   "mutant": "c26",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATakeThatCannotReadThePriorSendsSendsNothing"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func Outbox.readPriorSends"
+   ]
+  },
+  {
+   "label": "c29",
+   "mutant": "c29",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID",
+    "TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "cmd/dispatch/startup_message_bus.go: func outboxReplies",
+    "internal/bus/reply_path.go: func ReplyPath.WindowUntil"
+   ]
+  },
+  {
+   "label": "x06",
+   "mutant": "x06",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch_read.go: const readBatchSQL"
+   ]
+  },
+  {
+   "label": "x07",
+   "mutant": "x07",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "cmd/dispatch/startup_message_bus.go: func outboxReplies"
+   ]
+  },
+  {
+   "label": "x08",
+   "mutant": "x08",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPath.WindowUntil"
+   ]
+  },
+  {
+   "label": "x11",
+   "mutant": "x11",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestAFastBatchWhoseCloseIsRefusedOnItsLiveConnectionLeavesNoSubscription"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.finishClose"
+   ]
+  },
+  {
+   "label": "x12",
+   "mutant": "x12",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStandbyWhoseConnectionIsConfirmedAsItReadsItTakesTheHold"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.standby"
+   ]
+  },
+  {
+   "label": "x13",
+   "mutant": "x13",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestALostFastBatchIsEndedWithNoWriteOnItsSubject",
+    "TestAFastBatchCutAgainBeforeItsCloseLeavesNoSubscription"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.finishClose"
+   ]
+  },
+  {
+   "label": "c30",
+   "mutant": "c30",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ]
+  },
+  {
+   "label": "c31",
+   "mutant": "c31",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPathStatus.Ready"
+   ]
+  },
+  {
+   "label": "x14",
+   "mutant": "x14",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPath.applyLocked"
+   ]
+  },
+  {
+   "label": "x15",
+   "mutant": "x15",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestTheReplyPathStateTable"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reply_path.go: func ReplyPath.applyLocked"
+   ]
+  },
+  {
+   "label": "x10",
+   "mutant": "x10",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/plan_chains.go: func planChains"
+   ]
+  },
+  {
+   "label": "x01",
+   "mutant": "x01",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func publishBatch"
+   ]
+  },
+  {
+   "label": "x03",
+   "mutant": "x03",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEarlierTakeThatLandsLateEndsTheTurn",
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch_read.go: func readRows"
+   ]
+  },
+  {
+   "label": "x04",
+   "mutant": "x04",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.startTurn"
+   ]
+  },
+  {
+   "label": "w1",
+   "mutant": "w1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder"
+   ],
+   "args": [
+    "-timeout",
+    "180s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.wakeOnConnectionChange"
+   ]
+  },
+  {
+   "label": "s1",
+   "mutant": "s1",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestAnUpdateOfTheStreamKeepsAllowBatched",
+    "TestTheKeeperKeepsAllowBatched",
+    "TestTheSwitchOfRetentionKeepsAllowBatched",
+    "TestAStreamOfTheGenerationBeforeKeepsAllowBatched"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/stream.go: func updateStream"
+   ]
+  },
+  {
+   "label": "s2",
+   "mutant": "s2",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestTheListenerSetsNoAllowBatchedOfItsOwn"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/reconnecting.go: func namedRequests.updateStreamServed"
+   ]
+  },
+  {
+   "label": "s3",
+   "mutant": "s3",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/bus/stream.go: func Client.connectedDefaultsAnUnsetCap"
+   ]
+  },
+  {
+   "label": "z1",
+   "mutant": "z1",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept"
+   ]
+  },
+  {
+   "label": "k1",
+   "mutant": "k1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept"
+   ]
+  },
+  {
+   "label": "k2",
+   "mutant": "k2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept",
+    "internal/dispatch/outbox/stop_pass.go: func stopPass"
+   ]
+  },
+  {
+   "label": "k3",
+   "mutant": "k3",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept"
+   ]
+  },
+  {
+   "label": "k4",
+   "mutant": "k4",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept"
+   ]
+  },
+  {
+   "label": "r1",
+   "mutant": "r1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner"
+   ],
+   "args": [
+    "-timeout",
+    "180s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.scan"
+   ]
+  },
+  {
+   "label": "r2",
+   "mutant": "r2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAScanAnotherBatchsFailureEndsStillNamesNATSLost"
+   ],
+   "args": [
+    "-timeout",
+    "180s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lease.go: func Outbox.scan"
+   ]
+  },
+  {
+   "label": "g2",
+   "mutant": "g2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/intents_copy.go: func decideIntentCopy"
+   ]
+  },
+  {
+   "label": "p1",
+   "mutant": "p1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOwe"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/plan_chains.go: func planChains"
+   ]
+  }
+ ]
+}

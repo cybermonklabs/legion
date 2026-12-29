@@ -1,0 +1,99 @@
+{
+ "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+ "tree": "8fe07022ddc1034b6495339793274a8219383adb",
+ "positive": [
+  {
+   "label": "pos-natsgrant",
+   "pkg": "natsgrant",
+   "roots": [
+    "TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs",
+    "TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox",
+    "TestOnlyDispatchsGrantReachesItsOutboxInbox"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "edited-natsgrant",
+   "pkg": "natsgrant",
+   "args": [
+    "-race",
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestEveryReplyPrefixIsUnderTheReplyRoot"
+   ]
+  },
+  {
+   "label": "edited-api",
+   "pkg": "internal/dispatch/api",
+   "args": [
+    "-tags",
+    "testhooks",
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending"
+   ]
+  },
+  {
+   "label": "pos-containment",
+   "pkg": "core",
+   "sub": "infra",
+   "roots": [
+    "TestNoPushConsumerReachesDispatchsOutboxInbox",
+    "TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox"
+   ],
+   "args": [
+    "-timeout",
+    "1200s"
+   ]
+  },
+  {
+   "label": "pos-aws",
+   "pkg": "aws",
+   "sub": "infra",
+   "roots": [
+    "TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox",
+    "TestDispatchHoldsBackARefusedReleaseOnlyThroughTheTargetGroup",
+    "TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox"
+   ],
+   "args": [
+    "-timeout",
+    "1200s"
+   ]
+  },
+  {
+   "label": "pos-gcp",
+   "pkg": "gcp",
+   "sub": "infra",
+   "roots": [
+    "TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox",
+    "TestTheMigrateJobGetsTheMachineIDOnlyWithOwnReplyInbox"
+   ],
+   "args": [
+    "-timeout",
+    "1200s"
+   ]
+  },
+  {
+   "label": "exit-deadline",
+   "pkg": "internal/dispatch/api",
+   "roots": [
+    "TestDispatchQueuedPublishesStopWaitingAtExitDeadline"
+   ],
+   "args": [
+    "-tags",
+    "testhooks",
+    "-timeout",
+    "900s"
+   ]
+  }
+ ],
+ "controls": []
+}

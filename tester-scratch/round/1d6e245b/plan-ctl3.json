@@ -1,0 +1,195 @@
+{
+ "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+ "tree": "8fe07022ddc1034b6495339793274a8219383adb",
+ "positive": [],
+ "controls": [
+  {
+   "label": "c06",
+   "mutant": "c06",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    "want the next 20 events one covered batch"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ]
+  },
+  {
+   "label": "c28",
+   "mutant": "c28",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing",
+    "TestAnEarlierTakeThatLandsLateEndsTheTurn"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    "want it fenced by its record",
+    "the turn whose take was written over ended "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch_read.go: const readBatchSQL",
+    "internal/dispatch/outbox/batch_read.go: func readRows",
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ]
+  },
+  {
+   "label": "j01",
+   "mutant": "j01",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "edits": [
+    "cmd/dispatch/startup_outbox.go: func startupState.startOutbox"
+   ]
+  },
+  {
+   "label": "m3",
+   "mutant": "m3",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "envoy_dispatch_outbox_events_published_total = "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ]
+  },
+  {
+   "label": "tw2",
+   "mutant": "tw2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "fails": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope/in_a_run"
+   ],
+   "says": [
+    "in a batch and "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/stand_in.go: func Deps.replaceRefused"
+   ]
+  },
+  {
+   "label": "f32w",
+   "mutant": "f32w",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "the sends made alone are "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ]
+  },
+  {
+   "label": "f34c",
+   "mutant": "f34c",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedRunOfCopiesReplaysItsRestInOrder"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "with the 5th lost, want the first 4 alone"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.PublishBatchAsync"
+   ]
+  },
+  {
+   "label": "f36m",
+   "mutant": "f36m",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    ", want each but the comment its mention delivered, once and in order: "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ]
+  },
+  {
+   "label": "n4",
+   "mutant": "n4",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "fails": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope/in_a_run"
+   ],
+   "says": [
+    " sends are timed as "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ]
+  },
+  {
+   "label": "x05",
+   "mutant": "x05",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass",
+    "TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    " events no process had sent"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.note"
+   ]
+  }
+ ]
+}

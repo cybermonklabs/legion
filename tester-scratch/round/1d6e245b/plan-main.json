@@ -1,0 +1,112 @@
+{
+ "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+ "tree": "8fe07022ddc1034b6495339793274a8219383adb",
+ "positive": [
+  {
+   "label": "mp-outbox",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAFrozenPublisherSendsNothingWhenItResumes",
+    "TestAKilledPublisherIsReplacedWithin10Seconds",
+    "TestAPublisherCutFromNATSHandsOverWithin10Seconds",
+    "TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder",
+    "TestEachSessionTakesEachEventOnceAndInOrderAcrossTwoProcesses",
+    "TestEveryProcessOfAPairReportsALostStream",
+    "TestOneProcessPublishesTheOutboxAtATime"
+   ],
+   "args": [
+    "-tags",
+    "multiprocess,testhooks",
+    "-timeout",
+    "2400s",
+    "-count=1"
+   ]
+  },
+  {
+   "label": "ext-floor",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAProcessAtEveryFloorDoesItsWork"
+   ],
+   "args": [
+    "-tags",
+    "multiprocess,testhooks",
+    "-timeout",
+    "600s"
+   ]
+  },
+  {
+   "label": "meet-kill",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestADeliveryAKilledProcessLeftPendingIsSentByTheOther"
+   ],
+   "args": [
+    "-tags",
+    "multiprocess,testhooks",
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "pos-cmd-dispatch",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAControllersClaimWakesItsPendingFeedAfterDispatchsSharedConnectionIsReplaced",
+    "TestAControllersClaimWakesItsPendingFeedOnDispatchsOwnWiring",
+    "TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed",
+    "TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox",
+    "TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone",
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain",
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut",
+    "TestALostOutboxConnectionLeavesDispatchReady",
+    "TestAProcessReportsASilentNATSCutWithinSeconds",
+    "TestAProcessStartedWhileNATSIsDownServesAndConnectsLater",
+    "TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther",
+    "TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt",
+    "TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished",
+    "TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady",
+    "TestAnAcknowledgedSendIsObservedInTheSendHistogram",
+    "TestOnlyTheOutboxsConnectionTakesDispatchsInbox",
+    "TestShutdownWaitsForTheOutboxToReleaseThePublisherHold",
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID",
+    "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-tags",
+    "testhooks",
+    "-timeout",
+    "1200s"
+   ]
+  },
+  {
+   "label": "pos-roles",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox"
+   ],
+   "args": [
+    "-tags",
+    "multiprocess,testhooks",
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "edited-cmd",
+   "pkg": "cmd/dispatch",
+   "args": [
+    "-tags",
+    "testhooks",
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
+    "TestHealthzReportsAnUnstampedCommitAsNull"
+   ]
+  }
+ ],
+ "controls": []
+}

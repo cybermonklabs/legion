@@ -1,0 +1,241 @@
+{
+ "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+ "tree": "8fe07022ddc1034b6495339793274a8219383adb",
+ "positive": [
+  {
+   "label": "counts",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes",
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "900s"
+   ],
+   "laid": "counts"
+  }
+ ],
+ "controls": [
+  {
+   "label": "c03",
+   "mutant": "c03",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    ", want each once in order "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains"
+   ]
+  },
+  {
+   "label": "c07",
+   "mutant": "c07",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    " items, outcome "
+   ],
+   "fails": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend/role_forward"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains",
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ]
+  },
+  {
+   "label": "x09",
+   "mutant": "x09",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    "want the 20 events the first attempt sent one at a time and the 5 new ones as one covered batch"
+   ],
+   "fails": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend/lost_answer"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains"
+   ]
+  },
+  {
+   "label": "m1",
+   "mutant": "m1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes",
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    " send times under owner_topic and "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ]
+  },
+  {
+   "label": "p2",
+   "mutant": "p2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoredCopyKeepsTheOldFormsIdAndOrder"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains"
+   ]
+  },
+  {
+   "label": "f32",
+   "mutant": "f32",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALanesCopiesStayBehindATopicPublishThatWasLost"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "before the outbox read a topic answer, want at most the first event's"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ]
+  },
+  {
+   "label": "f33",
+   "mutant": "f33",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAWakeWhoseAnswerWasLostGoesAgainAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "whose wake may be stored, went in a fast batch on "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.note"
+   ]
+  },
+  {
+   "label": "f35",
+   "mutant": "f35",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASendToAnyDestinationCountsItsEventAsSent",
+    "TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "fails": [
+    "TestASendToAnyDestinationCountsItsEventAsSent/a_wake_that_has_no_answer",
+    "TestASendToAnyDestinationCountsItsEventAsSent/a_session's_copy_that_has_no_answer",
+    "TestASendToAnyDestinationCountsItsEventAsSent/a_wake_that_arrived",
+    "TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass"
+   ],
+   "says": [
+    "counts as sent before: ",
+    ", whose wake is stored, alone and the rest in a run"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.note"
+   ]
+  },
+  {
+   "label": "f36u",
+   "mutant": "f36u",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "fails": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone/a_role_forward_to_the_same_session",
+    "TestALaneRunEndsBeforeASendThatGoesAlone/a_delivery_intent",
+    "TestALaneRunEndsBeforeASendThatGoesAlone/a_copy_decided_behind_a_mention"
+   ],
+   "says": [
+    " in the 4th place, want "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ]
+  },
+  {
+   "label": "n9",
+   "mutant": "n9",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "fails": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone/a_copy_on_another_form_of_the_session's_name"
+   ],
+   "says": [
+    " in the 4th place, want "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ]
+  },
+  {
+   "label": "gh1",
+   "mutant": "gh1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "the record without the hold states "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/delivered_graph.go: func deliveredGraph"
+   ]
+  }
+ ]
+}

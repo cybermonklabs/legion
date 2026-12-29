@@ -1,0 +1,231 @@
+{
+ "head": "1d6e245b972299516b633d2fd1dd0d8841238f46",
+ "tree": "8fe07022ddc1034b6495339793274a8219383adb",
+ "positive": [
+  {
+   "label": "fanout",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAnOwnerWhoseEventsWakeManyIssuesSendsEachWakeOnceInOrder"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "600s"
+   ],
+   "laid": "fanout"
+  }
+ ],
+ "controls": [
+  {
+   "label": "c05",
+   "mutant": "c05",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    " items, outcome "
+   ],
+   "fails": [
+    "TestALaneWindowKeepsItsOrderThroughAFailedSend/past_the_max_payload"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.publishBatch",
+    "internal/dispatch/outbox/lane_batch.go: func issueRun"
+   ]
+  },
+  {
+   "label": "c25",
+   "mutant": "c25",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchAnsweredAfterATakeOverMarksNothing"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    "want it unmarked with nothing scheduled"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ]
+  },
+  {
+   "label": "x02",
+   "mutant": "x02",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchAnsweredAfterATakeOverMarksNothing",
+    "TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "says": [
+    " reached, want nothing"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ]
+  },
+  {
+   "label": "m2",
+   "mutant": "m2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAStoppedWindowCountsEachEventOnce"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    " send times under owner_topic and "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/batch.go: func sendChains"
+   ]
+  },
+  {
+   "label": "tw1",
+   "mutant": "tw1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "fails": [
+    "TestATaskWakeGoesOutAsItsOwnEnvelope/in_a_run"
+   ],
+   "says": [
+    "in a batch and "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/stand_in.go: func routedEnvelope"
+   ]
+  },
+  {
+   "label": "f32u",
+   "mutant": "f32u",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "fails": [
+    "TestALaneRunEndsBeforeASendThatGoesAlone/a_copy_whose_topic_send_has_no_answer"
+   ],
+   "says": [
+    " in the 4th place, want "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ]
+  },
+  {
+   "label": "f34w",
+   "mutant": "f34w",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedRunOfCopiesReplaysItsRestInOrder"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "with the 5th lost, want the first 4 alone"
+   ],
+   "edits": [
+    "internal/bus/window_batch.go: func window.PublishBatchAsync"
+   ]
+  },
+  {
+   "label": "f36f",
+   "mutant": "f36f",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    ": neither the forward ",
+    " forwarded and event "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ]
+  },
+  {
+   "label": "n2",
+   "mutant": "n2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAWakeWhoseAnswerWasLostGoesAgainAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "whose wake may be stored, went in a fast batch on "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/lane_batch.go: func chainSend.batchable"
+   ]
+  },
+  {
+   "label": "c23",
+   "mutant": "c23",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    ", which may have been sent before, went in a fast batch on "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/prior_sends.go: func priorSends.note"
+   ]
+  },
+  {
+   "label": "gh2",
+   "mutant": "gh2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "says": [
+    "the record without the hold states "
+   ],
+   "edits": [
+    "internal/dispatch/outbox/publisher.go: func recordBatch"
+   ]
+  }
+ ]
+}
