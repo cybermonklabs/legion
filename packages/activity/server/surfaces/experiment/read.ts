@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { canonicalCost } from "../../../shared/canonical-cost";
 import { type Coverage, sessionsBeingAddedSource } from "../../../shared/contract";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
@@ -714,10 +715,15 @@ export function readExperiment(
             reason: callsReadReason(costed, read, held),
           };
   const costReason = tools.state === "costed" ? costGap(totalGap, "window") : tools.reason;
-  const costTotal: Total =
+  const roundedCost =
     costReason === null
-      ? { value: [...costs.values()].reduce((sum, value) => sum + value, 0), reason: null }
-      : { value: null, reason: costReason };
+      ? canonicalCost([...costs.values()].reduce((sum, value) => sum + value, 0))
+      : { micros: null, reason: costReason };
+  const costTotal: Total =
+    roundedCost.micros === null
+      ? { value: null, reason: roundedCost.reason }
+      : { value: roundedCost.displayed, reason: null };
+
   const { graded, source: gradeSource } = readGraded(
     db,
     scope.ids,

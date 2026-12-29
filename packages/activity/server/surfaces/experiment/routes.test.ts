@@ -727,6 +727,43 @@ function measuredPair() {
   return model;
 }
 
+test.each([
+  ["positive half a micro-dollar", 0.0000005, 0, 0.000001],
+  ["negative half a micro-dollar", -0.0000005, 0, -0.000001],
+  ["one micro-dollar", 0.000001, 0, 0.000001],
+  ["two quarter micro-dollars", 0.00000025, 0.00000025, 0.000001],
+] as const)("the item canonicalizes the total for %s", async (_name, first, second, expected) => {
+  using model = measuredPair();
+  model.db.run("UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE ? END", [
+    first,
+    second,
+  ]);
+  const { status, body } = await item(model, fullWindow);
+  expect(status).toBe(200);
+  expect(body.delivered.proofs).toBe(1);
+  expect(body.cost).toMatchObject({ usd: expected, usdReason: null });
+  expect(body.perProof).toMatchObject({ usd: expected, usdReason: null });
+});
+
+test.each([8_589_934_592, -8_589_934_592])(
+  "the item explains an unrepresentable model cost of %s",
+  async (amount) => {
+    using model = measuredPair();
+    model.db.run(
+      "UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE 0 END",
+      [amount]
+    );
+    const { status, body } = await item(model, fullWindow);
+    expect(status).toBe(200);
+    expect(body.delivered.proofs).toBe(1);
+    expect(body.tools.state).toBe("costed");
+    expect(body.cost?.usd).toBeNull();
+    expect(body.cost?.usdReason).toMatch(/\S/);
+    expect(body.perProof.usd).toBeNull();
+    expect(body.perProof.usdReason).toBe(body.cost?.usdReason ?? null);
+  }
+);
+
 test("an unread host does not hide tool time for sessions on a host whose calls were read", async () => {
   using model = measuredPair();
   toolHour(model, uncounted, day.from + hour);

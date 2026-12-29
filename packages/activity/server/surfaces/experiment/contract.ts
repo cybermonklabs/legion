@@ -5,7 +5,7 @@ import { timePartsSchema } from "../../../shared/timeline";
 
 const count = z.int().nonnegative();
 const milliseconds = z.number().nonnegative();
-const dollars = z.number().nonnegative();
+const dollars = z.number();
 
 /** A class of tool call as the pipeline names it, and its time. */
 const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds });
