@@ -335,6 +335,23 @@ export function ownerConflictProblems(
             (ref.kind === "block" && ref.item === undefined)
           ? ref.id
           : undefined;
+  const under = optionalString(args, "under");
+  const underOwner = under === undefined ? undefined : parseDispatchRef(under)?.owner;
+  if (underOwner?.kind === "issue") {
+    const named =
+      issue !== undefined
+        ? nativeIssueKeyPattern.test(issue) && issue !== underOwner.issue
+          ? `issue ${issue}`
+          : undefined
+        : ref?.owner.kind === "issue" && ref.owner.issue !== underOwner.issue
+          ? `ref ${refText}`
+          : undefined;
+    if (named !== undefined) {
+      problems.push(
+        `${named} and under ${under} name two issues; --under ${under} alone writes on ${underOwner.issue}`
+      );
+    }
+  }
   if (ref !== null && refText !== undefined) {
     const refOwner = refOwnerName(ref);
     if (
@@ -613,14 +630,23 @@ export async function resolveOwnerArguments(
   if (tool === "dispatch_spec_form" && typeof args["root"] === "string") {
     return { args, ref, owner: null };
   }
+  const underOwner =
+    (tool === "dispatch_ask" || tool === "dispatch_comment") && typeof args.under === "string"
+      ? parseDispatchRef(args.under)?.owner
+      : undefined;
+  if (underOwner?.kind === "issue") {
+    return { args: { ...args, issue: underOwner.issue }, ref, owner: underOwner };
+  }
   const legionIssue = (context.env ?? process.env).LEGION_ISSUE;
   if (!legionIssue) {
     problems.push(
-      tool === "dispatch_comment" &&
-        typeof replyTo === "string" &&
-        normalizeUUID(replyTo) === undefined
-        ? `${ownerRequiredProblem}, or give reply_to a whole comment id, which needs neither`
-        : ownerRequiredProblem
+      (tool === "dispatch_ask" || tool === "dispatch_comment") && typeof args.under === "string"
+        ? `under ${JSON.stringify(args.under)} names no issue, so ${ownerRequiredProblem}`
+        : tool === "dispatch_comment" &&
+            typeof replyTo === "string" &&
+            normalizeUUID(replyTo) === undefined
+          ? `${ownerRequiredProblem}, or give reply_to a whole comment id, which needs neither`
+          : ownerRequiredProblem
     );
     return { args, ref, owner: null, ownerMissing: true };
   }

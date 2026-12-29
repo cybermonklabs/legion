@@ -16,7 +16,7 @@ import (
 var workflowAsksSQL = `
 	select a.id::text, a.kind, a.state, a.author, a.question, a.options, a.multiple, a.answer, a.resolution,
 	       a.approval, ` + inboxsql.AskedOfPersonExpression + `,
-	       case when latest.id = a.handed_back_reply_id then 'human' else coalesce(latest.turn, 'human') end,
+	       case when latest.id = a.handed_back_reply_id then 'human' else coalesce(latest.turn, a.turn, 'human') end,
 	       coalesce(revision.seq, 0), origin.id, origin.seq, origin.created_at, origin.actor,
 	       ` + asks.NodeAnswerColumn("a") + `,
 	       answered.id, answered.seq, answered.created_at, answered.actor

@@ -1,0 +1,105 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func waitingCountOf(t *testing.T, handler http.Handler, login string) int {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the waiting count as %s: status=%d body=%s", login, response.Code, response.Body.String())
+	}
+	return decodeBody[struct {
+		Count int `json:"count"`
+	}](t, response).Count
+}
+
+func storedAskTurn(t *testing.T, database *store.Store, id string) *string {
+	t.Helper()
+	var turn *string
+	if err := database.Pool.QueryRow(context.Background(), `select turn from asks where id = $1`, id).Scan(&turn); err != nil {
+		t.Fatalf("read the turn of ask %s: %v", id, err)
+	}
+	return turn
+}
+
+func TestAPersonsQuestionUnderANodeAskedOfNobodyWaitsOnAgentsUntilAnAgentReplies(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "CORE", "Another issue", "A spec")
+	issue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "CORE", "title": "A spec talked through", "assignee": "alice"}, "alice")).Key
+	root := "dispatch://" + issue
+	open := func(name string, written *httptest.ResponseRecorder) string {
+		t.Helper()
+		if written.Code != http.StatusCreated {
+			t.Fatalf("open %s: status=%d body=%s", name, written.Code, written.Body.String())
+		}
+		return decodeBody[writtenUnder](t, written).ID
+	}
+	asks := "/api/v2/issues/" + issue + "/asks"
+	before := waitingCountOf(t, handler, "alice")
+
+	tree := open("a person's question under the issue", dispatchRequest(t, handler, http.MethodPost, asks,
+		map[string]any{"question": "Why do the reads come first?", "under": root}, "alice"))
+	plain := open("a person's question in no tree", dispatchRequest(t, handler, http.MethodPost, asks,
+		map[string]any{"question": "Which week ships it?"}, "alice"))
+	named := open("a person's question under the issue asked of a person", dispatchRequest(t, handler, http.MethodPost, asks,
+		map[string]any{"question": "Who owns the rollout?", "under": root, "asked_of": "alice"}, "alice"))
+	agents := open("a session's question under the issue", sessionRequest(t, handler, http.MethodPost, asks,
+		map[string]any{"question": "Which store holds it?", "under": root, "actor": sessionActor()}))
+	for _, ask := range []struct {
+		name, id, waitingOn string
+		turn                *string
+	}{
+		{"the person's question under the issue", tree, "agent", new("agent")},
+		{"the person's question in no tree", plain, "human", nil},
+		{"the person's question asked of a person", named, "human", nil},
+		{"the session's question under the issue", agents, "human", nil},
+	} {
+		if got := readAskDetail(t, handler, ask.id).WaitingOn; got != ask.waitingOn {
+			t.Errorf("%s waits on %q, want %q", ask.name, got, ask.waitingOn)
+		}
+		if got := readInboxRow(t, handler, ask.id).WaitingOn; got != ask.waitingOn {
+			t.Errorf("the Inbox row of %s waits on %q, want %q", ask.name, got, ask.waitingOn)
+		}
+		if got := storedAskTurn(t, database, ask.id); !samePointer(got, ask.turn) {
+			t.Errorf("%s stores turn %v, want %v", ask.name, deref(got), deref(ask.turn))
+		}
+	}
+	if got := waitingCountOf(t, handler, "alice"); got != before+3 {
+		t.Fatalf("alice's waiting count is %d after four questions, want %d: only the three that wait on a person count", got, before+3)
+	}
+
+	reply := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": "The reads come first because the writes read them.", "under": root + "/ask/" + tree, "actor": sessionActor(),
+	})
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("reply under the question: status=%d body=%s", reply.Code, reply.Body.String())
+	}
+	if replied := decodeBody[writtenUnder](t, reply); replied.AskID == nil || *replied.AskID != tree {
+		t.Fatalf("the reply under the question answers ask_id %v, want %s: %s", replied.AskID, tree, reply.Body.String())
+	}
+	if got := readAskDetail(t, handler, tree).WaitingOn; got != "human" {
+		t.Errorf("the question waits on %q after the agent's reply, want human", got)
+	}
+	if got := waitingCountOf(t, handler, "alice"); got != before+4 {
+		t.Errorf("alice's waiting count is %d after the agent's reply, want %d", got, before+4)
+	}
+
+	resolved := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+tree+"/resolve", map[string]any{
+		"kind": "resolved", "reason": "Answered in the thread.", "actor": sessionActor(),
+	})
+	if resolved.Code != http.StatusOK {
+		t.Fatalf("the agent resolves the question: status=%d body=%s", resolved.Code, resolved.Body.String())
+	}
+	if got := waitingCountOf(t, handler, "alice"); got != before+3 {
+		t.Errorf("alice's waiting count is %d after the agent resolved the question, want %d", got, before+3)
+	}
+}

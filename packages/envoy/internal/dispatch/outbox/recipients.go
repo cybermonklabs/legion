@@ -66,7 +66,7 @@ func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query str
 
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
 	kind := event.Type
-	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted") {
+	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted" && kind != model.NodeChangedEventType && !asksAgents(event)) {
 		return false
 	}
 	return event.IssueKey != nil && threadreach.ReachesSpecCredits(routing.route, routing.claimant)
@@ -79,10 +79,16 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 	switch event.Type {
 	case "ask.answered", "ask.handed_back", "ask.resolved",
 		"comment.created", "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened",
-		"message.created", "message.answered", "message.edited", "message.deleted":
+		"message.created", "message.answered", "message.edited", "message.deleted",
+		model.NodeChangedEventType:
 		return true
 	}
-	return false
+	return asksAgents(event)
+}
+
+func asksAgents(event model.Event) bool {
+	return event.Type == "ask.opened" && event.Actor.Kind == "user" &&
+		payloadString(event.Payload, "under") != "" && payloadString(event.Payload, "asked_of") == ""
 }
 
 type recipientFilter struct {

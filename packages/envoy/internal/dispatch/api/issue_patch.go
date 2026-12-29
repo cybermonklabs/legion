@@ -182,6 +182,7 @@ type issueWriteCall struct {
 	close          *issueCloseRequest
 	writeID        string
 	rankVisibility []byte
+	window         *renumberWindow
 }
 
 type issueWriteCallStep struct {
@@ -382,6 +383,7 @@ func (s *server) readIssueWrite(ctx context.Context, call issueWriteCall) (issue
 }
 
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ issueWriteResult, attemptErr error) {
+	defer func() { attemptErr = call.window.attemptEnded(attemptErr) }()
 	requestCtx := ctx
 	if call.closeRetry != nil && call.closeRetry.ctx != nil {
 		ctx = call.closeRetry.ctx
@@ -414,7 +416,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 	var verifiedRead *verifiedCloseCheckRead
 	if closes && fold == nil {
-		if err := s.probeEqualMove(ctx, call); err != nil {
+		if err := s.probeRenumberingMove(ctx, call); err != nil {
 			return issueWriteResult{}, err
 		}
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
@@ -510,12 +512,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
 	rankPlan, err := planBoardMove(ctx, tx, call)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	if err := call.window.planned(rankPlan.Renumber); err != nil {
+		return issueWriteResult{}, err
+	}
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
 
 	// A write that may stop its issue is planned here, before any lock, because a stop locks more
 	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue below; a
@@ -600,8 +605,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			}
 		}
 		authorityChain = checkStatusRights || provenSessions || fold != nil
-		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
+		if restoreRank || (input.Rank != nil && !rankPlan.Renumber) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
+				return issueWriteResult{}, err
+			}
+			if err := boardrank.LockRankWrite(ctx, tx); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -613,6 +621,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, err
 		}
 		if replayed {
+			if err := call.window.commit(ctx, tx); err != nil {
+				return issueWriteResult{}, err
+			}
 			if err := tx.Commit(ctx); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -702,8 +713,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	if rankPlan.Equal {
+	if rankPlan.Renumber {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := boardrank.TryRenumber(ctx, tx); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1155,7 +1169,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				return issueWriteResult{}, err
 			}
 		}
-		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+		if err := ledger.CommitReading(ctx, call.window.beforeCommit(s.goingIssueCommit(ctx, "field", before, key, http.StatusOK))); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -1517,7 +1531,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return bindRequestKeyRecovery(ctx, tx, point)
 		}
 	}
-	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
+	if err := ledger.CommitReading(ctx, call.window.beforeCommit(goingCommit)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

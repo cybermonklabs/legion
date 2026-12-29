@@ -71,13 +71,15 @@ const ApprovalMoved = `(a.kind = 'approval'
 // applies it to the reply it just inserted (commentThreadTarget.waitingOnAfter). A moved approval
 // request waits on its agent until that agent hands its current version back. A hand-back records
 // the reply that was newest when it ran (handed_back_reply_id), so the request waits on the human
-// until a newer reply's turn decides it. Every other ask follows its newest reply's turn.
+// until a newer reply's turn decides it. Every other ask follows its newest reply's turn, and an
+// ask with no reply the turn it opened on (asks.turn): agent for a question a person wrote in its
+// issue's conversation tree and asked of nobody, else a person's.
 const WaitingOnExpression = `case
 	when ` + ApprovalMoved + `
 	then 'agent'
 	when a.kind = 'approval' and lr.id = a.handed_back_reply_id
 	then 'human'
-	else coalesce(lr.turn, 'human')
+	else coalesce(lr.turn, a.turn, 'human')
 end`
 
 // AskedOfPersonExpression is the one rule for which person a question reaches, resolved as the
