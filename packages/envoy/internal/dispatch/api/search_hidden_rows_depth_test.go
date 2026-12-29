@@ -459,28 +459,31 @@ const capReadable = decidedSearchCountCap
 // on each.
 func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: hiddenRowsEmbedder{}})
-	w := &depthWorld{side: "the cap fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
-		paths: map[string]int{}}
-	host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
-	private := createInteractionIssue(t, handler, "PRIV", hiddenRowsPrivateTitle, "").Key
-	makeProjectPrivate(t, database, deps, "PRIV")
-	seedMember(t, database, deps, hiddenRowsReader, "full", "")
-	seedSextantMessagesBySQL(t, database, host, capReadable)
-	seedSextantMessagesBySQL(t, database, private, capReadable+2)
-	drainThenAnalyze(t, t.Context(), database, "analyze search_items")
-	check := func(state string, capped bool) {
-		t.Helper()
-		for _, target := range append(depthTargets("sextant", "&keywords_only=true"), depthTargets("sextant", "")...) {
-			got := w.search(t, target)
-			if got.total != capReadable || got.capped != capped {
-				t.Errorf("%s, %s answered %s, want total %d and total_capped %t", state, target.target, got.rendering, capReadable, capped)
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
+		options.embedder = hiddenRowsEmbedder{}
+		handler, database, deps, served := newRegisteredTestServer(t, options)
+		w := &depthWorld{side: "the cap fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
+			paths: map[string]int{}}
+		host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
+		private := createInteractionIssue(t, handler, "PRIV", hiddenRowsPrivateTitle, "").Key
+		makeProjectPrivate(t, database, deps, "PRIV")
+		seedMember(t, database, deps, hiddenRowsReader, "full", "")
+		seedSextantMessagesBySQL(t, database, host, capReadable)
+		seedSextantMessagesBySQL(t, database, private, capReadable+2)
+		drainThenAnalyze(t, t.Context(), database, "analyze search_items")
+		check := func(state string, capped bool) {
+			t.Helper()
+			for _, target := range append(depthTargets("sextant", "&keywords_only=true"), depthTargets("sextant", "")...) {
+				got := w.search(t, target)
+				if got.total != capReadable || got.capped != capped {
+					t.Errorf("%s, %s answered %s, want total %d and total_capped %t", state, target.target, got.rendering, capReadable, capped)
+				}
 			}
 		}
-	}
-	check(fmt.Sprintf("with %d readable matches beside %d bob may not read", capReadable, capReadable+2), false)
-	seedSextantMessagesBySQL(t, database, host, 1)
-	drainSearchItems(t, t.Context(), database)
-	check(fmt.Sprintf("with %d readable matches", capReadable+1), true)
-	requireBothPaths(t, "the cap fixture's searches", w.paths)
+		check(fmt.Sprintf("with %d readable matches beside %d bob may not read", capReadable, capReadable+2), false)
+		seedSextantMessagesBySQL(t, database, host, 1)
+		drainSearchItems(t, t.Context(), database)
+		check(fmt.Sprintf("with %d readable matches", capReadable+1), true)
+		requireBothPaths(t, "the cap fixture's searches", w.paths)
+	})
 }

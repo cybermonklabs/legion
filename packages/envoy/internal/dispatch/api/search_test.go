@@ -467,56 +467,61 @@ func TestSearchKeyWithoutHyphen(t *testing.T) {
 
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "")
-	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
-	var noded int
-	if err := database.Pool.QueryRow(context.Background(), `
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
+		if options.meaningVectorArms {
+			options.embedder = &fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}}
+		}
+		handler, database, _ := newTestServer(t, options)
+		issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "")
+		seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
+		var noded int
+		if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from graph_nodes where kind = $1 and id = any($2)
 	`, graphstore.KindMessage, seeded).Scan(&noded); err != nil {
-		t.Fatalf("count the nodes of the %d seeded messages: %v", len(seeded), err)
-	}
-	if noded != len(seeded) {
-		t.Fatalf("graph_nodes holds a message node for %d of the %d seeded messages, want one for each", noded, len(seeded))
-	}
+			t.Fatalf("count the nodes of the %d seeded messages: %v", len(seeded), err)
+		}
+		if noded != len(seeded) {
+			t.Fatalf("graph_nodes holds a message node for %d of the %d seeded messages, want one for each", noded, len(seeded))
+		}
 
-	page := func(offset int) displaymodel.SearchResponse {
-		t.Helper()
-		body := searchResponse(t, handler, fmt.Sprintf("q=sextant&limit=50&offset=%d", offset))
-		if body.Total != contracts.SearchKindDepth+1 || body.Reachable != contracts.SearchKindDepth ||
-			body.Limit != 50 || body.Offset != offset {
-			t.Fatalf("offset %d: total=%d reachable=%d limit=%d offset=%d, want %d, %d, 50, %d",
-				offset, body.Total, body.Reachable, body.Limit, body.Offset,
-				contracts.SearchKindDepth+1, contracts.SearchKindDepth, offset)
+		page := func(offset int) displaymodel.SearchResponse {
+			t.Helper()
+			body := searchResponse(t, handler, fmt.Sprintf("q=sextant&limit=50&offset=%d", offset))
+			if body.Total != contracts.SearchKindDepth+1 || body.Reachable != contracts.SearchKindDepth ||
+				body.Limit != 50 || body.Offset != offset {
+				t.Fatalf("offset %d: total=%d reachable=%d limit=%d offset=%d, want %d, %d, 50, %d",
+					offset, body.Total, body.Reachable, body.Limit, body.Offset,
+					contracts.SearchKindDepth+1, contracts.SearchKindDepth, offset)
+			}
+			return body
 		}
-		return body
-	}
-	ids := func(results []displaymodel.SearchResult) []string {
-		out := make([]string, 0, len(results))
-		for _, result := range results {
-			out = append(out, result.ID)
+		ids := func(results []displaymodel.SearchResult) []string {
+			out := make([]string, 0, len(results))
+			for _, result := range results {
+				out = append(out, result.ID)
+			}
+			return out
 		}
-		return out
-	}
 
-	first, overlapping, second := page(0), page(25), page(50)
-	if len(first.Results) != 50 || len(second.Results) != 50 {
-		t.Fatalf("pages hold %d and %d results, want 50 each", len(first.Results), len(second.Results))
-	}
-	if !slices.Equal(ids(overlapping.Results[:25]), ids(first.Results[25:])) ||
-		!slices.Equal(ids(overlapping.Results[25:]), ids(second.Results[:25])) {
-		t.Fatal("offset 25 does not continue the order offsets 0 and 50 walk")
-	}
-	seen := map[string]bool{}
-	for _, id := range append(ids(first.Results), ids(second.Results)...) {
-		if seen[id] {
-			t.Fatalf("message %s is on both pages", id)
+		first, overlapping, second := page(0), page(25), page(50)
+		if len(first.Results) != 50 || len(second.Results) != 50 {
+			t.Fatalf("pages hold %d and %d results, want 50 each", len(first.Results), len(second.Results))
 		}
-		seen[id] = true
-	}
-	if past := page(contracts.SearchKindDepth); len(past.Results) != 0 {
-		t.Fatalf("offset %d results = %#v, want none", contracts.SearchKindDepth, past.Results)
-	}
+		if !slices.Equal(ids(overlapping.Results[:25]), ids(first.Results[25:])) ||
+			!slices.Equal(ids(overlapping.Results[25:]), ids(second.Results[:25])) {
+			t.Fatal("offset 25 does not continue the order offsets 0 and 50 walk")
+		}
+		seen := map[string]bool{}
+		for _, id := range append(ids(first.Results), ids(second.Results)...) {
+			if seen[id] {
+				t.Fatalf("message %s is on both pages", id)
+			}
+			seen[id] = true
+		}
+		if past := page(contracts.SearchKindDepth); len(past.Results) != 0 {
+			t.Fatalf("offset %d results = %#v, want none", contracts.SearchKindDepth, past.Results)
+		}
+	})
 }
 
 func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, count int) []string {

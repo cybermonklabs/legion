@@ -59,49 +59,52 @@ func seedSextantMessagesBySQL(t *testing.T, database *store.Store, issueKey stri
 // match.
 func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
 	t.Parallel()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	crowded := createInteractionIssue(t, handler, "CAPA", "Chart the harbour", "The harbour chart.")
-	lone := createInteractionIssue(t, handler, "CAPB", "Chart the estuary", "The estuary chart.")
-	seedSextantMessagesBySQL(t, database, crowded.Key, decidedSearchCountCap)
-	seedSextantMessagesBySQL(t, database, lone.Key, 1)
-	drainThenAnalyze(t, context.Background(), database, "analyze search_items")
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
+		embedder := &fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}}
+		options.embedder = embedder
+		handler, database, _ := newTestServer(t, options)
+		crowded := createInteractionIssue(t, handler, "CAPA", "Chart the harbour", "The harbour chart.")
+		lone := createInteractionIssue(t, handler, "CAPB", "Chart the estuary", "The estuary chart.")
+		seedSextantMessagesBySQL(t, database, crowded.Key, decidedSearchCountCap)
+		seedSextantMessagesBySQL(t, database, lone.Key, 1)
+		drainThenAnalyze(t, context.Background(), database, "analyze search_items")
 
-	capped := searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth, capped: true}
-	rows := []struct {
-		name   string
-		query  url.Values
-		v2Only bool
-		want   searchTotalsReading
-	}{
-		{"every project, 1,001 matches", url.Values{"q": {"sextant"}}, false, capped},
-		{"CAPA, 1,000 matches", url.Values{"q": {"sextant"}, "project": {"CAPA"}}, false,
-			searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth}},
-		{"CAPB, 1 match", url.Values{"q": {"sextant"}, "project": {"CAPB"}}, false, searchTotalsReading{total: 1, reachable: 1}},
-		{"CAPA and CAPB, 1,001 matches", url.Values{"q": {"sextant"}, "project": {"CAPA", "CAPB"}}, true, capped},
-	}
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		for _, row := range rows {
-			if row.v2Only && !strings.HasPrefix(path, "/api/v2/") {
-				continue
-			}
-			for _, keywordsOnly := range []bool{true, false} {
-				mode := "with meaning"
-				query := maps.Clone(row.query)
-				if keywordsOnly {
-					mode = "keywords only"
-					query.Set("keywords_only", "true")
+		capped := searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth, capped: true}
+		rows := []struct {
+			name   string
+			query  url.Values
+			v2Only bool
+			want   searchTotalsReading
+		}{
+			{"every project, 1,001 matches", url.Values{"q": {"sextant"}}, false, capped},
+			{"CAPA, 1,000 matches", url.Values{"q": {"sextant"}, "project": {"CAPA"}}, false,
+				searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth}},
+			{"CAPB, 1 match", url.Values{"q": {"sextant"}, "project": {"CAPB"}}, false, searchTotalsReading{total: 1, reachable: 1}},
+			{"CAPA and CAPB, 1,001 matches", url.Values{"q": {"sextant"}, "project": {"CAPA", "CAPB"}}, true, capped},
+		}
+		for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+			for _, row := range rows {
+				if row.v2Only && !strings.HasPrefix(path, "/api/v2/") {
+					continue
 				}
-				target := path + "?" + query.Encode()
-				t.Run(path+"/"+row.name+", "+mode, func(t *testing.T) {
-					got, hits, degraded := readSearchTotals(t, handler, target)
-					page := min(searchDefaultLimit, row.want.reachable)
-					if got != row.want || hits != page || degraded != "" {
-						t.Errorf("GET %s answered total %d, reachable %d and total_capped %t over %d hits, degraded %q; want %d, %d and %t over %d hits, not degraded",
-							target, got.total, got.reachable, got.capped, hits, degraded, row.want.total, row.want.reachable, row.want.capped, page)
+				for _, keywordsOnly := range []bool{true, false} {
+					mode := "with meaning"
+					query := maps.Clone(row.query)
+					if keywordsOnly {
+						mode = "keywords only"
+						query.Set("keywords_only", "true")
 					}
-				})
+					target := path + "?" + query.Encode()
+					t.Run(path+"/"+row.name+", "+mode, func(t *testing.T) {
+						got, hits, degraded := readSearchTotals(t, handler, target)
+						page := min(searchDefaultLimit, row.want.reachable)
+						if got != row.want || hits != page || degraded != "" {
+							t.Errorf("GET %s answered total %d, reachable %d and total_capped %t over %d hits, degraded %q; want %d, %d and %t over %d hits, not degraded",
+								target, got.total, got.reachable, got.capped, hits, degraded, row.want.total, row.want.reachable, row.want.capped, page)
+						}
+					})
+				}
 			}
 		}
-	}
+	})
 }

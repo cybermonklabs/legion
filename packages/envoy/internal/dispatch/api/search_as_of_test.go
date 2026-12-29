@@ -316,65 +316,67 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "ASME", "Rig the schooner", "The rigging plan.")
-	w.embedder.vectors["rope"] = queryVector()
-	unchanged := w.message(t, "The keel needs fresh varnish.")
-	changed := w.message(t, "The mast needs new rope.")
-	w.embedPost(t, "message", unchanged, angledVector(0.9, 2))
-	w.embedPost(t, "message", changed, angledVector(0.85, 3))
-	processAllPending(t, w.database, w.embedder)
-	late := w.message(t, "The hull needs caulking.")
-	w.embedPost(t, "message", late, angledVector(0.8, 4))
-	cut := w.cut(t)
-	awaitDatabasePast(t, w.database, cut.Time())
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
+		w := newSearchAtCutWorldWith(t, options, "ASME", "Rig the schooner", "The rigging plan.")
+		w.embedder.vectors["rope"] = queryVector()
+		unchanged := w.message(t, "The keel needs fresh varnish.")
+		changed := w.message(t, "The mast needs new rope.")
+		w.embedPost(t, "message", unchanged, angledVector(0.9, 2))
+		w.embedPost(t, "message", changed, angledVector(0.85, 3))
+		processAllPending(t, w.database, w.embedder)
+		late := w.message(t, "The hull needs caulking.")
+		w.embedPost(t, "message", late, angledVector(0.8, 4))
+		cut := w.cut(t)
+		awaitDatabasePast(t, w.database, cut.Time())
 
-	w.edit(t, "/api/v1/messages/"+changed, "The mast needs new rope and tar.")
-	processAllPending(t, w.database, w.embedder)
-	later := w.cut(t)
-	w.fill(t, later)
+		w.edit(t, "/api/v1/messages/"+changed, "The mast needs new rope and tar.")
+		processAllPending(t, w.database, w.embedder)
+		later := w.cut(t)
+		w.fill(t, later)
 
-	after := w.searchAt(t, meaning(searchAtCutQuery), later)
-	for _, id := range []string{unchanged, changed, late} {
-		if after.hit("message", id) == nil {
-			t.Fatalf("the meaning search at the later cut misses the message %s: %+v", id, after.Results)
+		after := w.searchAt(t, meaning(searchAtCutQuery), later)
+		for _, id := range []string{unchanged, changed, late} {
+			if after.hit("message", id) == nil {
+				t.Fatalf("the meaning search at the later cut misses the message %s: %+v", id, after.Results)
+			}
 		}
-	}
-	laterRope := w.searchAt(t, meaning("rope"), later)
-	laterKeywords := w.searchAt(t, keywords("rope"), later)
-	if laterRope.hit("message", changed) == nil || laterKeywords.hit("message", changed) == nil ||
-		laterRope.hit("message", changed).Rank <= laterKeywords.hit("message", changed).Rank {
-		t.Fatalf("at the later cut the edited message's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
-	}
+		laterRope := w.searchAt(t, meaning("rope"), later)
+		laterKeywords := w.searchAt(t, keywords("rope"), later)
+		if laterRope.hit("message", changed) == nil || laterKeywords.hit("message", changed) == nil ||
+			laterRope.hit("message", changed).Rank <= laterKeywords.hit("message", changed).Rank {
+			t.Fatalf("at the later cut the edited message's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
+		}
 
-	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
-	if at.Degraded != "" {
-		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
-	}
-	if at.hit("message", unchanged) == nil {
-		t.Errorf("the meaning search at the cut misses the message the cut left alone: %+v", at.Results)
-	}
-	if at.hit("message", changed) != nil {
-		t.Errorf("the meaning search at the cut finds the message edited after the cut by its window")
-	}
-	if at.hit("message", late) != nil {
-		t.Errorf("the meaning search at the cut finds the message whose window was embedded after the cut")
-	}
+		at := w.searchAt(t, meaning(searchAtCutQuery), cut)
+		if at.Degraded != "" {
+			t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
+		}
+		if at.hit("message", unchanged) == nil {
+			t.Errorf("the meaning search at the cut misses the message the cut left alone: %+v", at.Results)
+		}
+		if at.hit("message", changed) != nil {
+			t.Errorf("the meaning search at the cut finds the message edited after the cut by its window")
+		}
+		if at.hit("message", late) != nil {
+			t.Errorf("the meaning search at the cut finds the message whose window was embedded after the cut")
+		}
 
-	atRope := w.searchAt(t, meaning("rope"), cut)
-	atKeywords := w.searchAt(t, keywords("rope"), cut)
-	byMeaning, byKeyword := atRope.hit("message", changed), atKeywords.hit("message", changed)
-	switch {
-	case byMeaning == nil || byKeyword == nil:
-		t.Errorf("the search at the cut for \"rope\" misses the message whose words held it then: %+v, %+v", atRope.Results, atKeywords.Results)
-	case byMeaning.Rank != byKeyword.Rank:
-		t.Errorf("the edited message ranks %v at the cut with its meaning arms and %v with its keywords alone: its window counted", byMeaning.Rank, byKeyword.Rank)
-	}
-	if atRope.hit("message", unchanged) == nil {
-		t.Errorf("the search at the cut for \"rope\" misses the message the cut left alone, which its window finds")
-	}
-	if atRope.hit("message", late) != nil {
-		t.Errorf("the search at the cut for \"rope\" finds the message whose window was embedded after the cut")
-	}
+		atRope := w.searchAt(t, meaning("rope"), cut)
+		atKeywords := w.searchAt(t, keywords("rope"), cut)
+		byMeaning, byKeyword := atRope.hit("message", changed), atKeywords.hit("message", changed)
+		switch {
+		case byMeaning == nil || byKeyword == nil:
+			t.Errorf("the search at the cut for \"rope\" misses the message whose words held it then: %+v, %+v", atRope.Results, atKeywords.Results)
+		case byMeaning.Rank != byKeyword.Rank:
+			t.Errorf("the edited message ranks %v at the cut with its meaning arms and %v with its keywords alone: its window counted", byMeaning.Rank, byKeyword.Rank)
+		}
+		if atRope.hit("message", unchanged) == nil {
+			t.Errorf("the search at the cut for \"rope\" misses the message the cut left alone, which its window finds")
+		}
+		if atRope.hit("message", late) != nil {
+			t.Errorf("the search at the cut for \"rope\" finds the message whose window was embedded after the cut")
+		}
+	})
 }
 
 func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing.T) {
@@ -536,44 +538,46 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "ASDL", "Count the shorebirds", "The count's notes.")
-	comment := w.comment(t, "A note on the zebrafinch survey.")
-	message := w.message(t, "The kingfisher count is due.")
-	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
-	w.embedPost(t, "message", message, angledVector(0.85, 3))
-	processAllPending(t, w.database, w.embedder)
-	cut := w.cut(t)
-	w.fill(t, cut)
-	then := map[string]searchAnswer{}
-	for _, q := range []url.Values{keywords("zebrafinch"), keywords("kingfisher"), meaning(searchAtCutQuery)} {
-		then[q.Encode()] = w.searchAt(t, q, cut)
-	}
-	if then[keywords("zebrafinch").Encode()].hit("comment", comment) == nil || then[keywords("kingfisher").Encode()].hit("message", message) == nil ||
-		then[meaning(searchAtCutQuery).Encode()].hit("message", message) == nil {
-		t.Fatalf("the search at the cut, read before the deletes, misses a post it must find: %+v", then)
-	}
-	awaitDatabasePast(t, w.database, cut.Time())
-
-	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, "alice")
-	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/messages/"+message, nil, "alice")
-	w.fill(t, cut)
-	var deletes int
-	if err := w.database.Pool.QueryRow(t.Context(), `
-		select count(*) from search_text_versions where body = '' and id = any($1)`, []string{comment, message}).Scan(&deletes); err != nil {
-		t.Fatalf("read the deletes' versions: %v", err)
-	}
-	if deletes != 2 {
-		t.Fatalf("the fill wrote %d versions of the deletes, want one of each", deletes)
-	}
-
-	for _, q := range []url.Values{keywords("zebrafinch"), keywords("kingfisher"), meaning(searchAtCutQuery), meaning("zebrafinch kingfisher")} {
-		at := w.searchAt(t, q, cut)
-		if at.hit("comment", comment) != nil || at.hit("message", message) != nil {
-			t.Errorf("the search at the cut for %q finds a post deleted after the cut: %+v", q.Get("q"), at.Results)
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
+		w := newSearchAtCutWorldWith(t, options, "ASDL", "Count the shorebirds", "The count's notes.")
+		comment := w.comment(t, "A note on the zebrafinch survey.")
+		message := w.message(t, "The kingfisher count is due.")
+		w.embedPost(t, "comment", comment, angledVector(0.9, 2))
+		w.embedPost(t, "message", message, angledVector(0.85, 3))
+		processAllPending(t, w.database, w.embedder)
+		cut := w.cut(t)
+		w.fill(t, cut)
+		then := map[string]searchAnswer{}
+		for _, q := range []url.Values{keywords("zebrafinch"), keywords("kingfisher"), meaning(searchAtCutQuery)} {
+			then[q.Encode()] = w.searchAt(t, q, cut)
 		}
-		requireNoWord(t, at, "zebrafinch", "the search at the cut for "+q.Get("q"))
-		requireNoWord(t, at, "kingfisher", "the search at the cut for "+q.Get("q"))
-	}
+		if then[keywords("zebrafinch").Encode()].hit("comment", comment) == nil || then[keywords("kingfisher").Encode()].hit("message", message) == nil ||
+			then[meaning(searchAtCutQuery).Encode()].hit("message", message) == nil {
+			t.Fatalf("the search at the cut, read before the deletes, misses a post it must find: %+v", then)
+		}
+		awaitDatabasePast(t, w.database, cut.Time())
+
+		asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, "alice")
+		asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/messages/"+message, nil, "alice")
+		w.fill(t, cut)
+		var deletes int
+		if err := w.database.Pool.QueryRow(t.Context(), `
+		select count(*) from search_text_versions where body = '' and id = any($1)`, []string{comment, message}).Scan(&deletes); err != nil {
+			t.Fatalf("read the deletes' versions: %v", err)
+		}
+		if deletes != 2 {
+			t.Fatalf("the fill wrote %d versions of the deletes, want one of each", deletes)
+		}
+
+		for _, q := range []url.Values{keywords("zebrafinch"), keywords("kingfisher"), meaning(searchAtCutQuery), meaning("zebrafinch kingfisher")} {
+			at := w.searchAt(t, q, cut)
+			if at.hit("comment", comment) != nil || at.hit("message", message) != nil {
+				t.Errorf("the search at the cut for %q finds a post deleted after the cut: %+v", q.Get("q"), at.Results)
+			}
+			requireNoWord(t, at, "zebrafinch", "the search at the cut for "+q.Get("q"))
+			requireNoWord(t, at, "kingfisher", "the search at the cut for "+q.Get("q"))
+		}
+	})
 }
 
 func TestAPastTimeSearchFindsACommentWrittenAfterALaterReleasesDirectPost(t *testing.T) {

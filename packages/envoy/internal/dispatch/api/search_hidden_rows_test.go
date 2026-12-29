@@ -1241,6 +1241,18 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 				step.copied(w, t)
 			}
 		})
+		if meaning != hiddenRowsArmsOff && index >= 2 {
+			walk.onBoth(t, step.name+", vacuum the meaning vector partitions", func(t *testing.T, w *hiddenTwinWorld) {
+				removed := vacuumMeaningCopies(t, w.database)
+				if index == 3 && removed == 0 {
+					t.Errorf("%s: the delete left no dead meaning vector tuple or index entry for VACUUM", w.side)
+				}
+			})
+			walk.read(t, step.name+", after VACUUM", walk.reads, false)
+			if len(walk.pastReads) > 0 {
+				walk.read(t, step.name+", at the cut after VACUUM", walk.pastReads, false)
+			}
+		}
 		if stopped {
 			walk.read(t, step.name+", with the search items worker stopped", walk.reads, false)
 			continue

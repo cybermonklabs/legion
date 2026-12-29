@@ -570,7 +570,11 @@ func newAsOfRigLoggingTo(t *testing.T, logger *slog.Logger) *asOfRig {
 func newTracedAsOfRig(t *testing.T, serving testServerOptions) *asOfRig {
 	t.Helper()
 	statements := &markedStatements{}
-	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
+	database := serving.store
+	if database == nil {
+		database = storetest.Open(t)
+	}
+	rig := newAsOfRigOn(t, storetest.TracedStore(t, database, statements), serving)
 	rig.statements = statements
 	return rig
 }
@@ -745,144 +749,146 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []apiRoute) {
-	rig := newAsOfRig(t)
-	world := seedAsOfWorld(t, rig.handler, rig.database)
-	world.seedHiddenComment(t, rig.handler, rig.database)
-	world.seedAnsweredThenResolved(t, rig.handler, rig.database)
-	callers := rig.callers(t)
-	author := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.login == brokerTestPerson })
-	if author < 0 || !slices.ContainsFunc(callers, func(caller asOfReader) bool { return caller.login == asOfOtherPerson }) {
-		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
-			brokerTestPerson, asOfOtherPerson, brokerTestPerson)
-	}
-	rows := getRowsOf(table)
-	rig.settle(t)
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
+		rig := newTracedAsOfRig(t, options)
+		world := seedAsOfWorld(t, rig.handler, rig.database)
+		world.seedHiddenComment(t, rig.handler, rig.database)
+		world.seedAnsweredThenResolved(t, rig.handler, rig.database)
+		callers := rig.callers(t)
+		author := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.login == brokerTestPerson })
+		if author < 0 || !slices.ContainsFunc(callers, func(caller asOfReader) bool { return caller.login == asOfOtherPerson }) {
+			t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
+				brokerTestPerson, asOfOtherPerson, brokerTestPerson)
+		}
+		rows := getRowsOf(table)
+		rig.settle(t)
 
-	type readKey struct{ row, read, caller int }
-	then := map[readKey]asOfAnswer{}
-	for rowIndex, row := range asOfEqualityRows {
-		for readIndex, read := range row.reads(world) {
-			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
-				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.route, read.target, pattern)
-			}
-			for callerIndex, caller := range callers {
-				answer := rig.read(t, caller, read.target, false)
-				if problem := servedAtTheCut(row.route, read, caller, answer); problem != "" {
-					t.Fatalf("%s as %s, %s: %s", row.route, caller.name, read.target, problem)
-				}
-				if problem := world.hiddenShown(read, caller, answer); problem != "" {
-					t.Fatalf("%s as %s, %s: at the cut, %s", row.route, caller.name, read.target, problem)
-				}
-				if problem := world.resolvedAnswerShown(read, answer); problem != "" {
-					t.Fatalf("%s as %s, %s: at the cut, %s", row.route, caller.name, read.target, problem)
-				}
-				then[readKey{rowIndex, readIndex, callerIndex}] = answer
-			}
-		}
-	}
-	cut := rig.cut(t)
-	cutCaller := rig.cutCaller(t, cut)
-	fillTextVersionsPast(t, rig.database, cut)
-	type recordedRead struct {
-		answer     asOfAnswer
-		statements []string
-	}
-	searchBeforeWrites := map[readKey]recordedRead{}
-	searchCallers := append(slices.Clone(callers), cutCaller)
-	for rowIndex, row := range asOfEqualityRows {
-		if !asOfSearchRoutes[row.route] {
-			continue
-		}
-		for readIndex, read := range row.reads(world) {
-			for callerIndex, caller := range searchCallers {
-				rig.statements.take()
-				target := read.target
-				if callerIndex < len(callers) {
-					target = withAsOf(t, target, cut)
-				}
-				answer := rig.read(t, caller, target, true)
-				searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}] = recordedRead{
-					answer: answer, statements: rig.statements.take(),
-				}
-			}
-		}
-	}
-	awaitDatabasePast(t, rig.database, cut.Time())
-	world.writeAfterTheCut(t, rig.handler)
-	rig.settle(t)
-	fillTextVersionsPast(t, rig.database, cut)
-	awaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
-	untied := rig.untiedCaller(t)
-	first := asOfEqualityRows[0].reads(world)[0]
-	rig.statements.take()
-	if answer := rig.read(t, untied, withAsOf(t, first.target, cut), true); answer.status != http.StatusOK {
-		t.Fatalf("%s as %s, %s: status %d, want 200: %s", asOfEqualityRows[0].route, untied.name, first.target, answer.status, abbreviateAnswer(answer.body))
-	}
-	statements := rig.statements.take()
-	if !slices.ContainsFunc(statements, func(statement string) bool {
-		return strings.Contains(strings.ToLower(statement), "insert into session_owners")
-	}) {
-		t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", asOfEqualityRows[0].route, untied.name, len(statements))
-	}
-	if problems := asOfReadWrites(statements); len(problems) > 0 {
-		t.Errorf("%s as %s, %s:\n  %s", asOfEqualityRows[0].route, untied.name, first.target, strings.Join(problems, "\n  "))
-	}
-	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
-		cut, len(asOfEqualityRows), len(callers), world.hidden, brokerTestPerson)
-
-	for rowIndex, row := range asOfEqualityRows {
-		t.Run(row.route, func(t *testing.T) {
-			moved := false
+		type readKey struct{ row, read, caller int }
+		then := map[readKey]asOfAnswer{}
+		for rowIndex, row := range asOfEqualityRows {
 			for readIndex, read := range row.reads(world) {
+				if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
+					t.Fatalf("%s: the read %s reaches %q, not the row's route", row.route, read.target, pattern)
+				}
 				for callerIndex, caller := range callers {
-					atTheCut := then[readKey{rowIndex, readIndex, callerIndex}]
-					moved = moved || movedSinceTheCut(atTheCut, rig.read(t, caller, read.target, false))
+					answer := rig.read(t, caller, read.target, false)
+					if problem := servedAtTheCut(row.route, read, caller, answer); problem != "" {
+						t.Fatalf("%s as %s, %s: %s", row.route, caller.name, read.target, problem)
+					}
+					if problem := world.hiddenShown(read, caller, answer); problem != "" {
+						t.Fatalf("%s as %s, %s: at the cut, %s", row.route, caller.name, read.target, problem)
+					}
+					if problem := world.resolvedAnswerShown(read, answer); problem != "" {
+						t.Fatalf("%s as %s, %s: at the cut, %s", row.route, caller.name, read.target, problem)
+					}
+					then[readKey{rowIndex, readIndex, callerIndex}] = answer
+				}
+			}
+		}
+		cut := rig.cut(t)
+		cutCaller := rig.cutCaller(t, cut)
+		fillTextVersionsPast(t, rig.database, cut)
+		type recordedRead struct {
+			answer     asOfAnswer
+			statements []string
+		}
+		searchBeforeWrites := map[readKey]recordedRead{}
+		searchCallers := append(slices.Clone(callers), cutCaller)
+		for rowIndex, row := range asOfEqualityRows {
+			if !asOfSearchRoutes[row.route] {
+				continue
+			}
+			for readIndex, read := range row.reads(world) {
+				for callerIndex, caller := range searchCallers {
 					rig.statements.take()
-					answer := rig.read(t, caller, withAsOf(t, read.target, cut), true)
+					target := read.target
+					if callerIndex < len(callers) {
+						target = withAsOf(t, target, cut)
+					}
+					answer := rig.read(t, caller, target, true)
+					searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}] = recordedRead{
+						answer: answer, statements: rig.statements.take(),
+					}
+				}
+			}
+		}
+		awaitDatabasePast(t, rig.database, cut.Time())
+		world.writeAfterTheCut(t, rig.handler)
+		rig.settle(t)
+		fillTextVersionsPast(t, rig.database, cut)
+		awaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
+		untied := rig.untiedCaller(t)
+		first := asOfEqualityRows[0].reads(world)[0]
+		rig.statements.take()
+		if answer := rig.read(t, untied, withAsOf(t, first.target, cut), true); answer.status != http.StatusOK {
+			t.Fatalf("%s as %s, %s: status %d, want 200: %s", asOfEqualityRows[0].route, untied.name, first.target, answer.status, abbreviateAnswer(answer.body))
+		}
+		statements := rig.statements.take()
+		if !slices.ContainsFunc(statements, func(statement string) bool {
+			return strings.Contains(strings.ToLower(statement), "insert into session_owners")
+		}) {
+			t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", asOfEqualityRows[0].route, untied.name, len(statements))
+		}
+		if problems := asOfReadWrites(statements); len(problems) > 0 {
+			t.Errorf("%s as %s, %s:\n  %s", asOfEqualityRows[0].route, untied.name, first.target, strings.Join(problems, "\n  "))
+		}
+		t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
+			cut, len(asOfEqualityRows), len(callers), world.hidden, brokerTestPerson)
+
+		for rowIndex, row := range asOfEqualityRows {
+			t.Run(row.route, func(t *testing.T) {
+				moved := false
+				for readIndex, read := range row.reads(world) {
+					for callerIndex, caller := range callers {
+						atTheCut := then[readKey{rowIndex, readIndex, callerIndex}]
+						moved = moved || movedSinceTheCut(atTheCut, rig.read(t, caller, read.target, false))
+						rig.statements.take()
+						answer := rig.read(t, caller, withAsOf(t, read.target, cut), true)
+						statements := rig.statements.take()
+						if asOfSearchRoutes[row.route] {
+							before := searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}]
+							checkSearchAtCut(t, row.route, cut, world, read, caller, "before the later writes", before.answer, before.statements)
+							checkSearchAtCut(t, row.route, cut, world, read, caller, "after the later writes", answer, statements)
+							continue
+						}
+						comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
+						problems := comparison.problems(atTheCut, answer)
+						problems = append(problems, asOfReadWrites(statements)...)
+						if problem := world.hiddenShown(read, caller, answer); problem != "" {
+							problems = append(problems, "as of the cut, "+problem)
+						}
+						if problem := world.resolvedAnswerShown(read, answer); problem != "" {
+							problems = append(problems, "as of the cut, "+problem)
+						}
+						if len(problems) > 0 {
+							t.Errorf("%s as %s, %s:\n  %s", row.route, caller.name, read.target, strings.Join(problems, "\n  "))
+						}
+					}
+					rig.statements.take()
+					answer := rig.read(t, cutCaller, read.target, true)
 					statements := rig.statements.take()
 					if asOfSearchRoutes[row.route] {
-						before := searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}]
-						checkSearchAtCut(t, row.route, cut, world, read, caller, "before the later writes", before.answer, before.statements)
-						checkSearchAtCut(t, row.route, cut, world, read, caller, "after the later writes", answer, statements)
+						before := searchBeforeWrites[readKey{rowIndex, readIndex, len(callers)}]
+						checkSearchAtCut(t, row.route, cut, world, read, cutCaller, "before the later writes with a cut token", before.answer, before.statements)
+						checkSearchAtCut(t, row.route, cut, world, read, cutCaller, "after the later writes with a cut token", answer, statements)
 						continue
 					}
 					comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
-					problems := comparison.problems(atTheCut, answer)
+					problems := comparison.problems(then[readKey{rowIndex, readIndex, author}], answer)
 					problems = append(problems, asOfReadWrites(statements)...)
-					if problem := world.hiddenShown(read, caller, answer); problem != "" {
-						problems = append(problems, "as of the cut, "+problem)
-					}
 					if problem := world.resolvedAnswerShown(read, answer); problem != "" {
-						problems = append(problems, "as of the cut, "+problem)
+						problems = append(problems, "with the token cut at the cut, "+problem)
 					}
 					if len(problems) > 0 {
-						t.Errorf("%s as %s, %s:\n  %s", row.route, caller.name, read.target, strings.Join(problems, "\n  "))
+						t.Errorf("%s as %s, %s:\n  %s", row.route, cutCaller.name, read.target, strings.Join(problems, "\n  "))
 					}
 				}
-				rig.statements.take()
-				answer := rig.read(t, cutCaller, read.target, true)
-				statements := rig.statements.take()
-				if asOfSearchRoutes[row.route] {
-					before := searchBeforeWrites[readKey{rowIndex, readIndex, len(callers)}]
-					checkSearchAtCut(t, row.route, cut, world, read, cutCaller, "before the later writes with a cut token", before.answer, before.statements)
-					checkSearchAtCut(t, row.route, cut, world, read, cutCaller, "after the later writes with a cut token", answer, statements)
-					continue
+				if !moved {
+					t.Errorf("%s: the writes after the cut changed nothing this row reads at the present, so it cannot tell an answer at the cut from the present's", row.route)
 				}
-				comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
-				problems := comparison.problems(then[readKey{rowIndex, readIndex, author}], answer)
-				problems = append(problems, asOfReadWrites(statements)...)
-				if problem := world.resolvedAnswerShown(read, answer); problem != "" {
-					problems = append(problems, "with the token cut at the cut, "+problem)
-				}
-				if len(problems) > 0 {
-					t.Errorf("%s as %s, %s:\n  %s", row.route, cutCaller.name, read.target, strings.Join(problems, "\n  "))
-				}
-			}
-			if !moved {
-				t.Errorf("%s: the writes after the cut changed nothing this row reads at the present, so it cannot tell an answer at the cut from the present's", row.route)
-			}
-		})
-	}
+			})
+		}
+	})
 }
 
 func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAnswer) string {

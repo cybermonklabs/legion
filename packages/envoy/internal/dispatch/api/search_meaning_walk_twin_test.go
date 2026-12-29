@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -628,6 +629,37 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	fixture, twin := newWalkTwinPair(t)
 	fixture.takeCut(t)
 	twin.takeCut(t)
+	compare := func(phase string) {
+		t.Run(phase, func(t *testing.T) { compareWalkTwinPair(t, fixture, twin) })
+	}
+	compare("before the deletes")
+	for _, w := range []*walkTwinWorld{fixture, twin} {
+		var id string
+		if err := w.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
+			where i.project_key = 'HOME' and m.body = 'Meridian log entry 1.'`).Scan(&id); err != nil {
+			t.Fatalf("%s: find the readable message to delete: %v", w.side, err)
+		}
+		wantStatus(t, w.side+": delete the same readable message", dispatchRequest(t, w.production, http.MethodDelete, "/api/v1/messages/"+id, nil, "alice"), http.StatusOK)
+		w.settle(t)
+	}
+	var hidden string
+	if err := fixture.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
+		where i.project_key = 'PRIV' and m.body = 'Concealed meridian log 1.'`).Scan(&hidden); err != nil {
+		t.Fatalf("find the hidden message to delete: %v", err)
+	}
+	wantStatus(t, "delete the hidden message", dispatchRequest(t, fixture.production, http.MethodDelete, "/api/v1/messages/"+hidden, nil, "alice"), http.StatusOK)
+	fixture.settle(t)
+	compare("after the deletes")
+	for _, w := range []*walkTwinWorld{fixture, twin} {
+		if removed := vacuumMeaningCopies(t, w.database); removed == 0 {
+			t.Errorf("%s: VACUUM removed no dead meaning vector tuple or index entry, so it tested no cleanup", w.side)
+		}
+	}
+	compare("after VACUUM")
+}
+
+func compareWalkTwinPair(t *testing.T, fixture, twin *walkTwinWorld) {
+	t.Helper()
 	type sides struct{ fixture, twin *walkTwinWorld }
 	beside := func() sides { return sides{fixture.beside(t), twin.beside(t)} }
 	present := make([]sides, len(store.MeaningGraphKinds))
@@ -793,6 +825,47 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 			t.Errorf("the related-item check offers %v once PRIV is public, want an answered question of PRIV among them", answer.named)
 		}
 	})
+}
+
+var meaningVacuumRemoved = regexp.MustCompile(`(?:tuples: |index scans: .*?)([0-9]+) removed|([0-9]+) dead item identifiers removed`)
+
+func vacuumMeaningCopies(t *testing.T, database *store.Store) int {
+	t.Helper()
+	wait := &hiddenTwinWorld{side: "meaning vector vacuum", database: database}
+	wait.awaitRewriteDropsDeletes(t, currentXid(t, database))
+	config := database.Pool.Config().ConnConfig.Copy()
+	var notices []string
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices = append(notices, notice.Message) }
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open the meaning vector vacuum's connection: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	removed := 0
+	for pass := range 2 {
+		notices = nil
+		if _, err := conn.Exec(t.Context(), `vacuum (verbose, index_cleanup on, disable_page_skipping on) public.meaning_vectors`); err != nil {
+			t.Fatalf("vacuum the meaning vector partitions: %v", err)
+		}
+		for _, notice := range notices {
+			for _, match := range meaningVacuumRemoved.FindAllStringSubmatch(notice, -1) {
+				n, err := strconv.Atoi(match[1] + match[2])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pass == 0 {
+					removed += n
+				} else if n != 0 {
+					t.Errorf("the second meaning vector vacuum still removed %d dead tuples or index entries: %s", n, notice)
+				}
+			}
+			if strings.Contains(notice, "are dead but not yet removable") && !strings.Contains(notice, "0 are dead but not yet removable") {
+				t.Errorf("the meaning vector vacuum left dead tuples: %s", notice)
+			}
+		}
+	}
+	t.Logf("VACUUM meaning_vectors removed %d dead tuples or index entries; its second pass removed none", removed)
+	return removed
 }
 
 // TestHiddenVectorsChangeNoFilteredDocumentMeaningResult holds a filtered search of documents by
