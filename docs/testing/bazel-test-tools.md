@@ -105,6 +105,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   It also fails on a listed module with no `go.mod`, a module listed twice, a module of `go.work` in the list, and when it finds no `go.mod`.
   `//bazel/go:check_go_modules_listed_test` exercises an excluded tracked manifest and alternate workspace path spellings.
   `//bazel/go:check_go_work_sum_held_module_test` runs the checksum check offline on a held module outside the three workspace source trees and verifies that tidy keeps the requirement used by its source.
+  It first builds that module's cache with the production downloader in graph mode, from the module's `module_files` manifests alone, so a held module whose `replace` names a local directory must declare that directory's `go.mod` there as well.
 
 - `go_legion_release` gives listings a kept module cache through `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`).
   The wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the declared cache, so a listing fails without a fetch if a module is absent.
