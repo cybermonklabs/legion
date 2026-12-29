@@ -539,6 +539,11 @@ func TestAWholeIDIsReadAsTheCommandReadsIt(t *testing.T) {
 		if read, whole := commandUUID(taken); !whole || read != id {
 			t.Errorf("%q reads as %q, %t; want %s", taken, read, whole, id)
 		}
+		for _, kind := range []string{"ask", "comment", "message"} {
+			if sent := commandCallOf("dispatch_edit_"+kind, map[string]any{kind: taken}); sent.text(kind) != id {
+				t.Errorf("the %s %q is sent as %q, want %s", kind, taken, sent.text(kind), id)
+			}
+		}
 	}
 	for _, refused := range []string{"", id[:13], "{" + digits + "}", "(" + id + ")", "urn:uuid:{" + id + "}", "urn:uuid:urn:uuid:" + id,
 		"5b8e-4a10-7c3d-4e2f-9a61-0d2c-4b6e-8f13", id + " "} {
