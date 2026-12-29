@@ -147,6 +147,7 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
       driving: false,
       selfSubscribed: true,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
       delivery: delivery.registration(),
     });
     delivery.answered(answer.delivery);
