@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type CallerKind uint8
@@ -380,9 +379,9 @@ type Caller struct {
 	// bearer route names its own (bearerRefusalMessage). Every other kind's code is its kind's
 	// (callerRuleRefusalCode), and register refuses a rule of another kind that names one.
 	Refusal apicode.Code
-	// Record is the record a callerLegionDaemon or callerStepWriter route writes, as its refusal of
-	// a writer that is no daemon of the issue names it: "a step record", "a plan"
-	// (refuseNotTheDaemon).
+	// Record is the record a callerLegionDaemon, callerStepWriter or callerIssuePlan route writes, as
+	// its refusal of a writer that is no daemon of the issue names it: "a step record", "a plan record"
+	// (refuseNotTheDaemon, provenDaemonRecordText). The rating routes name recordStepRating.
 	Record string
 }
 
@@ -648,14 +647,14 @@ func (s *server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule
 	switch rule.Kind {
 	case callerRoleHolderDaemon:
 		writeError(w, r, callerRuleRefusalCode(rule), fmt.Sprintf(
-			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
+			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on its own broker token with %s, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 			key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
 	case callerStepWriter:
 		writeError(w, r, callerRuleRefusalCode(rule), fmt.Sprintf(
-			"only %s; or, for a run of role %s alone, the issue's assignee, on a credential that holds the %s scope",
-			issueDaemonText(rule.Record, key), workflowstore.RoleAcceptance, model.ScopePerson))
+			"%s The issue's assignee can write only an acceptance run, with a credential that holds the %s scope.",
+			provenStepWriterText(key), model.ScopePerson))
 	default:
-		writeError(w, r, callerRuleRefusalCode(rule), "only "+issueDaemonText(rule.Record, key))
+		writeError(w, r, callerRuleRefusalCode(rule), provenDaemonRecordText(rule.Record, key))
 	}
 }
 

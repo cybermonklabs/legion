@@ -495,7 +495,14 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 		"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: legacySession}},
 		"actor":   daemonSessionOf(legionProjectOf(f.issue.Key)),
 	}
-	wantStatus(t, "publish the legacy holder", bearerRequest(t, f.tour.handler, http.MethodPut, rolePath, publication), http.StatusOK)
+	// A publication that proves no daemon session is refused now (ROLE_HOLDER_NOT_PROVEN), so the
+	// legacy holder is published under proof and then stored as such a publication left it.
+	wantStatus(t, "publish the holder", peopleRequest(t, f.tour, http.MethodPut, rolePath, f.daemon, publication), http.StatusOK)
+	if tag, err := f.tour.database.Pool.Exec(t.Context(), `
+		update issue_role_session_holders set daemon_proven = false
+		where issue_key = $1 and role = 'architect' and session = $2`, f.issue.Key, legacySession); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed the legacy holder: rows=%d, err=%v", tag.RowsAffected(), err)
+	}
 	var proven, requiresProof bool
 	err := f.tour.database.Pool.QueryRow(t.Context(), `
 		select h.daemon_proven, p.proven_sessions

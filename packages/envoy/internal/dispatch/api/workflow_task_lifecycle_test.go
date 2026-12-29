@@ -347,7 +347,9 @@ func TestTaskFieldsWithoutRoleRequireProvenPlanDaemon(t *testing.T) {
 	path := "/plans/" + uuid.NewString()
 	unproven := tourBearer("agent-token")
 	project := legionProjectOf(f.issue.Key)
-	wantStatus(t, "the shared token can record a positional plan", f.call(t, http.MethodPut, path, unproven,
+	requireRefused(t, f.call(t, http.MethodPut, path, unproven, defaultPlanBody(daemonSessionOf(project), 1)),
+		http.StatusForbidden, "STEP_WRITER")
+	wantStatus(t, "the proven daemon records a positional plan", f.call(t, http.MethodPut, path, f.daemon,
 		defaultPlanBody(daemonSessionOf(project), 1)), http.StatusOK)
 	body := withFields(defaultPlanBody(daemonSessionOf(project), 2), map[string]any{
 		"tasks": []map[string]any{{"id": "default", "attests": []string{}}},

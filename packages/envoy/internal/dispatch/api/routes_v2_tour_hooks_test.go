@@ -235,9 +235,15 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 					continue
 				}
 				request := step.Setup(t, tour)
-				if request.As != tourBearer("agent-token") {
-					continue
+				// The probe sends its own shared credential, which proves no session, so the rule judges
+				// the writer by the actor the body names: the daemon of the issue the setup made, which
+				// the changed key then makes a writer of another issue's project.
+				body, _ := request.Body.(map[string]any)
+				actor, _ := body["actor"].(map[string]any)
+				if actor["id"] != legionDaemonSessionOf(request.Path["key"]) {
+					t.Fatalf("%s: the setup names actor %v, want the daemon of %s", step.name(), body["actor"], request.Path["key"])
 				}
+				request.As = tourBearer("agent-token")
 				request.Path = maps.Clone(request.Path)
 				request.Path[missing.Param] = missing.Value
 				answer := tour.send(t, route, request, "")
