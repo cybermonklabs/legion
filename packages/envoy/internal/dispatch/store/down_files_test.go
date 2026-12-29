@@ -502,31 +502,38 @@ func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
 func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.LoadBuilt(fstest.MapFS{
-		"migrations/0001_t.up.sql":   {Data: []byte("create table down_ranges_probe (a integer)")},
-		"migrations/0002_b.up.sql":   {Data: []byte("alter table down_ranges_probe add column b integer")},
-		"migrations/0002_b.down.sql": {Data: []byte("lock table down_ranges_probe in access exclusive mode nowait; alter table down_ranges_probe drop column b")},
-		"migrations/0003_i.up.sql":   {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists down_ranges_probe_b on down_ranges_probe (b)")},
-		"migrations/0003_i.down.sql": {Data: []byte("drop index concurrently if exists down_ranges_probe_b")},
-		"migrations/0004_c.up.sql":   {Data: []byte("alter table down_ranges_probe add column c integer")},
-		"migrations/0004_c.down.sql": {Data: []byte("begin; alter table down_ranges_probe drop column c; commit")},
-		"migrations/0005_k.up.sql":   {Data: []byte("alter table down_ranges_probe add constraint c_positive check (c > 0)")},
-		"migrations/0005_k.down.sql": {Data: []byte("alter table down_ranges_probe drop constraint c_positive")},
+		"migrations/0001_t.up.sql":             {Data: []byte("create table down_ranges_probe (a integer)")},
+		"migrations/0002_b.up.sql":             {Data: []byte("alter table down_ranges_probe add column b integer")},
+		"migrations/0002_b.down.sql":           {Data: []byte("lock table down_ranges_probe in access exclusive mode nowait; alter table down_ranges_probe drop column b")},
+		"migrations/0003_i.up.sql":             {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists down_ranges_probe_b on down_ranges_probe (b)")},
+		"migrations/0003_i.down.sql":           {Data: []byte("drop index concurrently if exists down_ranges_probe_b")},
+		"migrations/0004_c.up.sql":             {Data: []byte("alter table down_ranges_probe add column c integer")},
+		"migrations/0004_c.down.sql":           {Data: []byte("begin; alter table down_ranges_probe drop column c; commit")},
+		"migrations/20261221100612_w.up.sql":   {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists down_ranges_probe_c on down_ranges_probe (c)")},
+		"migrations/20261221100612_w.down.sql": {Data: []byte("drop index concurrently if exists down_ranges_probe_c")},
 	}, "migrations")
 	if err != nil {
 		t.Fatalf("load the crafted migrations: %v", err)
 	}
 	var modes []downRunMode
+	var waiting []string
 	for _, migration := range migrations[1:] {
+		if deferredIndexVersion(migration.Version) {
+			waiting = append(waiting, migration.DownName)
+		}
 		mode, err := downRunModeOf(migration.DownName, migration.Down)
 		if err != nil {
 			t.Fatal(err)
 		}
 		modes = append(modes, mode)
 	}
-	if want := []downRunMode{downInOneTransaction, downOutsideATransaction, downOwnTransaction, downInOneTransaction}; !slices.Equal(modes, want) {
+	if want := []downRunMode{downInOneTransaction, downOutsideATransaction, downOwnTransaction, downOutsideATransaction}; !slices.Equal(modes, want) {
 		t.Fatalf("the crafted down files run as %v, want %v", modes, want)
 	}
-	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql"}, {"0004_c.down.sql", "0005_k.down.sql"}}
+	if want := []string{"20261221100612_w.down.sql"}; !slices.Equal(waiting, want) {
+		t.Fatalf("the crafted files whose index build waits are %v, want %v", waiting, want)
+	}
+	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql"}, {"0004_c.down.sql", "20261221100612_w.down.sql"}}
 	if ran := walkDownRanges(t, migrations, downRanges(migrations, len(want))); !slices.EqualFunc(ran, want, slices.Equal) {
 		t.Fatalf("the ranges ran %v, want %v", ran, want)
 	}
