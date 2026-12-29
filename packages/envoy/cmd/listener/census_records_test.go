@@ -322,18 +322,20 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 	}
 }
 
-// An answer that tells a session of lost messages reaches the client before the listener notes the
-// telling, also through the wrapper, which records the answer once.
+// An answer that tells a session of lost messages reaches the client, and has its one record, before
+// the listener notes the telling, a write that can wait for the message server.
 func TestAnAnswerThatTellsOfALossArrivesBeforeItIsNoted(t *testing.T) {
 	t.Parallel()
 	logs := &cmdtest.LockedBuffer{}
 	c := newTestCensusRecords(t, logs)
 	arrived, noted := make(chan struct{}), make(chan struct{})
+	var recorded string
 	chain := startRegistrationChain(t, c, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		writeToldAnswer(w, r, listenerwire.SubscribeResponse{}, func() {
 			select {
 			case <-arrived:
+				recorded = logs.String()
 				close(noted)
 			case <-r.Context().Done():
 			}
@@ -353,9 +355,11 @@ func TestAnAnswerThatTellsOfALossArrivesBeforeItIsNoted(t *testing.T) {
 	close(arrived)
 	testwait.Receive(t, "the listener to note that it told the session", noted)
 	chain.server.Close()
-	records := censusRecordsOf(t, logs.String())
-	if len(records) != 1 || records[0]["committed"] != true || records[0]["status"] != float64(http.StatusOK) {
-		t.Fatalf("the told answer wrote the census records %v, want one of a committed 200", records)
+	for when, written := range map[string]string{"while the listener notes the telling": recorded, "after its handler returned": logs.String()} {
+		records := censusRecordsOf(t, written)
+		if len(records) != 1 || records[0]["committed"] != true || records[0]["status"] != float64(http.StatusOK) {
+			t.Errorf("%s the told answer has the census records %v, want one of a committed 200", when, records)
+		}
 	}
 }
 

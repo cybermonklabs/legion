@@ -1979,6 +1979,7 @@ The relay log records' `process_id` is another id, of the relay log's own `metri
 
 A registration record covers each request to `POST /v1/interests/subscribe` that the route's handler answers, accepted or refused.
 A wrapper at the route's registration (`censusRecords.registrationRoute`) observes the status the handler commits, and a deferred function writes one record when the handler returns and while a panic unwinds through it.
+An answer that tells a session of lost messages has its record once the answer is flushed (`recordRegistrationAnswer`), before the listener notes the telling, which can wait for the message server.
 It recovers no panic and writes no status, so the native panic handling of `net/http` is unchanged.
 A committed answer is recorded exactly once, a handler that later panics included.
 A panic before any status gives an uncommitted record with no status, never an invented 200.

@@ -171,6 +171,7 @@ func writeToldAnswer(w http.ResponseWriter, r *http.Request, answer listenerwire
 	if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return
 	}
+	recordRegistrationAnswer(w)
 	if r.Context().Err() == nil {
 		told()
 	}
