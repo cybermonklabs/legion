@@ -198,7 +198,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	database, cut := built.database, built.cut
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
-	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
+	liveSQL, err := asof.Bind(searchAsOfMeaningQueryComparing(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject, searchEveryKindWhole, 0), cut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -675,12 +675,14 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 	return scanned[0].response
 }
 
+const searchEveryKindWhole = searchWholeKinds(searchMeaningIndexedKinds)
+
 func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string,
 	rawByProject map[string]map[string]map[string]int, parameters searchParameters) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
-	parameters.versions, parameters.wholeKinds = &versions, searchMeaningIndexedKinds&^parameters.kinds
-	statement, _ := meaningStatementAtACut(parameters)
+	parameters.versions = &versions
+	statement, _ := meaningStatementAtACut(parameters, searchEveryKindWhole&^searchWholeKinds(parameters.kinds))
 	query, scope := url.Values{"q": {parameters.text}, "limit": {strconv.Itoa(parameters.limit)}}, meaningEveryProject
 	if parameters.project != "" {
 		query.Set("project", parameters.project)

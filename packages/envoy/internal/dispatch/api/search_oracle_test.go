@@ -2875,8 +2875,8 @@ var searchAtACutStatements = []searchAtACutStatement{
 	{"searchAsOfKeywordQuery inlined reading whole", false, false, false, true},
 	{"searchAsOfMeaningQuery ranking first", true, true, false, false},
 	{"searchAsOfMeaningQuery reading whole", true, false, false, false},
-	{"searchAsOfMeaningScopedQuery ranking first", true, true, true, false},
-	{"searchAsOfMeaningScopedQuery reading whole", true, false, true, false},
+	{"searchAsOfMeaningQueryComparing ranking first", true, true, true, false},
+	{"searchAsOfMeaningQueryComparing reading whole", true, false, true, false},
 }
 
 // searchAtACutShape is one read of the at-a-cut case: a statement, with the parameters a filter and a
@@ -2968,8 +2968,8 @@ var searchAtACutParts = []searchAtACutPart{
 	{"KeywordReadingWhole", searchAtACutStatementsNamed("searchAsOfQuery reading whole", "searchAsOfKeywordQuery inlined reading whole")},
 	{"MeaningRanking", searchAtACutStatementsNamed("searchAsOfMeaningQuery ranking first")},
 	{"MeaningReadingWhole", searchAtACutStatementsNamed("searchAsOfMeaningQuery reading whole")},
-	{"MeaningScopedRanking", searchAtACutStatementsNamed("searchAsOfMeaningScopedQuery ranking first")},
-	{"MeaningScopedReadingWhole", searchAtACutStatementsNamed("searchAsOfMeaningScopedQuery reading whole")},
+	{"MeaningScopedRanking", searchAtACutStatementsNamed("searchAsOfMeaningQueryComparing ranking first")},
+	{"MeaningScopedReadingWhole", searchAtACutStatementsNamed("searchAsOfMeaningQueryComparing reading whole")},
 }
 
 // searchAtACutPartCases are the parts' cases, in searchAtACutParts' order.
@@ -3161,7 +3161,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 			live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 		}
 		if statement.scoped {
-			live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
+			live = searchAsOfMeaningQueryComparing(versions, statement.ranksFirst, meaningOneProject, searchEveryKindWhole, parameters.kinds)
 		}
 		set := uint8(parameters.kinds)
 		text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)

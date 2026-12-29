@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -422,28 +423,26 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds 
 	return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningEveryProject, 0, kinds)
 }
 
-func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningOneProject, 0, kinds)
-}
-
 const (
 	searchNearestByIndex = "x.embedding <=> $9::vector"
 	searchNearestOfAll   = "(x.embedding <=> $9::vector) + 0"
 )
 
-func searchNearest(whole searchKinds, kind int) string {
+type searchWholeKinds uint8
+
+func searchNearest(whole searchWholeKinds, kind int) string {
 	if whole&(1<<kind) != 0 {
 		return searchNearestOfAll
 	}
 	return searchNearestByIndex
 }
 
-func searchAsOfMeaningQueryComparing(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, whole, kinds searchKinds) string {
+func searchAsOfMeaningQueryComparing(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, whole searchWholeKinds, kinds searchKinds) string {
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, whole, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, whole searchKinds, exclude string, seen int, kinds searchKinds) string {
+func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, whole searchWholeKinds, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
 	issueThen := asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
@@ -541,16 +540,21 @@ func searchAsOfFewTexts(cut string, kinds searchKinds) string {
 	return "select " + few(searchIssueKind, "issue") + " + " + few(searchAskKind, "ask_part") + " + " + few(searchMessageKind, "message_block")
 }
 
-func (s *server) searchKindsWithFewTexts(ctx context.Context, tx pgx.Tx, parameters searchParameters) (few searchKinds, err error) {
+func (s *server) searchKindsComparedWhole(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (whole searchWholeKinds, err error) {
 	if parameters.project == "" || parameters.kinds&searchMeaningIndexedKinds == searchMeaningIndexedKinds {
 		return 0, nil
 	}
+	boundClock := parameters.boundClock()
+	started := boundClock.Now()
 	err = tx.QueryRow(ctx, searchAsOfFewTexts(searchAsOfLiteral(*parameters.versions), parameters.kinds),
-		parameters.project, cmp.Or(s.searchWholeTexts, searchWholeTexts), s.deps.Embedder.Identity()).Scan(&few)
+		parameters.project, cmp.Or(s.searchWholeTexts, searchWholeTexts), s.deps.Embedder.Identity()).Scan(&whole)
 	if err != nil {
 		return 0, fmt.Errorf("count the embedded texts of %s at the cut: %w", parameters.project, err)
 	}
-	return few, nil
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(bound-boundClock.Now().Sub(started))); err != nil {
+		return 0, err
+	}
+	return whole, nil
 }
 
 func searchAsOfVisibleItem(kind, id string, seen int) string {
