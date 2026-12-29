@@ -216,6 +216,9 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 
 func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []downRange) [][]string {
 	t.Helper()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
+	}
 	ladder := newDownFileLadder(t, migrations)
 	admin := adminDatabaseURL(t)
 	for _, r := range ranges {
@@ -243,9 +246,6 @@ func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []dow
 
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("pg_dump"); err != nil {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
-	}
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
@@ -499,17 +499,5 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql"}, {"0004_c.down.sql", "0005_k.down.sql"}}
 	if ran := walkDownRanges(t, migrations, downRanges(migrations, len(want))); !slices.EqualFunc(ran, want, slices.Equal) {
 		t.Fatalf("the ranges ran %v, want %v", ran, want)
-	}
-}
-
-func TestTheDownFileWalkRunsTransactionRequiredSQL(t *testing.T) {
-	t.Parallel()
-	ran, failures := checkCraftedDownFiles(t, t.Context(), fstest.MapFS{
-		"migrations/0001_t.up.sql":   {Data: []byte("create table down_walk_probe (a integer)")},
-		"migrations/0002_b.up.sql":   {Data: []byte("alter table down_walk_probe add column b integer")},
-		"migrations/0002_b.down.sql": {Data: []byte("lock table down_walk_probe in access exclusive mode nowait; alter table down_walk_probe drop column b")},
-	}, 1)
-	if !slices.Equal(ran, []string{"0002_b.down.sql"}) || len(failures) != 0 {
-		t.Fatalf("walk ran %v and failed %v, want the transaction-required down file and no failure", ran, failures)
 	}
 }

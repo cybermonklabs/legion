@@ -115,8 +115,8 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			if err := store.MigrateThrough(ctx, migrationBefore(t, migration.Version)); err != nil {
 				t.Fatalf("Migrate beside the held locks, below %s, returned after %s: %v", migration.Name, time.Since(start).Round(time.Millisecond), err)
 			}
-			for _, problem := range heldLockProblems(t, store, holders) {
-				t.Errorf("after the migrations below %s: %s", migration.Name, problem)
+			if problems := heldLockProblems(t, store, holders); len(problems) > 0 {
+				t.Fatalf("after the migrations below %s: %s", migration.Name, strings.Join(problems, "; "))
 			}
 			holders = slices.DeleteFunc(holders, func(holder heldLock) bool {
 				if !blocks(holder) {
