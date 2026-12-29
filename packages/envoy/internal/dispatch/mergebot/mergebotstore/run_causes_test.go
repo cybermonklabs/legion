@@ -2,6 +2,7 @@ package mergebotstore_test
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,14 +14,27 @@ func TestRunCausesInsertOncePerAttemptAndReadWindowInOrder(t *testing.T) {
 	s, _ := openStore(t)
 	repo := "cybermonklabs/legion"
 	from, to := day.Add(time.Hour), day.Add(2*time.Hour)
-	first := mergebot.RunCause{Repo: repo, Run: 41, Attempt: 1, GroupSHA: "group-a", At: from, Verdict: "leaves", Named: []int{7}, Tests: []string{"//pkg:test"}, Cancelled: true}
+	first := mergebot.RunCause{Repo: repo, Run: 41, Attempt: 1, GroupSHA: "group-a", At: from, Verdict: "leaves",
+		Named: []int{7}, Tests: []string{"//pkg:test"}, Cancelled: true, BaseRuns: []mergebot.BaseRun{{Run: 17, Attempt: 2}},
+		ReportJob: "report", ReportConclusion: "cancelled"}
 	causes := []mergebot.RunCause{
 		{Repo: repo, Run: 41, Attempt: 2, GroupSHA: "group-a", At: to.Add(-time.Microsecond), Verdict: "lands",
-			ReportJob: "report", ReportConclusion: "failure"},
+			BaseRuns: []mergebot.BaseRun{{Run: 18, Attempt: 1}}, ReportJob: "report", ReportConclusion: "failure"},
 		{Repo: repo, Run: 42, Attempt: 1, GroupSHA: "group-b", At: to, Verdict: "unknown"},
 		{Repo: repo, Run: 43, Attempt: 1, GroupSHA: "group-c", At: from.Add(-time.Microsecond), Verdict: "splits", Named: []int{8, 9}},
 		{Repo: "cybermonklabs/other", Run: 41, Attempt: 1, GroupSHA: "other", At: from, Verdict: "runs_again"},
 		first,
+	}
+	// A field the round trip never carries would pass forever while the store dropped it: every
+	// field of RunCause must be set in the two causes this test reads back, so a new field fails
+	// here until the insert, the read and this fixture carry it.
+	readBack := []mergebot.RunCause{first, causes[0]}
+	for i := range reflect.TypeFor[mergebot.RunCause]().NumField() {
+		carried := slices.ContainsFunc(readBack, func(c mergebot.RunCause) bool { return !reflect.ValueOf(c).Field(i).IsZero() })
+		if !carried {
+			t.Fatalf("RunCause field %s is unset in every cause this test reads back, so the round trip does not carry it",
+				reflect.TypeFor[mergebot.RunCause]().Field(i).Name)
+		}
 	}
 	for _, c := range causes {
 		if inserted, err := s.RecordRunCause(t.Context(), c); err != nil || !inserted {
