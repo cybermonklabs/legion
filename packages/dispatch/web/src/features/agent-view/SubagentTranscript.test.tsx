@@ -484,6 +484,27 @@ describe("a subagent's transcript", () => {
     expect(bar).not.toHaveTextContent(/running|1m/u);
   });
 
+  test("a subagent that ended and left the session's list stays in the list open at that moment, and opens from it", async () => {
+    const helper: AgentStreamSubagent = {
+      agent: "task",
+      id: "Helper",
+      state: "running",
+      title: "Read the notes",
+      transcriptCursor: CURSOR,
+    };
+    const view = openLiveView(() => page([CHILD_PROMPT, CHILD_ANSWER]));
+    view.frame(subagents(1, scout({ state: "completed" }), helper));
+    await userEvent.click(await screen.findByRole("button", { name: /subagent/u }));
+    const list = await screen.findByRole("dialog", { name: "Subagents" });
+    await within(list).findByRole("button", { name: /Map the relay/u });
+
+    view.frame(subagents(2, helper));
+    await waitFor(() => expect(within(list).getAllByTestId("agent-subagent")).toHaveLength(2));
+    await userEvent.click(within(list).getByRole("button", { name: /Map the relay/u }));
+    const child = await screen.findByRole("region", { name: /Transcript of Map the relay/u });
+    await within(child).findByText("The relay passes pages through.");
+  });
+
   test("a subagent opened again from the list on its own entry, after a reload, closes the list", async () => {
     const view = openLiveView(
       () => page([CHILD_PROMPT, CHILD_ANSWER]),

@@ -494,7 +494,8 @@ If a different row holds focus, it keeps focus.
   The arrow with the session's name, Escape, or the browser's Back return to the conversation at the place you were reading.
   Where the session sends a transcript for another subagent, a subagent with none says that no transcript is recorded.
   If a subagent leaves the list while you read its transcript, the view says so, and if the subagent was still running then, the view shows neither its state nor a clock.
-  A finished subagent leaves the list at the session's next turn, and after that it cannot be opened from here.
+  A finished subagent leaves the list at the session's next turn, and a list open at that moment keeps its row until you close it.
+  After that the subagent cannot be opened from here.
 
   Where the conversation has at least 768 pixels, this is a pane beside it, and **Activity** in the header hides or shows the pane.
   Dispatch remembers your choice in this browser.
