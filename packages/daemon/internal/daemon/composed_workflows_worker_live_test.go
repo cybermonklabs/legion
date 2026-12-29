@@ -86,6 +86,7 @@ type composedWorkerReportInput struct {
 	Facts                                   report.Facts
 	Replay                                  bool
 	AwaitNextTask                           bool
+	NextTaskWait                            time.Duration
 	ExpectClosedStream                      bool
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *api.ReviewSubmitRequest
@@ -710,12 +711,33 @@ func composedWorkerProcess(t *testing.T) error {
 		return err
 	}
 	var next bool
+	var previous report.Receipt
+	var nextTaskDeadline time.Time
+	nextFrame := func() (shimwire.Frame, error) {
+		if nextTaskDeadline.IsZero() {
+			return stream.next(), nil
+		}
+		if err := stream.conn.SetReadDeadline(nextTaskDeadline); err != nil {
+			return nil, err
+		}
+		line, err := stream.lines.ReadBytes('\n')
+		if err != nil {
+			return nil, err
+		}
+		return shimwire.Decode(line)
+	}
 	runTask := func() error {
 		next = false
 		client := &http.Client{Timeout: 20 * time.Second}
 		var prompt shimwire.Prompt
 		for prompt.ID == "" {
-			switch frame := stream.next().(type) {
+			message, err := nextFrame()
+			if err != nil {
+				return fmt.Errorf("worker %s on claim %s generation %d awaiting the next prompt after attempt %s launch %d report %s until %s, observed at %s: %w",
+					setup.Session, setup.Claim, setup.Generation, previous.Run, previous.Launch, previous.ID,
+					nextTaskDeadline.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano), err)
+			}
+			switch frame := message.(type) {
 			case shimwire.NegotiateProtocol:
 				stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 			case shimwire.GetState:
@@ -904,6 +926,11 @@ func composedWorkerProcess(t *testing.T) error {
 			return endErr
 		}
 		next = submission.AwaitNextTask
+		nextTaskDeadline = time.Time{}
+		if next && submission.NextTaskWait > 0 {
+			previous = receipt
+			nextTaskDeadline = time.Now().Add(submission.NextTaskWait)
+		}
 		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key})
 	}
 	for {

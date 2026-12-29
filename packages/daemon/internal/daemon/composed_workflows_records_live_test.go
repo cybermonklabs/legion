@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -180,7 +181,7 @@ func (f *composedOutside) walkRecordDelivery(row *composedRecordsIssue, listener
 	if retry {
 		row.record(f, checker, "reviewer", "step", "failed", 1, report.Facts{Summary: "The first revision omits a case", Commit: pull.head,
 			Verdict: "fail", Body: `{}`, FailedTasks: []string{delivery.workID}}, true, false)
-		work = f.nextWorkerDelivery(work)
+		work = f.nextRecordsDelivery(work, row.attempts[len(row.attempts)-1].receipt)
 		f.assertStart(work, row.key, f.workflow("returned-"+row.key, row.key).slot(t, delivery.workID))
 		before := pull.head
 		pull.head = f.gitHome.Commit(t, pull.branch, map[string]string{"case.txt": "corrected case\n"}, "Correct the failed review")
@@ -198,7 +199,7 @@ func (f *composedOutside) walkRecordDelivery(row *composedRecordsIssue, listener
 			})
 		})
 		row.record(f, work, "implementer", "step", "passed", 2, implementation("Correct the missing case"), false, false)
-		checker = f.nextWorkerDelivery(checker)
+		checker = f.nextRecordsDelivery(checker, row.attempts[len(row.attempts)-1].receipt)
 		f.assertStart(checker, row.key, f.workflow("second-review-"+row.key, row.key).slot(t, delivery.checkID))
 		ordinal = 2
 	}
@@ -236,6 +237,84 @@ func (f *composedOutside) walkRecordDelivery(row *composedRecordsIssue, listener
 	}
 }
 
+func (f *composedOutside) nextRecordsDelivery(worker composedWorker, trigger report.Receipt) (next composedWorker) {
+	f.t.Helper()
+	defer func() {
+		if next.start.Attempt == "" {
+			f.logRecordsRetry(worker.start, trigger)
+		}
+	}()
+	return f.nextWorkerDelivery(worker)
+}
+
+func (f *composedOutside) logRecordsRetry(start composedWorkerStart, trigger report.Receipt) {
+	t := f.t
+	t.Helper()
+	ticks, running, err := startTicks(start.PID)
+	t.Logf("records retry of %s/%s after receipt %s for attempt %s verdict %q, previous attempt %s launch %d claim %s session %s generation %d, PID %d running %t start ticks %d (original %d), process read error %v",
+		start.Issue, start.Task, trigger.ID, trigger.Run, trigger.Verdict, start.Attempt, start.Launch, start.Claim, start.Session, start.Generation,
+		start.PID, running, ticks, start.StartTicks, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var state string
+	err = f.home.pool.QueryRow(ctx, `select jsonb_build_object(
+		'claim', (select jsonb_build_object('state', c.state, 'generation', c.generation, 'session', c.session,
+			'delivery', d.delivery_id, 'delivery_launch', d.task_launch, 'confirmed_at', d.confirmed_at,
+			'last_turn_start', c.last_turn_start, 'last_turn_end', c.last_turn_end)
+			from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = $1),
+		'takes', (select coalesce(jsonb_agg(jsonb_build_object('team_run', r.team_run, 'attempt', r.attempt,
+			'readiness_revision', r.readiness_revision, 'refused', r.refused) order by r.readiness_revision, r.team_run), '[]'::jsonb)
+			from task_take_requests r where r.issue = $2 and r.task_key = $3),
+		'launches', (select coalesce(jsonb_agg(jsonb_build_object('attempt', l.attempt, 'launch', l.launch,
+			'claim', l.claim_token, 'generation', l.process_generation, 'session', l.session, 'binding', l.binding_id,
+			'ended_at', l.ended_at) order by l.attempt, l.launch), '[]'::jsonb)
+			from task_agent_launches l where l.issue = $2 and l.task_key = $3))::text`, start.Claim, start.Issue, start.Task).Scan(&state)
+	if err != nil {
+		t.Logf("records retry daemon state UNKNOWN for %s/%s: %v", start.Issue, start.Task, err)
+	} else {
+		t.Logf("records retry daemon state for %s/%s: %s", start.Issue, start.Task, state)
+	}
+
+	readCtx, stopRead := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopRead()
+	req, err := http.NewRequestWithContext(readCtx, http.MethodGet, f.origin+"/api/v2/issues/"+start.Issue+"/workflow", nil)
+	if err != nil {
+		t.Logf("records retry Dispatch request UNKNOWN for %s: %v", start.Issue, err)
+		return
+	}
+	resp, err := f.clients[f.home].Do(req)
+	if err != nil {
+		t.Logf("records retry Dispatch response UNKNOWN for %s: %v", start.Issue, err)
+		return
+	}
+	defer resp.Body.Close()
+	var snapshot dispatch.WorkflowSnapshot
+	if resp.StatusCode != http.StatusOK {
+		t.Logf("records retry Dispatch state UNKNOWN for %s, HTTP %d", start.Issue, resp.StatusCode)
+		return
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&snapshot); err != nil || snapshot.Issue != start.Issue || len(snapshot.Tasks) == 0 {
+		t.Logf("records retry Dispatch state UNKNOWN for %s, got issue %q, %d tasks and decode error %v", start.Issue, snapshot.Issue, len(snapshot.Tasks), err)
+		return
+	}
+	t.Logf("records retry Dispatch workflow %s revision %d, open %t, failure rounds %+v", snapshot.Issue, snapshot.Revision, snapshot.Open, snapshot.FailureRounds)
+	slot := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == start.Task })
+	if slot < 0 {
+		t.Logf("records retry Dispatch slot UNKNOWN for %s at revision %d", start.Task, snapshot.Revision)
+	} else {
+		task := snapshot.Tasks[slot]
+		t.Logf("records retry Dispatch slot %s, attempt %s, readiness %d, ready %t, launch ready %t, release required %t",
+			task.Key, task.Attempt, task.ReadinessRevision, task.Ready, task.LaunchReady, task.ReleaseRequired)
+	}
+	for _, attempt := range snapshot.Attempts {
+		if attempt.TaskKey == start.Task || attempt.ID == trigger.Run {
+			t.Logf("records retry Dispatch attempt %s task %s, previous %s, current %t, decision %s, findings %v, launches %+v",
+				attempt.ID, attempt.TaskKey, attempt.Previous, attempt.Current, attempt.Decision, attempt.Findings, attempt.Launches)
+		}
+	}
+}
+
 func (row *composedRecordsIssue) record(f *composedOutside, worker composedWorker, role, kind, result string, ordinal int, facts report.Facts, awaitNext, replay bool) {
 	t := f.t
 	t.Helper()
@@ -243,6 +322,9 @@ func (row *composedRecordsIssue) record(f *composedOutside, worker composedWorke
 	path := "/api/v2/issues/" + row.key + "/runs/" + worker.start.Attempt + "/reports"
 	mark := f.proxy.count()
 	input := composedWorkerReportInput{Facts: facts, Replay: replay, AwaitNextTask: awaitNext, ObservedModel: model, ObserveReportRefusal: true}
+	if awaitNext {
+		input.NextTaskWait = time.Minute
+	}
 	if worker.observedModel != "" {
 		if worker.observedModel != model {
 			t.Fatalf("%s/%s: observed model %q for this launch, want %q", row.key, worker.start.Attempt, worker.observedModel, model)
