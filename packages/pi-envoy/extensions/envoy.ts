@@ -1696,39 +1696,12 @@ function installSessionRestore(
     return whole;
   };
 
-  const restoreLocalSessionState = (
+  /** Takes on the session of `context`, and answers the one this process was on. */
+  const enterSession = (
     context: SessionContext,
-    starting = false
-  ): void | Promise<void> => {
-    const manager = context.sessionManager;
-    const host = manager.getSessionId();
-    const restored = readHistory(
-      manager,
-      () => {
-        const live = readReducer(manager, SESSION_REDUCERS.live, undefined);
-        const { pictures } = live;
-        return {
-          managed: readReducer(manager, SESSION_REDUCERS.managed, undefined),
-          replay: readReducer(manager, SESSION_REDUCERS.replay, "restore"),
-          notices: readReducer(manager, SESSION_REDUCERS.notices, undefined),
-          todo: readReducer(manager, SESSION_REDUCERS.todo, undefined),
-          pictures,
-          stream: readAgentStreamBranch(manager.getSessionId(), manager, {
-            view: live.branch,
-            handled: handledLiveMessages(manager, live.branch.live),
-            origins: turnOriginsOf(manager, live.branch.live),
-          }),
-        };
-      },
-      "pi-envoy session restore"
-    );
-    if (restored instanceof Promise) {
-      return restored.then((answer) =>
-        answer === HISTORY_MOVED || manager.getSessionId() !== host
-          ? undefined
-          : restoreLocalSessionState(context, starting)
-      );
-    }
+    starting: boolean,
+    newest: () => NewestPlan
+  ): string => {
     const previousSessionID = vars.sessionID;
     vars.sessionDirectory = context.cwd;
     vars.sessionID = context.sessionManager.getSessionId();
@@ -1754,10 +1727,48 @@ function installSessionRestore(
     });
     vars.activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(vars.sessionID);
-    later.agentStreamWork.restore(
-      () => restored.todo,
-      starting || previousSessionID !== vars.sessionID
-    );
+    later.agentStreamWork.restore(newest, starting || previousSessionID !== vars.sessionID);
+    return previousSessionID;
+  };
+
+  const restoreLocalSessionState = (
+    context: SessionContext,
+    starting = false
+  ): void | Promise<void> => {
+    const manager = context.sessionManager;
+    const host = manager.getSessionId();
+    const readState = () => {
+      const live = readReducer(manager, SESSION_REDUCERS.live, undefined);
+      const { pictures } = live;
+      return {
+        managed: readReducer(manager, SESSION_REDUCERS.managed, undefined),
+        replay: readReducer(manager, SESSION_REDUCERS.replay, "restore"),
+        notices: readReducer(manager, SESSION_REDUCERS.notices, undefined),
+        todo: readReducer(manager, SESSION_REDUCERS.todo, undefined),
+        pictures,
+        stream: readAgentStreamBranch(manager.getSessionId(), manager, {
+          view: live.branch,
+          handled: handledLiveMessages(manager, live.branch.live),
+          origins: turnOriginsOf(manager, live.branch.live),
+        }),
+      };
+    };
+    let restored: ReturnType<typeof readHistory<ReturnType<typeof readState>>>;
+    try {
+      restored = readHistory(manager, readState, "pi-envoy session restore");
+    } catch (error) {
+      enterSession(context, starting, () => readReducer(manager, SESSION_REDUCERS.todo, undefined));
+      throw error;
+    }
+    if (restored instanceof Promise) {
+      return restored.then((answer) =>
+        answer === HISTORY_MOVED || manager.getSessionId() !== host
+          ? undefined
+          : restoreLocalSessionState(context, starting)
+      );
+    }
+    const { todo } = restored;
+    const previousSessionID = enterSession(context, starting, () => todo);
     resetAskAwarenessForSession({ vars, abortSelfCheck });
     vars.legionManagedTranscript = restored.managed;
     restoreDispatchTranscript({
