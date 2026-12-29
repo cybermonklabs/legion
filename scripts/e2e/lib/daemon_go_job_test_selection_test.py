@@ -49,6 +49,9 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(self.ci_only(), ["TestFrames"])
         self.assertEqual(self.ci_only("testhooks"), ["TestFrames"])
 
+    def test_a_configured_tag_list_reads_as_its_default_branch(self):
+        self.assertEqual(self.ci_only("e2e", "testhooks", "smoke", "testhooks"), ["TestFrames"])
+
     def test_a_rule_of_another_build_tag_gives_the_job_no_answer(self):
         self.assertEqual(self.ci_only("e2e", "testhooks"), [])
 
