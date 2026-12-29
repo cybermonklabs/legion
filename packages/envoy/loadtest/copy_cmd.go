@@ -52,6 +52,8 @@ type copyOptions struct {
 	ServiceUser      string
 	HTTPClient       *http.Client
 	SkipMigrate      bool
+	ImageMigrated    bool
+	AfterCopyFills   []string
 	Probe            copyTargetProbe
 	StopAfterSteps   int
 }
@@ -95,6 +97,12 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if database == nil {
 		return nil, errors.New("copyDatabase cannot run past the guard without a database connection")
 	}
+	if opts.ImageMigrated && !opts.Rank && opts.MarkReady.IsZero() {
+		if err := checkImageMigratedCopySchema(ctx, database.Pool, opts.AfterCopyFills); err != nil {
+			return nil, err
+		}
+		logger.Print("the image-migrated schema passed compatibility; the compiled migrations will not run")
+	}
 	if opts.CheckComplete {
 		return nil, checkCopyComplete(ctx, database, opts.CopyID, logger)
 	}
@@ -111,6 +119,18 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return runCopyRank(ctx, database, opts, logger)
 	}
 	if !opts.MarkReady.IsZero() {
+		rec, err := readCopyRecordFile(opts.OutDir)
+		if err != nil {
+			return nil, err
+		}
+		if opts.ImageMigrated || rec.ImageMigrated {
+			if err := checkImageMigratedCopyLedger(ctx, database.Pool); err != nil {
+				return nil, err
+			}
+			if err := requireCopySearchFill(ctx, database.Pool, rec.CopyID); err != nil {
+				return nil, err
+			}
+		}
 		return runCopyMarkReady(opts, logger)
 	}
 	if opts.MakeRankCopy || opts.DropRankCopy {
@@ -139,6 +159,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, err
 	}
 	if rec != nil {
+		if rec.ImageMigrated != opts.ImageMigrated {
+			return nil, errors.New("the saved copy's image_migrated mode differs from this invocation")
+		}
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	} else {
 		end, err := copyDataEnd(ctx, database.Pool, source)
@@ -150,6 +173,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, fmt.Errorf("census: %w", err)
 		}
 		rec.Source = source
+		rec.ImageMigrated = opts.ImageMigrated
 		openChecks, err := countOpenChecks(ctx, database.Pool)
 		if err != nil {
 			return nil, err
@@ -181,7 +205,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	logCopyMultiple(logger, rec)
 
-	if !opts.SkipMigrate {
+	if !opts.SkipMigrate && !opts.ImageMigrated {
 		if err := database.Migrate(ctx); err != nil {
 			return nil, fmt.Errorf("migrate target database to head: %w", err)
 		}
@@ -335,6 +359,11 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 	if err != nil {
 		return nil, err
 	}
+	if opts.ImageMigrated || rec.ImageMigrated {
+		if err := checkImageMigratedCopyLedger(ctx, database.Pool); err != nil {
+			return nil, err
+		}
+	}
 	header, client, err := copyServer(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -359,6 +388,11 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 		}
 		logger.Printf("ranked %d clone largest issues (candidates=%d)", len(rec.Largest.Clone), candidates)
 	case "copy":
+		if opts.ImageMigrated || rec.ImageMigrated {
+			if err := requireCopySearchFill(ctx, database.Pool, rec.CopyID); err != nil {
+				return nil, err
+			}
+		}
 		if len(rec.ProjectSpans) == 0 {
 			return nil, errors.New("rank copy requires project_spans in copy.json (run loadgen copy first)")
 		}
@@ -530,6 +564,8 @@ type copyCLIConfig struct {
 	serverURL         string
 	tokenFile         string
 	serviceUser       string
+	imageMigrated     bool
+	afterCopyFills    []string
 }
 
 func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
@@ -599,6 +635,17 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
 	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
+	fs.BoolVar(&cfg.imageMigrated, "image-migrated", false, "the Dispatch image already migrated this database: check its supported schema without running the load generator's compiled migrations")
+	fs.Func("after-copy-fill", "a harness fill preparation will run after the multiply; search_items is required with -image-migrated", func(name string) error {
+		if name != "search_items" {
+			return fmt.Errorf("-after-copy-fill %q is unknown; the supported fill is search_items", name)
+		}
+		if slices.Contains(cfg.afterCopyFills, name) {
+			return fmt.Errorf("-after-copy-fill %s was given twice", name)
+		}
+		cfg.afterCopyFills = append(cfg.afterCopyFills, name)
+		return nil
+	})
 	fs.IntVar(&cfg.multiple, "multiple", 0, "corpus multiple m (>= 1), or 0 for the smallest at which every kind reaches its floor, which needs the three -baseline- flags")
 	fs.Int64Var(&cfg.baselineDocuments, "baseline-documents", 0, "documents created on or before 2026-12-01, read from production (130089 in dispatch://INFRA-7159/comment/e1bbd56e-5abe-4fe7-809a-47fd737d8dab); the floor of documents is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
@@ -668,6 +715,8 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		Candidates:      cfg.candidates,
 		ScrubSeed:       cfg.scrubSeed,
 		CheckTargetOnly: cfg.checkTarget,
+		ImageMigrated:   cfg.imageMigrated,
+		AfterCopyFills:  cfg.afterCopyFills,
 		ProxyAddress:    strings.TrimSpace(cfg.proxyAddress),
 		CheckComplete:   cfg.checkComplete,
 		MakeRankCopy:    cfg.makeRankCopy,
@@ -684,6 +733,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		ServiceUser:     strings.TrimSpace(cfg.serviceUser),
 		Baselines:       copyBaselines{Documents: cfg.baselineDocuments, Comments: cfg.baselineComments, Asks: cfg.baselineAsks},
 		MaxMultiple:     cfg.maxMultiple,
+	}
+	if len(opts.AfterCopyFills) > 0 && !opts.ImageMigrated {
+		return nil, copyOptions{}, errors.New("-after-copy-fill requires -image-migrated")
 	}
 
 	for _, v := range []struct{ flag, value string }{{"-probe-visibility", cfg.probeVisibility}, {"-check-visibility", cfg.checkVisibility}} {

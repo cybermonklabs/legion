@@ -44,6 +44,7 @@ const (
 type copyRecord struct {
 	Schema           int                `json:"schema"`
 	CopyID           string             `json:"copy_id"`
+	ImageMigrated    bool               `json:"image_migrated,omitempty"`
 	StartedAt        time.Time          `json:"started_at"`
 	FinishedAt       time.Time          `json:"finished_at"`
 	Clone            copyClone          `json:"clone"`
