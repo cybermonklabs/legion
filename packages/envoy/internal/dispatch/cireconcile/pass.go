@@ -45,21 +45,28 @@ const (
 	  case when ` + wholeReadVia + ` then h.read_via else '' end
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
-	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha
-	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + `)`
-	headsQueryOrder = `
+	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + headsOpen
+	headsQueryOrder = headsDue + `
+	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
+	limit $5`
+	unreadHeadsQuery = headsQuerySelect + headsUnread + headsQueryOrder
+	openHeadsQuery   = headsQuerySelect + headsQueryOrder
+
+	headsOpen = `
+	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + `)
+	  and ` + authoritativeRow
+	headsUnread = ` and (not ` + currentCIStamp + ` or h.ci_read_whole_sha = h.head_sha)`
+	headsDue    = `
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
 	  and not exists (
-		select 1 from unnest($3::text[], $4::bigint[], $5::text[]) as w(repo, number, sha)
-		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)
-	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
-	limit $2`
-)
+		select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
+		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)`
 
-const (
-	unreadHeadsQuery = headsQuerySelect + ` and (not ` + currentCIStamp + ` or h.ci_read_whole_sha = h.head_sha) and ` +
-		authoritativeRow + headsQueryOrder
-	openHeadsQuery = headsQuerySelect + ` and ` + authoritativeRow + headsQueryOrder
+	owedHeads = `
+	from pull_request_heads h` + headsOpen + headsUnread + headsDue
+	owedHeadsQuery = `
+	select now(), (select min(h.event_at)` + owedHeads + `),
+	  (select count(*)` + owedHeads + ` and h.event_at is null)`
 )
 
 const authoritativeRow = `not exists (select 1 from pull_request_heads c
@@ -69,29 +76,45 @@ const passedForGood = `'-infinity'::timestamptz`
 
 const notLeftUnread = `(h.ci_read_sha = h.head_sha or h.ci_record_expires_at > ` + passedForGood + `)`
 
-func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, now time.Time, marks, stamped bool) ([]unreadHead, int, error) {
-	pending := r.waitingHeads(now, marks)
-	held := len(pending.waitRepos)
+func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, pending pendingHeads, stamped bool) ([]unreadHead, error) {
 	query := unreadHeadsQuery
 	if stamped {
 		query = openHeadsQuery
 	}
-	rows, err := r.Pool.Query(ctx, query, grace.Seconds(), limit,
-		pending.waitRepos, pending.waitNumbers, pending.waitSHAs,
+	rows, err := r.Pool.Query(ctx, query, grace.Seconds(),
+		pending.waitRepos, pending.waitNumbers, pending.waitSHAs, limit,
 		pending.readRepos, pending.readNumbers, pending.readSHAs, pending.readTimes)
 	if err != nil {
-		return nil, held, err
+		return nil, err
 	}
 	defer rows.Close()
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
 		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired, &head.via); err != nil {
-			return nil, held, err
+			return nil, err
 		}
 		heads = append(heads, head)
 	}
-	return heads, held, rows.Err()
+	return heads, rows.Err()
+}
+
+type owedRead struct {
+	readAt  time.Time
+	oldest  *time.Time
+	undated int
+}
+
+func (r *Reconciler) readOwed(ctx context.Context, grace time.Duration, pending pendingHeads, c *counts) {
+	var owed owedRead
+	if err := r.Pool.QueryRow(ctx, owedHeadsQuery, grace.Seconds(), pending.waitRepos, pending.waitNumbers, pending.waitSHAs).
+		Scan(&owed.readAt, &owed.oldest, &owed.undated); err != nil {
+		if !r.cutShort(ctx, c) {
+			r.Logger.Warn("ci reconcile read no oldest owed head", "error", err)
+		}
+		return
+	}
+	c.owed = &owed
 }
 
 const keptExpiry = `case when not $5::boolean and ci_record_expires_at <= now() then ci_record_expires_at
@@ -511,8 +534,10 @@ func (r *Reconciler) Pass(ctx context.Context) {
 }
 
 func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
-	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
-	c.held = held
+	pending := r.waitingHeads(r.clock(), c.marks)
+	c.held = len(pending.waitRepos)
+	r.readOwed(ctx, UnreadGrace, pending, c)
+	heads, err := r.unreadHeads(ctx, UnreadGrace, r.perPass(), pending, stamped)
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile read no unread heads", "error", err)

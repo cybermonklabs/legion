@@ -607,6 +607,19 @@ func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root s
 	return nil
 }
 
+func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
+	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
+		values ($1, $2, $3, $4, $5)
+		on conflict (issue) do update set claimed_by = null, held_by_claim = null, held_by_delivery = null
+		where readmitted_approvals.step = excluded.step and readmitted_approvals.artifact = excluded.artifact
+		and readmitted_approvals.approved_version = excluded.approved_version
+		and readmitted_approvals.latest_version = excluded.latest_version`,
+		root, string(approval.Step.OrSpec()), approval.Artifact, approval.Approved, approval.Latest); err != nil {
+		return fmt.Errorf("owe the approval of %s's %s step at version %d again: %w", root, approval.Step.OrSpec(), approval.Approved, err)
+	}
+	return nil
+}
+
 func (s *Postgres) DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error {
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1", root); err != nil {
 		return fmt.Errorf("drop the approval kept for %s: %w", root, err)

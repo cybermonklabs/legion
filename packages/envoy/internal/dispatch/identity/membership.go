@@ -110,7 +110,7 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	}
 	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
 	if errors.Is(err, oidc.ErrGrantRefused) {
-		if err := m.end(ctx, email, membership, err.Error()); !errors.Is(err, ErrSignInReplaced) {
+		if err := m.end(ctx, email, membership, oidc.ErrGrantRefused.Error()); !errors.Is(err, ErrSignInReplaced) {
 			return 0, err
 		}
 		return m.replacement(ctx, email, membership)

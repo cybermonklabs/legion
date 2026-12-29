@@ -41,6 +41,7 @@ type namedRequests struct {
 	conn             *nats.Conn
 	bucketCreateWait time.Duration
 	unwatched        bool
+	opts             *[]nats.JSOpt
 }
 
 func (j namedRequests) connection() *nats.Conn { return j.conn }
@@ -50,6 +51,7 @@ func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, er
 }
 
 func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	opts = slices.Clone(opts)
 	if bucketCreateWait != 0 {
 		opts = append(opts, nats.MaxWait(bucketCreateWait))
 	}
@@ -57,7 +59,7 @@ func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.J
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait, opts: &opts}, nil
 }
 
 func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
@@ -88,6 +90,30 @@ func unwatchedJetStream(js nats.JetStreamContext) nats.JetStreamContext {
 		return wrapped
 	}
 	return js
+}
+
+var errNoTraceOptions = errors.New("the bus holds no options to build a traced copy of it")
+
+func tracedJetStream(js nats.JetStreamContext, trace nats.ClientTrace) (nats.JetStreamContext, error) {
+	switch wrapped := js.(type) {
+	case namedRequests:
+		if wrapped.opts != nil {
+			traced, err := wrapped.conn.JetStream(append(slices.Clone(*wrapped.opts), trace)...)
+			if err != nil {
+				return nil, err
+			}
+			wrapped.JetStreamContext = traced
+			return wrapped, nil
+		}
+	case contextRequests:
+		traced, err := tracedJetStream(wrapped.JetStreamContext, trace)
+		if err != nil {
+			return nil, err
+		}
+		wrapped.JetStreamContext = traced
+		return wrapped, nil
+	}
+	return nil, fmt.Errorf("bus: JetStream context %T: %w", js, errNoTraceOptions)
 }
 
 func jetStreamUnwatched(js nats.JetStreamContext) bool {

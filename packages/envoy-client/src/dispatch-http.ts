@@ -1,4 +1,4 @@
-import { TradeRetryingError } from "@legion/cipher-client/token-errors";
+import { isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
   AcceptedMessageDelivery,
   AcceptSuggestionResponse,
@@ -526,6 +526,26 @@ export class DispatchNoRouteError extends DispatchServiceError {
   constructor() {
     super("NOT_FOUND", 404, NO_ROUTE_ROLLING_RELEASE_MESSAGE);
   }
+}
+
+export function refusedForGood(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    !(error instanceof DispatchNoRouteError || isNoRoute(error)) &&
+    error.status !== 401 &&
+    !outage(error.status)
+  );
+}
+
+export function signInNotAccepted(error: unknown): boolean {
+  const last = error instanceof DispatchWriteUnsettledError ? error.last : error;
+  if (last instanceof AirlockRefusedError || last instanceof AirlockTunnelRefusedError) {
+    return last.status !== 0 && !outage(last.status);
+  }
+  return last instanceof DispatchServiceError
+    ? last.status === 401 || !(last.fromDispatch || outage(last.status))
+    : isFinalRefusal(last);
 }
 
 export class DispatchUnreachableError extends Error {

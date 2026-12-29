@@ -88,6 +88,10 @@ The script passes the pod's cgroup CPU quota and 67% of its memory limit to Baze
 It stops if the limits are missing or unlimited.
 Give it an explicit Bazel label to test the invocation without running the whole suite.
 
+For a `legion-remote-test.sh --bazel` run of about 200 labels, pass `--work-disk 160Gi`.
+A build that fills the default 48 GiB loses the pod and every result in it.
+To cancel a run, send SIGTERM to the tool's own process and wait for its line `deleted job`: without that line the Job can go on in the cluster.
+
 ## How many tests an edit reruns
 
 [List the tests an edit reaches and find their measured durations](bazel-edit-impact.md).

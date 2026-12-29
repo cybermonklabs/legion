@@ -349,10 +349,12 @@ messages to any subject. The auth service and the GCP hubs deny it each of those
 apart, on a protected consumer unless the owner list keeps the call. That reach is why only
 a user no session shares holds them: `HostPermissions` and `DispatchPermissions` keep the
 per-durable scope of the base entries above. A listener connecting as one of those users keeps its
-own durable alone; the server refuses its consumer calls, so it refuses every registration that
-asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-minute
-episode), writing nothing, and a session registering through it is not registered at all and
-receives nothing until that user's grant carries the session consumers.
+own durable alone, and answers every registration that asks for consumer delivery `503 no_grant`,
+writing nothing. A host's listener learns it from the server, which refuses its consumer calls (one
+probe and one refusal per ten-minute episode). A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`,
+as `gcp:Dispatch` runs it beside Dispatch, makes no call. A session registering through either is not
+registered at all and receives nothing until that user's grant carries the session consumers, and
+until that setting is unset where it was set.
 `PAUSE` and `RESET` are a relay's hand-over calls: a pause holds the consumer's deliveries while
 the old relay's pull request can still reach the server, and a reset gives back what the old
 relay took. nats-server answers `RESET` from v2.14.0 on. No listener of this release sends either;

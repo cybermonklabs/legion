@@ -173,6 +173,11 @@ export function DeliveryStatus({
   );
 }
 
+function otherModeLabel(mode: MessageDeliveryMode, again: boolean): string {
+  if (!again) return `Use ${MODE_LABELS[mode]} instead`;
+  return mode === "steer" ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
+}
+
 export function DeliveryRetry({
   capabilities,
   latest,
@@ -193,6 +198,8 @@ export function DeliveryRetry({
       : capabilitiesForTarget(capabilities.tabTarget, tabAgents);
   const mode = latest?.delivery ?? "steer";
   const sameModeRetry = latest !== undefined && isSafeRetry(latest);
+  const again = latest?.state === "sent" && latest.withdrawnAt == null;
+  const otherModeDescription = again ? "The agent may see this again." : undefined;
   const supports: Record<MessageDeliveryMode, boolean> = {
     aside: taken?.includes("aside") !== false,
     btw: taken?.includes("btw") !== false,
@@ -220,12 +227,13 @@ export function DeliveryRetry({
       {mode === "btw" ? null : (
         <div>
           <button
+            aria-description={otherModeDescription}
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
             disabled={!supports.btw}
             {...heldPress(retrying, () => onRetry("btw"))}
             type="button"
           >
-            Use {MODE_LABELS.btw} instead
+            {otherModeLabel("btw", again)}
           </button>
           {supports.btw ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
@@ -237,12 +245,13 @@ export function DeliveryRetry({
       {mode === "steer" ? null : (
         <div>
           <button
+            aria-description={otherModeDescription}
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
             disabled={!supports.steer}
             {...heldPress(retrying, () => onRetry("steer"))}
             type="button"
           >
-            Use {MODE_LABELS.steer} instead
+            {otherModeLabel("steer", again)}
           </button>
           {supports.steer ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>

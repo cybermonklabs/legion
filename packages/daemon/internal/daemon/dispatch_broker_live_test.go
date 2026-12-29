@@ -121,12 +121,10 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 	if err != nil {
 		t.Fatal(err)
 	}
-	var dispatchCLI, brokerClients, binary string
+	var dispatchCLI, brokerClients string
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
 		dispatchCLI = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLI")
 		brokerClients = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLIENTS")
-		// Each Bazel target boots one Dispatch, so there is no second server to reuse a template.
-		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	} else {
 		if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
 			t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
@@ -140,7 +138,7 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 	}
 	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
-		root: root, binary: binary, brokerURL: r.broker.URL,
+		root: root, brokerURL: r.broker.URL,
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken),
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
