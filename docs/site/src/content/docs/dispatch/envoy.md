@@ -1334,15 +1334,9 @@ request. In this case, `legion state` still shows the waiting count and reports 
 unavailable. With scoped intake, the daemon reports the age only when it holds the message.
 
 For repository recovery and admission holds, the daemon uses short-lived consumers to ask the
-stream leader about matching Dispatch events. These requests use `CONSUMER.CREATE`. If shared
-intake cannot confirm the last matching event, recovery waits for the stream's last sequence.
+stream leader about matching Dispatch events. These requests use `CONSUMER.CREATE`. While the last
+matching event is not confirmed, recovery changes nothing and tries again.
 An unanswered probe cannot establish that a quiet consumer reached a hold's target.
-
-The daemon asks the stream two things through a short-lived probe consumer on its Dispatch
-consumer's own subjects, which the `CONSUMER` rows allow. At a listing it asks for the last message
-on those subjects, which is as far as the consumer has to come before admission releases the roots
-it held for that consumer to catch up. Before that release it also confirms that nothing waits for
-the consumer. While a probe gets no answer, the daemon holds those roots.
 
 The daemon does not ask for the stream's info: `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` is in the
 grant, and no part of the daemon uses it.

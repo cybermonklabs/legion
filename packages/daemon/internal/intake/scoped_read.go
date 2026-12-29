@@ -39,15 +39,9 @@ func (p *scopedReads) slot(name string) chan struct{} {
 	return slot
 }
 
-var errUnfiltered = errors.New("a read of the stored messages of a consumer needs its name, its stream and a filter")
-
-func filteredConsumer(info *jetstream.ConsumerInfo) bool {
-	return info != nil && info.Name != "" && info.Stream != "" && (info.Config.FilterSubject != "" || len(info.Config.FilterSubjects) != 0)
-}
-
 func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
-	if !filteredConsumer(info) {
-		return nil, errUnfiltered
+	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
+		return nil, errors.New("a scoped stored-message read needs a named consumer with one FilterSubject")
 	}
 	if after == math.MaxUint64 {
 		return nil, nil
@@ -75,7 +69,6 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 		OptStartSeq:       after + 1,
 		AckPolicy:         jetstream.AckNonePolicy,
 		FilterSubject:     info.Config.FilterSubject,
-		FilterSubjects:    info.Config.FilterSubjects,
 		HeadersOnly:       true,
 		Replicas:          1,
 		MemoryStorage:     true,
@@ -140,8 +133,8 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 }
 
 func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
-	if !filteredConsumer(info) {
-		return 0, errUnfiltered
+	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
+		return 0, errors.New("a scoped last-message read needs a named consumer with one FilterSubject")
 	}
 	return p.lastStoredOnFilters(ctx, js, info, false)
 }

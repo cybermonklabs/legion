@@ -139,7 +139,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if _, err := gets.NextMsgWithContext(ctx); err != nil {
 		t.Fatalf("the wire control must observe the ordinary GET: %v", err)
 	}
-	drainRequests := func(sub *nats.Subscription) []*nats.Msg {
+	countRequests := func(sub *nats.Subscription) int {
 		t.Helper()
 		if err := watcher.FlushWithContext(ctx); err != nil {
 			t.Fatal(err)
@@ -148,44 +148,17 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requests := make([]*nats.Msg, 0, count)
 		for range count {
-			msg, err := sub.NextMsgWithContext(ctx)
-			if err != nil {
+			if _, err := sub.NextMsgWithContext(ctx); err != nil {
 				t.Fatal(err)
 			}
-			requests = append(requests, msg)
 		}
-		return requests
+		return count
 	}
-	countRequests := func(sub *nats.Subscription) int {
+	checkNoStreamInfo := func(where string) {
 		t.Helper()
-		return len(drainRequests(sub))
-	}
-	countStreamInfo := func(where string) (int, int) {
-		t.Helper()
-		requests := drainRequests(streamInfos)
-		filtered := 0
-		for _, msg := range requests {
-			var request struct {
-				SubjectsFilter string `json:"subjects_filter"`
-			}
-			if len(msg.Data) > 0 {
-				if err := json.Unmarshal(msg.Data, &request); err != nil {
-					t.Fatalf("%s sent an invalid STREAM.INFO request %q: %v", where, msg.Data, err)
-				}
-			}
-			if request.SubjectsFilter != "" {
-				filtered++
-			}
-		}
-		t.Logf("%s made %d STREAM.INFO requests, %d with subjects_filter", where, len(requests), filtered)
-		return len(requests), filtered
-	}
-	checkNoFilteredReads := func(where string) {
-		t.Helper()
-		if _, filtered := countStreamInfo(where); filtered != 0 {
-			t.Errorf("%s made %d filtered STREAM.INFO requests, want zero", where, filtered)
+		if count := countRequests(streamInfos); count != 0 {
+			t.Errorf("%s made %d STREAM.INFO requests, want zero", where, count)
 		}
 	}
 	countGets := func(where string) int {
@@ -200,42 +173,19 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 		t.Fatalf("stream after %d = %+v, %v, want %d messages on %s", first.Sequence, info, err, unrelated, unrelatedSubject)
 	}
 	tail := info.State.LastSeq
-	if total, filtered := countStreamInfo("filtered control"); total != 1 || filtered != 1 {
-		t.Fatalf("wire observer saw %d of %d STREAM.INFO requests as filtered, want one of one", filtered, total)
-	}
-	ordinary, err := stream.Info(ctx)
-	if err != nil || ordinary.State.LastSeq != tail {
-		t.Fatalf("ordinary stream info = %+v, %v, want the stream tail at %d", ordinary, err, tail)
-	}
-	if total, filtered := countStreamInfo("ordinary control"); total != 1 || filtered != 0 {
-		t.Fatalf("wire observer saw %d of %d ordinary STREAM.INFO requests as filtered, want zero of one", filtered, total)
+	if count := countRequests(streamInfos); count != 1 {
+		t.Fatalf("control: the wire observer saw %d STREAM.INFO requests, want the one just made", count)
 	}
 	quiet, err := consumer.Info(ctx)
 	if err != nil || quiet.Delivered.Stream >= tail || quiet.NumPending != 0 || quiet.NumAckPending != 0 {
 		t.Fatalf("quiet consumer = %+v, %v, want its delivered sequence below %d and no work open", quiet, err, tail)
 	}
-	for _, failing := range []struct {
-		name  string
-		probe func(context.Context) error
-		err   string
-	}{
-		{"refused", func(context.Context) error { return errors.New("nats: permissions violation") }, "nats: permissions violation"},
-		{"never answered", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }, context.DeadlineExceeded.Error()},
-	} {
-		standIn.probe = failing.probe
-		logs.Reset()
-		if got := position(); got.Idle {
-			t.Fatalf("position with the stream's probe %s = %+v, want not idle", failing.name, got)
-		}
-		requireLogLine(t, logs, "level=WARN", "the Dispatch consumer's next stored message could not be read, so the consumer reads as not idle", failing.err)
-	}
-	standIn.probe = nil
 
 	target, err := consumers.DispatchTarget(ctx)
 	if err != nil || target != int64(first.Sequence) {
 		t.Fatalf("DispatchTarget = %d, %v, want the Dispatch message at %d", target, err, first.Sequence)
 	}
-	checkNoFilteredReads("target selection")
+	checkNoStreamInfo("target selection")
 	if count := countGets("target selection"); count != 0 {
 		t.Errorf("target selection made %d ordinary stored-message GETs, want zero", count)
 	}
@@ -251,7 +201,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 		}
 	}
 	checkQuiet()
-	checkNoFilteredReads("first quiet position check")
+	checkNoStreamInfo("first quiet position check")
 	if count := countRequests(probes); count == 0 {
 		t.Fatal("the first quiet coverage check sent no leader probe request")
 	}
@@ -259,7 +209,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	for range 2 {
 		checkQuiet()
 	}
-	checkNoFilteredReads("repeated quiet position checks")
+	checkNoStreamInfo("repeated quiet position checks")
 	if count := countRequests(probes); count != 0 {
 		t.Errorf("checks through the same cut made %d more leader probe requests after unrelated traffic, want zero", count)
 	}
@@ -270,7 +220,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if err != nil || !reconciled.Reached(nextCut) || reconciled.Reached(nextCut+1) {
 		t.Fatalf("ReconcilePosition = %+v, %v, want fresh coverage through %d", reconciled, err, nextCut)
 	}
-	checkNoFilteredReads("quiet reconciliation at a newer cut")
+	checkNoStreamInfo("quiet reconciliation at a newer cut")
 	if count := countRequests(probes); count == 0 {
 		t.Fatal("reconciliation of a newer cut sent no leader probe request")
 	}
@@ -284,7 +234,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if err != nil || position.Reached(int64(pending.Sequence)) {
 		t.Errorf("DispatchPosition = %+v, %v, want sequence %d held while pending", position, err, pending.Sequence)
 	}
-	checkNoFilteredReads("pending position")
+	checkNoStreamInfo("pending position")
 	if count := countRequests(probes); count != 0 {
 		t.Errorf("pending position made %d leader probe requests, want zero", count)
 	}
@@ -299,7 +249,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if err != nil || position.Reached(int64(pending.Sequence)) {
 		t.Errorf("DispatchPosition = %+v, %v, want sequence %d held while unacknowledged", position, err, pending.Sequence)
 	}
-	checkNoFilteredReads("unacknowledged position")
+	checkNoStreamInfo("unacknowledged position")
 	if count := countRequests(probes); count != 0 {
 		t.Errorf("unacknowledged position made %d leader probe requests, want zero", count)
 	}
@@ -391,34 +341,56 @@ func TestDispatchPositionRetriesWhenAnUncountedMatchIsDeleted(t *testing.T) {
 
 func TestDispatchPositionRejectsADurableRecreatedDuringCoverage(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	js, stream := testJetStream(t)
-	subject := "notifications.dispatch.issue.CAPTURE-3.issue.updated"
-	earlier := publish(t, js, subject, nil)
-	spec := consumerSpec(&lockedBuffer{})
-	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	name := dispatchConsumerName(spec.Project)
-	first := consumerInfo(t, stream, name)
-	if first.NumPending != 0 || first.Delivered.Stream != earlier.Sequence {
-		t.Fatalf("control: original DeliverNew consumer = %+v, want it past the earlier event", first)
-	}
-	target := int64(publish(t, js, anotherRepositorysSubject, nil).Sequence)
-	consumers.js = &afterStreamSample{JetStream: js, after: func() {
-		if err := stream.DeleteConsumer(ctx, name); err != nil {
-			t.Fatal(err)
-		}
-		config := dispatchConsumerConfig(spec, nil)
-		config.DeliverPolicy = jetstream.DeliverAllPolicy
-		if _, err := stream.CreateConsumer(ctx, config); err != nil {
-			t.Fatal(err)
-		}
-		awaitWaiting(t, stream, name, 1)
-	}}
-	if position, err := consumers.DispatchPosition(ctx, target); err != nil || position.Reached(target) {
-		t.Fatalf("position during durable replacement = %+v, %v, want it short of %d", position, err, target)
-	}
-	if current := consumerInfo(t, stream, name); current.Created.Equal(first.Created) || current.NumPending != 1 {
-		t.Fatalf("control: replacement consumer = %+v, want new identity and the earlier event pending", current)
+	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	for _, tc := range []struct {
+		name string
+		lose func(context.Context, jetstream.JetStream, jetstream.Stream, string) error
+	}{
+		{"the consumer alone", func(ctx context.Context, _ jetstream.JetStream, stream jetstream.Stream, name string) error {
+			return stream.DeleteConsumer(ctx, name)
+		}},
+		{"with its stream", func(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, _ string) error {
+			if err := js.DeleteStream(ctx, notificationStream); err != nil {
+				return err
+			}
+			if _, err := js.CreateStream(ctx, stream.CachedInfo().Config); err != nil {
+				return err
+			}
+			_, err := js.Publish(ctx, subject, nil)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			js, stream := testJetStream(t)
+			earlier := publish(t, js, subject, nil)
+			spec := consumerSpec(&lockedBuffer{})
+			consumers := openLagConsumers(t, js, migratedPool(t), spec)
+			name := dispatchConsumerName(spec.Project)
+			first := consumerInfo(t, stream, name)
+			if first.NumPending != 0 || first.Delivered.Stream != earlier.Sequence {
+				t.Fatalf("control: original DeliverNew consumer = %+v, want it past the earlier event", first)
+			}
+			target := int64(publish(t, js, anotherRepositorysSubject, nil).Sequence)
+			consumers.names = &afterConsumerInfo{consumerNaming: consumers.names, run: func() {
+				if err := tc.lose(ctx, js, stream, name); err != nil {
+					t.Fatal(err)
+				}
+				config := dispatchConsumerConfig(spec, nil)
+				config.DeliverPolicy = jetstream.DeliverAllPolicy
+				if _, err := stream.CreateConsumer(ctx, config); err != nil {
+					t.Fatal(err)
+				}
+				awaitWaiting(t, stream, name, 1)
+			}}
+			if position, err := consumers.DispatchPosition(ctx, target); err != nil || position.Reached(target) {
+				t.Fatalf("position during durable replacement = %+v, %v, want it short of %d", position, err, target)
+			}
+			if current := consumerInfo(t, stream, name); current.Created.Equal(first.Created) || current.NumPending != 1 {
+				t.Fatalf("control: replacement consumer = %+v, want new identity and the earlier event pending", current)
+			}
+		})
 	}
 }
 
@@ -435,7 +407,7 @@ func TestDispatchPositionRejectsRankFiltersChangedDuringCoverage(t *testing.T) {
 	if old := consumerInfo(t, stream, name); old.NumPending != 0 {
 		t.Fatalf("control: the original filters counted a delivery: %+v", old)
 	}
-	consumers.js = &afterStreamSample{JetStream: js, after: func() {
+	consumers.names = &afterConsumerInfo{consumerNaming: consumers.names, run: func() {
 		if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
 			t.Fatal(err)
 		}
@@ -447,19 +419,20 @@ func TestDispatchPositionRejectsRankFiltersChangedDuringCoverage(t *testing.T) {
 	}
 }
 
-type afterStreamSample struct {
-	jetstream.JetStream
-	after func()
+// afterConsumerInfo runs its function once, after the first read of the consumer's info and before the
+// stream leader is asked.
+type afterConsumerInfo struct {
+	consumerNaming
+	run func()
 }
 
-func (j *afterStreamSample) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	stream, err := j.JetStream.Stream(ctx, name)
-	if err == nil && j.after != nil {
-		after := j.after
-		j.after = nil
-		after()
+func (n *afterConsumerInfo) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	info, err := n.consumerNaming.info(ctx, name)
+	if run := n.run; run != nil {
+		n.run = nil
+		run()
 	}
-	return stream, err
+	return info, err
 }
 
 func TestDispatchPositionStaysShortWhenTheLeaderReadIsRefused(t *testing.T) {

@@ -282,7 +282,6 @@ func answerOnceArmed[T any](t *testing.T, clock *clocktest.Fake, name, armed str
 type lagStandIn struct {
 	jetstream.JetStream
 	info      error
-	getMsg    func(context.Context) (*jetstream.RawStreamMsg, error)
 	uncounted bool
 }
 
@@ -297,13 +296,6 @@ func (s *lagStandIn) Consumer(ctx context.Context, stream, name string) (jetstre
 	return uncountedConsumer{Consumer: consumer}, nil
 }
 
-func (s *lagStandIn) CreateConsumer(ctx context.Context, stream string, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	if s.probe != nil {
-		return nil, s.probe(ctx)
-	}
-	return s.JetStream.CreateConsumer(ctx, stream, config)
-}
-
 type uncountedConsumer struct {
 	jetstream.Consumer
 }
@@ -312,13 +304,6 @@ func (c uncountedConsumer) CachedInfo() *jetstream.ConsumerInfo {
 	info := *c.Consumer.CachedInfo()
 	info.NumPending, info.NumAckPending = 0, 0
 	return &info
-}
-
-func (s lagStandInStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
-	if s.standIn.getMsg != nil {
-		return s.standIn.getMsg(ctx)
-	}
-	return s.Stream.GetMsg(ctx, seq, opts...)
 }
 
 func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {

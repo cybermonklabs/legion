@@ -37,6 +37,7 @@ type refusedInfoRig struct {
 	stream jetstream.Stream
 	proxy  *testnats.RefusingProxy
 	spec   ConsumerSpec
+	clock  *sweepClock
 	dial   func() *nats.Conn
 
 	applied chan string
@@ -51,7 +52,7 @@ func newRefusedInfoRig(t *testing.T, server string) *refusedInfoRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &refusedInfoRig{pool: migratedPool(t), logs: &lockedBuffer{}, applied: make(chan string, 16),
+	r := &refusedInfoRig{pool: migratedPool(t), logs: &lockedBuffer{}, clock: newSweepClock(), applied: make(chan string, 16),
 		proxy: testnats.NewRefusingProxy(t, upstream.Host, streamInfoRequest)}
 	r.dial = func() *nats.Conn { return testnats.Connect(t, "nats://"+r.proxy.Addr) }
 	return r
@@ -117,6 +118,7 @@ func (r *refusedInfoRig) start(t *testing.T) (*Consumers, func()) {
 		t.Fatal(err)
 	}
 	spec := r.spec
+	spec.Clock = r.clock
 	spec.DispatchGap = func() { r.rosters.Add(1) }
 	spec.HandoffIssue = func(_ context.Context, hint IssueHint, complete func(error)) bool {
 		r.applied <- fmt.Sprintf("issue event %d", hint.Event)
@@ -223,16 +225,16 @@ func (r *refusedInfoRig) durable(t *testing.T, logical string) string {
 	return logical
 }
 
-// probeRequests are the requests that open the two probes of the Dispatch consumer.
+// probeRequests are the requests that ask the stream about the Dispatch consumer's messages.
 func (r *refusedInfoRig) probeRequests(t *testing.T) []string {
 	t.Helper()
 	logical := dispatchConsumerName(r.spec.Project)
-	suffix := ""
-	if filter := consumerInfo(t, r.stream, r.durable(t, logical)).Config.FilterSubject; filter != "" {
-		suffix = "." + filter
-	}
 	open := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + logical + "-probe"
-	return []string{open + suffix, open + "-leader" + suffix}
+	filter := consumerInfo(t, r.stream, r.durable(t, logical)).Config.FilterSubject
+	if filter == "" {
+		return []string{open + "-leader"}
+	}
+	return []string{open + "." + filter, open + "-leader." + filter}
 }
 
 // Each row runs after the one before it on one server and one database.
@@ -328,14 +330,18 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 				last := r.issueEvent(t, issueSubject, 2005)
 				r.requireApplied(t, "issue event 2005")
 				assertAcknowledgedThrough(t, r.stream, r.durable(t, dispatchConsumerName(captureProject)), last)
+				// The consumer never reaches another reader's message, so only the stream can say that nothing
+				// waits before it.
+				beyond := int64(r.wake(t, legionWakeSubject, "beyond the Dispatch consumer").Sequence)
+				r.requireApplied(t, "beyond the Dispatch consumer")
 				for _, request := range r.probeRequests(t) {
 					r.proxy.Refuse(request)
 				}
 				if target, err := consumers.DispatchTarget(ctx); err == nil {
 					t.Errorf("DispatchTarget with its probe unanswered = %d, want an error: the last message is unknown", target)
 				}
-				if position, err := consumers.DispatchPosition(ctx); err != nil || position.Idle {
-					t.Errorf("DispatchPosition with its probe unanswered = %+v, %v; want not idle", position, err)
+				if position, err := consumers.DispatchPosition(ctx, beyond); err != nil || position.Reached(beyond) {
+					t.Errorf("DispatchPosition with its probe unanswered = %+v, %v; want it short of %d", position, err, beyond)
 				}
 				for _, request := range r.probeRequests(t) {
 					if r.proxy.Refused(request) == 0 {
@@ -347,8 +353,9 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 				if err != nil || target != int64(last.Sequence) {
 					t.Fatalf("DispatchTarget once its probe is answered = %d, %v; want %d", target, err, last.Sequence)
 				}
-				if position, err := consumers.DispatchPosition(ctx); err != nil || !position.Idle || !position.Reached(target) {
-					t.Errorf("DispatchPosition once its probe is answered = %+v, %v; want idle and at the target %d", position, err, target)
+				r.clock.ahead.Add(int64(dispatchCoverageRetry))
+				if position, err := consumers.DispatchPosition(ctx, beyond); err != nil || !position.Reached(beyond) {
+					t.Errorf("DispatchPosition once its probe is answered = %+v, %v; want it at %d", position, err, beyond)
 				}
 			})
 			row("a reconnect", func(t *testing.T) {
