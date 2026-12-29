@@ -38,6 +38,13 @@ func (o *Outbox) takeKeptNotices(ctx context.Context, hold fence) (full, failed 
 		return false, false
 	}
 	taken, err := deps.KeptLanes.TakeKeptNotices(ctx, keptNoticeBatch)
+	if err != nil {
+		// A take that ends with an error can hold the notices delivered before it, as a pull whose
+		// context runs out of time between two deliveries (bus.Client.FetchCIFrom): none of them is
+		// recorded here, so each is given back for the next pass to take at once, not after the
+		// durable's AckWait.
+		giveBackKeptNotices(taken)
+	}
 	if errors.Is(err, bus.ErrCIPullRefused) {
 		err = deps.KeptLanes.EnsureKeptNoticesDurable(ctx)
 		if err == nil {

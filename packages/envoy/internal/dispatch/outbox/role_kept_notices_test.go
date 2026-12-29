@@ -15,8 +15,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -544,5 +548,383 @@ func TestDispatchTakesNoticesFromAKeptNoticesStreamRecreatedEmpty(t *testing.T) 
 				t.Fatalf("the durable after the new notice = %+v, %v; want it made and acknowledged through the new stream's first message", state, err)
 			}
 		})
+	}
+}
+
+// lengthenKeptNoticesAckWait gives Dispatch's durable on the kept-notices stream an AckWait of an
+// hour, so a notice it delivered comes again within a test only when a take gave it back.
+func lengthenKeptNoticesAckWait(t *testing.T, rig *roleRig) {
+	t.Helper()
+	js, err := rig.conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable := topology.KeptNoticesDurableConfig()
+	durable.AckWait = time.Hour
+	if _, err := js.UpdateConsumer(topology.KeptNoticesStream, &durable); err != nil {
+		t.Fatalf("lengthen the durable's ack wait for the test: %v", err)
+	}
+}
+
+// requireExpiriesRecorded fails t unless the store holds one expiry record for each of keys and
+// none other.
+func requireExpiriesRecorded(t *testing.T, rig *roleRig, when string, keys ...expiredCopyKey) {
+	t.Helper()
+	want := make(map[expiredCopyKey]bool, len(keys))
+	for _, key := range keys {
+		want[key] = true
+	}
+	if err := exactlyOnce(want, recordedExpiries(t, rig)); err != nil {
+		t.Fatalf("%s: %v", when, err)
+	}
+}
+
+// takeTap hands each take of Dispatch's kept notices to the client and keeps the stream sequences
+// each take answered. cut, when set, makes the next take in the client's place, once.
+type takeTap struct {
+	KeptLaneReader
+	cut   func(ctx context.Context, max int) ([]bus.CIMessage, error)
+	takes [][]uint64
+}
+
+func (w *takeTap) TakeKeptNotices(ctx context.Context, max int) ([]bus.CIMessage, error) {
+	take := w.KeptLaneReader.TakeKeptNotices
+	if w.cut != nil {
+		take, w.cut = w.cut, nil
+	}
+	taken, err := take(ctx, max)
+	sequences := make([]uint64, 0, len(taken))
+	for _, message := range taken {
+		sequences = append(sequences, message.StreamSeq)
+	}
+	w.takes = append(w.takes, sequences)
+	return taken, err
+}
+
+// movedFence is a publisher hold whose deadline passes once it is moved.
+type movedFence struct{ moved atomic.Bool }
+
+func (f *movedFence) Deadline() time.Time {
+	if f.moved.Load() {
+		return passedDeadline
+	}
+	return openDeadline
+}
+
+const keptNoticeGiveBackAdvisory = "$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED." + topology.KeptNoticesStream + "." + topology.KeptNoticesDurable
+
+// keptNoticeAnswers reads, on the test's own connection, each answer a client sends Dispatch's
+// durable on the kept-notices stream - an acknowledgement or a give-back, by the notice's stream
+// sequence - and the server's advisory of each give-back it applied.
+type keptNoticeAnswers struct {
+	conn      *natsgo.Conn
+	answers   chan *natsgo.Msg
+	advisory  chan *natsgo.Msg
+	takenBack map[uint64]bool
+}
+
+func watchKeptNoticeAnswers(t *testing.T, conn *natsgo.Conn) *keptNoticeAnswers {
+	t.Helper()
+	w := &keptNoticeAnswers{conn: conn, answers: make(chan *natsgo.Msg, 1<<12), advisory: make(chan *natsgo.Msg, 1<<12), takenBack: map[uint64]bool{}}
+	for subject, into := range map[string]chan *natsgo.Msg{"$JS.ACK.>": w.answers, keptNoticeGiveBackAdvisory: w.advisory} {
+		subscription, err := conn.ChanSubscribe(subject, into)
+		if err != nil {
+			t.Fatalf("subscribe to %s: %v", subject, err)
+		}
+		t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the readers of the kept notices' answers: %v", err)
+	}
+	return w
+}
+
+// sentBy answers the stream sequences client acknowledged and gave back since the last read. It
+// flushes client's connection and then the watch's own: once the first flush returns the server
+// has routed each answer client sent before it, and the watch's connection reads those before the
+// second flush's answer, so no answer sent before the call is still on its way.
+func (w *keptNoticeAnswers) sentBy(t *testing.T, client *bus.Client) (acked, givenBack []uint64) {
+	t.Helper()
+	for _, conn := range []*natsgo.Conn{client.ConnectedConn(), w.conn} {
+		if conn == nil {
+			t.Fatal("UNKNOWN: the outbox's client has no connection to flush its answers on")
+		}
+		if err := conn.Flush(); err != nil {
+			t.Fatalf("flush the answers to the kept notices: %v", err)
+		}
+	}
+	for {
+		select {
+		case message := <-w.answers:
+			meta, err := (&natsgo.Msg{Reply: message.Subject, Sub: message.Sub}).Metadata()
+			if err != nil || meta.Stream != topology.KeptNoticesStream || meta.Consumer != topology.KeptNoticesDurable {
+				continue
+			}
+			switch answer := strings.TrimSpace(string(message.Data)); {
+			case answer == "" || answer == "+ACK":
+				acked = append(acked, meta.Sequence.Stream)
+			case strings.HasPrefix(answer, "-NAK"):
+				givenBack = append(givenBack, meta.Sequence.Stream)
+			default:
+				t.Fatalf("the kept notice at %d was answered %q, want an acknowledgement or a give-back", meta.Sequence.Stream, answer)
+			}
+		default:
+			return acked, givenBack
+		}
+	}
+}
+
+// awaitTakenBack waits for the server's advisory of the give-back of each notice at sequences. The
+// server sends it while it puts the notice back for delivery, under the durable's lock that a pull
+// takes, so a take that starts after the advisory is delivered those notices first.
+func (w *keptNoticeAnswers) awaitTakenBack(t *testing.T, sequences []uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the server's advisories of the give-backs of the kept notices at %v", sequences), func() ([]uint64, bool) {
+		for drained := false; !drained; {
+			select {
+			case message := <-w.advisory:
+				var advisory struct {
+					StreamSeq uint64 `json:"stream_seq"`
+				}
+				if err := json.Unmarshal(message.Data, &advisory); err != nil {
+					t.Fatalf("decode a give-back advisory: %v", err)
+				}
+				w.takenBack[advisory.StreamSeq] = true
+			default:
+				drained = true
+			}
+		}
+		missing := slices.DeleteFunc(slices.Clone(sequences), func(sequence uint64) bool { return w.takenBack[sequence] })
+		return missing, len(missing) == 0
+	})
+}
+
+// TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped cuts a take of Dispatch's kept notices
+// short in each row, and checks that the next take goes on from the first notice the cut one did
+// not record:
+//   - the take's context runs out of time once the durable delivered the first of two notices, as a
+//     pull whose deadline passes between two deliveries ends (bus.Client.FetchCIFrom): the take is
+//     answered that notice and the context's error;
+//   - the publisher hold's deadline passes, or the take's context ends, once the first of two
+//     notices is recorded;
+//   - a full batch, keptNoticeBatch notices of keptNoticeBatch+1, leaves the last one.
+//
+// The durable's AckWait is an hour, so a notice comes again within the test only when a take gave
+// it back. The cut take must acknowledge each notice it recorded and give back each one it took
+// and did not record, as the client's answers on the wire show; the next take must take the notices
+// left, from the first one the cut take did not record, and each notice must be recorded once. A
+// cut that does not fall inside the batch is UNKNOWN.
+func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
+	t.Parallel()
+	type cutTake struct {
+		rig       *roleRig
+		tap       *takeTap
+		beforeAck func()
+	}
+	rows := []struct {
+		name                     string
+		notices, taken, recorded int
+		full, failed             bool
+		cut                      func(t *testing.T, take *cutTake) (context.Context, fence)
+	}{
+		{
+			name: "the take's context ran out of time between two deliveries", notices: 2, taken: 1, failed: true,
+			cut: func(t *testing.T, take *cutTake) (context.Context, fence) {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				t.Cleanup(cancel)
+				take.tap.cut = func(ctx context.Context, _ int) ([]bus.CIMessage, error) {
+					taken, err := take.rig.client.TakeKeptNotices(ctx, 1)
+					if err != nil || len(taken) != 1 {
+						t.Fatalf("UNKNOWN: before its deadline the take was delivered %d notices (%v), want the first", len(taken), err)
+					}
+					<-ctx.Done()
+					if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						t.Fatalf("UNKNOWN: the take's context ended with %v, want its deadline", ctx.Err())
+					}
+					return taken, ctx.Err()
+				}
+				return ctx, unfenced{}
+			},
+		},
+		{
+			name: "the publisher hold's deadline passed inside the batch", notices: 2, taken: 2, recorded: 1,
+			cut: func(_ *testing.T, take *cutTake) (context.Context, fence) {
+				hold := &movedFence{}
+				take.beforeAck = func() { hold.moved.Store(true) }
+				return context.Background(), hold
+			},
+		},
+		{
+			name: "the take's context ended inside the batch", notices: 2, taken: 2, recorded: 1,
+			cut: func(t *testing.T, take *cutTake) (context.Context, fence) {
+				ctx, cancel := context.WithCancel(context.Background())
+				t.Cleanup(cancel)
+				take.beforeAck = cancel
+				return ctx, unfenced{}
+			},
+		},
+		{
+			name: "a full batch", notices: keptNoticeBatch + 1, taken: keptNoticeBatch, recorded: keptNoticeBatch, full: true,
+			cut: func(*testing.T, *cutTake) (context.Context, fence) { return context.Background(), unfenced{} },
+		},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			take := &cutTake{rig: newRoleRig(t)}
+			rig := take.rig
+			lengthenKeptNoticesAckWait(t, rig)
+			take.tap = &takeTap{KeptLaneReader: rig.client}
+			deps := rig.deps()
+			deps.KeptLanes = take.tap
+			deps.beforeKeptNoticeAck = func(uint64) error {
+				if cut := take.beforeAck; cut != nil {
+					take.beforeAck = nil
+					cut()
+				}
+				return nil
+			}
+			outbox := holding(t, deps)
+			keys := make([]expiredCopyKey, 0, row.notices)
+			sequences := make([]uint64, 0, row.notices)
+			for i := range row.notices {
+				role := fmt.Sprintf("expiry-cut-%d", i)
+				keys = append(keys, expireRoutedCopy(t, rig, outbox, fmt.Sprintf("T-%d", i+1), role))
+				notice, err := lastKeptNotice(context.Background(), rig.client, bus.KeptNoticeExpiredSubject(role))
+				if err != nil {
+					t.Fatalf("read back role %s's expiry notice: %v", role, err)
+				}
+				sequences = append(sequences, notice.Sequence)
+			}
+			if len(take.tap.takes) != 0 {
+				t.Fatalf("UNKNOWN: the scans took the kept notices at %v before the first take", take.tap.takes)
+			}
+			answers := watchKeptNoticeAnswers(t, rig.conn)
+			ctx, hold := row.cut(t, take)
+
+			full, failed := outbox.takeKeptNotices(ctx, hold)
+			acked, givenBack := answers.sentBy(t, rig.client)
+
+			if len(take.tap.takes) != 1 || len(take.tap.takes[0]) != row.taken || take.beforeAck != nil {
+				t.Fatalf("UNKNOWN: the first take took %v of the notices at %v, want the first %d with the cut made", take.tap.takes, sequences, row.taken)
+			}
+			if full != row.full || failed != row.failed {
+				t.Errorf("the first take answered full %t, failed %t; want %t, %t", full, failed, row.full, row.failed)
+			}
+			if want := sequences[:row.recorded]; !slices.Equal(acked, want) {
+				t.Errorf("the first take acknowledged the notices at %v, want the %d it recorded, %v", acked, row.recorded, want)
+			}
+			if want := sequences[row.recorded:row.taken]; !slices.Equal(givenBack, want) {
+				t.Fatalf("the first take gave back the notices at %v, want each it took and did not record, %v: the durable delivers again a notice it was not given back only after its AckWait", givenBack, want)
+			}
+			requireExpiriesRecorded(t, rig, "after the first take", keys[:row.recorded]...)
+			if len(givenBack) > 0 {
+				answers.awaitTakenBack(t, givenBack)
+			}
+
+			full, failed = outbox.takeKeptNotices(context.Background(), unfenced{})
+
+			if full || failed {
+				t.Errorf("the next take answered full %t, failed %t; want it to reach the notices' end", full, failed)
+			}
+			if want := sequences[row.recorded:]; len(take.tap.takes) != 2 || !slices.Equal(take.tap.takes[1], want) {
+				t.Errorf("the next take took %v, want the notices the first one did not record, from where it stopped: %v", take.tap.takes[1:], want)
+			}
+			requireExpiriesRecorded(t, rig, "after the next take", keys...)
+			if floor := keptNoticesSettled(t, rig.client); floor != sequences[len(sequences)-1] {
+				t.Errorf("after the next take the durable acknowledged through %d, want the last notice's %d", floor, sequences[len(sequences)-1])
+			}
+		})
+	}
+}
+
+// TestAnUnreadableNewestNoticeHoldsBackNoOlderOne stores two expiry notices and damages the newer
+// one's stored bytes on the server's disk (testnats.Server.FlipStored), so the server can load the
+// older one and not the newer. A take must record and acknowledge the older notice and record
+// nothing of the newer one; once its bytes are whole again, the next take records it. The newer
+// notice must read back as unreadable and the older one as whole, or the check is UNKNOWN.
+//
+// The server's consumer passes over a stored message it cannot load, so the take is delivered the
+// older notice alone and nothing in its answer names the newer one: unlike the read by subject the
+// durable replaced (bus.ErrUnreadableSubject), the take does not report it, and the test holds the
+// take's failure flag to nothing while the notice is unreadable. The newer notice comes again here
+// because the flip back restarts the server and the durable takes up the position it stored, the
+// older notice's; a later notice delivered while it is unreadable would move that position past it.
+func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect the outbox's client: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
+	lengthenKeptNoticesAckWait(t, rig)
+	outbox := holding(t, rig.deps())
+	const role, unread = "expiry-older", "expiry-unread"
+	older := expireRoutedCopy(t, rig, outbox, "T-1", role)
+	newer := expireRoutedCopy(t, rig, outbox, "T-2", unread)
+	olderNotice, err := lastKeptNotice(ctx, client, bus.KeptNoticeExpiredSubject(role))
+	if err != nil {
+		t.Fatalf("read back role %s's expiry notice: %v", role, err)
+	}
+	notice, err := lastKeptNotice(ctx, client, bus.KeptNoticeExpiredSubject(unread))
+	if err != nil {
+		t.Fatalf("read back role %s's expiry notice: %v", unread, err)
+	}
+	if olderNotice.Sequence >= notice.Sequence {
+		t.Fatalf("UNKNOWN: role %s's notice is at %d, not before role %s's at %d", role, olderNotice.Sequence, unread, notice.Sequence)
+	}
+	flipAndReconnect := func() {
+		t.Helper()
+		previous := client.Connection()
+		before := previous.Stats().Reconnects
+		server.FlipStored(t, topology.KeptNoticesStream, notice.Data)
+		testwait.Until(t, "the outbox client to reconnect after the broker restart", func() (uint64, bool) {
+			connected := client.ConnectedConn()
+			reconnects := previous.Stats().Reconnects
+			return reconnects, connected != nil && connected.IsConnected() &&
+				(connected != previous || reconnects > before)
+		})
+	}
+	readBack := func(stored bus.StoredMessage) error {
+		_, err := client.JS().GetMsg(topology.KeptNoticesStream, stored.Sequence)
+		return err
+	}
+	flipAndReconnect()
+	if err := readBack(olderNotice); err != nil {
+		t.Fatalf("UNKNOWN: with the newer notice damaged the older one at %d reads back %v, want it whole", olderNotice.Sequence, err)
+	}
+	if err := readBack(notice); err == nil {
+		t.Fatalf("UNKNOWN: the damaged notice at %d reads back whole", notice.Sequence)
+	}
+
+	for take := 1; take <= 2; take++ {
+		full, failed := outbox.takeKeptNotices(ctx, unfenced{})
+		t.Logf("take %d with the newer notice unreadable answered full %t, failed %t", take, full, failed)
+		if full {
+			t.Errorf("take %d with the newer notice unreadable answered full, want the notices' end", take)
+		}
+		requireExpiriesRecorded(t, rig, fmt.Sprintf("take %d with the newer notice unreadable", take), older)
+	}
+	if acked := keptNoticesAckedTo(t, client, olderNotice.Sequence); acked != olderNotice.Sequence {
+		t.Fatalf("with the newer notice unreadable the durable acknowledged through %d, want the older notice's %d", acked, olderNotice.Sequence)
+	}
+	if state := keptNoticesState(t, client); state.NumAckPending != 0 {
+		t.Errorf("with the newer notice unreadable the durable = %+v; want no notice delivered and unacknowledged", state)
+	}
+
+	flipAndReconnect()
+	if err := readBack(notice); err != nil {
+		t.Fatalf("UNKNOWN: the notice at %d, whole again, reads back %v", notice.Sequence, err)
+	}
+	if full, failed := outbox.takeKeptNotices(ctx, unfenced{}); full || failed {
+		t.Fatalf("the take of the notice that is whole again answered full %t, failed %t; want it to reach the notices' end", full, failed)
+	}
+	requireExpiriesRecorded(t, rig, "once the newer notice was whole again", older, newer)
+	if acked := keptNoticesAckedTo(t, client, notice.Sequence); acked != notice.Sequence {
+		t.Fatalf("once the newer notice was whole again the durable acknowledged through %d, want its %d", acked, notice.Sequence)
 	}
 }
