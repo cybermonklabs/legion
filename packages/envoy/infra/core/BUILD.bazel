@@ -339,7 +339,10 @@ go_test_part(
         "-test.run",
         anchored(_POD_LOGIN_TESTS),
     ],
-    data = ["//packages/envoy/cmd/listener"],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+    ],
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
             "command": "calloutd",
@@ -356,6 +359,5 @@ go_test_part(
             }],
         },
     ])},
-    shared = True,
     tags = ["cpu:4"],
 )
