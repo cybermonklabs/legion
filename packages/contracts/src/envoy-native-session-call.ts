@@ -1,0 +1,132 @@
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { oneForm, RecordReader } from "./envoy-native-record-reader";
+import { HEARTBEAT_REFUSAL_CODE_PATTERN, requestId } from "./envoy-native-heartbeat";
+import { compareBytes, number, objectText, quoted, textBytes } from "./envoy-native-text";
+
+export const SESSION_CALL_REFUSALS = [
+  "unavailable",
+  "bad_request",
+  "other_mailbox",
+  "no_list",
+] as const;
+/** The most bytes of a `mailbox_id` or a `log_id`, which is a text without a meaning for its reader. */
+export const SESSION_STORE_ID_MAX_BYTES = 97;
+export const SESSION_STORE_ID_PATTERN = new RegExp(
+  `^[A-Za-z0-9._-]{1,${SESSION_STORE_ID_MAX_BYTES}}$`
+);
+/** A refusal's code and a copy's kind, also those of a later release. */
+export const SESSION_WORD_PATTERN = HEARTBEAT_REFUSAL_CODE_PATTERN;
+
+/**
+ * Why a call has no result. `unavailable` has `retry_after_ms`, and `other_mailbox` the `mailbox_id` of
+ * now. A code that is none of `SESSION_CALL_REFUSALS` comes from a later release, and a session treats
+ * it as `bad_request`.
+ */
+export interface SessionCallRefusal {
+  readonly code: string;
+  readonly retry_after_ms?: number;
+  readonly mailbox_id?: string;
+}
+
+/** The answer to the call that `request_id` names. */
+export type SessionCallAnswer<Result> =
+  | { readonly request_id: string; readonly result: Result }
+  | { readonly request_id: string; readonly refusal: SessionCallRefusal };
+
+const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
+const WORD = "one lowercase word of at most 64 bytes";
+
+export const list = (texts: readonly string[]): string => `[${texts.join(",")}]`;
+
+export type Field = readonly [name: string, text: string];
+
+export function present<T>(
+  name: string,
+  value: T | undefined,
+  text: (value: T) => string
+): Field[] {
+  return value === undefined ? [] : [[name, text(value)]];
+}
+
+export function mapText<T>(map: ReadonlyMap<string, T>, text: (value: T) => string): string {
+  const names = [...map].map(([name, value]) => ({ name, value, bytes: textBytes(name) }));
+  names.sort((a, b) => compareBytes(a.bytes, b.bytes));
+  return objectText(names.map(({ name, value }) => [name, text(value)]));
+}
+
+export function count(reader: RecordReader, key: string, least = 1): bigint {
+  return BigInt(reader.integer(key, JSON_SEQUENCE_MAX, least));
+}
+
+export function milliseconds(reader: RecordReader, key: string): number {
+  return reader.integer(key, JSON_SEQUENCE_MAX, 1);
+}
+
+export function word(reader: RecordReader, key: string): string {
+  return reader.matching(key, isWord, WORD);
+}
+
+export function isWord(value: unknown): value is string {
+  return typeof value === "string" && SESSION_WORD_PATTERN.test(value);
+}
+
+export function storeId(reader: RecordReader, key: "mailbox_id" | "log_id"): string {
+  return reader.matching(key, (value) => SESSION_STORE_ID_PATTERN.test(value), STORE_ID);
+}
+
+function readRefusal(reader: RecordReader): SessionCallRefusal {
+  const code = word(reader, "code");
+  switch (code) {
+    case "unavailable":
+      return { code, retry_after_ms: milliseconds(reader, "retry_after_ms") };
+    case "other_mailbox":
+      return { code, mailbox_id: storeId(reader, "mailbox_id") };
+    default:
+      return { code };
+  }
+}
+
+function refusalText(refusal: SessionCallRefusal): string {
+  const { code, retry_after_ms: retry, mailbox_id: mailbox } = refusal;
+  if (!(SESSION_CALL_REFUSALS as readonly string[]).includes(code)) {
+    throw new Error(
+      `a refusal's code ${quoted(code)} is none of ${SESSION_CALL_REFUSALS.join(", ")}`
+    );
+  }
+  if (retry !== undefined && code !== "unavailable") {
+    throw new Error(`retry_after_ms beside the code ${code}`);
+  }
+  if (mailbox !== undefined && code !== "other_mailbox") {
+    throw new Error(`mailbox_id beside the code ${code}`);
+  }
+  return objectText([
+    ["code", quoted(code)],
+    ...present("retry_after_ms", retry, number),
+    ...present("mailbox_id", mailbox, quoted),
+  ]);
+}
+
+export function readAnswer<Result>(
+  what: string,
+  body: string | Uint8Array,
+  read: (result: RecordReader) => Result
+): SessionCallAnswer<Result> {
+  const reader = RecordReader.parse(what, body);
+  const request_id = requestId(reader);
+  return oneForm(reader, ["result", "refusal"], "an answer") === "refusal"
+    ? { request_id, refusal: readRefusal(reader.object("refusal")) }
+    : { request_id, result: read(reader.object("result")) };
+}
+
+export function answerText<Result>(
+  answer: SessionCallAnswer<Result>,
+  text: (result: Result) => string
+): string {
+  if ("refusal" in answer && "result" in answer) throw new Error("a result beside a refusal");
+  return objectText([
+    ["request_id", quoted(answer.request_id)],
+    "refusal" in answer
+      ? ["refusal", refusalText(answer.refusal)]
+      : ["result", text(answer.result)],
+  ]);
+}

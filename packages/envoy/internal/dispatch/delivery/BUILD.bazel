@@ -106,6 +106,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/githubbody",
@@ -293,6 +294,7 @@ go_test(
         "population_test.go",
         "production_warnings_test.go",
         "projections_test.go",
+        "pull_request_finalized_plan_test.go",
         "pull_request_finalized_test.go",
         "pull_request_heads_attribution_complete_test.go",
         "pull_request_heads_edited_test.go",
@@ -323,6 +325,7 @@ go_test(
         "store_jobs_test.go",
         "store_order_test.go",
         "store_runs_test.go",
+        "stored_issue_identity_test.go",
         "take_deadline_bound_test.go",
         "takeover_denied_test.go",
         "takeover_fallback_test.go",
@@ -330,6 +333,7 @@ go_test(
         "task_pull_evidence_test.go",
         "tester_continuation_failures_test.go",
         "tester_incomplete_reviews_test.go",
+        "uncredited_identity_test.go",
         "unique_strings_test.go",
         "unowned_test.go",
         "waiting_rule_test.go",
@@ -414,6 +418,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",  # keep
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/envoybus/envoybustest",  # keep
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
@@ -466,6 +471,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",  # keep
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
