@@ -470,7 +470,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				"pull_request_id": strconv.FormatInt(historyPullRequestID, 10),
 			})
 			testwait.Eventually(t, "the GitHub intake to read the merged pull request's whole history and acknowledge it", func() bool {
-				events := consumer(bus.DispatchDeliveryDurable)
+				events := consumer(consumernames.DispatchDeliveryDurable)
 				return history.compares.Load() == 2 && events != nil && events.AckFloor.Consumer >= 3 && events.NumAckPending == 0
 			})
 			if pulls, lists, compares := history.pulls.Load(), history.lists.Load(), history.compares.Load(); pulls != 1 || lists != 3 || compares != 2 {
