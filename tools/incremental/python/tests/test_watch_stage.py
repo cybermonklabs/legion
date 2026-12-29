@@ -443,7 +443,7 @@ def test_where_a_module_of_python_itself_was_looked_for_first(root: pathlib.Path
     (root / "last").mkdir()
     assert in_a_new_process(program, root).splitlines() == ['["."]', "[]", "[]"]
     assert watch.modules_like_pythons(str(root)) == []
-    for name in ("colorsys.py", "json/__init__.py", "random.so", "words.py", "json_x.py"):
+    for name in ("colorsys.py", "json/__init__.py", "random.so", "random.txt", "words.py"):
         (root / name).parent.mkdir(exist_ok=True)
         (root / name).write_text("")
     assert watch.modules_like_pythons(str(root)) == ["colorsys.py", "json", "random.so"]

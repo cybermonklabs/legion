@@ -26,8 +26,10 @@ _SYSTEM = (
 STANDARD_LIBRARY = ("<frozen ", os.path.dirname(os.__file__) + "/")
 COMPILED = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 # In the order in which Python tries them.
-_OF_PYTHON = sys.stdlib_module_names - {"__main__"}
 _OF_MODULES = (*COMPILED, *importlib.machinery.SOURCE_SUFFIXES, ".pyc")
+_LIKE_PYTHONS = frozenset(
+    name + suffix for name in sys.stdlib_module_names for suffix in ("", *_OF_MODULES)
+)
 
 
 class Places:
@@ -153,7 +155,7 @@ def places_of_modules(looks: Iterable[tuple[str, str]]) -> Iterator[str]:
 def modules_like_pythons(folder: str) -> list[str]:
     """The names in this directory that stand for a module with the name of one of Python's own,
     such as `json.py`: a Python that looks there first takes that one."""
-    return sorted(one for one in _names(folder) if one.partition(".")[0] in _OF_PYTHON)
+    return sorted(_names(folder) & _LIKE_PYTHONS)
 
 
 def _forms(name: str, names: frozenset[str]) -> list[str]:
