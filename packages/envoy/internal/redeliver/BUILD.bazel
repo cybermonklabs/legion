@@ -4,6 +4,7 @@ go_library(
     name = "redeliver",
     srcs = [
         "answers.go",
+        "calls.go",
         "doc.go",
         "hold.go",
         "index.go",

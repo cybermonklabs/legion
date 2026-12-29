@@ -42,6 +42,9 @@ func (w answerWindow) reachedBack(since, due time.Time) bool {
 type awaitedRequest struct {
 	since time.Time
 	due   bool
+	// last says the delivery is due and GitHub keeps it no longer than expiringWithin more, so
+	// the pages of OK attempts it waits for are last calls (lastReadBackCall).
+	last bool
 }
 
 func (r *sweepRun) awaited(due []openRecord) map[string]awaitedRequest {
@@ -58,6 +61,7 @@ func (r *sweepRun) awaited(due []openRecord) map[string]awaitedRequest {
 			}
 		}
 		request := awaitedRequest{since: since, due: !r.now.Before(open.record.NextAttemptAt)}
+		request.last = request.due && !r.now.Before(firstDeliveredAt(open.record, time.Time{}).Add(retention-expiringWithin))
 		if !request.due && open.record.unanswered() {
 			continue
 		}
@@ -74,11 +78,13 @@ func (r *sweepRun) readAnswers(awaiting map[string]awaitedRequest, held answersP
 	}
 	r.answers.at = r.s.now()
 	var oldest, back time.Time
+	last := false
 	for _, request := range awaiting {
 		oldest = earliest(oldest, request.since)
 		if request.due {
 			back = earliest(back, request.since)
 		}
+		last = last || request.last
 	}
 	floor := r.now.Add(-retention)
 	owed := slices.Clone(held.Owed)
@@ -96,7 +102,7 @@ func (r *sweepRun) readAnswers(awaiting map[string]awaitedRequest, held answersP
 	stretches := append(owed, newest)
 	stretches = keepAnswers(stretches)
 	for i, stretch := range stretches {
-		limited, err := r.read(segment{from: stretch.Next, bound: later(stretch.Bound, floor), answers: true})
+		limited, err := r.read(segment{from: stretch.Next, bound: later(stretch.Bound, floor), answers: true, last: last})
 		if i == len(stretches)-1 {
 			r.answers.newest = r.answersRead
 		}

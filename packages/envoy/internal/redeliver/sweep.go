@@ -39,8 +39,21 @@ const (
 	firstBackoff    = 2 * time.Minute
 	maxBackoff      = time.Hour
 	defaultRequests = 300
-	cursorKey       = "cursor"
-	recordPrefix    = "guid."
+	// refusedRetryAfter is the soonest a delivery the listener answered 400 or 422 is asked for
+	// again, after its newest attempt, and the wait after a first request for it; the wait doubles
+	// with each request up to refusedRetryMax. The listener answers 422 to a refusal that holds
+	// until a state or a setting changes, such as a head's CI record past its bound, and 400 to a
+	// refusal of the delivery as sent, so a request soon after either is refused again; but a
+	// listener of an older build, or a proxy in front of it, answers 400 to a body it did not
+	// receive whole too, which a redelivery gets through, so no 400 closes a delivery
+	// (refusedByListener). A sweep sends at most refusedRequests such requests; each delivery over
+	// that number waits refusedRetryAfter more. The slow schedule ends expiringWithin before GitHub
+	// stops keeping the delivery (refusedUntil).
+	refusedRetryAfter = time.Hour
+	refusedRetryMax   = 24 * time.Hour
+	refusedRequests   = 2
+	cursorKey         = "cursor"
+	recordPrefix      = "guid."
 )
 
 type GitHub interface {
@@ -111,6 +124,9 @@ type Decision struct {
 // claimed by a sweeper that never recorded GitHub's answer. Standby says the sweep found the
 // hook's lease another sweeper's (Sweeper.Holder) and did nothing else; LeaseLost says another
 // sweeper took the lease during the sweep, which stopped before its next request to GitHub.
+// AllowanceStop says why the sweep stopped at the hook's hourly call allowance, empty when it did
+// not: AllowanceSpent, AllowanceUnread, AllowanceListing, AllowanceReadBack or AllowanceRequests
+// (calls.go).
 type Report struct {
 	Since              time.Time
 	Listed             int
@@ -121,7 +137,7 @@ type Report struct {
 	AppCalls           int
 	AppRate            githubapp.RateHeaders
 	BudgetStop         bool
-	AllowanceStop      string // stub for the tests
+	AllowanceStop      string
 	IndexEntries       int
 	Widened            bool
 	Late               int
@@ -151,7 +167,11 @@ func (r Report) costAttrs() []any {
 	if r.AppRate.HasRemaining {
 		attrs = append(attrs, "rate_remaining", r.AppRate.Remaining)
 	}
-	return append(attrs, "budget_stop", r.BudgetStop)
+	allowance := r.AllowanceStop
+	if allowance == "" {
+		allowance = "none"
+	}
+	return append(attrs, "budget_stop", r.BudgetStop, "allowance_stop", allowance)
 }
 
 func (r Report) Count(outcome Outcome) int {
@@ -189,13 +209,19 @@ type Sweeper struct {
 	MaxRequests     int
 	MaxDecisions    int
 	MaxListingPages int
-	HourlyCalls     int // stub for the tests
+	// HourlyCalls caps the requests the hook's sweeps send GitHub in any 60 minutes, listing pages
+	// and redelivery requests together, across every sweeper of the hook (calls.go); zero means
+	// defaultHourlyCalls.
+	HourlyCalls int
 
 	state             bus.KeyValue
+	kept              keptState
 	budgetUnknownSaid atomic.Bool
 	gatedSince        time.Time
 	leaseSaid         string
-	bucketStamped     func() time.Time // stub for the tests
+	// bucketStamped stands in for the clock of the bucket's server in tests (StampBucketBy); nil
+	// reads the stamp the server put on a write of the call allowance (bucketStamp).
+	bucketStamped func() time.Time
 }
 
 const gateWarnAfter = 5 * time.Minute
@@ -236,18 +262,22 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 // left unfinished, which the next sweep takes up; gated, one the gate stopped (Sweeper.Gate), which
 // asks GitHub nothing, and no sweep after it anything, until a Dispatch of this release holds the
 // lease of the sweep an earlier Dispatch ran; standby, one that found another sweeper's lease
-// (Sweeper.Holder) and asked GitHub nothing, as every sweeper of the hook but one does; and failed,
-// one that stopped at an error. It is the one series that says the sweep is alive: a sweep failing
-// every run, on a NATS refusal or a key GitHub turns down, or gated every run, redelivers nothing
-// and loses every delivery it has not asked for within GitHub's 72 hours.
+// (Sweeper.Holder) and asked GitHub nothing, as every sweeper of the hook but one does;
+// allowance_spent, one the hook's hourly call allowance stopped, which a later sweep takes up once
+// calls free; allowance_unread, one that stopped because the bucket did not read or write that
+// allowance, or the sweep could not read the bucket's clock, which goes on every run the bucket
+// fails that way; and failed, one that stopped at an error. It is the one series that says the
+// sweep is alive: a sweep failing every run, on a NATS refusal or a key GitHub turns down, or gated
+// or allowance_unread every run, redelivers nothing and loses every delivery it has not asked for
+// within GitHub's 72 hours.
 const SweepsMetric = "envoy_webhook_redelivery_sweeps_total"
 
-var sweepResults = []string{"complete", "cut_short", "gated", "standby", "failed"}
+var sweepResults = []string{"complete", "cut_short", "gated", "standby", "allowance_spent", "allowance_unread", "failed"}
 
 // NewSweepsCounter registers SweepsMetric on met, for Sweeper.Sweeps.
 func NewSweepsCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(SweepsMetric,
-		"Sweeps of the webhook redelivery loop, by result (complete, cut_short, gated, standby, failed)")
+		"Sweeps of the webhook redelivery loop, by result (complete, cut_short, gated, standby, allowance_spent, allowance_unread, failed)")
 	for _, result := range sweepResults {
 		counter.Declare([2]string{"result", result})
 	}
@@ -274,6 +304,8 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 		if s.gatedSince.IsZero() {
 			s.gatedSince = started
 		}
+	case report.AllowanceStop == AllowanceSpent, report.AllowanceStop == AllowanceUnread:
+		result = "allowance_" + report.AllowanceStop
 	case report.Complete:
 		result = "complete"
 	}
@@ -324,20 +356,21 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		}
 	}
 	run := s.newRun(ctx)
+	defer run.settleCalls()
 	now := run.now
 	floor := now.Add(-retention)
-	cursor, cursorRevision, err := s.readCursor()
+	cursor, durable, cursorRevision, err := s.cursor()
 	if err != nil {
 		return Report{}, err
 	}
 	run.judged = cursor.Judged
 	olderBuild := cursorRevision != 0 && !cursor.Indexed
-	if cursorRevision != 0 {
+	if !cursor.At.IsZero() {
 		if resume := cursor.At.Add(-cursorOverlap); resume.After(floor) {
 			floor = resume
 		}
 	}
-	held, err := s.readProgress(progressKey)
+	held, stored, err := s.progress(durable.At)
 	if err != nil {
 		return Report{}, err
 	}
@@ -361,8 +394,8 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 			run.report.Widened = true
 		}
 	}
-	run.resume(held)
-	if cursorRevision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
+	run.resume(held, stored)
+	if !cursor.At.IsZero() && !held.held() && floor.Before(now.Add(-Lookback)) {
 		s.Logger.Warn("webhook redelivery sweep resuming after a gap", append(s.hookAttrs(), "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))...)
 	}
 	run.report.Since = head.bound
@@ -448,7 +481,25 @@ func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error)
 	return true
 }
 
-func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, delivered bool, now time.Time, late func(context.Context) context.Context, answers answerWindow) (Decision, bool, error) {
+// refusedByListener reports whether the listener answered status, an attempt's or a request's, as
+// a refusal a redelivery soon after meets again: 422, a refusal for a state or a setting that can
+// change, or 400, a refusal of the delivery as sent. Neither closes the delivery: a listener of an
+// older build, or a proxy in front of it, answers 400 to a body it did not receive whole too, which
+// a redelivery gets through, as this build answers 408 (bodybudget.BodyCutShort). Each is asked for
+// again, slowly (refusedRetryAfter), at most refusedRequests a sweep, until expiringWithin before
+// GitHub stops keeping the delivery (refusedUntil), and then on the ordinary schedule.
+func refusedByListener(status int) bool {
+	return status == http.StatusBadRequest || status == http.StatusUnprocessableEntity
+}
+
+// decide settles one delivery and asks GitHub to redeliver it when its next request is due.
+// refusedAllowed says whether the sweep may still send a request for a delivery the listener
+// answered 400 or 422 (refusedRequests). mayCall says whether the hook's hourly call allowance
+// leaves the sweep a request to send (sweepRun.mayRequest), a last call for a delivery GitHub keeps
+// no longer than expiringWithin more, and answers ctx with the permit of that request; a due
+// delivery it leaves none is held, undecided and unclaimed, for a later sweep, as is one whose
+// request the allowance refused (callsRefused).
+func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, delivered bool, now time.Time, late func(context.Context) context.Context, answers answerWindow, refusedAllowed bool, mayCall func(ctx context.Context, last bool) (context.Context, bool)) (Decision, bool, error) {
 	newest := candidate.attempt
 	guid := newest.GUID
 	decision := Decision{
@@ -535,6 +586,14 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 		current.Seen = max(current.Seen, current.Delivery.ID)
 		seenStored = false
 	}
+	if newest.ID > current.Delivery.ID {
+		// The record names the newest failed attempt from here on, whether the delivery waits or is
+		// asked for, so a sweep that takes it from the index decides it from that attempt: an
+		// attempt the listener refused 400 or 422 after an earlier one failed another way is asked
+		// for on the refusal's slower schedule, and the request names it.
+		current.Delivery, current.FirstDeliveredAt = newest, first
+		seenStored = false
+	}
 	if revision != 0 && current.Pending == "" {
 		indexed, written, err := s.writeRecord(guid, &current, revision, now)
 		if err != nil {
@@ -544,13 +603,35 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 			revision, seenStored = indexed, true
 		}
 	}
-	if now.Before(current.NextAttemptAt) {
+	due := current.NextAttemptAt
+	if refusedByListener(newest.StatusCode) {
+		due = later(due, newest.DeliveredAt.Add(refusedRetryAfter))
+		if !now.Before(due) && !refusedAllowed {
+			due = now.Add(refusedRetryAfter)
+		}
+		if until := refusedUntil(first); due.After(until) {
+			// A refusal's cause can clear, as a setting set right, and the slow schedule would
+			// outlast the delivery: it is due on the ordinary schedule from here on.
+			due = later(until, ordinaryNext(current, requests))
+		}
+	}
+	if now.Before(due) {
 		decision.Outcome = Waiting
-		if !seenStored && revision != 0 {
+		if !due.Equal(current.NextAttemptAt) {
+			current.NextAttemptAt = due
+			seenStored = false
+		}
+		if !seenStored {
 			if _, _, err := s.writeRecord(guid, &current, revision, now); err != nil {
 				return decision, false, err
 			}
 		}
+		return decision, false, nil
+	}
+
+	callCtx, may := mayCall(ctx, !s.now().Before(first.Add(retention-expiringWithin)))
+	if !may {
+		decision.held = true
 		return decision, false, nil
 	}
 
@@ -580,7 +661,18 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 		decision.Outcome = RateLimited
 		return decision, false, err
 	}
-	err = s.GitHub.Redeliver(ctx, newest.ID)
+	sendCtx, cancel := s.callContext(callCtx)
+	err = s.GitHub.Redeliver(sendCtx, newest.ID)
+	cancel()
+	if callsRefused(err) {
+		// The hook's hourly call allowance refused a transport attempt of the request, as a
+		// redirect at its last call: GitHub took no request, so the claim is undone and the
+		// delivery stays due.
+		s.paid(ctx, guid)
+		s.undoClaim(guid, unsent, claim, claimRevision, decision)
+		decision.held = true
+		return decision, false, nil
+	}
 	var limited *githubapp.RateLimitError
 	if errors.As(err, &limited) {
 		struck := s.strike(ctx, limited, guid)
@@ -597,6 +689,9 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 	}
 	next := backoff(requests + 1)
 	answered.NextAttemptAt = claim.ClaimedAt.Add(next - next/10)
+	if refusedByListener(newest.StatusCode) {
+		answered.NextAttemptAt = later(answered.NextAttemptAt, earliest(claim.ClaimedAt.Add(refusedBackoff.Ceiling(requests+1)), refusedUntil(first)))
+	}
 	if deadline, priority := retryDeadline(newest.Event, first); priority && deadline.Before(answered.NextAttemptAt) {
 		// Leave at least one interval for this retry, or make it due now if it is
 		// already inside the last interval that GitHub keeps the delivery.
@@ -711,8 +806,26 @@ func (s *Sweeper) attrs(decision Decision) []any {
 
 var requestBackoff = retry.Backoff{Base: firstBackoff, Cap: maxBackoff}
 
+var refusedBackoff = retry.Backoff{Base: refusedRetryAfter, Cap: refusedRetryMax}
+
 func backoff(tries int) time.Duration {
 	return requestBackoff.Ceiling(tries)
+}
+
+// refusedUntil is when the slow schedule of a delivery the listener refused 400 or 422
+// (refusedByListener) ends, for a delivery first delivered at first: expiringWithin before GitHub
+// stops keeping it, so a refusal whose cause cleared is asked for again before the delivery
+// expires, on the ordinary schedule and before the others (sweepRun.requestDue).
+func refusedUntil(first time.Time) time.Time { return first.Add(retention - expiringWithin) }
+
+// ordinaryNext is when the ordinary schedule makes current due again after its requests so far,
+// the zero time before its first request.
+func ordinaryNext(current record, requests int) time.Time {
+	if current.LastAttemptAt.IsZero() || requests == 0 {
+		return time.Time{}
+	}
+	next := backoff(requests)
+	return current.LastAttemptAt.Add(next - next/10)
 }
 
 func (s *Sweeper) now() time.Time {
@@ -725,18 +838,3 @@ func (s *Sweeper) clock() clock.Clock {
 	}
 	return clock.Real()
 }
-
-// Stubs for the tests.
-const (
-	AllowanceSpent    = "spent"
-	AllowanceUnread   = "unread"
-	AllowanceReadBack = "read_back"
-	AllowanceListing  = "listing"
-	callsCount        = time.Hour
-	callsSlack        = 10 * time.Second
-	callsLive         = 2*time.Minute + callsCount + callsSlack
-	AllowanceRequests = "requests"
-	expiringWithin    = callsLive + Interval
-	callSend          = 30 * time.Second
-	callsRead         = 5 * time.Second
-)

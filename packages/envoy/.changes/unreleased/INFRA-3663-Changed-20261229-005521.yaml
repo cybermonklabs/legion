@@ -1,0 +1,84 @@
+kind: Changed
+body: |-
+  The Envoy listener answers 400, not 422, to a CI lane delivery it refuses as sent: one whose
+  `X-GitHub-Delivery` is no GUID, or whose body holds no object of its `X-GitHub-Event`. Its log
+  line and its `refused` count stay as they were. Every other refusal is still answered 422.
+
+  The listener answers 408, not 400, to a webhook body it did not receive whole, on the GitHub and
+  Slack routes: the connection ended or reset, the body was shorter than its `Content-Length`, or
+  the read passed its deadline (`request body not received whole`). Its other answers stay as they
+  were: 400 is a refusal of a body received whole, 413 a body over the route's cap, and 503 a body
+  budget with no room.
+
+  The listener's webhook redelivery sweep asks for a delivery whose newest attempt the listener
+  answered 400 or 422 only on a slow schedule: an hour after that attempt at the soonest; after each
+  request the wait is an hour that doubles with each request up to 24 hours, sooner for a pull
+  request or workflow run near the end of its 72 hours but never sooner than an hour after its
+  newest 400 or 422 attempt; and a sweep sends at most 2 such requests, 400 and 422 together, each
+  other one due waiting an hour more with `next_attempt_at` written. So these refusals cost at most
+  2 requests a sweep, about 68 an hour in the running loop of one holder (a new holder sweeps at
+  once, so handoffs can add more). No 400 closes a delivery: a listener of an older build, or
+  a proxy in front of the listener, answers 400 to a body it did not receive whole too, and GitHub
+  records nothing that tells that from a refusal of a delivery received whole. A record whose newest
+  failed attempt is newer than the one it names is written to name the newest, so the index brings
+  the delivery back on the schedule of that attempt. A delivery the listener answered 408 is asked
+  for again on the ordinary backoff. The sweep sent up to 300 requests a sweep, a second apart, for
+  422 deliveries before: about 48 calls a minute in a quiet hour, nearly all the App's
+  `webhook_redelivery` calls.
+
+  The sweeps of one hook send GitHub at most 450 requests in any 60 minutes, listing pages and
+  redelivery requests together, across every listener that sweeps it: the bucket key `calls` holds
+  the calls the sweeps took in each minute of the bucket's clock, which count until the minute after
+  that minute ends, and an hour and 10 seconds more. A sweep reads the bucket's clock from the stamp
+  the stream's leader put on its write of `calls` before each take of calls, and moves it on by its
+  monotonic clock, so a listener whose clock runs ahead, behind, or steps frees no call early. The
+  GitHub client takes a call before each request it puts on the wire, a redirect, a retry and a send
+  net/http makes again on a new connection too, charged to the minute the sweep's reading of the
+  bucket's clock is in. Each call's deadline is 30 seconds after it begins, set before it takes its
+  call, and a call granted later is not sent. The listing of failed attempts, the read-back of OK
+  attempts and the redelivery requests each keep a floor of 45 calls of every hour, and none of them
+  takes a reserve of 90 more, so each kind takes at most 270 calls an hour of its own, and the three
+  together at most 360. A due delivery GitHub keeps at most 1 hour, 4 minutes
+  and 10 seconds more, the time the calls charged now can count and the pause before the next
+  sweep, is asked for first, oldest expiry first, and the pages read back for it and its request
+  may take any call the hour has room for, the floors and the reserve with the rest: no listed
+  delivery expires unrequested because of a floor or the reserve while the hour has room. The slow
+  schedule of a delivery the listener refused 400 or 422 ends that long before its expiry. The
+  bucket's clock is its stream leader's: a forward step of S seconds of that clock, as when a
+  replica whose clock runs ahead becomes the leader, frees early only calls charged by the clock
+  before the step, a take written after the step from a reading before it among them, so any 60
+  minutes from a hold at most 450 calls and those calls charged to the
+  minutes that start after a less 95 seconds and no later than a plus S less 130 seconds: at most S/60
+  minutes (rounded up), and none for a step of 35 seconds or less. A listing, a read-back or the
+  ordinary requests at their share stop with an INFO line `webhook redelivery listing of failed
+  attempts stopped at its share of the hook's hourly call allowance; ...`, `webhook redelivery
+  read-back of OK attempts stopped at its share of the hook's hourly call allowance; ...` or
+  `webhook redelivery requests stopped at their share of the hook's hourly call allowance; ...`
+  (`floor`, `kind_spent`, `reserve`, `allowance`, `spent`, `frees_at`) and `allowance_stop=listing`,
+  `allowance_stop=read_back` or `allowance_stop=requests` on the pass line, and
+  the sweep goes on. A sweep that finds the allowance spent stops with a WARN line `webhook
+  redelivery sweep stopped at the hook's hourly call allowance; a later sweep takes up where it
+  stopped once calls free` (`allowance`, `spent`, `frees_at`), `allowance_stop=spent
+  complete=false` on its pass line, and the new result `allowance_spent` in
+  `envoy_webhook_redelivery_sweeps_total`; a sweep that cannot read or write `calls`, or read the
+  bucket's clock within 5 seconds, or whose call was granted after its deadline, sends nothing more,
+  logs a WARN line `webhook redelivery hourly call allowance not read or written; ...`, reports
+  `allowance_stop=unread` and counts the new result `allowance_unread`. A later sweep takes up its
+  listing, its read of OK attempts and its due deliveries where it stopped. Without the allowance
+  one listener's sweep could send up to 9,600 requests in one hour.
+
+  A cursor or listing progress the bucket refuses to write (as while NATS reconnects) is kept by the
+  sweeper process, which lists from it at its next sweep and writes the cursor again before it
+  lists, so that sweep does not list again what was listed. A kept cursor is merged with the
+  bucket's, each member the later of the two, so a widening another sweeper wrote meanwhile stands.
+  Progress a process kept is dropped once the bucket holds later progress or a later cursor. A
+  listing page whose next link the same stretch of the listing has followed already fails the
+  listing.
+
+  Rolling back is the image pin alone. The older build ignores `calls`, so it sends GitHub as many
+  requests as its page cap and pace allow, and asks for 422 deliveries on the ordinary backoff; the
+  older listener answers 422 to the CI lane refusals this build answers 400, and 400 to the bodies
+  this build answers 408.
+time: 2026-12-29T00:55:21Z
+custom:
+  Issue: INFRA-3663

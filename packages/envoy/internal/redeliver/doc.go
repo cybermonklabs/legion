@@ -10,10 +10,29 @@
 // MsgId of that GUID's dedupe key, so asking again for a delivery that did reach the stream adds
 // nothing to it.
 //
-// A delivery is asked for again, on a doubling backoff, whatever status code its failed attempts
-// carry, until GitHub records an OK attempt for it or 72 hours have passed since the first failed
-// attempt the sweep saw: GitHub keeps a delivery 72 hours, and a 404 to the request says it no
-// longer has it.
+// A delivery is asked for again, on a doubling backoff, until GitHub records an OK attempt for it
+// or 72 hours have passed since the first failed attempt the sweep saw: GitHub keeps a delivery 72
+// hours, and a 404 to the request says it no longer has it. A newest failed attempt the listener
+// answered 400 or 422 is asked for on a slower schedule. A 422 is a refusal for a state or a
+// setting that can change, such as a CI record past its bound or an envelope past what NATS takes.
+// A 400 is this listener's refusal of a delivery it received whole (a CI lane delivery whose
+// X-GitHub-Delivery is no GUID or whose body holds no object of its event, a delivery without the
+// headers GitHub sends, a complete body that is no JSON or an envelope that fails validation),
+// which each redelivery meets again; but a listener of an older build, or a proxy in front of it,
+// answers 400 to a body it did not receive whole too, which a redelivery gets through, and GitHub
+// logs nothing that tells the two apart, so no 400 closes a delivery. This build answers a body it
+// did not receive whole, its connection ended or reset, its body shorter than its Content-Length or
+// its read past the deadline, 408 (bodybudget.BodyCutShort), and the sweep asks for that on the
+// doubling backoff below. For a 400 or a 422 the sweep asks no sooner than refusedRetryAfter, an
+// hour, after that attempt, waits refusedBackoff after each request, an hour doubling to 24 hours,
+// and sends at most refusedRequests, two, such requests a sweep, 400 and 422 together; each over
+// that number waits an hour more, with next_attempt_at written so the index brings it back. So the
+// refusals cost at most two calls a sweep, 68 an hour at the shortest wait between sweeps (Run),
+// inside the hook's hourly call allowance below. A pull request or workflow run whose next
+// request's deadline before GitHub drops it (retryDeadline) comes before the end of refusedBackoff
+// is asked for by that deadline instead, but still no sooner than refusedRetryAfter after its newest
+// 400 or 422 attempt. Every other status code, another 4xx included, is asked for on the doubling
+// backoff below.
 //
 // The sweep lists the failed attempts alone (GitHub's status=failure, status codes 400 to 599): at
 // 700 to 4,500 deliveries a minute nearly every attempt is OK, and a listing of every status read
@@ -106,6 +125,79 @@
 // sweep, and this sweep's hold holds a Dispatch rolled back to that build. A carry never shortens
 // the hold, and takes the strikes of whichever strike is later (hold.carried).
 //
+// The hook's sweeps send GitHub at most Sweeper.HourlyCalls requests in any 60 minutes, 450 by
+// default (defaultHourlyCalls), listing pages and redelivery requests together (calls.go). Without
+// it one sweeper could send up to 9,600 in one hour of passes that only list (16 passes of 600
+// pages, defaultListingPages, paced 200 ms apart by the listener, each 108 to 120 seconds after the
+// one before, Run), or 6,300 in an hour of passes that also send their 300 requests (7 passes of
+// 900). The allowance is kept in the bucket (calls): the calls the hook's sweeps took in each
+// minute of the bucket's clock, which count until the minute after that minute ends, and an hour
+// and callsSlack, 10 seconds, more. A sweep reads the bucket's clock before each take of calls: it
+// writes the allowance back as it is, reads the stamp the stream's leader put on that write, and
+// moves that stamp on by the time its own clock measures since, by its monotonic reading, so a
+// sweeper whose clock runs ahead or behind, or steps, charges and frees calls by the same minutes as
+// every other; a read that takes longer than callsRead, 5 seconds, leaves the sweep sending
+// nothing. The bucket's clock is its stream leader's, and a forward step of it, as when a replica
+// whose clock runs ahead becomes the leader, frees early only calls charged before the step: a call
+// charged to minute M counts until M and callsLive by the bucket's clock, which a step of S brings S
+// sooner in real time, and it went out no later than a minute, callSend and callsRead, 95 seconds,
+// after M. So any 60 real minutes from a hold at most the allowance and the calls charged by the
+// clock before the step, those of a take written after the step from a reading before it among them,
+// to the minutes M with a-95s < M <= a+S-130s, 130 seconds being what callsLive counts past the hour:
+// at most ceil(S/60) minutes, and none for a step of 35 seconds or less. The calls charged by the
+// stepped clock count in full. A backward step frees nothing early. A sweep takes
+// callsGrant, 25, calls at a time, by compare-and-set, before it sends the first of them, and hands
+// back the ones it did not send as it ends. The GitHub client asks the
+// sweep's permit before each request it puts on the wire: a redirect, a retry, and a send net/http
+// makes again on a new connection too (githubapp.WithRESTRequestPermit). Each permit spends a call
+// charged to the minute the sweep's reading of the bucket's clock is in, the calls the sweep holds
+// moving to the new minute as one turns, and a request whose permit the allowance refuses is not
+// sent. Each GitHub call's deadline is set callSend, 30 seconds, after it begins and before it asks
+// for its permit, and a permit granted later sends nothing: so a call goes out before the minute
+// after its own ends, and counts at least an hour after it went. So the allowance holds across the
+// hook's sweepers: the next holder of the lease reads the window the last one wrote, and the calls a
+// holder took and did not hand back, at most 75 when it died, count until their minute frees them.
+// Each kind of call takes its calls from its own pool, and the allowance counts the pages of failed
+// and of OK attempts apart from the requests (callMinute). The listing of failed attempts, the
+// read-back of OK attempts and the redelivery requests each keep a floor of a tenth of the
+// allowance, 45 of 450 (Sweeper.callFloor), of every hour, and a reserve of a fifth more, 90
+// (callReserve), is kept from all three: an ordinary call of one kind may take a call while the
+// window, after it, still has room for the reserve and for what the other two have yet to spend of
+// their floors (Sweeper.callRoom). So whatever the others send, each kind can take its floor while
+// last calls have not taken it, and each kind takes at most 270 calls of 450 of its own, and the
+// three together at most 360. A due delivery GitHub keeps no longer than expiringWithin more, the 62 minutes and 10
+// seconds the calls charged now may count and the 2-minute pause before the next sweep, is near its
+// expiry: it is asked for before the others, oldest expiry first, and its calls, the pages of OK
+// attempts read back for it and its request, are last calls, which may take any call the window has
+// room for, the floors and the reserve with the rest. So no delivery the sweeps listed expires
+// unrequested because of a floor or the reserve while the hour has room: a delivery near its expiry
+// expires unrequested only when its read-back needs more calls than the hour has room for, or when
+// more deliveries near their expiry are due together than the hour has room for, the oldest asked
+// for first. A failed attempt the listing has not reached is not asked for: the listing keeps 45
+// pages, 4,500 failed attempts, of every hour the last calls leave room for; last calls can take all
+// 450. A read-back for a delivery near its expiry does not stop at half the sweep's page cap while
+// the listing owes older pages, as the head of the listing and other read-backs do. The slow schedule of a delivery the listener refused
+// 400 or 422 ends expiringWithin before its expiry (refusedUntil), and the delivery is due on the
+// ordinary schedule after that. A sweep that takes calls of one kind hands back, in the same write,
+// the calls it holds of the others and did not send. A listing, a read-back or the ordinary
+// requests stopped at their share log an INFO line with floor=, kind_spent=, reserve=, allowance=,
+// spent= and frees_at=; the sweep reports the first such stop, allowance_stop=listing,
+// allowance_stop=read_back or allowance_stop=requests, and is not complete; a listing keeps its
+// progress and a read-back its stretch owed, and the sweep goes on with the other kinds. A sweep that finds the
+// allowance spent sends GitHub nothing more, logs a WARN line with allowance=, spent= and frees_at=,
+// reports allowance_stop=spent, counts allowance_spent on the sweeps metric and is not complete: a
+// listing it cut short keeps its progress, a read of OK attempts keeps its stretch owed, a due
+// delivery stays in the index, held and unclaimed, and the cursor does not move. A sweep whose
+// bucket refuses the allowance's read or write, or that cannot read the bucket's clock, or whose
+// permit came later than its call's deadline, sends GitHub nothing more either: it logs a WARN line
+// with the error, reports allowance_stop=unread and counts allowance_unread, so the metric tells a
+// failing bucket from a spent allowance. A sweep takes calls only when it is about to send one, so a
+// sweep held by a rate limit, the gate or another sweeper's lease writes no allowance, and a
+// delivery that only waits, closes or expires is decided whatever the allowance has left. A quiet
+// hour costs about 30 listing pages and the hour's redelivery requests; a read-back of thousands of
+// pages of OK attempts is spread over the hours it takes at up to 270 an hour, or more for a delivery
+// near its expiry.
+//
 // The running sweep lists GitHub's failed attempts back to the newest one the last sweep that ran
 // whole judged, by GitHub's own id and delivered_at (the cursor's judged), less listingLookback,
 // 30 seconds, and by time never further back than the cursor, the start of that sweep, less
@@ -124,6 +216,16 @@
 // deliveries, not the pages it listed. It gives each newly discovered failure an index entry
 // before it advances past the page that named it. A sweep that dies or spends its request budget
 // leaves those failures due in the index. An OK answer for an open record closes it.
+//
+// A page whose next link the same stretch has followed already fails the listing
+// (errRepeatedLink), which would otherwise read the same pages again up to the cap. A cursor or a
+// listing progress the bucket refuses to write, as while NATS reconnects, is kept by the Sweeper
+// (keptState): its next sweep lists from it and writes it again, so a refused write makes no sweep
+// list again what one listed, unless the bucket by then holds a later progress or a later cursor.
+// A kept cursor is merged with the cursor the bucket holds before it is used and written, each
+// member the later of the two (cursorRecord.merged): the later at and widened_until, the judged
+// attempt with the greater id, and indexed and measured when either holds them. So a widening
+// another sweeper wrote meanwhile, as a sweep cut short writes without moving at, stands.
 //
 // The sweep reads at most defaultListingPages pages, paced Sweeper.ListingPace apart. While it
 // owes an older stretch, new failures and OK answers normally use at most half those pages.
@@ -236,27 +338,28 @@
 // holds unanswered too. The golden also holds the index entry each record names, each open record's
 // and the undone claim's, the cursor with its judged attempt and its measured mark, the back-fill
 // marker, the listing progress the rate-limited sweep left, the start of the last read of OK
-// attempts, and the hold that sweep's rate limit struck. The test checks that the bucket holds
-// every entry a record names. A change of a member's name, type or default, or of a key or the key
-// layout, fails the test until the same change rewrites the golden (-args -update).
+// attempts, the hold that sweep's rate limit struck, and the hook's hourly call allowance the
+// sweeps took from. The test checks that the bucket holds every entry a record names. A change of
+// a member's name, type or default, or of a key or the key layout, fails the test until the same
+// change rewrites the golden (-args -update).
 //
-// The App hook's state is ten kinds of key, all under the bucket's 72-hour TTL (retention in
+// The App hook's state is eleven kinds of key, all under the bucket's 72-hour TTL (retention in
 // sweep.go, which OpenState gives the bucket), so a key nothing writes again expires 72 hours after
 // its last write. A named hook (Sweeper.Hook) keeps the same keys, each behind its hook and a dot
 // (Sweeper.key):
 //
 //   - guid.<GUID> (recordPrefix): the delivery's record (record in state.go). attempts, refusals
-//     and delivery (the failed attempt discovered before the first claim or named in the latest
-//     claim or request, a githubapp.Delivery) are always there; last_attempt_at, next_attempt_at,
-//     first_delivered_at and claimed_at are left out when zero, seen (the id of the newest failed
-//     attempt a sweep decided the delivery from) when zero, as an older build writes it, awaiting
-//     (the time of the request whose answer no sweep has read) and unanswered (the start of the
-//     read that found no answer to that request before the next one was due) when zero, and
-//     delivered, expired, expired_reason, in_flight and pending when false or empty; settled_by,
-//     "event" on a record the listener closed as it accepted the redelivery (Settle), is left out
-//     of every other record. A record is open while it is neither delivered nor expired and its
-//     delivery names a GUID (record.open), so a record with the zero delivery is not open, whatever
-//     else it holds.
+//     and delivery (the newest failed attempt of it a sweep decided while the record was open, or
+//     named in the latest claim or request, a githubapp.Delivery) are always there;
+//     last_attempt_at, next_attempt_at, first_delivered_at and claimed_at are left out when zero,
+//     seen (the id of the newest failed attempt a sweep decided the delivery from) when zero, as
+//     an older build writes it, awaiting (the time of the request whose answer no sweep has read)
+//     and unanswered (the start of the read that found no answer to that request before the next
+//     one was due) when zero, and delivered, expired, expired_reason, in_flight and pending when
+//     false or empty; settled_by, "event" on a record the listener closed as it accepted the
+//     redelivery (Settle), is left out of every other record. A record is open while it is neither
+//     delivered nor expired and its delivery names a GUID (record.open), so a record with the zero
+//     delivery is not open, whatever else it holds.
 //   - cursor (cursorKey): at, indexed, judged, measured and widened_until (cursorRecord): at is the
 //     start of the last complete sweep, which always writes indexed and measured true
 //     (writeCursor); judged, left out until GitHub has listed the sweep any failed attempt, holds
@@ -298,6 +401,15 @@
 //     the sweeper that holds it, and until, when it lapses on that sweeper's clock, which a holder
 //     that stops sets to its own now (releaseLease). Only a sweeper with a Holder reads or writes
 //     it, by compare-and-set over the revision it read from the stream's leader.
+//   - calls (callsKey): the hook's hourly call allowance (callWindow): minutes, oldest first, each
+//     a UTC minute of the bucket's clock (at), the calls the sweeps took in it and did not hand
+//     back (calls), and of those the pages of failed attempts (listing) and of OK attempts
+//     (read_back), each left out when none. A minute is dropped once its calls stop counting,
+//     callsLive after it begins: a minute, an hour and callsSlack after it ends; or when it holds
+//     none. A sweep about to send its first request writes it back as it is, to read the bucket's
+//     clock from the stamp of that write (readBucketClock), and writes it again for each callsGrant
+//     calls it takes, as a minute turns, and as it ends, each by compare-and-set over the revision
+//     it read (updateState); a sweep that sends nothing leaves it as it is.
 //
 // The rules the bytes do not carry:
 //
@@ -320,12 +432,15 @@
 //     compare-and-set over the revision the sweeper read (writeState): it creates the key when that
 //     revision is zero and otherwise updates the key only at that revision. A record write that
 //     loses the race is written false with no error, since another sweeper decided the delivery
-//     first (putRecord); a cursor write that loses it is dropped (writeCursor), and a hold write
-//     that loses it reads the hold again and keeps the later until (updateHold). The index entries, the marker, the listing progress and the answers progress
-//     are not compare-and-set writes: entries are written with Put (putPending) and deleted with
-//     Delete (dropPending), the marker is written with Put (backfillIndex), and the progress with
-//     Put and Delete (saveProgress, saveAnswers), so two sweepers writing one key have nothing to
-//     settle; a progress that loses a race makes a later sweep read again what one of them read.
+//     first (putRecord); a cursor write that loses it is dropped, and one the bucket refuses some
+//     other way is kept for the next sweep (putCursor), and a hold write that loses it reads the
+//     hold again and keeps the later until (updateHold), as the call allowance's write reads the
+//     allowance again (takeCalls, handBackCalls). The index entries, the marker, the listing
+//     progress and the answers progress are not compare-and-set writes: entries are written with
+//     Put (putPending) and deleted with Delete (dropPending), the marker is written with Put
+//     (backfillIndex), and the progress with Put and Delete (saveProgress, saveAnswers), so two
+//     sweepers writing one key have nothing to settle; a progress that loses a race makes a later
+//     sweep read again what one of them read.
 //   - The pending index follows each open record. pendingFor is the entry a record must have once
 //     it is written at now: none once it is delivered or expired, and otherwise the minute of the
 //     claim's end while it is in_flight, else of its awaiting plus Sweeper.EventWait, capped for a
@@ -351,12 +466,18 @@
 //     request is due, back to the request less listingLookback (answerWindow.reachedBack); after
 //     such a read with no answer it is marked unanswered from the request itself, written again so
 //     that its index entry moves to its next request's time, while that request is not due, and
-//     stops awaiting when it is; a record that names no entry is written again so that it has one;
-//     a record whose next_attempt_at is still ahead is waiting, and written again only when its
-//     seen, awaiting or unanswered moved; otherwise the claim is written, the request made, and
-//     GitHub's answer written over the claim (recordOutcome): attempts or refusals counted,
-//     last_attempt_at set, awaiting set unless GitHub refused the request with a status,
-//     next_attempt_at nine tenths of the backoff after the claim, or sooner for a pull request
-//     or workflow run within one backoff of its last sweep interval before expiry. A 404 expires
-//     the delivery (expire); a rate limit undoes the claim (undoClaim).
+//     stops awaiting when it is; a record whose delivery names an older failed attempt than the
+//     newest is written to name the newest, so a sweep that takes it from the index alone decides
+//     it from that attempt, one the listener refused 400 or 422 after an attempt that failed
+//     another way among them, which it asks for on the refusal's schedule; a record that
+//     names no entry is written again so that it has one; a record whose next_attempt_at is still
+//     ahead is waiting, and written again only when its seen, awaiting, unanswered or delivery
+//     moved; a delivery whose request is due while the hook's hourly allowance leaves no call
+//     (sweepRun.mayRequest), or whose request the allowance's permit refused, is held, unclaimed,
+//     for a later sweep; otherwise the claim is written, the
+//     request made, and GitHub's answer written over the claim (recordOutcome): attempts or
+//     refusals counted, last_attempt_at set, awaiting set unless GitHub refused the request with a
+//     status, next_attempt_at nine tenths of the backoff after the claim, or sooner for a pull
+//     request or workflow run within one backoff of its last sweep interval before expiry. A 404
+//     expires the delivery (expire); a rate limit undoes the claim (undoClaim).
 package redeliver

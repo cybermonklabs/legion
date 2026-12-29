@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -103,7 +104,7 @@ func ValidHook(name string) error {
 	return nil
 }
 
-var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey, answersKey, gateKey, leaseKey}
+var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey, answersKey, gateKey, leaseKey, callsKey}
 
 type openRecord struct {
 	guid     string
@@ -177,11 +178,100 @@ func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
 	return readState[cursorRecord](s.state, s.key(cursorKey), "cursor")
 }
 
-func (s *Sweeper) writeCursor(at time.Time, judged *judgedAttempt, widenedUntil time.Time, revision uint64) {
-	written := cursorRecord{At: at, Indexed: true, Judged: judged, Measured: true, WidenedUntil: widenedUntil}
-	if _, err := writeState(s.state, s.key(cursorKey), written, revision); err != nil && !bus.IsCASConflict(err) {
-		s.Logger.Warn("webhook redelivery cursor not written", "error", bucketErr(err))
+// keptState is what this Sweeper's sweeps wrote to the bucket and the bucket refused, as while NATS
+// reconnects: the cursor, and the listing progress with the start of the sweep that wrote it. The
+// next sweep of this Sweeper lists from each, whether or not the bucket takes it then, so a refused
+// write never makes a sweep list again what an earlier one listed; it writes the cursor again before
+// it lists, and the progress as it lists. A kept value is dropped once the bucket holds a later one,
+// or a later cursor: a later sweep, of this process or another, has listed past it. It lives as long
+// as the Sweeper, so another process, or this one after a restart, lists from what the bucket holds.
+type keptState struct {
+	mu       sync.Mutex
+	cursor   *cursorRecord
+	progress *keptProgress
+}
+
+type keptProgress struct {
+	progress listingProgress
+	at       time.Time
+}
+
+func (k *keptState) setCursor(cursor *cursorRecord) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.cursor = cursor
+}
+
+func (k *keptState) setProgress(progress *keptProgress) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.progress = progress
+}
+
+func (k *keptState) held() (*cursorRecord, *keptProgress) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.cursor, k.progress
+}
+
+// cursor reads the sweep's cursor, as readCursor does, and takes up a cursor this Sweeper kept when
+// the bucket refused it (keptState) unless the bucket holds one as late: it merges the kept cursor
+// with the bucket's (cursorRecord.merged), writes that again, and answers it whether or not the
+// bucket takes it this time. durable is the cursor the bucket holds after that write, and revision
+// its revision.
+func (s *Sweeper) cursor() (use, durable cursorRecord, revision uint64, err error) {
+	durable, revision, err = s.readCursor()
+	if err != nil {
+		return durable, durable, revision, err
 	}
+	kept, _ := s.kept.held()
+	switch {
+	case kept == nil:
+		return durable, durable, revision, nil
+	case revision != 0 && !kept.At.After(durable.At):
+		s.kept.setCursor(nil)
+		return durable, durable, revision, nil
+	}
+	use = kept.merged(durable)
+	if written, ok := s.putCursor(use, revision); ok {
+		return use, use, written, nil
+	}
+	return use, durable, revision, nil
+}
+
+// merged is the cursor c, which this Sweeper kept, written over durable, the cursor the bucket
+// holds: each member the later of the two, so what another sweeper wrote meanwhile stands, as a
+// widening a sweep cut short writes without moving at (widenCursor).
+func (c cursorRecord) merged(durable cursorRecord) cursorRecord {
+	c.At = later(c.At, durable.At)
+	c.WidenedUntil = later(c.WidenedUntil, durable.WidenedUntil)
+	if durable.Judged != nil && (c.Judged == nil || durable.Judged.ID > c.Judged.ID) {
+		c.Judged = durable.Judged
+	}
+	c.Indexed = c.Indexed || durable.Indexed
+	c.Measured = c.Measured || durable.Measured
+	return c
+}
+
+func (s *Sweeper) writeCursor(at time.Time, judged *judgedAttempt, widenedUntil time.Time, revision uint64) {
+	s.putCursor(cursorRecord{At: at, Indexed: true, Judged: judged, Measured: true, WidenedUntil: widenedUntil}, revision)
+}
+
+// putCursor writes cursor at revision and answers the new revision. A write the bucket refuses is
+// kept for the next sweep (Sweeper.cursor); one that another sweeper's write overtook is dropped.
+func (s *Sweeper) putCursor(cursor cursorRecord, revision uint64) (uint64, bool) {
+	written, err := writeState(s.state, s.key(cursorKey), cursor, revision)
+	switch {
+	case err == nil:
+		s.kept.setCursor(nil)
+		return written, true
+	case bus.IsCASConflict(err):
+		s.kept.setCursor(nil)
+	default:
+		s.kept.setCursor(&cursor)
+		s.Logger.Warn("webhook redelivery cursor not written; this process lists from it and writes it again at its next sweep", "error", bucketErr(err))
+	}
+	return 0, false
 }
 
 func (s *Sweeper) readRecord(guid string) (record, uint64, error) {

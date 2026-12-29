@@ -127,8 +127,16 @@ func failureLine(action, result string, err error, on failedOn) string {
 	return line
 }
 
+// failureOutcome answers a failed delivery. A refusal of the delivery as sent, which the same
+// headers and body meet again on every attempt (ciLaneRefusal), is answered 400. Another refusal is
+// answered 422: it can hold for a state or a setting that changes, such as a CI record past its
+// bound or a NATS limit. The listener's redelivery sweep asks for either again only on a slow
+// schedule, at most two a sweep. Both log the result "refused".
 func failureOutcome(err error) (result string, status int, answer string) {
+	var asSent ciLaneRefusal
 	switch {
+	case errors.As(err, &asSent):
+		return "refused", http.StatusBadRequest, err.Error()
 	case errors.Is(err, bus.ErrRefused):
 		return "refused", http.StatusUnprocessableEntity, err.Error()
 	case errors.Is(err, bus.ErrDuplicateInProcess):

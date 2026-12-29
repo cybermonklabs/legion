@@ -155,6 +155,13 @@ func (b *BodyBudget) Read(ctx context.Context, body io.Reader, declared, limit i
 	return data, read.release, err
 }
 
+// refuseBody answers a body read that failed. A body over the route's limit is answered 413 and a
+// budget with no room 503, with Retry-After. Any other failure is a read cut short: the sender
+// closed or reset the connection, the body ended before its Content-Length, or the read ran past
+// its deadline. That is answered 408 Request Timeout, the status HTTP gives a request the server
+// did not receive whole, never 400, which says the delivery itself is refused: a sender that
+// retries a failed request sends it again soon, and the webhook redelivery sweep asks for a
+// delivery the listener answered 400 only on its slow schedule (packages/envoy/internal/redeliver).
 func (b *BodyBudget) refuseBody(w http.ResponseWriter, r *http.Request, err error) {
 	var tooLarge *http.MaxBytesError
 	switch {
@@ -166,9 +173,12 @@ func (b *BodyBudget) refuseBody(w http.ResponseWriter, r *http.Request, err erro
 		w.Header().Set("Retry-After", bodyRetryAfter)
 		http.Error(w, "webhook body budget full", http.StatusServiceUnavailable)
 	default:
-		http.Error(w, "invalid body", http.StatusBadRequest)
+		http.Error(w, BodyCutShort, http.StatusRequestTimeout)
 	}
 }
+
+// BodyCutShort is the answer to a body read cut short (refuseBody).
+const BodyCutShort = "request body not received whole"
 
 func (r *bodyRead) readAll(ctx context.Context, body io.Reader, declared, limit int64) ([]byte, error) {
 	if declared > limit {

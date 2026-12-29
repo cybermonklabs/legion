@@ -98,9 +98,11 @@ func (e *restPermitRefusal) Unwrap() error { return e.error }
 type restRequestPermitKey struct{}
 
 // WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
-// including retries, redirects and token requests. A refused permit sends nothing, and the call
-// answers the permit's error, also where the permit ended ctx: go-github answers an ended
-// context's own error in place of the transport's.
+// including retries, redirects and token requests, and before each send net/http makes again of
+// a request it has sent: net/http asks the request for its body again before such a send, and a
+// request goes down with a body whose GetBody asks the permit first (askedBeforeResends). A
+// refused permit sends nothing, and the call answers the permit's error, also where the permit
+// ended ctx: go-github answers an ended context's own error in place of the transport's.
 func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
 	return context.WithValue(ctx, restRequestPermitKey{}, permit)
 }
@@ -109,6 +111,49 @@ func restRequestPermit(ctx context.Context) func(context.Context) error {
 	permit, _ := ctx.Value(restRequestPermitKey{}).(func(context.Context) error)
 	return permit
 }
+
+// askedBeforeResends is req as the transport below it gets it, with each send of req again asked
+// of take first. net/http asks a request for its body again (GetBody) before it sends the request
+// again, and asks only a request that has a body: a request with none goes down with an empty one
+// (emptyRequestBody), and a GetBody that answers take's refusal sends nothing. What HTTP/1 sends
+// for the empty body depends on the method. A request of any method but POST, PUT and PATCH, a GET
+// among them, carries it with the identity transfer encoding, so HTTP/1 sends neither
+// Content-Length nor Transfer-Encoding, as for no body, and does not first read the body for up to
+// 200 ms, after which it would send chunks. A POST, PUT or PATCH with no body goes with
+// Transfer-Encoding: chunked and an empty last chunk, where net/http would send Content-Length: 0.
+// HTTP/2 sends the empty body of any method as an empty last DATA frame. A body with no GetBody is
+// not sent again once written, so such a req goes down as it is.
+func askedBeforeResends(req *http.Request, take func() error) *http.Request {
+	again := req.GetBody
+	empty := req.Body == nil || req.Body == http.NoBody
+	if empty {
+		again = func() (io.ReadCloser, error) { return emptyRequestBody{}, nil }
+	} else if again == nil {
+		return req
+	}
+	asked := *req
+	if empty {
+		asked.Body = emptyRequestBody{}
+		if m := req.Method; m != http.MethodPost && m != http.MethodPut && m != http.MethodPatch {
+			asked.TransferEncoding = []string{"identity"}
+		}
+	}
+	asked.GetBody = func() (io.ReadCloser, error) {
+		if err := take(); err != nil {
+			return nil, err
+		}
+		return again()
+	}
+	return &asked
+}
+
+// emptyRequestBody is a request body that holds nothing and is not http.NoBody, which net/http sends
+// again without asking (askedBeforeResends).
+type emptyRequestBody struct{}
+
+func (emptyRequestBody) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (emptyRequestBody) Close() error { return nil }
 
 type restTransport func(*http.Request) (*http.Response, error)
 
@@ -166,16 +211,23 @@ func (c *Client) buildREST() error {
 			permitCtx = call.bounded
 		}
 		if permit := restRequestPermit(permitCtx); permit != nil {
-			if err := permit(permitCtx); err != nil {
+			take := func() error {
+				if err := permit(permitCtx); err != nil {
+					refused := &restPermitRefusal{err}
+					if call != nil {
+						call.refused = refused
+					}
+					return refused
+				}
+				return nil
+			}
+			if err := take(); err != nil {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
-				refused := &restPermitRefusal{err}
-				if call != nil {
-					call.refused = refused
-				}
-				return nil, refused
+				return nil, err
 			}
+			req = askedBeforeResends(req, take)
 		}
 		if call == nil {
 			return counted.RoundTrip(req)

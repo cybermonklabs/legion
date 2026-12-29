@@ -20,15 +20,17 @@ const (
 	LateCaller = "webhook_redelivery_late"
 )
 
-// RequestsMetric counts every request the sweep sends GitHub, by call (list for a page of the
+// RequestsMetric counts the requests the sweep sends GitHub, by call (list for a page of the
 // listing, redeliver for a redelivery request) and caller (Caller or LateCaller), retries and
-// requests GitHub refused among them.
+// requests GitHub refused among them. It counts each request once as the GitHub client answers it:
+// a send net/http makes again of a request on a new connection, inside that one request, is not
+// counted again, though the hook's hourly call allowance charges it (Sweeper.HourlyCalls).
 const RequestsMetric = "envoy_webhook_redelivery_github_requests_total"
 
 // NewRequestsCounter registers RequestsMetric on met, for Sweeper.Requests.
 func NewRequestsCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter(RequestsMetric,
-		"Requests the webhook redelivery sweep sent GitHub, by call (list, redeliver) and caller (webhook_redelivery, webhook_redelivery_late)")
+		"Requests the webhook redelivery sweep sent GitHub, by call (list, redeliver) and caller (webhook_redelivery, webhook_redelivery_late); a send net/http makes again of one request is not counted again")
 }
 
 type lateness struct {

@@ -339,9 +339,10 @@ ECS injects its secrets from their ARNs: `ENVOY_GITHUB_WEBHOOK_SECRET` with `git
 Each alarm pages the alarm topic (`alarmTopicArn`, or `<N>-alarms`) on one matching line in five minutes (`Sum` over 300 s at least 1,
 missing data not breaching) and sends the OK transition there too, so the channel sees the signal
 stop: `<N>-publish-failure` (a JetStream publish that did not complete), `<N>-webhook-refused` (a
-delivery NATS can never take, answered 422; also a held CI refusal, a run or suite that names no
-pull request refused by a record of its commit that it would take past its bound, logged and
-counted the same way, though the refusal alone does not fail the delivery),
+delivery NATS or a CI record's bound refuses, answered 422, or one the CI lane refuses as sent,
+answered 400, each of which the listener's redelivery sweep asks for again slowly;
+also a held CI refusal, a run or suite that names no pull request refused by a record of its
+commit that it would take past its bound, logged and counted the same way, though the refusal alone does not fail the delivery),
 `<N>-reconnect-hooks-stalled` (a KV watch rebuild that
 has not succeeded for a minute after a NATS reconnect, so the listener's caches serve what they
 last held and `/healthz` answers 200 `degraded`; or, in the fixed consumer naming mode, a read of
