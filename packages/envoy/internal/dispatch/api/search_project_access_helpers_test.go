@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var everyProjectViewer = *model.ServerViewer
@@ -34,18 +35,7 @@ func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, pro
 
 func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin %s: %v", what, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", what, err)
-	}
+	storetest.WriteAccess(t, database, what, write)
 }
 
 func seedConversationFileComment(t *testing.T, database *store.Store) string {
