@@ -476,7 +476,7 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 // server's search_path and end them as a statement timeout does: ts_debug, which the read of a
 // query with operators calls, and numnode, in the count of a query's words at a past time. The read
 // of the asks' states runs after the statement, and a hook of the server ends it.
-func TestSearchReportsEachSmallReadTheServerEnded(t *testing.T) {
+func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 	t.Parallel()
 	base := storetest.Open(t)
 	seedExec(t, base, "end the reads of a search's words", `
@@ -522,6 +522,18 @@ func TestSearchReportsEachSmallReadTheServerEnded(t *testing.T) {
 		served.beforeSearchAskStates = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
 		requireEnded(path + plain)
 		served.beforeSearchAskStates = nil
+	}
+	seedExec(t, base, "end the read of how far the keyword table is filled", `
+		create function ended_words.ended_reach(event_id bigint) returns bigint language plpgsql as $$
+		begin
+			perform ended_words.end_statement();
+			return event_id;
+		end $$;
+		alter table public.search_text_versions_fill rename to search_text_versions_fill_held;
+		create view public.search_text_versions_fill as
+			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
+	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
+		requireEnded(withAsOf(t, path+plain, cut))
 	}
 }
 

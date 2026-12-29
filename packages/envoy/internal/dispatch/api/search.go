@@ -821,6 +821,9 @@ func searchFailed(ctx context.Context, err error) error {
 }
 
 func searchReadFailed(ctx context.Context, err error) error {
+	if errors.Is(err, errSearchTimedOut) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return err
+	}
 	return searchFailed(ctx, searchEndedAt(err, store.RoleStatementTimeout))
 }
 
@@ -1495,7 +1498,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 			writeSearchNotFilled(w, r, cut, notReached)
 			return
 		case err != nil:
-			s.writeHandlerError(w, r, err)
+			s.writeHandlerError(w, r, s.searchRefusal(r.Context(), err))
 			return
 		}
 		parameters.versions = &versions
@@ -1528,7 +1531,8 @@ func searchQueryTooComplex(err error) bool {
 		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
-func (s *server) searchRefusal(err error) error {
+func (s *server) searchRefusal(ctx context.Context, err error) error {
+	err = searchReadFailed(ctx, err)
 	if !errors.Is(err, errSearchTimedOut) {
 		return err
 	}
@@ -1548,12 +1552,12 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
 	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, s.searchRefusal(searchReadFailed(ctx, err))
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 	}
 	parameters.engine = &engine
 	response, err := s.runSearch(ctx, origin, parameters)
 	if err != nil {
-		return displaymodel.SearchResponse{}, s.searchRefusal(err)
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 	}
 	trace := searchTraceOf(ctx)
 	response.Query.Operators = engine.operators()
@@ -1563,20 +1567,20 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		step := trace.start(searchStepAsksAtCut)
-		err := searchReadFailed(ctx, s.searchAsksAtTheCut(ctx, response.Results, parameters.trees))
+		err := s.searchAsksAtTheCut(ctx, response.Results, parameters.trees)
 		step.endWith(ctx, err)
 		if err != nil {
 			trace.fail(ctx, err)
-			return displaymodel.SearchResponse{}, s.searchRefusal(err)
+			return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 		}
 	}
 	started := time.Now()
 	step := trace.start(searchStepDisplay)
-	err = searchReadFailed(ctx, s.readSearchDisplay(ctx, parameters.who, response.Results, parameters.trees))
+	err = s.readSearchDisplay(ctx, parameters.who, response.Results, parameters.trees)
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
-		return displaymodel.SearchResponse{}, s.searchRefusal(err)
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 	}
 	response.TookMS += time.Since(started).Milliseconds()
 	return response, nil
@@ -1620,12 +1624,15 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}()
 	}
 	trace.take(origin, parameters)
-	defer func() { trace.settle(ctx, response, err) }()
+	defer func() {
+		err = searchReadFailed(ctx, err)
+		trace.settle(ctx, response, err)
+	}()
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.prepareSearchOfThePresent(ctx)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchReadFailed(ctx, err)
+			return displaymodel.SearchResponse{}, err
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
 		if read.Missing != 0 {
@@ -1634,7 +1641,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		if parameters.engine == nil {
 			engine, err := readSearchEngine(ctx, s.deps.Store.Pool, parameters.text)
 			if err != nil {
-				return displaymodel.SearchResponse{}, searchReadFailed(ctx, err)
+				return displaymodel.SearchResponse{}, err
 			}
 			parameters.engine = &engine
 		}
@@ -1653,7 +1660,6 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			err = s.deps.Store.Pool.QueryRow(ctx,
 				nodesSQL+", exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
 				parameters.text, parameters.queryReading().words).Scan(&nodes, &lexemes)
-			err = searchReadFailed(ctx, err)
 			parameters.stopWordsOnly = !lexemes
 		}
 		step.endWith(ctx, err)
@@ -1737,7 +1743,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
 	step = trace.start(searchStepPostMarks)
-	err = searchReadFailed(ctx, s.stampSearchPostMarks(ctx, response.Results))
+	err = s.stampSearchPostMarks(ctx, response.Results)
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err

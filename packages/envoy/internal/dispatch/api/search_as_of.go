@@ -293,19 +293,17 @@ func searchAsOfEditedAt(table, id string) string {
 	return "(select x.edited_at from " + table + " x where x.id = " + id + ")"
 }
 
-func searchAsOfWrittenSince(edited, created string) string {
-	return `
-     and (case when q.updated_since is null or ` + created + ` >= q.updated_since then true
-               else coalesce(` + edited + `, ` + created + `) >= q.updated_since end)`
-}
-
-func searchAsOfPostFilters(post, cut string) string {
+func searchAsOfPostFilters(table, post, cut string) string {
 	return searchStatusFilter(searchAsOfIssueStatusOf(post+".issue_key", cut)) + `
-                 and (q.updated_since is null or greatest(` + post + `.created_at, ` + post + `.edited_at) >= q.updated_since)`
+                 and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
+                           when ` + post + `.edited_at >= q.updated_since then ` + searchAsOfEditedAt(table, post+".id") + ` >= q.updated_since
+                           else false end)`
 }
 
 func searchAsOfPostRowFilters(status, post, edited string) string {
-	return searchStatusFilter(status) + searchAuthorFilter(post+".author") + searchAsOfWrittenSince(edited, post+".created_at")
+	return searchStatusFilter(status) + searchAuthorFilter(post+".author") + `
+     and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
+               else coalesce(` + edited + `, ` + post + `.created_at) >= q.updated_since end)`
 }
 
 var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentProject + `)`
@@ -320,15 +318,14 @@ const searchAsOfAskDocumentSession = `(
 
 const searchAsOfBoundedDocumentArm = `  select 'document' as kind, 'keyword', d.issue_key, case when d.issue_key is null then d.id else null::uuid end, d.id, d.id::text, null::text,
          null::text, null::text[],
-         i.title, i.status, d.project_key, a.slug, a.name,
+         i.title, i.status, d.project_key, d.slug, d.name,
          coalesce(i.updated_at, d.created_at),
          false, d.r
     from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r
-    left join text_issues i on i.key = d.issue_key
-    cross join lateral (select one.slug, one.name from artifacts one where one.id = d.id offset 0) a`
+    left join text_issues i on i.key = d.issue_key`
 
 func searchAsOfMatchedDocuments(cut string) string {
-	columns := `  select a.id, a.issue_key, a.project_key, v.created_at, ` + searchKeywordRank("v.search") + ` as r`
+	columns := `  select a.id, a.issue_key, a.project_key, a.slug, a.name, v.created_at, ` + searchKeywordRank("v.search") + ` as r`
 	return columns + `
     from document_search v
     join artifacts a on a.id = v.artifact_id
@@ -482,8 +479,8 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 from public.asks k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
-               where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters("k", cut),
-			searchAsOfAskWindowProject(cut, scope)+searchAsOfEntryWrittenSince("asks"), searchWindowLimit)) + `,
+               where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters("asks", "k", cut),
+			searchAsOfAskWindowProject(cut, scope), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, scope,
@@ -492,8 +489,8 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 from public.messages m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
                where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
-                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("m", cut),
-			searchAsOfEntryIssueAtCut(cut)+searchAsOfEntryWrittenSince("messages"), searchWindowLimit)) + `,
+                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
+			searchAsOfEntryIssueAtCut(cut), searchWindowLimit)) + `,
 ` + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds
 	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
@@ -547,10 +544,7 @@ func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFi
                  where case when entry.kept is null then false else `+held+` end`, limit)
 }
 
-const (
-	searchAsOfEntryIssue     = `(entry.kept->>'issue_key')`
-	searchAsOfEntryCreatedAt = `(entry.kept->>'created_at')::timestamptz`
-)
+const searchAsOfEntryIssue = `(entry.kept->>'issue_key')`
 
 func searchAsOfEntryIssueAtCut(cut string) string {
 	return asof.IssueAtCut(searchAsOfEntryIssue, cut)
@@ -601,10 +595,6 @@ func searchAsOfIssueStatus(present, cut string) string {
 func searchAsOfIssueStatusOf(key, cut string) string {
 	return "(select " + searchAsOfIssueStatus("present_issue", cut) +
 		" from public.issues present_issue where present_issue.key = " + key + ")"
-}
-
-func searchAsOfEntryWrittenSince(table string) string {
-	return searchAsOfWrittenSince(searchAsOfEditedAt(table, windowItemUUID), searchAsOfEntryCreatedAt)
 }
 
 func searchAsOfKeptIssues(arm, cut, columns, walk string) string {

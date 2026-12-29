@@ -259,7 +259,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // narrowed by a filter (cutReadsFilters), one by the status most of its issues hold, whose arms
 // read each issue's status at the cut (searchAsOfIssueStatus), and one by an updated_since that
 // some posts pass and some fail, whose post arms read each post's written time at the cut
-// (searchAsOfWrittenSince). In the status search, every case for both readers also holds the
+// (searchAsOfPostFilters). In the status search, every case for both readers also holds the
 // head's issue arm to reading at least one version and fewer versions than the windows it
 // checks (cutReadsVersionHolds): row filters must run before the version read, even under a plan
 // of main that reads a version for every window and so lets the old order pass rule 6.
@@ -1701,13 +1701,12 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	at := cut.Literal()
 	planted := search.live
 	for _, of := range []struct{ kind, table, post string }{{"ask", "asks", "k"}, {"message", "messages", "m"}} {
-		for _, filters := range []string{searchAsOfPostFilters(of.post, at), searchAsOfEntryWrittenSince(of.table)} {
-			if count := strings.Count(planted.SQL, filters); count != 1 {
-				t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
-					label, count, of.kind, filters)
-			}
-			planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
+		filters := searchAsOfPostFilters(of.table, of.post, at)
+		if count := strings.Count(planted.SQL, filters); count != 1 {
+			t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
+				label, count, of.kind, filters)
 		}
+		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 	}
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
 		return "took the status and updated_since filters out of the " + kind + " arm"

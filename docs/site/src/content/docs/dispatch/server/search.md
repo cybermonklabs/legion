@@ -195,8 +195,8 @@ Hash operations use `work_mem` times `hash_mem_multiplier` (2 by default); pgvec
 The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
-A search by meaning at a past time tests an ask or a message, once for each of its texts that the search reaches, for whether it stood then and the reader may see it (`searchAsOfPostWindows`), and it tests no other ask or message.
-For a search of one project PostgreSQL can sort all the embedded texts of that project by their distance rather than walk the vector index, and it then reads each of them.
+A search by meaning at a past time takes the texts of asks and messages nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
+For a search of one project PostgreSQL can sort all the embedded texts of that project by their distance rather than walk the vector index, and it then reads each of them and tests whether the reader may see it.
 Keep the test of one text cheap: the walk of the index is approximate, and once the estimated cost of the tests hides the difference between the two, PostgreSQL walks the index where it would have sorted.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
