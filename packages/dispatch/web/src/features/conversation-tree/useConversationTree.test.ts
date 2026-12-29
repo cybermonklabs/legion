@@ -64,6 +64,16 @@ test("a refusal of the first page is answered at once", async () => {
   expect(cursors).toEqual([null]);
 });
 
+test("a refusal of a later page for another reason than the query is answered at once, with no restart", async () => {
+  const cursors = serve((cursor) =>
+    cursor === null ? first : new ApiError(400, { code: "INVALID_INPUT" })
+  );
+  await expect(readWholeTree("CORE-1", new AbortController().signal)).rejects.toMatchObject({
+    code: "INVALID_INPUT",
+  });
+  expect(cursors).toEqual([null, "after-first"]);
+});
+
 test("the query client does not read the tree again after a refused query, and still retries a busy server", () => {
   expect(treeRetry(0, refused())).toBe(false);
   expect(treeRetry(0, new ApiError(503, { code: "DATABASE_BUSY" }))).toBe(true);

@@ -1,9 +1,8 @@
-import type { RowKind } from "./assemble";
+import { isProposalKind, type RowKind } from "./assemble";
 import type { NodeState } from "./conversation-wire";
 
 export const TREE_WORDS = {
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
-  closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
   decided: "decided",
   editLabel: "Row words",
@@ -33,8 +32,9 @@ export const TREE_WORDS = {
   },
   here: "you are here",
   requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,
+  rejected: "rejected",
   states: {
-    gone: "rejected",
+    gone: "deleted",
     live: "",
     overtaken: "overtaken",
     proposed: "proposed",
@@ -52,3 +52,9 @@ export const TREE_WORDS = {
     undo: "Undo",
   },
 } as const;
+
+/** The word for a row's state. A requirement or a check that is gone was rejected; any other row
+    that is gone was deleted. */
+export function stateWord(kind: RowKind, state: NodeState): string {
+  return state === "gone" && isProposalKind(kind) ? TREE_WORDS.rejected : TREE_WORDS.states[state];
+}
