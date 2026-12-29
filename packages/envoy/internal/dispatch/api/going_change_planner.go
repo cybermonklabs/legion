@@ -52,7 +52,7 @@ func (s *server) runChangePlanner(ctx context.Context) {
 
 func (s *server) changePlanner(ctx context.Context) *AgentListener {
 	a := &AgentListener{s: s, ctx: ctx, cancel: func() {}, slots: make(chan struct{}, goingCallSlots),
-		decisionTime: changeDecisionTime, rowTime: changeRowTime}
+		decisionTime: changeDecisionTime, rowTime: changeRowTime, runTime: changeRunTime}
 	a.leaseSlots.Store(changeRunSlots)
 	return a
 }
@@ -116,7 +116,7 @@ type changeWork struct {
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(process, changeRunTime)
+	ctx, cancel := context.WithTimeout(process, a.runTime)
 	var holding sync.WaitGroup
 	defer holding.Wait()
 	defer cancel()
@@ -141,7 +141,12 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state,
 		Used: agentwire.Budget{WorkingMS: time.Since(started).Milliseconds(), Tokens: w.tokens}}
 	if err != nil {
-		end.State, end.Reason = changeEnding(err)
+		cause := err
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// A call that the period's end cut reports its own failure; the run ends for its time.
+			cause = context.DeadlineExceeded
+		}
+		end.State, end.Reason = changeEnding(cause)
 		a.s.log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
 	}
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), changeEndTime)
