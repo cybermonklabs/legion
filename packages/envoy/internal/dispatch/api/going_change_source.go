@@ -305,31 +305,38 @@ func (w *changeWork) Agents(ctx context.Context, issue string) ([]changeplan.Age
 
 func (w *changeWork) listedAgents(ctx context.Context) ([]changeplan.Agent, error) {
 	const path = "/api/v2/agents"
-	answer, err := w.answer(ctx, path, url.Values{"limit": {strconv.Itoa(changeAgentsRead)}})
-	switch {
-	case err != nil:
-		return nil, err
-	case answer.Status == http.StatusForbidden:
-		return nil, nil
-	case answer.Status == http.StatusServiceUnavailable:
-		return nil, w.Note(ctx, "Could not read the list of agents")
-	}
-	var page struct {
-		Items []struct {
-			SessionID string   `json:"session_id"`
-			Title     string   `json:"title"`
-			State     string   `json:"state"`
-			Roles     []string `json:"roles"`
+	size := cmp.Or(w.agentPage, changeAgentsRead)
+	var agents []changeplan.Agent
+	for page := range changeAgentPages {
+		answer, err := w.answer(ctx, path, url.Values{"limit": {strconv.Itoa(size)}, "offset": {strconv.Itoa(page * size)}})
+		switch {
+		case err != nil:
+			return nil, err
+		case answer.Status == http.StatusForbidden:
+			return nil, nil
+		case answer.Status == http.StatusServiceUnavailable:
+			return nil, changeplan.ErrAgentsUnread
+		}
+		var listed struct {
+			Items []struct {
+				SessionID string   `json:"session_id"`
+				Title     string   `json:"title"`
+				State     string   `json:"state"`
+				Roles     []string `json:"roles"`
+			}
+			Total int `json:"total"`
+		}
+		if _, err := w.decode(ctx, path, answer, &listed); err != nil {
+			return nil, err
+		}
+		for _, agent := range listed.Items {
+			agents = append(agents, changeplan.Agent{ID: agent.SessionID, Title: agent.Title, State: agent.State, Role: strings.Join(agent.Roles, ", ")})
+		}
+		if read := (page + 1) * size; len(listed.Items) < size || read >= listed.Total {
+			return agents, nil
 		}
 	}
-	if _, err := w.decode(ctx, path, answer, &page); err != nil {
-		return nil, err
-	}
-	agents := make([]changeplan.Agent, 0, len(page.Items))
-	for _, agent := range page.Items {
-		agents = append(agents, changeplan.Agent{ID: agent.SessionID, Title: agent.Title, State: agent.State, Role: strings.Join(agent.Roles, ", ")})
-	}
-	return agents, nil
+	return agents, w.Note(ctx, fmt.Sprintf("Read the first %d agents of the list", changeAgentPages*size))
 }
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {

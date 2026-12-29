@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -135,7 +136,13 @@ func (p *planner) agentTargets() ([]target, error) {
 		}
 	}
 	all, err := p.source.Agents(p.ctx, "")
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrAgentsUnread):
+		p.agentsUnread = true
+		if err := p.source.Note(p.ctx, "Could not read the list of agents, so I looked only at the agents on the issues"); err != nil {
+			return nil, err
+		}
+	case err != nil:
 		return nil, err
 	}
 	for _, agent := range all {
@@ -223,9 +230,9 @@ func (p *planner) words(asked intent) error {
 		a := &actions[i]
 		if asked.actions[a.id] && !slices.ContainsFunc(picked, func(c chosen) bool { return c.action == a }) {
 			if len(p.changes) == 0 && len(picked) == 0 {
-				return ask("%s. Which one do you mean?", a.missing)
+				return ask("%s. Which one do you mean?", p.missing(a))
 			}
-			if err := p.source.Note(p.ctx, "Left out: "+a.missing); err != nil {
+			if err := p.source.Note(p.ctx, "Left out: "+p.missing(a)); err != nil {
 				return err
 			}
 		}
@@ -254,15 +261,22 @@ func (p *planner) words(asked intent) error {
 	return nil
 }
 
+func (p *planner) missing(a *action) string {
+	if a.id == "send" && p.agentsUnread {
+		return "I could not read the list of agents, so I found no agent to message"
+	}
+	return a.missing
+}
+
 func (p *planner) leaveOut(asked intent) error {
 	for _, a := range actions {
 		if !asked.actions[a.id] {
 			continue
 		}
 		if len(p.changes) == 0 {
-			return ask("%s. Which one do you mean?", a.missing)
+			return ask("%s. Which one do you mean?", p.missing(&a))
 		}
-		if err := p.source.Note(p.ctx, "Left out: "+a.missing); err != nil {
+		if err := p.source.Note(p.ctx, "Left out: "+p.missing(&a)); err != nil {
 			return err
 		}
 	}

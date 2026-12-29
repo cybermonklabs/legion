@@ -139,6 +139,11 @@ func (r Request) filed() bool {
 	return false
 }
 
+// ErrAgentsUnread is what Source.Agents answers, for the list of every agent, when that list
+// cannot be read now, such as while the agent listener is down. The planner then plans the rest
+// and says why a message is left out.
+var ErrAgentsUnread = errors.New("the list of agents cannot be read now")
+
 type Outcome struct {
 	Proposal *agentwire.PlanProposal
 	Question string
@@ -201,6 +206,7 @@ type planner struct {
 	held           []heldValue
 	shut           map[string][]string
 	settled        map[string]bool
+	agentsUnread   bool
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {

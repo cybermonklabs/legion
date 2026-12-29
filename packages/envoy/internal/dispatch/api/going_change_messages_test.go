@@ -3,7 +3,9 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -118,6 +120,70 @@ func TestThePlannerFindsTheAgentOnALaterPageOfAnIssue(t *testing.T) {
 	agents, err := work.Agents(ctx, issue)
 	if err != nil || len(agents) != 1 || agents[0].ID != "ses-impl-02" {
 		t.Fatalf("read one row a page, the planner finds %+v (%v); want the implementer after the two people", agents, err)
+	}
+}
+
+// claimedChange starts a run and claims it, so a test can make the planner's reads itself.
+func claimedChange(t *testing.T, w commandWitness) *changeWork {
+	t.Helper()
+	ctx := t.Context()
+	created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "tell the agent", Line: "do"}, "")
+	requireCommandStatus(t, "start a run", created, http.StatusCreated)
+	planner := w.server.changePlanner(ctx)
+	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "read-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	return &changeWork{a: planner, run: *claim.Run}
+}
+
+// The planner reads every page of the agent list, and an agent the issue's role holders replaced
+// is not offered.
+func TestThePlannerReadsEveryAgentAndNoReplacedOne(t *testing.T) {
+	t.Parallel()
+	url_, _ := sessionsListener(t, `[{"session_id":"ses-a","title":"a","last_seen":300},{"session_id":"ses-b","title":"b","last_seen":200},{"session_id":"ses-triage-01","title":"triage","last_seen":100}]`)
+	w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url_})
+	work := claimedChange(t, w)
+	work.agentPage = 1
+	listed, err := work.Agents(t.Context(), "")
+	if err != nil || len(listed) != 3 || listed[2].ID != "ses-triage-01" {
+		t.Fatalf("read one agent a page, the planner lists %+v (%v); want all three, the triage agent last", listed, err)
+	}
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable")
+	oldAt := roleRecordedAt(t, publishRoleHolders(t, w.handler, issue, []issueRoleHolder{{Role: "reviewer", Session: "ses-old-reviewer"}}), "reviewer")
+	awaitDatabasePast(t, w.db, oldAt)
+	publishRoleHolders(t, w.handler, issue, []issueRoleHolder{{Role: "reviewer", Session: "ses-new-reviewer"}})
+	working, err := work.Agents(t.Context(), issue)
+	if err != nil || len(working) != 1 || working[0].ID != "ses-new-reviewer" || working[0].Role != "reviewer" {
+		t.Fatalf("the agents on %s are %+v (%v); want the new reviewer alone", issue, working, err)
+	}
+}
+
+// When the agent listener is down, the bar plans the rest of the request and says why it left
+// the message out.
+func TestAMessageIsLeftOutWithItsReasonWhileTheListenerIsDown(t *testing.T) {
+	t.Parallel()
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: down.URL})
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable")
+	if listed := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/agents", nil, ""); listed.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the agent list answers HTTP %d %s; this case needs the 503 of a listener that is down", listed.Code, listed.Body)
+	}
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:comment", "op:send", "only:comment", "pick:comment:" + issue}},
+		`{"items":[{"id":"comment:`+issue+`","body":"The ramp opens on Friday."}]}`)
+	path := w.ask(t, goingRunInput{Words: "comment on " + issue + " that the ramp opens friday and tell the triage agent", Line: "do"})
+	plan := w.planOf(t, path)
+	if len(plan.Rows) != 1 || plan.Rows[0].Tool != "dispatch_comment" {
+		t.Fatalf("the plan is %+v; want the comment alone", plan.Rows)
+	}
+	var steps string
+	if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(data::text, ' | ' order by sequence), '') from going_run_events where run_id = $1::uuid`,
+		strings.TrimPrefix(path, commandBarRuns+"/")).Scan(&steps); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(steps, "Left out: I could not read the list of agents, so I found no agent to message") {
+		t.Fatalf("the run does not say why the message is left out: %s", steps)
 	}
 }
 
