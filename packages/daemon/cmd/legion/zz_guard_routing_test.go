@@ -200,6 +200,70 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	}
 }
 
+// stripChannelServer removes the SessionStart hook entry that spawns the
+// envoy-channel background server. This prevents the server taker from
+// racing with the PostToolUse hook for inbox items in the controlled
+// fixture. The entry is identified by the "codex-hook.js" session-start
+// command. Other SessionStart hooks (dispatch-first, answers) are kept.
+func stripChannelServer(t *testing.T, pluginDir string) {
+	t.Helper()
+	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
+	data, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatalf("read hooks.json for strip: %v", err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parse hooks.json: %v", err)
+	}
+	var hooks map[string]json.RawMessage
+	if err := json.Unmarshal(doc["hooks"], &hooks); err != nil {
+		t.Fatalf("parse hooks field: %v", err)
+	}
+	var groups []json.RawMessage
+	if err := json.Unmarshal(hooks["SessionStart"], &groups); err != nil {
+		t.Fatalf("parse SessionStart: %v", err)
+	}
+	const marker = "codex-hook.js"
+	var kept []json.RawMessage
+	for _, group := range groups {
+		var g struct {
+			Hooks []json.RawMessage `json:"hooks"`
+		}
+		if err := json.Unmarshal(group, &g); err != nil {
+			kept = append(kept, group)
+			continue
+		}
+		var keptHooks []json.RawMessage
+		for _, entry := range g.Hooks {
+			var hook struct {
+				Command string `json:"command"`
+			}
+			if err := json.Unmarshal(entry, &hook); err != nil {
+				keptHooks = append(keptHooks, entry)
+				continue
+			}
+			if strings.Contains(hook.Command, marker) && strings.Contains(hook.Command, "session-start") {
+				t.Logf("stripped SessionStart hook: %s", hook.Command)
+				continue
+			}
+			keptHooks = append(keptHooks, entry)
+		}
+		if len(keptHooks) > 0 {
+			keptJSON, _ := json.Marshal(map[string]any{"hooks": keptHooks})
+			kept = append(kept, json.RawMessage(keptJSON))
+		}
+	}
+	keptGroups, _ := json.Marshal(kept)
+	hooks["SessionStart"] = keptGroups
+	hooksJSON, _ := json.Marshal(hooks)
+	doc["hooks"] = hooksJSON
+	out, _ := json.MarshalIndent(doc, "", "  ")
+	if err := os.WriteFile(hooksPath, out, 0o600); err != nil {
+		t.Fatalf("write stripped hooks.json: %v", err)
+	}
+}
+
 // writeDiagScript creates a two-phase diagnostic bun script invoked by the
 // shell wrapper. The "pre" phase runs BEFORE the real hook and probes the
 // inbox for the specific canary file. The "post" phase runs AFTER and
@@ -704,6 +768,9 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			}
 
 		case strings.Contains(latest, "tv-spawn"):
+			mu.Lock()
+			rootPayloadSeq = append(rootPayloadSeq, countPayload(body))
+			mu.Unlock()
 			switch {
 			case body.agentMessage("/root/fixture_child", "/root", fixtureChildAnswer):
 				item = fixtureAssistant("child finished, do tv-postchild")
@@ -732,6 +799,10 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	// any forwarded environment variable.
 	dataProbe := filepath.Join(root, "plugin-data-probe")
 	instrumentHooksForProbe(t, pluginDir, dataProbe)
+	// Remove the SessionStart hook that spawns the envoy-channel background
+	// server. Without this, the server taker races the PostToolUse hook for
+	// inbox items (ordinary items without status:true).
+	stripChannelServer(t, pluginDir)
 
 	install := runtime.CodexInstall{Binary: codex, Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
 	if err := install.Validate(); err != nil {
@@ -989,6 +1060,20 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		t.Errorf("parent Bash at diag[%d] is not after child Bash at diag[%d]; postchild_probe may not have fired", lastParentBash, lastChildBash)
 	}
 
+	// Count hook emissions (canary_in_output) by scope.
+	parentHookEmissions := 0
+	helperHookEmissions := 0
+	for _, e := range diag {
+		if e.CanaryInOutput {
+			if e.AgentIDNonempty {
+				helperHookEmissions++
+			} else {
+				parentHookEmissions++
+			}
+		}
+	}
+	t.Logf("parentHookEmissions=%d helperHookEmissions=%d", parentHookEmissions, helperHookEmissions)
+
 	if gotHelperReqs < 2 {
 		t.Errorf("helperRequests=%d, want >= 2", gotHelperReqs)
 	}
@@ -1004,34 +1089,34 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	if expectHelperSees {
 		// Pre-fix control: both guards removed (agent_id and transcript_path).
-		// Without the guards, the child's PostToolUse can process the root's
-		// inbox and deliver the canary to the helper's model request. The
-		// envoy-channel background server also races to take the canary
-		// (ordinary item, no status flag), so the hook may lose the race.
-		// When the hook wins, canary lands in taken/ and the helper model
-		// request carries it. When the server wins, canary lands in queued/.
-		// Either way the canary must leave waiting/.
-		if !canaryTaken && !canaryQueued {
-			t.Error("pre-fix control: canary not in taken/ or queued/")
+		// The channel server is stripped so the hook is the only inbox
+		// consumer. Without guards, the child's PostToolUse processes the
+		// root's inbox and delivers the canary to the helper's model.
+		if helperDeliveries != 1 {
+			t.Errorf("pre-fix control: helperDeliveries=%d, want 1 (seq=%v reason=%s)", helperDeliveries, gotHelperSeq, helperReason)
 		}
-		if canaryTaken {
-			// Hook won the race: the canary should appear in the helper's
-			// model request exactly once.
-			if helperDeliveries < 1 {
-				t.Errorf("pre-fix control: hook took canary but helper did not receive it (seq=%v reason=%s)", gotHelperSeq, helperReason)
-			}
-			if helperReason != "" {
-				t.Errorf("pre-fix control: helper delivery sequence invalid (seq=%v reason=%s)", gotHelperSeq, helperReason)
-			}
-		} else {
-			// Server won the race: canary is in queued/. The hook never
-			// processed it, so the helper should not have received it.
-			t.Logf("pre-fix control: server took canary to queued/ before hook")
+		if helperReason != "" {
+			t.Errorf("pre-fix control: helper delivery sequence invalid (seq=%v reason=%s)", gotHelperSeq, helperReason)
+		}
+		if rootDeliveries != 0 {
+			t.Errorf("pre-fix control: rootDeliveries=%d, want 0 (seq=%v reason=%s)", rootDeliveries, gotRootSeq, rootReason)
+		}
+		if helperHookEmissions < 1 {
+			t.Errorf("pre-fix control: helperHookEmissions=%d, want >= 1", helperHookEmissions)
+		}
+		if parentHookEmissions != 0 {
+			t.Errorf("pre-fix control: parentHookEmissions=%d, want 0", parentHookEmissions)
+		}
+		if !canaryTaken {
+			t.Error("pre-fix control: canary not in taken/")
+		}
+		if canaryQueued {
+			t.Error("pre-fix control: canary in queued/ (channel server should be stripped)")
 		}
 	} else {
 		// Current hook: both guards present. Only the root's PostToolUse
-		// processes the inbox. The canary appears in the root's model
-		// request exactly once, then carries in subsequent history.
+		// processes the inbox. One parent hook output carries the canary.
+		// No helper hook output carries the canary.
 		if rootDeliveries != 1 {
 			t.Errorf("rootDeliveries=%d, want exactly 1 (seq=%v reason=%s)", rootDeliveries, gotRootSeq, rootReason)
 		}
@@ -1044,12 +1129,21 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		if helperReason != "" {
 			t.Errorf("helper delivery sequence invalid (seq=%v reason=%s)", gotHelperSeq, helperReason)
 		}
+		if parentHookEmissions != 1 {
+			t.Errorf("parentHookEmissions=%d, want exactly 1", parentHookEmissions)
+		}
+		if helperHookEmissions != 0 {
+			t.Errorf("helperHookEmissions=%d, want 0", helperHookEmissions)
+		}
 		if !canaryTaken {
 			if canaryQueued {
 				t.Errorf("canary was taken by server (queued/) instead of hook (taken/)")
 			} else {
-				t.Errorf("canary file was not moved to taken/ or queued/")
+				t.Errorf("canary not in taken/")
 			}
+		}
+		if canaryQueued {
+			t.Errorf("canary in queued/ (channel server should be stripped)")
 		}
 	}
 }
