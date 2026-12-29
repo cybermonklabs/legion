@@ -244,8 +244,10 @@ export interface EntryRecords {
   survey(): Promise<HostRead<JournalSurvey>>;
   /** The row as an effect to record. The save of that record covers the row too, since it stands before it. */
   effectOf(row: RowReference): Promise<HostRead<DurableEffect>>;
-  /** Settles once the session's store holds every entry that the session has so far. */
+  /** Settles once the session's store holds every entry that the journal lists by then. */
   untilSaved(): Promise<HostRead<undefined>>;
+  /** Whether the store holds an entry that the plugin wrote with this data. */
+  savedEntry(customType: string, data: object): Promise<HostRead<unknown>>;
   /** Dispatch gave this session that attempt of its message, and it gives a session one. */
   took(identity: HandledIdentity): void;
   mayOwnLine(identity: HandledIdentity): Promise<HostRead<boolean>>;
@@ -583,27 +585,49 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     }
   };
 
+  const listedEffect = (row: RowReference): DurableEffect | undefined => {
+    const { entryId: listed, ordinal } = entryLocation(row);
+    const entry = entries[ordinal];
+    const isHere =
+      sameBinding(row.binding, binding) &&
+      row.journal.journalId === binding.journalId &&
+      row.journal.incarnation === binding.journalId;
+    if (!isHere || entryId(entry, ordinal) !== listed) return undefined;
+    return {
+      kind: "conversation",
+      row,
+      receipt: entryReceipt(row),
+      confirmedAt: Date.now(),
+      seenAt: entryTime(entry),
+    };
+  };
+
   const effectOf = async (
     address: Binding,
     row: RowReference
   ): Promise<HostRead<DurableEffect>> => {
     const walked = await walk(address);
     if (walked.kind !== "found") return walked;
-    const { entryId: listed, ordinal } = entryLocation(row);
-    const entry = entries[ordinal];
-    if (!sameBinding(row.binding, binding) || entryId(entry, ordinal) !== listed) {
-      return { kind: "absent" };
-    }
-    return {
-      kind: "found",
-      value: {
-        kind: "conversation",
-        row,
-        receipt: entryReceipt(row),
-        confirmedAt: Date.now(),
-        seenAt: entryTime(entry),
-      },
-    };
+    const effect = listedEffect(row);
+    return effect === undefined ? { kind: "absent" } : { kind: "found", value: effect };
+  };
+
+  /**
+   * Once Oh My Pi has closed a session it drops an entry without an error, and still says that all is
+   * saved. So its word counts only for what the journal lists after it.
+   */
+  const savedAs = async <Found>(
+    address: Binding,
+    listed: (into: Fold) => Found | undefined
+  ): Promise<Exclude<HostRead<Found>, { kind: "absent" }>> => {
+    const saved = await untilSaved();
+    if (saved.kind !== "found") return saved;
+    const walked = await walk(address);
+    if (walked.kind !== "found") return unavailable(reasonOf(walked));
+    const found = listed(walked.value);
+    return found === undefined
+      ? unavailable("the journal does not list an entry that it was given")
+      : { kind: "found", value: found };
   };
 
   const store: ConfirmedHostRecords = {
@@ -611,25 +635,20 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     capability: "confirmed",
     async confirmRow(address, row) {
       const listed = await effectOf(address, row);
-      if (listed.kind !== "found") return listed;
-      const saved = await untilSaved();
-      return saved.kind === "found" ? listed : saved;
+      return listed.kind === "found" ? await savedAs(address, () => listedEffect(row)) : listed;
     },
     async append(address, records) {
       const key = JSON.stringify(records.map(({ id }) => id));
       const entered = await inTurn(() => write(address, key, records));
       if (entered.kind !== "found") return entered;
-      const saved = await untilSaved();
-      if (saved.kind !== "found") return saved;
       const batch = entered.value;
-      if (batch.row === undefined) {
-        const seen = await walk(address);
-        if (seen.kind !== "found") return unavailable(reasonOf(seen));
-        applyThrough(seen.value, batch);
-      }
-      if (batch.row === undefined) return unavailable("the journal does not list an entry it saved");
+      const saved = await savedAs(address, (into) => {
+        if (batch.row === undefined) applyThrough(into, batch);
+        return batch.row;
+      });
+      if (saved.kind !== "found") return saved;
       written.delete(key);
-      return { kind: "committed", receipt: entryReceipt(batch.row) };
+      return { kind: "committed", receipt: entryReceipt(saved.value) };
     },
   };
 
@@ -646,6 +665,12 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     },
     effectOf: (row) => effectOf(binding, row),
     untilSaved,
+    savedEntry(customType, data) {
+      const words = JSON.stringify(data);
+      return savedAs(binding, () =>
+        entries.findLast((entry) => JSON.stringify(customData(entry, customType)) === words)
+      );
+    },
     took({ person }) {
       if (person !== undefined) taken.add(handledAttemptKey(person.id, person.attempt));
     },

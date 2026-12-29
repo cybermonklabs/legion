@@ -8174,17 +8174,8 @@ function installReconcile(
         }
       }
     }
-    const drained = vars.relay?.delivery.endedFollowsDrained() ?? [];
-    for (const topic of drained) {
-      drainingFollows.delete(topic);
-      if (parentTopicHeld(topic) || childTopicHeld(topic)) {
-        vars.relay?.delivery.resumeFollows([topic]);
-      } else {
-        unregister.add(topic);
-      }
-    }
     const baseLeft = await dropRoleSubjects(handle, host, [...unregister]);
-    if (baseLeft || drained.length > 0 || roleTopicFollows.owed()) {
+    if (baseLeft || roleTopicFollows.owed()) {
       await registerAgain(handle, host, "the subjects the session follows");
     }
   };

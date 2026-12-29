@@ -1,15 +1,11 @@
-import { beforeEach, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
-import {
-  digestOfWords,
-  type HandledIdentity,
-  MAY_BE_A_REPEAT,
-} from "@legion/envoy-client/host/identity";
+import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import {
   type ConfirmedHostRecords,
   type HostRecord,
@@ -45,7 +41,6 @@ import {
   RECORDED_STREAM,
   type RecordedHostOptions,
   sessionMail,
-  untoldOutage,
 } from "../test/confirmed-host";
 import {
   onPassClock,
@@ -61,7 +56,6 @@ import { COMMAND_RECEIPT_ENTRY, commandReceipts } from "./dispatch-command-recei
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
 import { createEntryRecords, hostRecord, type RecordHost } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
-import { createRecordRuntime } from "./record-runtime";
 import { HOST_SHUTDOWN_HANDLER_MS } from "./session-shutdown";
 import { STOP_SAVE_WAIT_MS } from "./unwritten-frames";
 
@@ -557,23 +551,28 @@ describe("a delivery is answered after what it did is saved", () => {
   );
 
   test(
-    "while Oh My Pi waits for the store with a card that it took, the plugin says nothing of its own",
+    "an agent that has a card whose line the store does not take is told of the outage, and has the card once",
     inRow(async () => {
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("outage-taken", journal);
       await settlement(host, host.relay(1, sessionMail("before")));
 
       await onPassClock(async (clock) => {
-        journal.fail(new Error("EIO: the session store does not answer"));
+        journal.fail(
+          new Error("EIO: the session store does not answer"),
+          (row) => row.type === "custom_message"
+        );
         const inbox = host.relay(2, sessionMail("taken"));
         await clock.steps(5 * MINUTE, 5_000);
-        expect(journal.cards("words taken")).toHaveLength(1);
+        expect(host.shown("words taken")).toHaveLength(1);
         expect(host.settled(inbox)).toEqual([]);
+        expect(host.shown("Envoy inbound unavailable")).toHaveLength(1);
 
         journal.fail(undefined);
         await clock.steps(MINUTE, 1_000);
         expect(host.settled(inbox)).toEqual(["done"]);
-        expect(host.shown("Envoy inbound")).toEqual([]);
+        expect(host.shown("words taken")).toHaveLength(1);
+        expect(host.shown("Envoy inbound restored")).toHaveLength(1);
       });
     })
   );
@@ -595,11 +594,11 @@ describe("a delivery is answered after what it did is saved", () => {
         await earlier.kill();
 
         const journal = before.reopened();
-        const confirm = journal.confirm.bind(journal);
+        const save = journal.save.bind(journal);
         let isDown = true;
         let isAsked = false;
-        journal.confirm = (reference) => {
-          if (!isDown) return confirm(reference);
+        journal.save = () => {
+          if (!isDown) return save();
           isAsked = true;
           return answer();
         };
@@ -687,10 +686,10 @@ describe("a handled message stays handled while its conversation lasts", () => {
         "the card in the conversation",
         rowProbe(() => killed.shown("words unrecorded").length > 0)
       );
-      const [card] = journal.cards("words unrecorded");
-      if (card === undefined) throw new Error("the card has no row");
-      const binding = journal.binding();
-      await journal.confirm(journal.reference(binding, card.id));
+      await until(
+        "the store to take the card's record",
+        rowProbe(() => journal.waiting().length > 0)
+      );
       const kept = journal.reopened();
       expect(kept.cards("words unrecorded")).toHaveLength(1);
       await killed.kill();
@@ -1775,6 +1774,42 @@ describe("a person's shell command runs at most once", () => {
       expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["not_sent"]);
     })
   );
+
+  test.each([
+    ["a command", COMMAND_RECEIPT_ENTRY, () => personMail({ body: "!echo run >> runs" })],
+    ["a card", HOST_RECORD_ENTRY, () => sessionMail("sealed")],
+  ] as const)(
+    "%s does not start where Oh My Pi drops what is saved before it, though its store says that all is saved",
+    async (kind, saved, raw) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(`sealed-${kind.length}`, journal, { cwd });
+        const append = journal.append.bind(journal);
+        const save = journal.save.bind(journal);
+        let isClosed = false;
+        let asked = 0;
+        journal.append = (type, fields) => {
+          if (fields.customType === saved && !isClosed) {
+            isClosed = true;
+            journal.leave();
+          }
+          return append(type, fields);
+        };
+        journal.save = async () => {
+          if (isClosed) asked += 1;
+          await save();
+        };
+        const inbox = host.relay(1, raw());
+        await until(
+          "the store to be asked again",
+          rowProbe(() => asked > 1)
+        );
+        expect(existsSync(join(cwd, "runs"))).toBe(false);
+        expect(host.shown("words sealed")).toEqual([]);
+        expect(host.settled(inbox)).toEqual([]);
+      })()
+  );
 });
 
 interface StoppedHost {
@@ -2369,17 +2404,45 @@ describe("a Stop says only what it knows", () => {
     })
   );
 
-  test.each<{ readonly newest: string; readonly mail: PersonMail; readonly isQueued?: true }>([
-    { newest: "has a Retry in the other mode, as a card", mail: { attempt: 2, mode: "aside" } },
+  const ANOTHER = "55555555-5555-4555-8555-555555555555";
+
+  /** Oh My Pi gives a step one typed message and every card, so the message behind another one still waits. */
+  async function queueAnotherFirst(host: RecordedTestHost): Promise<void> {
+    host.relay(9, personMail({ message: ANOTHER, event: "dispatch-another", body: "First this." }));
+    await until(
+      "Oh My Pi to queue the other message",
+      rowProbe(() => host.queued(ANOTHER))
+    );
+  }
+
+  async function giveCardAtStep(host: RecordedTestHost): Promise<void> {
+    await until(
+      "Oh My Pi to queue the card",
+      rowProbe(() => host.queuedCards() > 0)
+    );
+    await host.step();
+    expect(host.queued(RECORDED_MESSAGE)).toBe(true);
+  }
+
+  test.each<{
+    readonly newest: string;
+    readonly mail: PersonMail;
+    readonly card?: "given at a step" | "still queued";
+  }>([
+    {
+      newest: "has a Retry in the other mode, as a card",
+      mail: { attempt: 2, mode: "aside" },
+      card: "given at a step",
+    },
     { newest: "has a Retry as a side question, answered", mail: { attempt: 2, mode: "btw" } },
     {
       newest: "gets a Retry in the other mode after the Stop, as a card that Oh My Pi queued",
       mail: { attempt: 2, mode: "aside" },
-      isQueued: true,
+      card: "still queued",
     },
   ])(
     "a Stop that takes a message back does not name it where the agent $newest",
-    async ({ newest, mail, isQueued }) =>
+    async ({ newest, mail, card }) =>
       await inRow(async () => {
         const journal = new ConfirmedJournal();
         const host = await bootRecordedHost(`stop-seen-${newest.length}`, journal, {
@@ -2387,10 +2450,12 @@ describe("a Stop says only what it knows", () => {
           runEphemeralTurn: async () => ({ replyText: "On the wall." }),
         });
         await host.startTurn();
+        if (card === "given at a step") await queueAnotherFirst(host);
         const queued = "queued by Oh My Pi";
         const { inbox } = await bringTo(queued, host, 1, personMail(), RECORDED_MESSAGE);
         const later = host.relay(2, personMail(mail));
-        if (isQueued) {
+        if (card === "given at a step") await giveCardAtStep(host);
+        if (card === "still queued") {
           await until(
             "Oh My Pi to queue the Retry's card",
             rowProbe(() => host.queuedCards() > 0)
@@ -2408,7 +2473,7 @@ describe("a Stop says only what it knows", () => {
         await host.endTurn();
         await settlement(host, later);
         expect([inbox, later].map(host.settled)).toEqual([["done"], ["done"]]);
-        expect(typedRows(journal)).toEqual([]);
+        expect(typedRows(journal).filter((row) => names(row, RECORDED_MESSAGE))).toEqual([]);
       })()
   );
 
@@ -2420,8 +2485,10 @@ describe("a Stop says only what it knows", () => {
         dispatch: service(),
       });
       await host.startTurn();
+      await queueAnotherFirst(host);
       await bringTo("queued by Oh My Pi", host, 1, first, RECORDED_MESSAGE);
       const retry = host.relay(2, personMail({ attempt: 2, mode: "aside" }));
+      await giveCardAtStep(host);
       await settlement(host, retry);
 
       const back = await comeBack("the process is killed", host, "stop-seen-back");
@@ -3276,16 +3343,13 @@ describe("a message whose person was told of a Stop does not come back", () => {
         "the store to take the notice",
         rowProbe(() => journal.waiting().length > 0)
       );
-      for (const delivered of [1, 2, 3]) {
-        const copy = host.relay(2, raw, { delivered });
-        await settlement(host, copy);
-        expect(host.settled(copy)).toEqual(["nak"]);
-      }
-      expect(host.settled(last)).toEqual([]);
+      const meanwhile = host.relay(2, raw, { delivered: 3 });
+      await settle();
+      expect([last, meanwhile].map(host.settled)).not.toContainEqual(["done"]);
       expect(completionsIn(journal.reopened().rows)).toEqual([]);
 
       journal.release();
-      await settlement(host, last);
+      for (const inbox of [last, meanwhile]) await settlement(host, inbox);
       expect(host.settled(last)).toEqual(["done"]);
       expect(recorded(host.journal())).toBe("failed");
       const copy = host.relay(2, raw, { delivered: 4 });
@@ -3530,9 +3594,13 @@ describe("a withdrawal that was saved and never told is told at the next start",
 describe("a session that ends while its store takes a card's line", () => {
   const CARD = "words held card";
 
-  async function heldCard(label: string) {
+  async function heldCard(
+    label: string,
+    before: (host: RecordedTestHost) => Promise<void> = async () => undefined
+  ) {
     const journal = new ConfirmedJournal();
     const host = await bootRecordedHost(label, journal);
+    await before(host);
     journal.hold((row) => row.type === "custom_message");
     const raw = sessionMail("held card");
     const inbox = host.relay(1, raw);
@@ -3550,14 +3618,23 @@ describe("a session that ends while its store takes a card's line", () => {
     "a change of session sends each open frame back at once, and a card whose line the store %s comes back right",
     async (saved, rows, shown) =>
       await inRow(async () => {
-        const { host, inbox, journal, raw } = await heldCard(`card-switch-${rows}`);
-        const picture = holdRequest(host.dispatch, "/artifacts/");
-        const other = host.relay(2, personMail({ body: PICTURED }));
-        await until("the other message to wait", rowProbe(picture.isAsked));
+        const waiting: { readonly inbox: string; readonly letGo: () => void }[] = [];
+        const { host, inbox, journal, raw } = await heldCard(
+          `card-switch-${rows}`,
+          async (booted) => {
+            const picture = holdRequest(booted.dispatch, "/artifacts/");
+            const other = booted.relay(2, personMail({ body: PICTURED }));
+            await until("the other message to wait", rowProbe(picture.isAsked));
+            waiting.push({ inbox: other, letGo: picture.letGo });
+          }
+        );
 
         await host.switchTo(new ConfirmedJournal([], "ses_after_new"), "new");
-        expect([inbox, other].map(host.settled)).toEqual([["nak"], ["nak"]]);
-        picture.letGo();
+        expect([inbox, ...waiting.map((other) => other.inbox)].map(host.settled)).toEqual([
+          ["nak"],
+          ["nak"],
+        ]);
+        for (const { letGo } of waiting) letGo();
 
         await host.switchTo(journal.reopened(rows), "resume");
         const again = host.relay(1, raw, { delivered: 2 });
@@ -4129,7 +4206,9 @@ for (const [name, line] of [
           journal = new ConfirmedJournal(rows, sessionId);
         },
         open() {
-          const host: RecordHost = { appendEntry: () => undefined };
+          const host: RecordHost = {
+            appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
+          };
           const manager = {
             ensureOnDisk: async () => undefined,
             flushSyncThenConfirm: () => journal.save(),

@@ -26,6 +26,7 @@ import { commandReceipts } from "./dispatch-command-receipts";
 import {
   cardIdentity,
   type EntryRecords,
+  entryLocation,
   entryReceipt,
   hostRecord,
   type JournalSurvey,

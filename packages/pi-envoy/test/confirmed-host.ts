@@ -62,6 +62,11 @@ export class ConfirmedJournal {
     for (const row of rows) this.#stored.add(row.id);
   }
 
+  /** Oh My Pi gives a journal no id, so the records name the session in that place. */
+  get journalId(): string {
+    return this.sessionId;
+  }
+
   append(type: string, fields: Readonly<Record<string, unknown>>): JournalRow {
     const row: JournalRow = {
       ...fields,
@@ -588,6 +593,8 @@ export async function bootRecordedHost(
     },
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
       journal.leave();
+      queued.length = 0;
+      busy = false;
       journal = next;
       await emit("session_switch", { reason });
       await settle();

@@ -450,6 +450,16 @@ describe("an inert card", () => {
   });
 });
 
+function noticeRow(eventId: string, mark: object = LOCAL_ENVOY_NOTICE) {
+  const envoyIdentity = { sessionId: "s1", source: "envoy", sender: "envoy", eventId };
+  return {
+    role: "custom",
+    customType: ENVOY_MESSAGE,
+    details: { ...mark, envoyIdentity },
+    card: envoyIdentity,
+  };
+}
+
 describe("a replay notice", () => {
   test("sent while the host is not settled is held, and handed once at the first settled moment", () => {
     const { frames, state, notices, handed } = harness();
@@ -625,15 +635,6 @@ describe("a replay notice", () => {
 
   test("of one loss is saved before it is handed, is handed once however often the loss is named, and counts as handed once its row is written", async () => {
     const { frames, state, notices, noticeRecords } = harness();
-    const row = (eventId: string, mark: object = LOCAL_ENVOY_NOTICE) => {
-      const envoyIdentity = { sessionId: "s1", source: "envoy", sender: "envoy", eventId };
-      return {
-        role: "custom",
-        customType: ENVOY_MESSAGE,
-        details: { ...mark, envoyIdentity },
-        card: envoyIdentity,
-      };
-    };
     const saved = { session: "s1", id: "gap:7", content: "retention gap" };
     state.settled = false;
     frames.sendNotice("retention gap", "gap:7");
@@ -644,10 +645,10 @@ describe("a replay notice", () => {
     expect(notices).toEqual(["retention gap"]);
     expect(noticeRecords).toEqual([saved]);
 
-    await frames.written(row("gap:7", {}));
+    await frames.written(noticeRow("gap:7", {}));
     expect(noticeRecords).toEqual([saved]);
-    await frames.written(row("gap:7"));
-    await frames.written(row("gap:7"));
+    await frames.written(noticeRow("gap:7"));
+    await frames.written(noticeRow("gap:7"));
     expect(frames.sendNotice("another gap", "gap:8")).toBe(true);
     expect(notices).toEqual(["retention gap", "another gap"]);
     expect(noticeRecords).toEqual([
@@ -655,6 +656,28 @@ describe("a replay notice", () => {
       { session: "s1", id: "gap:7", handed: true },
       { session: "s1", id: "gap:8", content: "another gap" },
     ]);
+  });
+
+  test("of one loss whose session was left before its line is handed again on the return, until its line is written", async () => {
+    const { frames, state, notices } = harness();
+    const held = [{ id: "gap:7", content: "retention gap" }];
+    const leaveAndReturn = () => {
+      for (const session of ["s2", "s1"]) {
+        state.session = session;
+        frames.releaseOtherSessions(session);
+      }
+      frames.restoreNotices({ held, handed: new Set() });
+      frames.handBackWithdrawn();
+    };
+    frames.sendNotice("retention gap", "gap:7");
+    expect(notices).toEqual(["retention gap"]);
+
+    leaveAndReturn();
+    expect(notices).toEqual(["retention gap", "retention gap"]);
+
+    await frames.written(noticeRow("gap:7"));
+    leaveAndReturn();
+    expect(notices).toEqual(["retention gap", "retention gap"]);
   });
 
   test("of one loss that the session file refused is saved at the next word of the loss", () => {

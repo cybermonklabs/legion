@@ -316,6 +316,55 @@ describe("ended follows", () => {
   });
 });
 
+describe("an ended topic stays registered", () => {
+  test("a post stored before the end that the session never got still shows after later mail came first", () => {
+    const { delivery, handed, clock } = setup();
+    delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
+    clock.now = END;
+    delivery.endFollowsAt([ROLE_TOPIC], END);
+    delivery.receive(relay(9, OTHER_POST, AFTER_END));
+    handed.at(-1)?.done();
+    delivery.setFollowed([OTHER_TOPIC]);
+
+    delivery.receive(relay(5, ROLE_POST, END - MINUTE, 2));
+    expect(seqs(handed)).toEqual([9, 5]);
+  });
+
+  test("a session that gets no other mail answers a post stored after the end without showing it", () => {
+    const { delivery, handed, clock, answersTo } = setup();
+    delivery.setFollowed([ROLE_TOPIC]);
+    clock.now = END;
+    delivery.endFollowsAt([ROLE_TOPIC], END);
+    clock.now = END + 24 * 60 * MINUTE;
+    delivery.receive(relay(5, ROLE_POST, clock.now));
+    delivery.setFollowed([]);
+
+    expect(seqs(handed)).toEqual([]);
+    expect(answersTo(5)).toEqual(["done"]);
+    expect(delivery.snapshot().ended).toEqual({ [ROLE_TOPIC]: END });
+    expect(Object.keys(delivery.snapshot().follows)).toEqual([ROLE_TOPIC]);
+  });
+
+  test("a restart while posts are owed shows them, and none that was stored after the end", () => {
+    const original = setup();
+    original.delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
+    original.clock.now = END;
+    original.delivery.endFollowsAt([ROLE_TOPIC], END);
+    original.delivery.receive(relay(9, OTHER_POST, AFTER_END));
+    original.handed.at(-1)?.done();
+
+    const restarted = setup(END + MINUTE);
+    restarted.delivery.restore(reread(original.delivery.snapshot()));
+    restarted.delivery.setFollowed([OTHER_TOPIC]);
+    restarted.delivery.receive(relay(5, ROLE_POST, END - MINUTE, 2));
+    restarted.delivery.receive(relay(10, ROLE_POST, AFTER_END));
+
+    expect(seqs(restarted.handed)).toEqual([5]);
+    expect(restarted.answersTo(10)).toEqual(["done"]);
+    expect(restarted.delivery.snapshot().ended).toEqual({ [ROLE_TOPIC]: END });
+  });
+});
+
 describe("a drain across a restart", () => {
   for (const later of ["before", "after"] as const) {
     test(`a retry survives restart with the later frame received ${later} restart`, () => {

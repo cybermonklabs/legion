@@ -274,7 +274,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         } catch (error) {
           return { kind: "unavailable" as const, reason: messageFor(error) };
         }
-        return await records.untilSaved();
+        return await records.savedEntry(customType, data);
       });
     },
     written: awaitRow,

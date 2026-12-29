@@ -217,26 +217,24 @@ the session subscribes before it registers: its own agent subject, the stored co
 messages to a role it holds, and every followed topic, in stream order.
 No session receives from any other NATS subscription.
 The session answers each frame `received` as it decodes.
-It answers `done` only after the durable effect and its append-only `envoy-host-record` completion
-are confirmed in the original journal (through `sendMessageConfirmed` and `appendEntryConfirmed` on
-confirming hosts, or after writing on older hosts), or when it deliberately skips the frame.
-Today's Oh My Pi is such an older host: it confirms no save, so a kill in that moment can still show a
-message again.
+It answers `done` only once the session's store holds the message's line and its append-only
+`envoy-host-record`, or when it deliberately skips the frame. Oh My Pi's session manager tells it
+(`flushSyncThenConfirm`). On an Oh My Pi without that function each line counts as saved once it is
+written, so a kill in that moment can lose a message, and the plugin logs that once.
+If the process ends after a message was handed over and before its line was saved, the message comes
+again, and its last line says that it may be a repeat and to check first what was already done about
+it. A message that had only waited, in Oh My Pi's queue or for its picture, gets that line too.
 While the session store does not answer, the frame stays pending with `progress` and is never failed
-or given up; on a confirming host, Oh My Pi holds model requests that would act on an unconfirmed
-message, tells the person which store does not answer, keeps their prompt to send once the store
-answers, and lets an abort end the turn.
+or given up. The agent can already act on a message whose line is not saved yet.
 An outage that begins while a message waits for Dispatch, for its accept, its whole text or a
 picture, holds that message too: until the store answers, Oh My Pi shows no message and starts no
 command or side question.
-Once a message has waited more than a minute for the records without such a card, or a start has
-failed to open them for that long, the agent gets one notice, `Envoy inbound unavailable`, with the
-reason, and one more when the records answer again. Neither starts a turn, and an agent at work gets
-them when its turn has ended.
+Once a message has waited more than a minute for the records, or a start has failed to open them for
+that long, the agent gets one notice, `Envoy inbound unavailable`, with the reason, and one more when
+the records answer again. Neither starts a turn, and an agent at work gets them when its turn has
+ended.
 It answers `nak` when the host leaves the frame unwritten and unsettled outside a store outage.
-When the relay closes, it answers `nak` for each open frame at once, except where a confirming host
-took a card and has not said what became of it: such a frame waits for that, at most 30 seconds or
-until the process ends, so that its message cannot come back and show twice.
+When the relay closes, it answers `nak` for each open frame at once.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.

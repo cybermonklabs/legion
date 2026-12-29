@@ -37,7 +37,7 @@ test.each([
   "an entry of records that holds %s cannot be read, and is never passed over as absent",
   async (_held, data) => {
     const journal = new ConfirmedJournal();
-    const binding = { sessionId: journal.sessionId, journalId: journal.sessionId };
+    const binding = { sessionId: journal.sessionId, journalId: journal.journalId };
     const position = (sequence: number): HostRecord => ({
       format: 1,
       required: true,

@@ -1,0 +1,226 @@
+import { describe, expect, test } from "bun:test";
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
+import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
+import { until } from "@legion/test-fixtures/wait";
+import {
+  bootRecordedHost,
+  ConfirmedJournal,
+  type JournalRow,
+  personMail,
+  RECORDED_MESSAGE,
+  RECORDED_STREAM,
+  sessionMail,
+} from "../test/confirmed-host";
+import { rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
+import { inRow } from "../test/listener-stand-in";
+import { completionsIn } from "../test/stored-records";
+
+useExtensionHarness();
+
+type RecordedTestHost = Awaited<ReturnType<typeof bootRecordedHost>>;
+
+const SLOW_SAVE_MS = 28;
+const WORDS = "Where is the dashboard?";
+const LOSS = "no longer holds some messages";
+
+const isHandOver = (row: JournalRow): boolean =>
+  (hostRecordsFromEntry(row) ?? []).some((record) => Bun.deepMatch({ kind: "hand-over" }, record));
+
+const settlement = (host: RecordedTestHost, inbox: string) =>
+  until(
+    "the host to settle the frame",
+    rowProbe(() => host.settled(inbox).length > 0)
+  );
+
+function oncePerMessage(): RecordedDispatch {
+  const dispatch = new RecordedDispatch();
+  dispatch.oncePerMessage = true;
+  return dispatch;
+}
+
+describe("a card whose hand-over is saved first", () => {
+  test(
+    "ten cards for a working agent all reach its next step, in their order, with a store that needs 28 ms for a save",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("burst", journal);
+      const save = journal.save.bind(journal);
+      journal.save = async () => {
+        await Bun.sleep(SLOW_SAVE_MS);
+        await save();
+      };
+      await host.startTurn();
+      const began = performance.now();
+      const numbers = Array.from({ length: 10 }, (_, index) => index + 1);
+      const inboxes = numbers.map((number) =>
+        host.relay(number, sessionMail(`burst-${String(number).padStart(2, "0")}`))
+      );
+      await until(
+        "Oh My Pi to queue every card",
+        rowProbe(() => host.queuedCards() === numbers.length)
+      );
+      expect(performance.now() - began).toBeLessThan(2_000);
+
+      await host.step();
+      expect(
+        host.shown("words burst-").map(({ content }) => /words burst-(\d+)/.exec(content)?.[1])
+      ).toEqual(numbers.map((number) => String(number).padStart(2, "0")));
+      for (const inbox of inboxes) await settlement(host, inbox);
+      expect(inboxes.map(host.settled)).toEqual(inboxes.map(() => ["done"]));
+    })
+  );
+
+  test(
+    "a Stop during the save of the note takes a person's Retry back, also after a restart",
+    inRow(async () => {
+      const dispatch = oncePerMessage();
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-at-note", journal, { dispatch });
+      const first = host.relay(1, personMail());
+      await settlement(host, first);
+      await host.startTurn();
+      journal.hold(isHandOver);
+      const raw = personMail({ attempt: 2, mode: "aside" });
+      const retry = host.relay(2, raw);
+      await until(
+        "the store to take the note",
+        rowProbe(() => journal.waiting().some(isHandOver))
+      );
+
+      const withdrawn = await host.pressStop();
+      journal.release();
+      await host.abortTurn();
+      await settlement(host, retry);
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
+      expect(host.settled(retry)).toEqual(["done"]);
+      expect(host.shown(WORDS)).toEqual([]);
+
+      const kept = journal.reopened();
+      await host.kill();
+      const back = await bootRecordedHost("stop-at-note-back", kept, {
+        dispatch: new RecordedDispatch(dispatch),
+      });
+      const again = back.relay(2, raw, { delivered: 2 });
+      await settlement(back, again);
+      expect(back.settled(again)).toEqual(["done"]);
+      expect(back.shown(WORDS)).toEqual([]);
+    })
+  );
+
+  test(
+    "a person's message that a kill found waiting for its picture comes again with the word that it may be a repeat",
+    inRow(async () => {
+      const body = `${WORDS}\n\n![shot.png](dispatch://LEGION-1/artifact/shot@v1)`;
+      const dispatch = oncePerMessage();
+      const answer = dispatch.answer.bind(dispatch);
+      const picture = Promise.withResolvers<void>();
+      let isAsked = false;
+      dispatch.answer = (url, init) => {
+        if (!url.pathname.includes("/artifacts/")) return answer(url, init);
+        isAsked = true;
+        return picture.promise.then(() => Response.json({ code: "NOT_FOUND" }, { status: 404 }));
+      };
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("killed-at-picture", journal, { dispatch });
+      const raw = personMail({ body });
+      host.relay(1, raw);
+      await until(
+        "the picture to be asked for",
+        rowProbe(() => isAsked)
+      );
+      const kept = journal.reopened();
+      await host.kill();
+      picture.resolve();
+      expect(host.typed).toEqual([]);
+      expect(host.shown(WORDS)).toEqual([]);
+
+      const back = await bootRecordedHost("killed-at-picture-back", kept, {
+        dispatch: new RecordedDispatch(dispatch),
+      });
+      const again = back.relay(1, raw, { delivered: 2 });
+      await settlement(back, again);
+      expect(back.settled(again)).toEqual(["done"]);
+      expect(back.typed).toEqual([]);
+      expect(back.shown(WORDS)).toHaveLength(1);
+      expect(back.shown(MAY_BE_A_REPEAT)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a build that does not know the note reads past it, hides what was shown and shows the rest once",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("note-written", journal);
+      const shown = sessionMail("shown before");
+      await settlement(host, host.relay(1, shown));
+      journal.hold((row) => row.type === "custom_message");
+      const unsaved = sessionMail("not saved");
+      host.relay(2, unsaved);
+      await until(
+        "the store to take the card's line",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      const kept = journal.reopened();
+      expect(kept.rows.filter(isHandOver)).toHaveLength(2);
+      await host.kill();
+
+      const unknown = JSON.stringify(kept.rows).replaceAll(
+        '"kind":"hand-over"',
+        '"kind":"a kind of a later build"'
+      );
+      const older = new ConfirmedJournal(JSON.parse(unknown) as JournalRow[]);
+      expect(older.rows.filter(isHandOver)).toEqual([]);
+      const back = await bootRecordedHost("note-unknown", older);
+      const inboxes = [
+        back.relay(1, shown, { delivered: 2 }),
+        back.relay(2, unsaved, { delivered: 2 }),
+      ];
+      for (const inbox of inboxes) await settlement(back, inbox);
+      expect(inboxes.map(back.settled)).toEqual([["done"], ["done"]]);
+      expect(back.shown("words shown before")).toEqual([]);
+      expect(back.shown("words not saved")).toHaveLength(1);
+      expect(back.shown("Envoy inbound")).toEqual([]);
+    })
+  );
+});
+
+describe("a notice of lost mail", () => {
+  test.each(["the session is left and opened again", "the process is killed"] as const)(
+    "that still waits in Oh My Pi's queue when %s is told on the return, once",
+    async (end) =>
+      await inRow(async () => {
+        const gap = { stream_id: RECORDED_STREAM, sequence: 7 };
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(`loss-${end.length}`, journal);
+        await host.startTurn();
+        host.relay(8, sessionMail("after the loss"), { gap });
+        await settle();
+        expect(host.shown(LOSS)).toEqual([]);
+
+        const isKilled = end === "the process is killed";
+        const kept = journal.reopened();
+        if (isKilled) await host.kill();
+        else await host.switchTo(new ConfirmedJournal([], "ses_after_new"), "new");
+        expect(host.shown(LOSS)).toEqual([]);
+        expect(host.registrations.map(({ confirmedGap }) => confirmedGap)).not.toContainEqual(gap);
+
+        const back = isKilled ? await bootRecordedHost(`loss-back-${end.length}`, kept) : host;
+        if (!isKilled) await host.switchTo(kept, "resume");
+        for (const sequence of [9, 10]) {
+          await settlement(back, back.relay(sequence, sessionMail(`back-${sequence}`), { gap }));
+        }
+        await until(
+          "the loss to be confirmed",
+          rowProbe(() => back.registrations.some((row) => row.confirmedGap !== undefined))
+        );
+        expect(back.shown(LOSS)).toHaveLength(1);
+        expect(kept.cards(LOSS)).toHaveLength(1);
+        expect(completionsIn(kept.reopened().rows).length).toBeGreaterThan(0);
+      })()
+  );
+});
