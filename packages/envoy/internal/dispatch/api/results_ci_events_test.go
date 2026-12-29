@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -163,26 +164,28 @@ func (r *ciLaneFedRig) read() cievents.Head {
 
 type ciLaneFedNoListenerRecord struct{}
 
-func (ciLaneFedNoListenerRecord) Record(context.Context, contracts.CIObservation) error { return nil }
-
-func (ciLaneFedNoListenerRecord) RecordSuite(context.Context, contracts.CIObservation) error {
-	return nil
+func (ciLaneFedNoListenerRecord) Record(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return "", nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
-	return nil
+func (ciLaneFedNoListenerRecord) RecordSuite(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return "", nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (ciLaneFedNoListenerRecord) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cirecord.Decision, error) {
+	return "", nil
+}
+
+func (ciLaneFedNoListenerRecord) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cirecord.HeldRecord, error) {
 	return nil, nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (ciLaneFedNoListenerRecord) RecordHeld(context.Context, contracts.CIObservation) ([]cirecord.HeldRecord, error) {
 	return nil, nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
-	return 0, nil
+func (ciLaneFedNoListenerRecord) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cirecord.HeldRecord, error) {
+	return nil, nil
 }
 
 func ciLaneFedRepository() map[string]any {

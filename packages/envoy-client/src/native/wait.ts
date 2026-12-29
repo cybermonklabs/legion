@@ -1,4 +1,4 @@
-const REPEAT_FIRST_MS = 5_000;
+export const REPEAT_FIRST_MS = 5_000;
 const REPEAT_MAX_MS = 5 * 60_000;
 const CLAIM_MAX_MS = 60_000;
 const NAMED_MIN_MS = 1_000;
@@ -28,6 +28,10 @@ export function pause(ms: number, now: number, random: () => number, before: Wai
 export function recall(wait: Wait, now: number): Wait {
   const { call, ...rest } = wait;
   return call === undefined ? wait : { ...rest, tries: 0, until: now };
+}
+
+export function startAgain(wait: Wait, now: number): Wait {
+  return { ...wait, since: now };
 }
 
 export function isDue(wait: Wait, now: number): boolean {
