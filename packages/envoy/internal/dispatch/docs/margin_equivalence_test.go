@@ -58,11 +58,12 @@ func TestAMarginWriteMatchesTheWholeDocumentWriteOutsideTheSchema(t *testing.T) 
 
 // generatedMarginKiB is the size of the generated spec each matrix runs on. The plain build takes
 // a real-size spec. Under the race detector, which makes every parse and render of the spec several
-// times slower, each flow runs on a spec of 48 KiB. That spec still holds every block kind
-// generatedSpec writes, and several times the candidate sentences pickQuotes needs for the anchors.
+// times slower, each flow runs on a spec of 80 KiB. That spec still holds every block kind
+// generatedSpec writes, several times the candidate sentences pickQuotes needs for the anchors,
+// and more than the 64 KiB past which the store marks a query's argument large.
 func generatedMarginKiB(race bool) int {
 	if race {
-		return 48
+		return 80
 	}
 	return 390
 }

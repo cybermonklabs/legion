@@ -14,13 +14,14 @@ import (
 // Each repair writes the seeded spec whole over a room that holds an element outside the Proof
 // schema. The plain build (docs_norace_full_size_test) seeds renderReuseDocument's real-size spec.
 // Under the race detector, which slows every parse and render of the spec several times, the
-// seeded spec is 40 KiB: it still holds the sections the edits name, a callout and an ask.
+// seeded spec is 80 KiB: it still holds the sections the edits name, a callout and an ask, and
+// more than the 64 KiB past which the store marks a query's argument large.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	document := renderReuseDocument()
 	if raceEnabled {
-		document = renderReuseDocumentOf(40 << 10)
+		document = renderReuseDocumentOf(80 << 10)
 	}
 	const updatedOutside = "updated document outside Proof schema"
 	replaceWhole := func(service *Service, artifactID string) func(ctx context.Context) error {
