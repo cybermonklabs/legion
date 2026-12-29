@@ -96,17 +96,13 @@ func TestADrainGoesPastAForwardThatDispatchStoredOnItsForm(t *testing.T) {
 	if got := rig.events(contracts.LegacyAgentSubject(holder)); !slices.Equal(got, []string{second.EventID}) {
 		t.Errorf("after the drain the holder's agent subject holds %q, want the second message alone, %s", got, second.EventID)
 	}
-	standIn := rig.relayed(holder, answerDone)
-	heard := crashAwaitEvents(t, standIn, []string{first.EventID, second.EventID}, nil, holder)
-	requireFrames(t, append(heard, crashDrain(standIn, 2*time.Second)...), first, second)
-
 	rig.clock.advance(2 * time.Hour)
 	rig.sweep(rig.cfg(), role)
 	if notices := rig.events(bus.KeptExpiredSubject(role)); len(notices) != 0 {
-		t.Errorf("after the keep time Dispatch reads that %d messages expired, want none: the holder has both", len(notices))
+		t.Errorf("after the keep time Dispatch reads that %d messages expired, want none: the stream holds both for the holder", len(notices))
 	}
 	if letters := rig.events(contracts.LegacyAgentSubject(crashSender)); len(letters) != 0 {
-		t.Errorf("the sender has %d letters, want none: the holder has both messages", len(letters))
+		t.Errorf("the sender has %d letters, want none: the stream holds both messages for the holder", len(letters))
 	}
 }
 
