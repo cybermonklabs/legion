@@ -1346,9 +1346,7 @@ export function ProofDocument({
           <button
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
             {...heldPress(rebuild.isPending, () => {
-              if (
-                window.confirm("Rebuild this document? This replaces its stored history.")
-              ) {
+              if (window.confirm("Rebuild this document? This replaces its stored history.")) {
                 rebuild.mutate();
               }
             })}

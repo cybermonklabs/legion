@@ -1280,37 +1280,52 @@ test("an update refusal whose edit is kept in this tab reads the document again 
   }
 });
 
-test("ProofDocument offers a rebuild for a history that cannot load and reconnects after it", async () => {
-  const user = userEvent.setup();
-  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
-  );
-  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue(rebuiltReport);
-  const confirm = spyOn(window, "confirm").mockReturnValue(true);
-  const { connections, view } = renderProofDocument();
-  try {
-    expect(await screen.findByText(UNLOADABLE_REFUSAL)).not.toBeNull();
-    expect(connections).toHaveLength(0);
-    getArtifactText.mockResolvedValue({
-      markdown: "The live document",
-      token: "sha256:live-document",
-      version: 1,
-      unsettled: false,
+test.each([
+  { gone: false, source: "stored_updates" },
+  { gone: true, source: "saved_version" },
+] as const)(
+  "ProofDocument offers a rebuild for a history that cannot load, reconnects after it and tells of later edits only after one from $source",
+  async ({ gone, source }) => {
+    const user = userEvent.setup();
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+    );
+    const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue({
+      ...rebuiltReport,
+      source,
+      source_version: 4,
     });
-    await user.click(screen.getByRole("button", { name: "Rebuild this document" }));
-    await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
-    expect(rebuildArtifact.mock.calls[0]).toEqual([artifact.id, undefined, keyedAttempt]);
-    await waitFor(() => expect(connections).toHaveLength(1));
-    expect(
-      screen.queryByRole("button", { name: "Rebuild this document" })
-    ).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-    confirm.mockRestore();
-    rebuildArtifact.mockRestore();
-    getArtifactText.mockRestore();
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const { connections, view } = renderProofDocument();
+    try {
+      expect(await screen.findByText(UNLOADABLE_REFUSAL)).not.toBeNull();
+      expect(connections).toHaveLength(0);
+      getArtifactText.mockResolvedValue({
+        markdown: "The live document",
+        token: "sha256:live-document",
+        version: 1,
+        unsettled: false,
+      });
+      await user.click(screen.getByRole("button", { name: "Rebuild this document" }));
+      await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
+      expect(rebuildArtifact.mock.calls[0]).toEqual([artifact.id, undefined, keyedAttempt]);
+      await waitFor(() => expect(connections).toHaveLength(1));
+      expect(
+        screen.queryByRole("button", { name: "Rebuild this document" })
+      ).not.toBeInTheDocument();
+      const told = screen.queryByText(
+        "Dispatch rebuilt this document from version 4, its latest saved version. Any edits made after that version are gone."
+      );
+      if (gone) expect(told).toBeInTheDocument();
+      else expect(told).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      confirm.mockRestore();
+      rebuildArtifact.mockRestore();
+      getArtifactText.mockRestore();
+    }
   }
-});
+);
 
 for (const inside of [false, true]) {
   describe(inside ? "inside NoTooltips" : "outside NoTooltips", () => {
@@ -1468,9 +1483,7 @@ test("a rebuild the reader stopped says it may have been made, not a message's w
   try {
     await screen.findByRole("button", { name: "Rebuild this document" });
     jest.useFakeTimers();
-    await userOnFakeClock().click(
-      screen.getByRole("button", { name: "Rebuild this document" })
-    );
+    await userOnFakeClock().click(screen.getByRole("button", { name: "Rebuild this document" }));
     await stopTheLateWrite(queryClient);
     expect(
       screen.getByText(
@@ -1504,9 +1517,7 @@ test("ProofDocument offers no rebuild for a document service that is unavailable
       )
     ).not.toBeNull();
     expect(connections).toHaveLength(0);
-    expect(
-      screen.queryByRole("button", { name: "Rebuild this document" })
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rebuild this document" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
     getArtifactText.mockRestore();
@@ -1582,9 +1593,7 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
   try {
     await waitFor(() => expect(reported).toHaveLength(2));
     expect(reported[1]).toBe(UNLOADABLE_REFUSAL);
-    expect(
-      screen.queryByRole("button", { name: "Rebuild this document" })
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rebuild this document" })).not.toBeInTheDocument();
     expect(history.connections).toHaveLength(0);
   } finally {
     history.view.unmount();
