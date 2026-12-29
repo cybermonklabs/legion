@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  A listener reads its stores on a NATS connection for each account that holds one in the hub's account
+  layout: `envoy-listener` for the notification stream, `envoy-listener-legacy` for the interests, the
+  sessions and the Legion agents, `envoy-listener-roleclaims` for the role claims and
+  `envoy-listener-cistate` for the CI state, the merge state and the private projects. Each takes its
+  replies under `_INBOX_envoy.listener.<machine id>.<word>.`, so the later move of a store into an account
+  of its own changes nothing for a listener. `envoy-listener raise-holder-epochs` connects in the same way.
+  An edge listener and a host's listener keep their one connection.
+
+  **Release order:** the stack's auth service, and each hub that still has written users, run the release
+  that lets a listener subscribe these prefixes before the first listener of this release starts. A
+  listener whose login may not subscribe one of them ends its start and names the prefix and the login; in
+  a rolling deploy the running listener then goes on.
+
+  A listener moves its durable to an address under the new prefix at its start. In a rolling deploy it
+  waits for that until the listener before it has stopped. A listener of the release before binds the moved
+  durable and receives its messages, so a rollback needs no step.
+
+  `/healthz` and `/readyz` answer 503 `nats unavailable` when any of these connections does not answer,
+  and the WARN `listener NATS connection did not answer its health check` names it.
+time: 2026-12-29T11:30:00Z
+custom:
+    Issue: INFRA-9351

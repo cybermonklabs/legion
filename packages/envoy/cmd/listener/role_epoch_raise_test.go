@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -264,6 +265,43 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		}
 		requireRaised(t, registry, before)
 	})
+
+	for _, row := range []struct{ name, prefix, env string }{
+		{name: "it reads the claims under the reply prefix of their account", prefix: "_INBOX_envoy.listener.raise-replies.roleclaims."},
+		{name: "a host's listener reads them under the default prefix", prefix: "_INBOX.", env: bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			outside := testnats.Connect(t, url)
+			js, err := outside.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			listenertest.Provision(t, url, nil)
+			putFromOutside(t, js, bus.RoleClaimBucket, "raise-replies-a", []byte(`{"holder_session_id":"ses_raise_replies"}`))
+			follow := testnats.FollowConsumerCreates(t, outside, "KV_"+bus.RoleClaimBucket)
+			env := []string{"NATS_URLS=" + url, "ENVOY_MACHINE_ID=raise-replies"}
+			if row.env != "" {
+				env = append(env, row.env)
+			}
+
+			stdout, _, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), env)
+
+			creates := follow.Take(t)
+			if len(creates) == 0 {
+				t.Fatal("the raise made no consumer on the role claims, so nothing shows where it hears them")
+			}
+			for _, create := range creates {
+				if !strings.HasPrefix(create.DeliverSubject, row.prefix) {
+					t.Errorf("the raise has the role claims sent to %s, want an address under %s", create.DeliverSubject, row.prefix)
+				}
+			}
+			if want := raiseLine(1, 0, 0, 0) + "\n"; stdout != want || exit != 0 {
+				t.Errorf("the raise printed %q and exited %d, want the one line %q and 0", stdout, exit, want)
+			}
+		})
+	}
 
 	t.Run("its help prints once on standard output and exits 0", func(t *testing.T) {
 		t.Parallel()
