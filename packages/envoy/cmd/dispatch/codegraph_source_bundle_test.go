@@ -33,7 +33,7 @@ const (
 	bundleFixtureRepo   = "github.com/example/private"
 	bundleFixtureBucket = "example-dedicated-source"
 	bundleFixtureRun    = "337fa45b-1e6b-4f13-bff3-797125a40002"
-	bundleFixtureObject = "codegraph-source/attempts/337fa45b-1e6b-4f13-bff3-797125a40002/2.bundle"
+	bundleFixtureObject = "codegraph-source/attempts/337fa45b-1e6b-4f13-bff3-797125a40002/2/473a29a68da927bff9dcd06f5dc5b7e1f553e4448c361e7692a21e9c81b180c5.bundle"
 	bundleFixtureToken  = "synthetic-source-bundle-token"
 )
 

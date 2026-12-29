@@ -2,6 +2,8 @@ package codegraphsched
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -51,30 +53,50 @@ func (s *Scheduler) WithSourceBundles(bundles SourceBundles) *Scheduler {
 	return s
 }
 
-// SourceBundleObjectName returns the only bundle address an attempt may use.
-// An invalid attempt identity has no address.
-func SourceBundleObjectName(runID string, attempt int) string {
-	if !idPattern.MatchString(runID) || attempt < 1 || attempt > 1<<31-1 {
+// SourceBundleObjectName binds the attempt's object key to its pinned inputs.
+func SourceBundleObjectName(request JobRequest) string {
+	if !idPattern.MatchString(request.RunID) || request.Attempt < 1 || request.Attempt > 1<<31-1 ||
+		!repoPattern.MatchString(request.Source.Repo) || !commitPattern.MatchString(request.Target) {
 		return ""
 	}
-	return SourceBundlePrefix + runID + "/" + strconv.Itoa(attempt) + ".bundle"
+	inputs := struct {
+		Repo                string
+		Commit              string
+		EngineHash          string
+		EngineRelease       string
+		EngineArchiveSHA256 string
+		EngineSettings      map[string]string
+		BundleSpec          string
+	}{
+		Repo: request.Source.Repo, Commit: request.Target,
+		EngineHash: request.Engine.Hash, EngineRelease: request.Engine.Release,
+		EngineArchiveSHA256: request.Engine.ArchiveSHA256, EngineSettings: request.Engine.Settings,
+		BundleSpec: "git-shallow-commit-v1",
+	}
+	encoded, err := json.Marshal(inputs)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s%s/%d/%x.bundle", SourceBundlePrefix, request.RunID, request.Attempt, sha256.Sum256(encoded))
 }
 
 func sourceBundleAttempt(name string) (string, int, bool) {
 	suffix, hasPrefix := strings.CutPrefix(name, SourceBundlePrefix)
 	run, file, hasRun := strings.Cut(suffix, "/")
-	number, hasSuffix := strings.CutSuffix(file, ".bundle")
-	attempt, err := strconv.Atoi(number)
-	ok := hasPrefix && hasRun && hasSuffix && err == nil && SourceBundleObjectName(run, attempt) == name
-	return run, attempt, ok
+	stem, hasSuffix := strings.CutSuffix(file, ".bundle")
+	number, digest, hasDigest := strings.Cut(stem, "/")
+	attempt, err := strconv.ParseInt(number, 10, 32)
+	ok := hasPrefix && hasRun && hasSuffix && idPattern.MatchString(run) && err == nil &&
+		attempt > 0 && strconv.FormatInt(attempt, 10) == number && (!hasDigest || hashPattern.MatchString(digest))
+	return run, int(attempt), ok
 }
 
 func (request *JobRequest) setSourceBundle(bucket string) error {
 	if bucket == "" {
 		return nil
 	}
-	object := SourceBundleObjectName(request.RunID, request.Attempt)
-	if object == "" || !commitPattern.MatchString(request.Target) {
+	object := SourceBundleObjectName(*request)
+	if object == "" {
 		return errors.New("source bundle requires a durable attempt and full commit id")
 	}
 	request.Bundle = &SourceBundle{Bucket: bucket, Object: object}
@@ -168,7 +190,7 @@ func (s *Scheduler) inspectSourceBundle(ctx context.Context, request JobRequest)
 	if s.bundles == nil {
 		return 0, fmt.Errorf("source-bundle storage is unavailable for sealed attempt %s", request.Name)
 	}
-	if object := SourceBundleObjectName(request.RunID, request.Attempt); object == "" || object != request.Bundle.Object {
+	if object := SourceBundleObjectName(request); object == "" || object != request.Bundle.Object {
 		return 0, errors.New("attempt has an invalid source bundle address")
 	}
 	generation, err := s.bundles.InspectBundle(ctx, request)

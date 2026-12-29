@@ -81,7 +81,7 @@ func (b *codegraphBackend) validateSourceBundle(request codegraphsched.JobReques
 }
 
 func (b *codegraphBackend) validateSourceBundleAddress(request codegraphsched.JobRequest) error {
-	object := codegraphsched.SourceBundleObjectName(request.RunID, request.Attempt)
+	object := codegraphsched.SourceBundleObjectName(request)
 	if request.Bundle == nil || b.config.validateSourceBundleBucket() != nil || object == "" ||
 		request.Bundle.Bucket != b.config.sourceBundleBucket || request.Bundle.Object != object ||
 		!validCodegraphBundleRepo(request.Source.Repo) || !codegraphSourceCommit.MatchString(request.Target) {

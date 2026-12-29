@@ -4,13 +4,52 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
 const fixtureSourceBucket = "example-codegraph-source"
+
+func TestSourceBundleDoesNotAdoptAnObjectForDifferentInputs(t *testing.T) {
+	first := JobRequest{
+		RunID:   "6bc80ba9-ba74-46c9-98ab-f024a2b37d97",
+		Attempt: 1,
+		Source:  Source{Repo: testRepo},
+		Target:  commitA,
+		Engine:  engine(engineA, true),
+	}
+	requireOK(t, first.setSourceBundle(fixtureSourceBucket))
+	bundles := &fakeSourceBundles{objects: map[SourceBundle]BundleObject{
+		*first.Bundle: {SourceBundle: *first.Bundle, Generation: 17},
+	}}
+	scheduler := New(nil, nil, nil).WithSourceBundles(bundles)
+	if generation, err := scheduler.inspectSourceBundle(t.Context(), first); err != nil || generation != 17 {
+		t.Fatalf("the first attempt must resume its own generation 17: got %d, %v", generation, err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*JobRequest)
+	}{
+		{"pinned commit", func(request *JobRequest) { request.Target = commitB }},
+		{"repository", func(request *JobRequest) { request.Source.Repo = "github.com/example/second-source" }},
+		{"engine", func(request *JobRequest) { request.Engine = engine(engineB, true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := first
+			tc.change(&changed)
+			requireOK(t, changed.setSourceBundle(fixtureSourceBucket))
+			if changed.Bundle.Object == first.Bundle.Object {
+				t.Errorf("changing the %s kept the old object key %s", tc.name, first.Bundle.Object)
+			}
+			if generation, err := scheduler.inspectSourceBundle(t.Context(), changed); err != nil || generation != 0 {
+				t.Fatalf("the changed request observed the old object: generation=%d err=%v", generation, err)
+			}
+		})
+	}
+}
 
 type fakeSourceBundles struct {
 	fixture       *fixture
@@ -46,8 +85,8 @@ func (b *fakeSourceBundles) PrepareBundle(ctx context.Context, request JobReques
 		t.Errorf("read committed staging request: %v", err)
 		return nil, err
 	}
-	want := SourceBundle{Bucket: fixtureSourceBucket, Object: "codegraph-source/attempts/" + stored.RunID + "/" + strconv.Itoa(stored.Attempt) + ".bundle"}
-	if request.Bundle == nil || stored.Bundle == nil || *request.Bundle != want || *stored.Bundle != want || created != nil || finished != nil || stored.Target != request.Target || stored.ExpectedCluster != request.ExpectedCluster {
+	want := SourceBundle{Bucket: fixtureSourceBucket, Object: SourceBundleObjectName(stored)}
+	if want.Object == "" || request.Bundle == nil || stored.Bundle == nil || *request.Bundle != want || *stored.Bundle != want || created != nil || finished != nil || stored.Target != request.Target || stored.ExpectedCluster != request.ExpectedCluster {
 		err := fmt.Errorf("staging lacks an open, committed and pinned request: given=%+v stored=%+v bundle=%v created=%v finished=%v", request, stored, stored.Bundle, created, finished)
 		t.Error(err)
 		return nil, err
@@ -332,10 +371,12 @@ func TestSourceBundleDailySweepRetriesClosedAndOldOrphanButKeepsOpen(t *testing.
 		t.Fatalf("next open attempt lacks a distinct bundle address: %v", open.Bundle)
 	}
 	old := SourceBundle{fixtureSourceBucket, "codegraph-source/attempts/11111111-1111-4111-8111-111111111111/1.bundle"}
+	oldInput := SourceBundle{fixtureSourceBucket, "codegraph-source/attempts/33333333-3333-4333-8333-333333333333/1/" + strings.Repeat("1", 64) + ".bundle"}
 	fresh := SourceBundle{fixtureSourceBucket, "codegraph-source/attempts/22222222-2222-4222-8222-222222222222/1.bundle"}
 	other := SourceBundle{fixtureSourceBucket, "codegraph-source/acceptance/probe.txt"}
 	f.now = f.now.Add(24 * time.Hour)
 	bundles.objects[old] = BundleObject{old, 21, f.now.Add(-25 * time.Hour)}
+	bundles.objects[oldInput] = BundleObject{oldInput, 24, f.now.Add(-25 * time.Hour)}
 	bundles.objects[fresh] = BundleObject{fresh, 22, f.now.Add(-23 * time.Hour)}
 	bundles.objects[other] = BundleObject{other, 23, f.now.Add(-25 * time.Hour)}
 	bundles.beforeDelete = func(bundle SourceBundle, generation int64) {
@@ -344,7 +385,7 @@ func TestSourceBundleDailySweepRetriesClosedAndOldOrphanButKeepsOpen(t *testing.
 		}
 	}
 	f.tick()
-	for _, bundle := range []SourceBundle{*closed.Bundle, old} {
+	for _, bundle := range []SourceBundle{*closed.Bundle, old, oldInput} {
 		if _, exists := bundles.objects[bundle]; exists {
 			t.Errorf("sweep kept collectible bundle %v", bundle)
 		}
