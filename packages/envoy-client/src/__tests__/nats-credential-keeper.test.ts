@@ -187,67 +187,126 @@ describe("keepNatsCredential", () => {
 
 	test("successive renewal failures within WARN_AGAIN_MS are each logged, recovery is logged, no warnings", async () => {
 		const broker = stubBroker(2);
+
+		// Wrap globalThis.fetch with an in-flight counter before the
+		// token client is created. The client captures this.#fetch at
+		// construction (token-client.ts:237), so the wrapper must be
+		// in place before credential.ready() triggers the first trade.
+		// The counter is the real completion boundary: while a fetch
+		// is in flight, advancing fake timers would fire the trade's
+		// AbortSignal.timeout(30 s) before the HTTP round-trip
+		// (DPoP proof, loopback fetch, JWK thumbprint) has settled.
+		let inFlight = 0;
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+			inFlight += 1;
+			try {
+				return await realFetch(...args);
+			} finally {
+				inFlight -= 1;
+			}
+		}) as typeof fetch;
+
 		const credential = brokerNatsCredential(
 			podEnvironment(broker.url),
 			"ses_a",
 		);
-		await credential.ready();
-		credential.authenticator("nonce-1");
-		broker.state.down = true;
-		const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-		const warnings: string[] = [];
-		const logged: string[] = [];
-		const stop = keepNatsCredential(
-			fake.connection,
-			credential,
-			(text) => warnings.push(text),
-			(text) => logged.push(text),
-		);
 		try {
-			// First failure at the renewal due (~1s into the token).
-			jest.advanceTimersByTime(1_000);
-			await turnsUntil("first failure logged", () => logged.length >= 1);
-			expect(logged[0]).toContain("1 renewal failed since");
-			for (const one of broker.state.minted)
-				expect(logged[0]).not.toContain(one.value);
+			await credential.ready();
+			credential.authenticator("nonce-1");
+			broker.state.down = true;
+			const fake = fakeConnection(() =>
+				credential.authenticator("nonce-again"),
+			);
+			const warnings: string[] = [];
+			const logged: string[] = [];
+			const stop = keepNatsCredential(
+				fake.connection,
+				credential,
+				(text) => warnings.push(text),
+				(text) => logged.push(text),
+			);
+			try {
+				// First failure at the renewal due (~1 s into the 2 s token).
+				jest.advanceTimersByTime(1_000);
+				await turnsUntil("first failure logged", () => logged.length >= 1);
+				expect(logged[0]).toContain("1 renewal failed since");
+				for (const one of broker.state.minted)
+					expect(logged[0]).not.toContain(one.value);
 
-			// At least one more failure before recovery.
-			jest.advanceTimersByTime(2_000);
-			await turnsUntil("second failure logged", () => logged.length >= 2);
-			expect(logged[1]).toContain("2 renewals failed since");
+				// At least one more failure before recovery.
+				jest.advanceTimersByTime(2_000);
+				await turnsUntil("second failure logged", () => logged.length >= 2);
+				expect(logged[1]).toContain("2 renewals failed since");
 
-			// Bring the broker back. The token client has its own retry
-			// loop with #sleep (a faked setTimeout of ~15–30 s). Both that
-			// sleep and keepNatsCredential's retry timer must fire for the
-			// keeper to see a new token and log recovery. Advancing all
-			// pending fake time in one call cannot work: timers fire
-			// synchronously, so a later timer sees stale state from an
-			// earlier timer whose real HTTP fetch has not settled. Instead,
-			// fire one pending timer per event-loop turn via each(), which
-			// runs before turnsUntil's setImmediate drain. This interleaves
-			// fake-timer advancement with real I/O settlement.
-			broker.state.down = false;
-			await turnsUntil(
-				"recovery logged",
-				() => logged.some((e) => e.includes("renewal recovered after")),
-				{
-					each: () => {
-						if (jest.getTimerCount() > 0) jest.advanceTimersToNextTimer();
+				// Bring the broker back. The token client's #run() loop is
+				// sleeping on a faked setTimeout (jittered 15–30 s). When
+				// it wakes, it starts a real HTTP trade: DPoP proof signing
+				// (SubtleCrypto), loopback fetch to the stub broker, JWK
+				// thumbprint computation on the server. Its per-attempt
+				// AbortSignal.timeout(30 s) is also faked. Without the
+				// fetch guard, advanceTimersToNextTimer fires the
+				// AbortSignal before the ~15–20 event-loop turns the
+				// trade needs, aborting it and cascading into 47+ retries.
+				//
+				// Guard: advance one fake timer per turn, but only when no
+				// fetch is in flight. While inFlight > 0, turnsUntil
+				// drains setImmediate turns (real I/O processing) without
+				// moving the fake clock. After the fetch completes
+				// (inFlight === 0), timer advancement resumes and the next
+				// keepNatsCredential retry sees the new token.
+				broker.state.down = false;
+				await turnsUntil(
+					"recovery logged",
+					() => logged.some((e) => e.includes("renewal recovered after")),
+					{
+						each: () => {
+							if (inFlight === 0 && jest.getTimerCount() > 0)
+								jest.advanceTimersToNextTimer();
+						},
+						state: () =>
+							`${logged.length} logged, ${inFlight} in-flight, ` +
+							`${jest.getTimerCount()} timers, ${broker.state.trades} trades`,
 					},
-					state: () =>
-						`${logged.length} logged, ${jest.getTimerCount()} timers, ${broker.state.trades} trades`,
-				},
-			);
-			const recovery = logged.find((e) =>
-				e.includes("renewal recovered after"),
-			);
-			expect(recovery).toBeDefined();
-			expect(recovery).toContain("renewal recovered after");
+				);
 
-			// Every failure was logged, never warned.
-			expect(warnings).toEqual([]);
+				// Count every failure row. Each carries a cumulative count
+				// ("N renewal(s) failed since …"). Verify every count is
+				// sequential, require at least two, and check the recovery
+				// row names the exact final count.
+				const failureRows = logged.filter(
+					(e) =>
+						e.includes("renewal failed since") ||
+						e.includes("renewals failed since") ||
+						e.includes("could not be renewed"),
+				);
+				expect(failureRows.length).toBeGreaterThanOrEqual(2);
+				for (let i = 0; i < failureRows.length; i++) {
+					expect(failureRows[i]).toContain(
+						`${i + 1} renewal${i === 0 ? "" : "s"} failed since`,
+					);
+				}
+				const recovery = logged.find((e) =>
+					e.includes("renewal recovered after"),
+				);
+				expect(recovery).toBeDefined();
+				expect(recovery).toContain(
+					`renewal recovered after ${failureRows.length} failure${failureRows.length === 1 ? "" : "s"}`,
+				);
+
+				// No minted token values leak into log messages.
+				for (const entry of logged) {
+					for (const one of broker.state.minted)
+						expect(entry).not.toContain(one.value);
+				}
+
+				// Every failure was logged, never warned.
+				expect(warnings).toEqual([]);
+			} finally {
+				stop();
+			}
 		} finally {
-			stop();
+			globalThis.fetch = realFetch;
 		}
 	});
 
