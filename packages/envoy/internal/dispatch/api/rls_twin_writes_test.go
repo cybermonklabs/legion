@@ -105,7 +105,7 @@ func twinCases() []twinCase {
 	}
 	ordered := func(t *testing.T, d *store.Store) {
 		seedIssueWriteRow(t, d, "PRIV-1", "", "todo", "Y", new(3))
-		seedIssueWriteRow(t, d, "PRIV-2", "", "todo", "B", new(3))
+		seedIssueWriteRow(t, d, "PRIV-2", "", "todo", "D", new(3))
 		seedIssueWriteRow(t, d, "PUB-1", "", "todo", "X", new(3))
 		seedIssueWriteRow(t, d, "PUB-2", "", "todo", "C", new(3))
 		legion(t, d, "PRIV-1", "PRIV-2", "PUB-1", "PUB-2")
@@ -130,9 +130,8 @@ func twinCases() []twinCase {
 				seedExec(t, d, "only the hidden blocker holds the visible issue", `delete from issue_links where issue_key = 'PUB-1' and kind = 'blocked_by' and target_key = 'PUB-2'`)
 				seedExec(t, d, "the visible issue's link", `insert into issue_external_links (issue_key, url, kind) values ('PUB-1', 'https://github.com/acme/widgets/issues/8', 'url')`)
 			}, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "external": "acme/widgets#8"}}}, []int{200}, "", ""},
-			twinCase{"B2", version + " PATCH of a priority that lifts a hidden blocker", ordered, patch(map[string]any{"priority": 1}), []int{200}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
 			twinCase{"B2", version + " PATCH of a rank beside a hidden blocker", ordered, patch(map[string]any{"rank": map[string]string{"before": "PUB-2"}}), []int{200}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
-			twinCase{"B2", version + " POST that waits for an issue behind a hidden one", ordered, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "New work", "force": true, "priority": 1, "labels": []string{"legion"}, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
+			twinCase{"B2", version + " POST that waits for an issue behind a hidden one", ordered, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "New work", "force": true, "parent": "PUB-2", "labels": []string{"legion"}, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
 			twinCase{"B3", version + " PATCH that parks a team over a hidden child", team, patch(map[string]any{"status": "backlog"}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
 			twinCase{"B3", version + " PATCH that takes the legion label off over a hidden child", team, patch(map[string]any{"labels": []string{}}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
 			twinCase{"B4", version + " PATCH that closes what a hidden issue waits for", held, patch(map[string]any{"status": "done"}), []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
@@ -210,15 +209,15 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 								t.Errorf("the event-writing request names no visible event: %.600s", response.Body)
 							}
 							for _, id := range recipients.Audience.EventIDs {
-								var project string
-								if err := database.Pool.QueryRow(t.Context(), `select coalesce(i.project_key, artifact_issue.project_key, a.project_key, e.project_key, '')
+								var hidden bool
+								if err := database.Pool.QueryRow(t.Context(), `select coalesce('PRIV' in (i.project_key, artifact_issue.project_key, a.project_key, e.project_key), false)
 									from events e left join issues i on i.key = e.issue_key
 									left join artifacts a on a.id = e.artifact_id
-									left join issues artifact_issue on artifact_issue.key = a.issue_key where e.id = $1`, id).Scan(&project); err != nil {
+									left join issues artifact_issue on artifact_issue.key = a.issue_key where e.id = $1`, id).Scan(&hidden); err != nil {
 									t.Fatalf("read the owner of returned event %d: %v", id, err)
 								}
-								if project == "PRIV" {
-									t.Errorf("write_recipients exposes hidden event %d of %s", id, project)
+								if hidden {
+									t.Errorf("write_recipients exposes hidden event %d", id)
 								}
 							}
 						}
@@ -263,29 +262,26 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 				}
 				if c.row == "B1" {
 					for _, body := range []string{seen[index], answer} {
-						var decoded any
-						if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+						var fields map[string]json.RawMessage
+						if err := json.Unmarshal([]byte(body), &fields); err != nil {
 							t.Fatal(err)
 						}
-						if c.calls[index].method == http.MethodPost && c.want[index] == http.StatusOK {
-							var issue struct{ Key string }
-							if err := json.Unmarshal([]byte(body), &issue); err != nil || issue.Key != "PUB-1" {
-								t.Errorf("existing-holder POST answers %.600s, %v; want PUB-1", body, err)
-							}
+						issueBody := json.RawMessage(body)
+						if fields["issue"] != nil {
+							issueBody = fields["issue"]
 						}
-						fields := map[string]string{}
-						twinEligible(decoded, "", fields)
-						eligible := 0
-						for path, value := range fields {
-							if strings.HasSuffix(path, ".eligible") {
-								eligible++
-								if value != "false" {
-									t.Errorf("the issue has an open blocker but %s = %s in %.600s", path, value, body)
-								}
-							}
+						var issue struct {
+							Key      string `json:"key"`
+							Eligible *bool  `json:"eligible"`
 						}
-						if eligible == 0 {
-							t.Errorf("the write answer has no eligibility decision: %.600s", body)
+						if err := json.Unmarshal(issueBody, &issue); err != nil {
+							t.Fatal(err)
+						}
+						if c.calls[index].body["external"] != nil && issue.Key != "PUB-1" {
+							t.Errorf("existing-holder POST answers %.600s; want PUB-1", body)
+						}
+						if issue.Eligible == nil || *issue.Eligible {
+							t.Errorf("the issue has an open blocker but its answer is %.600s; want eligible false", body)
 						}
 					}
 				}

@@ -180,7 +180,7 @@ func (w *watchedAnswer) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-func (w *watchedAnswer) writeJSON(status int, body any) {
+func (w *watchedAnswer) WriteJSON(status int, body any) {
 	w.begin()
 	WriteJSON(w.ResponseWriter, status, body)
 }

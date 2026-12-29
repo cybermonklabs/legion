@@ -45,6 +45,9 @@ func TestAHiddenOpenBlockerHoldsAResumedChild(t *testing.T) {
 			}
 		}
 	}
+	if len(told[false]) == 0 {
+		t.Fatal("VACUOUS: no route exercised child resume")
+	}
 	for name, open := range told[false] {
 		if told[true][name] != open {
 			t.Errorf("%s: %s with the blocker public, %s with it hidden", name, open, told[true][name])
