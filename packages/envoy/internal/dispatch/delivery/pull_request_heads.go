@@ -1688,13 +1688,6 @@ const headStoredAtQuery = `
 					on lower(pull.repo) = lower(former.repo) and pull.number = former.number
 				where lower(former.repo) = lower($1) and former.head_sha = $2
 					and pull.state in ('open', 'merged')
-			) and not exists (
-				select from public.pull_request_former_heads former
-				join pull_request_heads pull
-					on lower(pull.repo) = lower(former.repo) and pull.number = former.number
-				where lower(former.repo) = lower($1) and former.head_sha = $2
-					and pull.state in ('open', 'merged')
-					and not pull.attribution_complete and pull.issue_key is distinct from $3::text
 			)
 		),
 		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
