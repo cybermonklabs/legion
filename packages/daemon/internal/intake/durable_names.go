@@ -277,6 +277,9 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	if err != nil {
 		return nil, d.failed(logical, sel, operationUpdate, fmt.Errorf("update %s: %w", current, err))
 	}
+	if !created && logical == WakeConsumerName(d.project) {
+		return consumer, nil
+	}
 	if err := d.recordLastFloor(ctx, logical, current, consumer.CachedInfo()); err != nil {
 		d.failed(logical, sel, consumernames.OperationLastFloor, err)
 	}
