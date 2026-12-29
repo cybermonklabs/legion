@@ -74,10 +74,9 @@ func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	defer cancel()
 	stored, err := storedMessageOn(ctx, cfg.laneReader(), message.subject, message.storedSeq())
 	if err != nil {
-		cfg.logger.Warn("listener could not read a lane message again by its sequence; the stream delivers it again",
+		cfg.logger.Warn("listener could not read a lane message again by its sequence",
 			slog.String("session_id", session), slog.String("subject", message.subject), slog.String("error", err.Error()))
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		cfg.retryFailed(message, contracts.Envelope{Topic: message.subject})
 		return true
 	}
 	reason := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock)

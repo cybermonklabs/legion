@@ -284,7 +284,7 @@ func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
 	mention := func(issue string) []byte {
 		return sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
 			map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target},
-			model.CommentMentionIdempotencyKey(commentID, target, "steer"), "")
+			model.CommentMentionIdempotencyKey(commentID, target, "steer", 1), "")
 	}
 	type verdictCase struct {
 		name    string
