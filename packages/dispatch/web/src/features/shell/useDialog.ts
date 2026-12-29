@@ -203,29 +203,23 @@ function useOpener(open: boolean): RefObject<HTMLElement | null> {
 function useDialogKeys(
   open: boolean,
   containerRef: RefObject<HTMLElement | null>,
-  onCloseRef: RefObject<() => void>,
-  closesOnEscape: boolean
+  onCloseRef: RefObject<() => void>
 ): void {
-  const closing: KeyBinding[] = closesOnEscape
-    ? [
-        {
-          effect: "moves the reader",
-          id: "dialog.close",
-          fallback: true,
-          inEditable: true,
-          keys: "Escape",
-          label: "Close dialog",
-          run: () => onCloseRef.current(),
-          when: () => innermostOpenDialog() === containerRef.current,
-        },
-      ]
-    : [];
   useKeymapScope(open ? DIALOG_SCOPE : null);
   useKeymap(
     DIALOG_SCOPE,
     open
       ? [
-          ...closing,
+          {
+            effect: "moves the reader",
+            id: "dialog.close",
+            fallback: true,
+            inEditable: true,
+            keys: "Escape",
+            label: "Close dialog",
+            run: () => onCloseRef.current(),
+            when: () => innermostOpenDialog() === containerRef.current,
+          },
           ...selectionBarKeys().map(
             (binding): KeyBinding => ({
               ...binding,
@@ -372,7 +366,7 @@ export function useDialog<T extends HTMLElement>({
   const restoreFocusToRef = useRef(restoreFocusTo);
   restoreFocusToRef.current = restoreFocusTo;
   const openerRef = useOpener(open);
-  useDialogKeys(open, containerRef, onCloseRef, true);
+  useDialogKeys(open, containerRef, onCloseRef);
 
   const focusRecord = useRef<FocusRecord | null>(null);
 
@@ -502,7 +496,7 @@ export function usePackageDialog({
   const restoreFocusToRef = useRef(restoreFocusTo);
   restoreFocusToRef.current = restoreFocusTo;
   const openerRef = useOpener(open);
-  useDialogKeys(open, containerRef, onCloseRef, false);
+  useDialogKeys(open, containerRef, onCloseRef);
 
   const focusRecord = useRef<FocusRecord | null>(null);
 
@@ -539,7 +533,7 @@ export function usePackageDialog({
     root: {
       onOpenChange: (next, details) => {
         if (next) return;
-        if (details.reason === "escape-key" && innermostOpenDialog() !== containerRef.current) {
+        if (details.reason === "escape-key") {
           details.cancel();
           details.allowPropagation();
           return;

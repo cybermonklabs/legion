@@ -133,6 +133,47 @@ test("opening a package dialog closes an open panel anchored outside it", async 
   anchor.remove();
 });
 
+function BackKey({ onBack }: { onBack: () => void }) {
+  const backed = useRef(false);
+  useKeymap(DIALOG_SCOPE, [
+    {
+      effect: "moves the reader",
+      id: "test.back",
+      inEditable: true,
+      keys: "Escape",
+      label: "Back out of the row",
+      run: () => {
+        backed.current = true;
+        onBack();
+      },
+      when: () => !backed.current,
+    },
+  ]);
+  return null;
+}
+
+test("an Escape that the page binds in the dialog runs first, and the next Escape closes the package dialog", async () => {
+  let backs = 0;
+  let closes = 0;
+  const view = render(
+    <KeymapProvider>
+      <Page onClose={() => (closes += 1)}>
+        <BackKey onBack={() => (backs += 1)} />
+      </Page>
+    </KeymapProvider>
+  );
+  const user = await openRename(view);
+  await user.keyboard("{Escape}");
+  await act(afterFrameAndTasks);
+  expect([backs, closes]).toEqual([1, 0]);
+  expect(view.getByRole("dialog", { name: "Rename" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await act(afterFrameAndTasks);
+  expect([backs, closes]).toEqual([1, 1]);
+  expect(view.queryByRole("dialog")).toBeNull();
+  view.unmount();
+});
+
 function HandDrawn({ onClose }: { onClose: () => void }) {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
