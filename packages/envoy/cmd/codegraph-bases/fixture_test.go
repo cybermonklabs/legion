@@ -217,11 +217,13 @@ func TestPublishListRejectsUnmarkedFixtures(t *testing.T) {
 }
 
 func TestPublishListRejectsAmbiguousTestAuthorization(t *testing.T) {
-	for _, test := range []struct{ name, flags, westMarker string }{
-		{name: "case_variant", flags: `"Test":true`},
-		{name: "case_variant_overrides_false", flags: `"test":false,"TEST":true`},
-		{name: "duplicate_overrides_false", flags: `"test":false,"test":true`},
-		{name: "ambiguous_bucket_marker", flags: `"test":true`, westMarker: `{"role":"production","role":"test"}`},
+	for _, test := range []struct{ name, body, westMarker string }{
+		{name: "case_variant", body: `{"revision":8,"sources":[],"Test":true}`},
+		{name: "case_variant_overrides_false", body: `{"revision":8,"sources":[],"test":false,"TEST":true}`},
+		{name: "duplicate_overrides_false", body: `{"revision":8,"sources":[],"test":false,"test":true}`},
+		{name: "ambiguous_bucket_marker", body: `{"revision":8,"sources":[],"test":true}`, westMarker: `{"role":"production","role":"test"}`},
+		{name: "missing_sources", body: `{"revision":8,"test":true}`},
+		{name: "null_sources", body: `{"revision":8,"sources":null,"test":true}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := newCommandStorage(t)
@@ -233,7 +235,7 @@ func TestPublishListRejectsAmbiguousTestAuthorization(t *testing.T) {
 			if out, err := fake.run(t, "publish", "--list", path); err != nil {
 				t.Fatalf("publish canonical list: %v\n%s", err, out)
 			}
-			if err := os.WriteFile(path, []byte(`{"revision":8,"sources":[],`+test.flags+`}`), 0600); err != nil {
+			if err := os.WriteFile(path, []byte(test.body), 0600); err != nil {
 				t.Fatal(err)
 			}
 			fake.mu.Lock()

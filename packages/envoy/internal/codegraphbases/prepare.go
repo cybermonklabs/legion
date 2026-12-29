@@ -395,7 +395,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 	indices := make(map[string]Index, len(order))
 	withdrawn := make(map[string]bool)
 	for _, bucket := range order {
-		index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, repositoryID, engine)
+		index, err := c.Objects.readCandidateIndex(ctx, bucket, repo, repositoryID, engine)
 		if err != nil {
 			if !errors.Is(err, storage.ErrObjectNotExist) {
 				c.log("read index for %s from %s: %v", repo, bucket, err)

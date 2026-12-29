@@ -2,6 +2,7 @@ package codegraphbases
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -33,8 +34,8 @@ func (s Store) bucketObject(bucket, name string) (*storage.ObjectHandle, error) 
 
 type indexedEntry struct {
 	Entry
-	Generation *string `json:"generation"`
-	Withdrawn  *bool   `json:"withdrawn"`
+	Generation jsontext.Value `json:"generation"`
+	Withdrawn  *bool          `json:"withdrawn"`
 }
 
 type storedIndex struct {
@@ -42,8 +43,18 @@ type storedIndex struct {
 	Entries []indexedEntry `json:"entries"`
 }
 
-// ReadIndex returns the chain index and the Cloud Storage generation of the payload it read.
+// ReadIndex returns the complete chain index and its Cloud Storage generation.
+// Administrative callers use this reader before rewriting the index or deleting objects.
 func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, int64, error) {
+	return s.readIndex(ctx, bucket, repo, repositoryID, engineHash, false)
+}
+
+func (s Store) readCandidateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, error) {
+	index, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, true)
+	return index, err
+}
+
+func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, skipInvalidGenerations bool) (Index, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
 	defer cancel()
 	name, err := IndexObjectName(repo, repositoryID, engineHash)
@@ -62,18 +73,19 @@ func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID 
 		return Index{}, 0, fmt.Errorf("read gs://%s/%s: index engine hash is %q, expected %q", bucket, name, index.Engine.Hash, engineHash)
 	}
 	index.Entries = make([]Entry, 0, len(stored.Entries))
-	for _, entry := range stored.Entries {
-		if entry.Generation == nil || entry.Withdrawn == nil || entry.RunSequence <= 0 {
-			return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: entry requires generation, withdrawn and a positive runSequence", bucket, name, ErrObjectIntegrity)
+	for i, entry := range stored.Entries {
+		err := jsonv2.Unmarshal(entry.Generation, &entry.Entry.Generation)
+		if err != nil || !ValidGeneration(entry.Entry.Generation) {
+			if skipInvalidGenerations {
+				continue
+			}
+			return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: entry %d has an invalid generation", bucket, name, ErrObjectIntegrity, i)
 		}
-		entry.Entry.Generation = *entry.Generation
+		if entry.Withdrawn == nil {
+			return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: generation %s requires withdrawn", bucket, name, ErrObjectIntegrity, entry.Entry.Generation)
+		}
 		entry.Entry.Withdrawn = *entry.Withdrawn
 		index.Entries = append(index.Entries, entry.Entry)
-	}
-	for _, retired := range index.Retired {
-		if !ValidGeneration(retired.Generation) || retired.RunSequence <= 0 || retired.LeftAt.IsZero() {
-			return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: incomplete retirement %q", bucket, name, ErrObjectIntegrity, retired.Generation)
-		}
 	}
 	if err := validateIndexEntries(index, repositoryID); err != nil {
 		return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
@@ -203,11 +215,19 @@ func validateSources(list Sources) error {
 
 func validateIndexEntries(index Index, repositoryID int64) error {
 	for _, entry := range index.Entries {
+		if !ValidGeneration(entry.Generation) || entry.RunSequence <= 0 {
+			return fmt.Errorf("%w: invalid generation %q or run sequence %d", ErrObjectIntegrity, entry.Generation, entry.RunSequence)
+		}
 		if entry.RepositoryID <= 0 || entry.RepositoryID != repositoryID {
 			return fmt.Errorf("%w: generation %s has repository ID %d, expected %d", ErrObjectIntegrity, entry.Generation, entry.RepositoryID, repositoryID)
 		}
 		if entry.PublishedAt.IsZero() || entry.PublishedAt.Location() != time.UTC {
 			return fmt.Errorf("%w: generation %s requires publishedAt in UTC", ErrObjectIntegrity, entry.Generation)
+		}
+	}
+	for _, retired := range index.Retired {
+		if !ValidGeneration(retired.Generation) || retired.RunSequence <= 0 || retired.LeftAt.IsZero() {
+			return fmt.Errorf("%w: incomplete retirement %q", ErrObjectIntegrity, retired.Generation)
 		}
 	}
 	return nil

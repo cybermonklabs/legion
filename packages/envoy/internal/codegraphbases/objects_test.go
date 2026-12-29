@@ -341,6 +341,50 @@ func TestReadIndexRequiresCanonicalChainFields(t *testing.T) {
 	}
 }
 
+func TestAdministrativeIndexRefusesMalformedGeneration(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	canonical := string(readObjectGolden(t, "index"))
+	for _, generation := range []string{`"../outside-staging"`, `null`, `123`} {
+		t.Run(generation, func(t *testing.T) {
+			body := strings.Replace(canonical, `"generation": "`+objectTestOtherGeneration+`"`, `"generation": `+generation, 1)
+			if body == canonical {
+				t.Fatal("fixture did not change")
+			}
+			fake.put(objectTestIndexName(), []byte(body))
+			_, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
+			if !errors.Is(err, ErrObjectIntegrity) {
+				t.Errorf("administrative read = %v, want an integrity error", err)
+			}
+			start := len(fake.history())
+			if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), objectTestGeneration); err == nil {
+				t.Error("withdrawal rewrote an index with a malformed generation")
+			}
+			for _, request := range fake.history()[start:] {
+				if request.kind == "upload" {
+					t.Errorf("administrative edit attempted to rewrite an invalid index: %+v", request)
+				}
+			}
+		})
+	}
+	var index Index
+	if err := json.Unmarshal([]byte(canonical), &index); err != nil {
+		t.Fatal(err)
+	}
+	start := len(fake.history())
+	index.Entries[0].Generation = "../outside-staging"
+	if err := store.WriteIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index, 0); !errors.Is(err, ErrObjectIntegrity) {
+		t.Errorf("write with malformed generation = %v, want an integrity error", err)
+	}
+	index.Entries[0].Generation = objectTestGeneration
+	index.Retired[0].Generation = ""
+	if err := store.WriteIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index, 0); !errors.Is(err, ErrObjectIntegrity) {
+		t.Errorf("write with malformed retirement = %v, want an integrity error", err)
+	}
+	if requests := fake.history()[start:]; len(requests) != 0 {
+		t.Errorf("malformed write reached Storage: %v", requests)
+	}
+}
+
 func TestPublishSourcesRejectsMissingCanonicalRevision(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	for _, body := range []string{`{"Revision":10,"sources":[]}`, `{"revision":null,"sources":[]}`, `{"sources":[]}`} {

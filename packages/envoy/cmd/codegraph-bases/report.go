@@ -41,6 +41,9 @@ func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Con
 	if list.Revision == nil {
 		return errors.New("source list requires revision")
 	}
+	if list.Sources.Sources == nil {
+		return errors.New("source list requires sources")
+	}
 	list.Sources.Revision = *list.Revision
 	var failures []error
 	for _, region := range consumer.Buckets.Regions() {

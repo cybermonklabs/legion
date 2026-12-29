@@ -389,6 +389,29 @@ func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {
 	lifecycleExists(t, filepath.Join(repoDir, "overlays"), false)
 }
 
+func TestPrepareDoesNotInstallWhenSelectedGenerationIsNoLongerReadable(t *testing.T) {
+	fake, objects := newObjectTestStore(t)
+	fixture := seedObjectTestGeneration(t, fake)
+	damaged := fixture.entry
+	damaged.Generation = "../outside-staging"
+	prepareFixtureIndex(t, fake, fixture, damaged)
+
+	c := Consumer{Root: t.TempDir(), Objects: objects}
+	lock, err := lockRepo(t.Context(), c.Root, objectTestRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	best := candidate{id: fixture.entry.Generation, bucket: objectTestBucket, entry: fixture.entry}
+	result, resume, err := c.tryRemote(t.Context(), t.TempDir(), objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, best, candidate{}, lock)
+	if !resume || !errors.Is(err, ErrObjectIntegrity) {
+		t.Fatalf("prepare tried an entry that became invalid: %+v, resume=%t, %v", result, resume, err)
+	}
+	repoDir := filepath.Join(c.Root, fixture.engine.Hash, objectTestRepo)
+	lifecycleExists(t, filepath.Join(repoDir, "bases", fixture.entry.Generation), false)
+	assertPrepareContractNoStaging(t, repoDir)
+}
+
 func TestFetchLeavesNoGenerationOrStageOnIntegrityError(t *testing.T) {
 	for _, kind := range []string{"compressed digest", "object version"} {
 		t.Run(kind, func(t *testing.T) {
