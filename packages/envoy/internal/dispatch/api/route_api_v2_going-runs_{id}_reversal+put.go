@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:                  routeShape{Status: http.StatusOK, Response: goingplan.Undo{}, Also: []routeAnswer{{Status: http.StatusForbidden}}},
 		AuthorizeRequestKey:    s.authorizeGoingReversalKey,
 		AuthorizeStoredSuccess: s.authorizeStoredGoingReversal,
+		Resumes:                true,
 		IDs:                    &idRoute{Reason: "reversal names only a run the current signed-in person owns"},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal,
 			{Condition: apicode.GoingReversalBeforeEnd, Code: apicode.GoingRunNotEnded},
