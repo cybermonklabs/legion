@@ -21,17 +21,9 @@ import (
 func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		server, err := natsserver.NewServer(&natsserver.Options{
+		server, _ := testnats.StartOptions(t, &natsserver.Options{
 			DontListen: true, NoSigs: true, NoLog: true,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		server.Start()
-		defer func() {
-			server.Shutdown()
-			server.WaitForShutdown()
-		}()
 		conn, err := natsgo.Connect(natsgo.DefaultURL,
 			natsgo.InProcessServer(server), natsgo.NoReconnect(), natsgo.Name(t.Name()))
 		if err != nil {

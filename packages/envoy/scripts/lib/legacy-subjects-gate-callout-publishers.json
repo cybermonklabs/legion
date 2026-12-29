@@ -1,5 +1,8 @@
 {
   "kinds": {
+    "audit-drill": false,
+    "audit-drill-control": false,
+    "audit-read": false,
     "capture-read": false,
     "consumer-age": false,
     "consumer-drill": false,
