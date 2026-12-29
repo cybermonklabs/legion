@@ -1,7 +1,6 @@
 # nats-verify-catchup-session-clients-alias: catchup-session-import takes CLIENTS' import of catch-up's session subjects under any name, so a client that may not publish them reaches them under another.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-from-serving-under-another-name
-# must fail: TestTheVerifierRefuses/catchup-session-from-serving-under-another-name-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -1015,8 +1015,6 @@

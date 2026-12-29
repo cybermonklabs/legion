@@ -5,13 +5,10 @@
 # must fail: TestTheVerifierRefuses/control-direct-get-into-catchup-store
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -441,22 +441,6 @@
+@@ -458,19 +458,6 @@
  			}
  		}
  	}
--	if j.l.Step == natslayout.StepFirstHold {
--		return
--	}
 -	readers := func(o occupant) bool {
 -		return j.dispatch(o.Occupant) || o.Kind == natsgrant.KindFanout || o.Kind == natsgrant.KindCatchupStore
 -	}

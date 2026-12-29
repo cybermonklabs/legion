@@ -1,4 +1,4 @@
-# nats-global-source-row-omitted: GlobalSourceMoveRows drops its last row, so the held operator's user service with no step tag, in the global account a first-hold move leaves, lacks one source row of that move.
+# nats-global-source-row-omitted: GlobalSourceMoveRows drops its last row, so the held operator's user service with no step tag, in the global account that every move leaves, lacks one source row of that move.
 # package: ./natsgrant/
 # must fail: TestGlobalSourceMoveRowsAreTheAdditions
 # package: ./internal/cipher/natscallout/

@@ -1,10 +1,9 @@
-# nats-repairs-key-writes-dropped: CLIENTS imports no key write of the repair claims' bucket, at either step.
+# nats-repairs-key-writes-dropped: CLIENTS imports no key write of the repair claims' bucket.
 # package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
 # package: ./infra/core/
 # must fail: TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS
-# must fail: TestTodaysOperationsWorkThroughCLIENTS
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -482,7 +482,7 @@

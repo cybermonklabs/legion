@@ -8,12 +8,12 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/watch-redelivery
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -332,7 +332,7 @@
- 			watched = append(watched, kvStream+bucket)
+@@ -300,7 +300,7 @@
+ 		watched = append(watched, kvStream+bucket)
+ 	}
+ 	for _, account := range storeAccounts {
+-		if account != JetStreamAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
++		if account != JetStreamAccount && account != RedeliveryAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
+ 			b.stream(account, ClientsAccount, strings.TrimSuffix(nats.InboxPrefix, ".")+"."+AccountWord(account)+".>")
  		}
- 		for _, account := range storeAccounts {
--			if account != JetStreamAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
-+			if account != JetStreamAccount && account != RedeliveryAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
- 				b.stream(account, ClientsAccount, strings.TrimSuffix(nats.InboxPrefix, ".")+"."+AccountWord(account)+".>")
- 			}
- 		}
+ 	}

@@ -5,12 +5,12 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-edge-listener/notifications
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -288,7 +288,7 @@
- 		if step == StepFirstHold {
- 			b.stream(JetStreamAccount, ClientsAccount, root+".>")
- 		} else {
--			b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
-+			b.stream(JetStreamAccount, ClientsAccount, root+".jetstream.>")
- 		}
+@@ -278,7 +278,7 @@
+ 		roots = append(roots, natsgrant.EdgeInboxPrefix(machine))
  	}
- 	if step == StepContainment {
+ 	for _, root := range roots {
+-		b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
++		b.stream(JetStreamAccount, ClientsAccount, root+".jetstream.>")
+ 	}
+ 	for _, account := range storeAccounts {
+ 		b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
