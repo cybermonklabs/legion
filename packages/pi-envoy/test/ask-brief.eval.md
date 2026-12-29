@@ -2,24 +2,26 @@
 
 This is a text-output check for `skills/asking-well/SKILL.md` and the scan
 checklist of `skills/asd-ste100/SKILL.md`, not a model call in CI. Fresh agents
-write asks for five fixed cases with both skills at the merge base and with
-both at the head. A fresh reader reviews each draft, its writer revises it
-once, and blind readers score the final ask. So the check tests reviewed asks,
-not writers alone. It covers asks whose question and options take a person more
-than about 20 seconds to read, and asks that leave out or hide a fact that the
-answer needs. It is the text-output part of the `ask-brief-behavior` check: that
-check also needs the review of the diff and the existing package tests.
+write asks for five fixed cases with both skills at the head. For case 1, they
+also write control asks with both skills at the merge base. A fresh reader
+reviews each draft, its writer revises it once, and blind readers score the
+final ask. So the check tests reviewed asks, not writers alone. It covers asks
+whose question and options take a person more than about 20 seconds to read, and
+asks that leave out or hide a fact that the answer needs. It is the text-output
+part of the `ask-brief-behavior` check: that check also needs the review of the
+diff and the existing package tests.
 
 ## Run
 
 Freeze the cases, the labels, the reference asks and the pass bar before the
 first writer runs. Change none of them after that run.
 
-1. For each case, run three fresh writers with `asking-well` and `asd-ste100` at
-   the merge base and three with both at the head: 30 asks. Each call is a
-   stateless completion with no tools, so that no writer or reader can read this
-   file. A later message to the same writer or reader repeats its whole earlier
-   exchange.
+1. For each of the five cases, run three fresh writers with `asking-well` and
+   `asd-ste100` at the head. For case 1 only, also run three with both at the
+   merge base, since the control reads no other case. That makes 18 asks. Each
+   call is a stateless completion with no tools, so that no writer or reader can
+   read this file. A later message to the same writer or reader repeats its whole
+   earlier exchange.
    Run the calls in small parallel batches.
 2. Draft. Give each writer the writer prompt with its arm's skills, and the
    case's text block as its first message. Give no label, reference ask, pass
