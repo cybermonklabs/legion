@@ -700,6 +700,31 @@ test("send_input to a finished v1 child runs it again in the same turn and in a 
   }
 })
 
+test("an unwaited send_input task whose turn starts after the main agent's next turn started still brings the row back while it runs", () => {
+  const notWaited = sendInput.filter((line) => !line.includes('"tool":"wait"'))
+  const late = new Map(
+    [...children("work-0.174.0-multi-agent-v1-send-input")].map(([id, written]) => [
+      id,
+      written.map((raw) => {
+        const time = lineTime(raw)
+        if (time === undefined || time < atNext("00:55:42.000")) return raw
+        return edited(raw, new Date(time + 500).toISOString(), () => {})
+      }),
+    ]),
+  )
+  const view = watching(BEFORE_LINES, late)
+  view.feed(notWaited)
+  view.line(edited(only(sendInput, '"task_started"'), "2026-12-29T00:55:42.900Z", () => {}))
+  view.until(atNext("00:55:43.100"))
+  expect(view.last().subagents).toEqual([
+    { id: CARSON, startedAt: atNext("00:55:43.033"), state: "running", title: "Carson" },
+  ])
+  view.until(Number.POSITIVE_INFINITY)
+  expect(view.last().subagents).toMatchObject([
+    { endedAt: atNext("00:55:43.192"), id: CARSON, state: "completed" },
+  ])
+})
+
 test("followup_task runs an ended child again and brings its row back in a later turn; send_message does not", () => {
   const rollouts = children("work-0.174.0-followup")
   const view = watching(BEFORE_LINES, rollouts, followup)

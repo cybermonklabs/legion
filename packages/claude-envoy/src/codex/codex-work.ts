@@ -46,6 +46,7 @@ type Launch = Omit<SubagentStart, "at">
 
 interface Want {
   readonly at: number
+  readonly given: boolean
   readonly until: number | undefined
 }
 
@@ -209,7 +210,11 @@ export class CodexWork {
   #turnStarted(at: number | undefined): void {
     for (const [id, { launch, wants }] of this.#wanted) {
       const kept = wants.flatMap((want) =>
-        want.until !== undefined ? [want] : at === undefined ? [] : [{ ...want, until: at }],
+        want.given || want.until !== undefined
+          ? [want]
+          : at === undefined
+            ? []
+            : [{ ...want, until: at }],
       )
       if (kept.length === 0) this.#wanted.delete(id)
       else this.#wanted.set(id, { launch, wants: kept })
@@ -295,9 +300,10 @@ export class CodexWork {
     for (const { id, status } of item.states) {
       if (status === "shutdown") this.#shutDown(id, at)
       else if (status !== "not_found") {
-        this.#want(id, this.#spawned.get(id), started)
+        const given = item.tool === "send_input" && !item.failed
+        this.#want(id, this.#spawned.get(id), started, given)
         if (item.tool === "send_input") {
-          if (!item.failed) this.#mark(this.#subagents.given(id, started))
+          if (given) this.#mark(this.#subagents.given(id, started))
         } else this.#reported(id, REPORTED_ENDS[status], at)
       }
     }
@@ -315,17 +321,16 @@ export class CodexWork {
       rememberBoundedEntry(this.#spawned, id, launch, WORK_ROWS_MAX)
       this.#mark(this.#subagents.start(id, { ...launch, at: started }))
     } else if (item.activity === "interacted") {
-      this.#want(id, launch, started)
-      if (item.call !== undefined && this.#followups.has(item.call)) {
-        this.#mark(this.#subagents.given(id, started))
-      }
+      const given = item.call !== undefined && this.#followups.has(item.call)
+      this.#want(id, launch, started, given)
+      if (given) this.#mark(this.#subagents.given(id, started))
     } else this.#reported(id, ACTIVITY_ENDS.get(item.activity), at)
   }
 
-  #want(id: string, launch: Launch | undefined, at: number | undefined): void {
+  #want(id: string, launch: Launch | undefined, at: number | undefined, given: boolean): void {
     if (launch === undefined || at === undefined) return
     const wants = this.#wanted.get(id)?.wants ?? []
-    this.#keep(id, launch, [...wants.slice(1 - WANTS_MAX), { at, until: undefined }])
+    this.#keep(id, launch, [...wants.slice(1 - WANTS_MAX), { at, given, until: undefined }])
   }
 
   #notified(notice: string | undefined, at: number | undefined): void {
