@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,6 +96,53 @@ func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("the answer for marked %s event %d names %v, want its rows, %v", answer.Event.Type, answer.Event.ID, got, want)
 		}
+	}
+}
+
+// A status change wakes the issues that the changed issue blocks. The wake is no recipient, so no row
+// names it: a marked event goes to its owner subjects, the sessions its rows name and the wake.
+func TestAMarkedStatusChangeGoesToItsRowsAndWakesTheIssueItBlocks(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seedIssue(t, database, "TT-1", new("session:session-route-at-commit"))
+	if _, err := database.Pool.Exec(ctx, `
+		with blocked as (
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('TT-2', 'TT', 2, 'Blocked issue', '{"kind":"user","id":"alice"}', 'V')
+			returning key
+		)
+		insert into issue_links (issue_key, kind, target_key) select key, 'blocked_by', 'TT-1' from blocked
+	`); err != nil {
+		t.Fatalf("block TT-2 by TT-1: %v", err)
+	}
+	event := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"changed": []string{"status"}, "status": "done"},
+	})
+	if _, err := database.Pool.Exec(ctx, `update issues set route = 'session:session-new-route' where key = 'TT-1'`); err != nil {
+		t.Fatalf("route TT-1 anew: %v", err)
+	}
+
+	deps := Deps{Store: database}
+	deps.lanes = newLanes(func() {})
+	pending, _, _, err := readBatch(ctx, deps)
+	if err != nil || len(pending) != 1 || pending[0].event.ID != event.ID {
+		t.Fatalf("the batch read %d events (%v), want the status change alone", len(pending), err)
+	}
+	read := &batchEvent{pendingEvent: pending[0]}
+	if err := resolveDestinations(ctx, deps, []*batchEvent{read}); err != nil || read.resolveErr != nil {
+		t.Fatalf("resolve the status change: %v, %v", err, read.resolveErr)
+	}
+	var got []string
+	for _, dest := range read.destinationsOf {
+		got = append(got, dest.subject)
+	}
+	want := append(slices.Clone(ownerSubjects(read.event, read.item)),
+		contracts.LegacyAgentSubject("session-route-at-commit"),
+		contracts.DispatchIssueSubject("TT", "TT-2", report.TaskDependencyChangedEvent))
+	if !slices.Equal(got, want) {
+		t.Errorf("the marked status change goes to %v, want its owner subjects, the route at its commit and the wake of TT-2, %v", got, want)
 	}
 }
 
