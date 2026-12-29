@@ -251,7 +251,7 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 			s.lose(text)
 			return
 		}
-		m.quoted = atoms([]byte(m.words), lineOwn([]byte(m.words)))
+		m.quoted = atoms([]byte(m.words), []byte(m.words))
 		s.prints = append(s.prints, &print{line: n, at: at, step: s.step, text: string(stripped), credential: m.credential, request: m.request, mark: &m, file: inMarkStep})
 		return
 	}
