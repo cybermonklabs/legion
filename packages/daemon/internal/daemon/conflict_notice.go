@@ -182,7 +182,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.delivered, m.attributes...)
 		if m.end != nil {
 			var told uint64
-			if taken.Holder != "" && launch.HoldsSession(taken.Holder) {
+			if taken.Holder == "" || launch.HoldsSession(taken.Holder) {
 				told = launch.Generation
 			}
 			return m.end(ctx, true, told)
