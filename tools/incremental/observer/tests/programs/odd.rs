@@ -1024,7 +1024,7 @@ pub fn main() {
         "looks-beside" => unsafe { looks_beside(s(1).parse().unwrap(), s(2) == "after") },
         // Ends while all its threads ask, so that their last calls are lost.
         "ends-asking" => {
-            for _ in 0..8 {
+            for _ in 0..std::env::args().nth(2).map_or(8, |threads| threads.parse().unwrap()) {
                 std::thread::spawn(|| {
                     loop {
                         unsafe { access(c"/".as_ptr(), F_OK) };

@@ -130,6 +130,10 @@ Three things are different for the work when it is watched:
   look at a path would then say `EINTR`, which it never does when nobody watches, and programs take it for an answer: `[ -e
   FILE ]` in `dash` said so of 109 in 12,000 looks that a file is not there which was. So no program gets to see that.
 
+Where the recorder traces the whole work, one thread serves all in rounds: every thread that has stopped, and only then any of
+them again. The kernel names the newest thread first, so 64 threads that ask all the time left the first one no turn for 8 to more
+than 20 seconds before that, and 0.5 seconds now.
+
 How a signal ends no such call (`src/guard.rs`):
 
 - After a handler with `SA_RESTART`, and where there is no handler, the kernel makes the call again by itself.

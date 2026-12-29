@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::time::{Duration, Instant};
 
 const ODD: &str = env!("CARGO_BIN_EXE_odd");
 
@@ -34,9 +35,22 @@ const HEARD: [&str; 15] = [
 const WAITS: [&str; 9] =
     ["a named pipe", "a lock", "a pause", "a sleep", "events", "events and a signal", "a stop", "its end", "its death"];
 
-/// What a program says and how it ends, without the recorder or watched in this way. The calls in `blind` pass unseen. Then
-/// the gaps of its record that are about signals.
-fn said(words: &[&str], way: Way, blind: &[i64]) -> (String, i32, Vec<String>) {
+/// What a program says and how it ends, and the gaps of its record that are about signals.
+type Said = (String, i32, Vec<String>);
+
+/// The longest that a run may take. Each takes less than two seconds on a machine with nothing else to do.
+const WITHIN: Duration = Duration::from_secs(40);
+
+/// What a program says without the recorder, or watched in this way. The calls in `blind` pass unseen. A run that does not end
+/// says that.
+fn said(words: &[&str], way: Way, blind: &[i64]) -> Said {
+    let (say, all) = std::sync::mpsc::channel();
+    let (words, blind): (Vec<String>, _) = (words.iter().map(|word| (*word).to_owned()).collect(), blind.to_vec());
+    std::thread::spawn(move || say.send(run(&words, way, &blind)));
+    all.recv_timeout(WITHIN).unwrap_or_else(|_| ("IT DID NOT END".to_owned(), -1, Vec::new()))
+}
+
+fn run(words: &[String], way: Way, blind: &[i64]) -> Said {
     static NUMBER: AtomicUsize = AtomicUsize::new(0);
     let place =
         std::env::temp_dir().join(format!("observer-said-{}-{}", std::process::id(), NUMBER.fetch_add(1, SeqCst)));
@@ -75,6 +89,9 @@ fn differ(all: &[Vec<&str>], times: usize) -> Vec<String> {
                     scope.spawn(|| {
                         while next.fetch_add(1, SeqCst) < times {
                             let now = said(words, *way, &[]);
+                            if now.1 == -1 {
+                                next.store(times, SeqCst); // one is enough, and each takes long
+                            }
                             if now != alone {
                                 others.lock().unwrap().push(now);
                             }
@@ -133,13 +150,26 @@ fn a_run_ends_as_soon_as_its_process_has_ended() {
     for way in ways {
         for words in [["sh", "-c", ":"], ["sh", "-c", "trap : ALRM"]] {
             let took = |_| {
-                let start = std::time::Instant::now();
+                let start = Instant::now();
                 assert_eq!(said(&words, way, &[]).1, 0);
                 start.elapsed()
             };
             let quickest = (0..5).map(took).min().unwrap();
             println!("{words:?}, {way:?}: {quickest:?}");
-            assert!(quickest < std::time::Duration::from_millis(900), "{words:?}, {way:?}: {quickest:?}");
+            assert!(quickest < Duration::from_millis(900), "{words:?}, {way:?}: {quickest:?}");
+        }
+    }
+}
+
+/// Threads that ask all the time leave the others their turn: the first thread of this program ends it after 20 ms.
+#[test]
+fn a_thread_gets_its_turn_beside_many_that_ask_all_the_time() {
+    for way in if observer::can_notify() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] } {
+        for _ in 0..10 {
+            let start = Instant::now();
+            let how = said(&["ends-asking", "64"], way, &[]).1;
+            println!("64 threads ask, {way:?}: {how:?} after {:?}", start.elapsed());
+            assert!(how == 0 && start.elapsed() < Duration::from_secs(5), "{way:?}: {how} after {:?}", start.elapsed());
         }
     }
 }
