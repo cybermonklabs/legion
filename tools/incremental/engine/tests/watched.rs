@@ -526,6 +526,67 @@ fn a_directory_that_the_plug_in_answers_for_has_to_be_accepted() {
     assert!(record.contains(r#"{"accepted":"plug-in: it answers for all below gone"}"#), "{record}");
 }
 
+/// A reader has to see of a kept unit that it did nothing the last time either.
+#[test]
+fn a_unit_that_skipped_itself_is_kept_and_the_report_says_that_it_did() {
+    let project = Project::new(&["skips=read:a.txt", "one=read:a.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    project.run();
+    let again = project.run();
+    assert!(again["one"].starts_with("kept") && again["skips (skip)"].starts_with("kept"), "{again:?}");
+    project.scratch.write("a.txt", "two");
+    assert_eq!(project.ran(), ["one", "skips"]);
+}
+
+/// The memory of some programs is no input where only they used it, and each other use of it counts.
+#[test]
+fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() {
+    let units = [
+        "reads=by:/bin/cat:cat store/x",
+        "writes=by:/bin/cp:cp a.txt store/w",
+        "other=by:/bin/cat:head -n 1 store/x",
+        "both=by:/bin/cat:cat store/x; head -n 1 store/x",
+        "script=by:/usr/bin/env:env ./script",
+        "handed=by:/bin/cp:cp a.txt store/h; cat store/h",
+        "own=by:kit/cat:kit/cat store/x",
+        "without=by:tools/cat:tools/cat store/x",
+    ];
+    let mut project = Project::new(&units, &["--watch"]);
+    project.scratch.write("a.txt", "one\n");
+    project.scratch.write("store/x", "one\n");
+    project.scratch.write("script", "#!/bin/sh\nread x < store/x; echo $x\n");
+    set_mode(&project, "script", 0o755);
+    for dir in ["kit", "tools"] {
+        fs::create_dir(project.scratch.path(dir)).unwrap();
+        fs::copy("/bin/cat", project.scratch.path(&format!("{dir}/cat"))).unwrap();
+    }
+    project.run();
+    project.run();
+    assert_eq!(project.ran(), ["without"], "it answers for a directory, and that has to be accepted");
+    project.scratch.write("store/x", "none\n");
+    let all = ["both", "other", "own", "reads", "script", "without"];
+    assert_eq!(project.ran(), all, "the client did not accept the word of the plug-in");
+
+    project.options.extend(["--accept", "plug-in"]);
+    // No older record may hold, since those were made without the word.
+    project.scratch.write("store/x", "new\n");
+    project.scratch.write("a.txt", "new\n");
+    // The first time each file is new that a unit writes, and `handed` finds its own the second time.
+    (0..3).for_each(|_| drop(project.run()));
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("reads")[0].to_string();
+    assert!(!record.contains(r#""store/x""#), "{record}");
+    assert!(record.contains(r#"{"accepted":"plug-in: it answers for what /bin/cat used of store"}"#), "{record}");
+    let record = project.records("other")[0].to_string();
+    assert!(record.contains(r#""store/x""#) && !record.contains("it answers for what"), "{record}");
+    project.scratch.write("store/x", "two\n");
+    assert_eq!(project.ran(), ["both", "other", "script", "without"], "`without` has no bytes of its program");
+    project.scratch.write("store/w", "two\n");
+    assert_eq!(project.ran(), NONE);
+    project.scratch.write("store/h", "two\n");
+    assert_eq!(project.ran(), ["handed"]);
+}
+
 /// A project with `prog`, the program of each unit `start:`, and two other names of that file: `alias` leads to it, and
 /// `other` is the same file.
 fn with_program(units: &[&'static str]) -> Project {
@@ -565,6 +626,23 @@ fn a_program_that_uses_its_own_file_after_its_code_began_runs_when_that_changes_
     assert!(!record.contains(r#"{"file":"prog"}"#) && record.contains(r#"{"own":["start","prog"]}"#), "{record}");
     edit_program(&project);
     assert_eq!(project.ran(), ["again", "child", "exe", "late", "link", "named", "reads"]);
+}
+
+/// A part with both words hides a file only where both hold.
+#[test]
+fn a_part_of_the_start_and_of_programs_hides_only_what_these_programs_used_to_start() {
+    let units = [
+        "early=startby:me:nothing",
+        "late=startby:me,/bin/cat:cat:prog",
+        "other=startby:/bin/cat:nothing",
+        "start=start:nothing",
+    ];
+    let mut project = with_program(&units);
+    project.options.extend(["--accept", "plug-in"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    edit_program(&project);
+    assert_eq!(project.ran(), ["late", "other"]);
 }
 
 /// Test 13 of the contract: the same part, and the program never looks at its `ready` mark. Then the part hides nothing.

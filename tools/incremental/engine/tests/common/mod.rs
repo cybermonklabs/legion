@@ -153,6 +153,8 @@ pub struct Closures<'a> {
     pub takes: usize,
     /// The unit whose end comes only once nothing else is there to tell and the engine waits for it alone.
     pub slowest: Option<String>,
+    /// How many questions were asked when the first end of that unit came.
+    pub asked_by_slowest: Option<usize>,
     events: VecDeque<Event>,
     last: VecDeque<Event>,
 }
@@ -190,6 +192,7 @@ impl<'a> Closures<'a> {
             clock: None,
             takes: 1,
             slowest: None,
+            asked_by_slowest: None,
             events: VecDeque::new(),
             last: VecDeque::new(),
         }
@@ -308,7 +311,15 @@ impl Plugin for Closures<'_> {
     }
 
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
-        Ok(self.events.pop_front().or_else(|| if until.is_some() { None } else { self.last.pop_front() }))
+        let event = self.events.pop_front();
+        if event.is_some() || until.is_some() {
+            return Ok(event);
+        }
+        let event = self.last.pop_front();
+        if event.is_some() {
+            self.asked_by_slowest.get_or_insert(self.asked.borrow().len());
+        }
+        Ok(event)
     }
 
     fn clock(&mut self, clock: &Clock) {
@@ -446,6 +457,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         asked,
         parts: Vec::new(),
         used: None,
+        touched: Vec::new(),
         sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Yes,

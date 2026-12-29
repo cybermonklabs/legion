@@ -10,14 +10,21 @@
 
 use crate::answer::{self, Stamp};
 use crate::mem;
-use crate::span::{FILE, LINK, right};
+use crate::span::{By, FILE, LINK, right};
 use std::collections::{HashMap, HashSet};
+
+/// Who did something.
+#[derive(Clone, Copy)]
+pub struct Doer {
+    pub span: usize,
+    pub program: By,
+}
 
 /// What the work made at a path.
 #[derive(Clone, Copy)]
 pub struct Made {
     /// Which span made it.
-    pub by: usize,
+    pub by: Doer,
     /// Nothing was there before the run.
     pub new: bool,
     /// What was moved there, by its device and its inode. The kernel can refuse a move, and then this is not what is there.
@@ -50,10 +57,10 @@ pub struct Owned {
     links: HashSet<Vec<u8>>,
     /// The directories that one span made and in which another one made something.
     mixed: HashSet<Vec<u8>>,
-    written: HashMap<Vec<u8>, usize>,
+    written: HashMap<Vec<u8>, Doer>,
     /// Which span said last who may do what at a path, with the stamp from before.
     rights: HashMap<Vec<u8>, (usize, Stamp)>,
-    taken: HashMap<Vec<u8>, usize>,
+    taken: HashMap<Vec<u8>, Doer>,
     /// The real name of each directory in which something was made. A link or a directory that comes or goes can change any.
     real_dirs: HashMap<Vec<u8>, Vec<u8>>,
 }
@@ -120,13 +127,13 @@ impl Owned {
         let through = |at: &[u8]| {
             (follow || at.len() < path.len())
                 && self.links.contains(at)
-                && self.made_at(at).is_some_and(|made| is_own(made.by))
+                && self.made_at(at).is_some_and(|made| is_own(made.by.span))
         };
         let is_dotted = path.windows(4).any(|part| part == b"/../") || path.ends_with(b"/..");
         // What `..` leads to depends on what is before it. If the span made that, the path means nothing without it.
         let is_out_of_own = || {
             let before = |at: &&[u8]| at.ends_with(b"/..");
-            ups(path).filter(before).any(|at| self.made_at(split(at).0).is_some_and(|made| is_own(made.by)))
+            ups(path).filter(before).any(|at| self.made_at(split(at).0).is_some_and(|made| is_own(made.by.span)))
         };
         if !is_dotted && !(!self.links.is_empty() && ups(path).any(through)) {
             return if own(path) { Owner::Own } else { Owner::Outside };
@@ -144,7 +151,7 @@ impl Owned {
         if kind == FILE
             && let Some(by) = self.written.get(path)
         {
-            return is_own(*by);
+            return is_own(by.span);
         }
         // The same for who may do what there, which a write leaves as it is. A call that was refused moved no time.
         if right(kind).is_some()
@@ -155,10 +162,13 @@ impl Owned {
         }
         // Below a directory that belongs to no unit, another unit can have made something, or can make it at the next run.
         // So there only the very path tells.
-        if self.nearest(path).is_some_and(|(made, is_exact)| made.by == target || (is_exact && is_own(made.by))) {
+        if self
+            .nearest(path)
+            .is_some_and(|(made, is_exact)| made.by.span == target || (is_exact && is_own(made.by.span)))
+        {
             return true;
         }
-        self.taken.get(path).is_some_and(|by| is_own(*by)) && answer::stat(path, false).is_err()
+        self.taken.get(path).is_some_and(|by| is_own(by.span)) && answer::stat(path, false).is_err()
     }
 
     /// What the work made at this very path.
@@ -173,18 +183,27 @@ impl Owned {
 
     /// Whether these spans made it, or a directory above it, where nothing was before the run.
     pub fn is_new(&self, path: &[u8], is_own: &dyn Fn(usize) -> bool) -> bool {
-        ups(path).any(|at| self.made_at(at).is_some_and(|made| made.new && is_own(made.by)))
+        ups(path).any(|at| self.made_at(at).is_some_and(|made| made.new && is_own(made.by.span)))
     }
 
     /// Which span made what is at a path, wrote to it or took it away.
     pub fn doer(&self, path: &[u8]) -> Option<usize> {
+        self.did(path).map(|by| by.span)
+    }
+
+    /// Whether this program did all that the work did at a path. Which one said who may do what there is not known.
+    pub fn is_only_of(&self, path: &[u8], program: By) -> bool {
+        !self.rights.contains_key(path) && self.did(path).is_some_and(|by| by.program == program)
+    }
+
+    fn did(&self, path: &[u8]) -> Option<Doer> {
         let at = self.written.get(path).or_else(|| self.taken.get(path)).copied();
         at.or_else(|| self.nearest(path).map(|(made, _)| made.by))
     }
 
     /// Whether all in a directory is this span's own.
     pub fn is_alone_in(&self, dir: &[u8], target: usize) -> bool {
-        self.nearest(dir).is_some_and(|(made, _)| made.by == target) && !self.mixed.contains(dir)
+        self.nearest(dir).is_some_and(|(made, _)| made.by.span == target) && !self.mixed.contains(dir)
     }
 
     /// The names that these spans made or took away in these directories. They are no part of the question for the names
@@ -194,8 +213,8 @@ impl Owned {
         if dirs.is_empty() {
             return own;
         }
-        let made = self.made.iter().map(|(path, made)| (path, made.by));
-        let taken = self.taken.iter().map(|(path, by)| (path, *by));
+        let made = self.made.iter().map(|(path, made)| (path, made.by.span));
+        let taken = self.taken.iter().map(|(path, by)| (path, by.span));
         for (path, _) in made.chain(taken).filter(|(_, by)| is_own(*by)) {
             let (dir, name) = split(path);
             if dirs.contains(dir) {
@@ -228,7 +247,7 @@ impl Owned {
 
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
     /// has to be given.
-    pub fn write(&mut self, path: &[u8], by: usize) {
+    pub fn write(&mut self, path: &[u8], by: Doer) {
         self.written.insert(path.to_vec(), by);
     }
 
@@ -238,7 +257,7 @@ impl Owned {
     }
 
     /// What is at a path is about to go. `leads` says that it is a link or a directory, so that other paths went through it.
-    pub fn take(&mut self, path: &[u8], by: usize, leads: bool) {
+    pub fn take(&mut self, path: &[u8], by: Doer, leads: bool) {
         for path in self.both(path) {
             self.written.remove(&path);
             self.rights.remove(&path);
@@ -251,7 +270,7 @@ impl Owned {
     }
 
     /// Something is about to be made at a path. `new` says that nothing is there now.
-    pub fn make(&mut self, path: &[u8], by: usize, new: bool, is_link: bool) {
+    pub fn make(&mut self, path: &[u8], by: Doer, new: bool, is_link: bool) {
         for path in self.both(path) {
             if is_link {
                 self.links.insert(path.clone());
@@ -262,7 +281,7 @@ impl Owned {
             self.rights.remove(&path);
             let was_taken = self.taken.remove(&path).is_some();
             let dir = split(&path).0;
-            if self.nearest(dir).is_some_and(|(made, _)| made.by != by) {
+            if self.nearest(dir).is_some_and(|(made, _)| made.by.span != by.span) {
                 self.mixed.insert(dir.to_vec());
             }
             // What a run makes, takes away and makes again was not there before it either.
@@ -275,7 +294,7 @@ impl Owned {
     }
 
     /// What is at `from`, a directory if `is_dir`, is about to be at `to`.
-    pub fn rename(&mut self, from: &[u8], to: &[u8], by: usize, new: bool, is_link: bool, is_dir: bool) {
+    pub fn rename(&mut self, from: &[u8], to: &[u8], by: Doer, new: bool, is_link: bool, is_dir: bool) {
         let links: Vec<Vec<u8>> =
             self.links.iter().filter(|link| below(link, from) && link.len() > from.len()).cloned().collect();
         let is_mixed = self.mixed.contains(from);

@@ -453,7 +453,7 @@ fn whole(
     let open = Span::new(Class::Open);
     // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
     let (mut store, _apart) = if asked.does_run {
-        (Store::open(&asked.store)?, None)
+        (Store::open_to_run(&asked.store)?, None)
     } else {
         Store::open_for_look(&asked.store)?
     };

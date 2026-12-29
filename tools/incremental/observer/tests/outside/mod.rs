@@ -26,11 +26,6 @@ fn held(d: &std::path::Path) {
 /// The number of SIGALRM.
 const ALARM: &str = "14";
 
-/// What the record says where a signal ended a call for good.
-fn ended() -> Want {
-    gap("signal: one ended a call")
-}
-
 /// The number of a process that has ended, and that nobody else has.
 fn dead() -> String {
     let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
@@ -131,11 +126,10 @@ pub fn cases() -> Vec<Case> {
                 fs::write(d.join("s"), "").unwrap();
             }),
         // A signal that ends a call.
-        odd("a signal that ended a call", &["ended", "0", ALARM], ended()).only_by("notify"),
-        odd("a signal that ended the last call", &["ended", "0", ALARM, "exit_group"], ended()).only_by("notify"),
-        odd("a signal that ended the last call of a thread", &["ended", "0", ALARM, "exit"], ended()).only_by("notify"),
-        odd("a signal after which the call was made again", &["ended", "restart", ALARM], Want::Same).only_by("notify"),
-        odd("a signal while a tracer watches", &["ended", "0", ALARM], Want::Same).only_by("trace"),
+        odd("a signal at a call", &["ended", "0", ALARM], Want::Same),
+        odd("a signal at the last call", &["ended", "0", ALARM, "exit_group"], Want::Same),
+        odd("a signal at the last call of a thread", &["ended", "0", ALARM, "exit"], Want::Same),
+        odd("a signal after which the kernel makes the call again", &["ended", "restart", ALARM], Want::Same),
         odd(
             "the same below a program that has a handler and waits",
             &["waits", super::ODD, "ended", "restart", ALARM, "later"],
@@ -178,10 +172,6 @@ pub fn cases() -> Vec<Case> {
     }
     for line in ["cat /proc/self/stat > /dev/null", "cat /proc/self/sched > /dev/null 2>&1; true"] {
         all.push(has(sh("its own priority in /proc", line, Want::Same), NICE));
-    }
-    // SIGHUP, SIGINT, SIGTERM, and one that only programs use.
-    for signal in ["1", "2", "15", "40"] {
-        all.push(odd("another signal that ended a call", &["ended", "0", signal], ended()).only_by("notify"));
     }
     for call in ["kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal"] {
         all.push(odd("a signal of a fault that is sent", &["sends", call], gap("signal: signal 11 was sent")));

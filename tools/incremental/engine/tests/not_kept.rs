@@ -340,7 +340,7 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
         let mut ran = done(name, Vec::new());
         if name != "whole" {
             let asked = vec![got(own("part", name), &part(name))];
-            ran.parts = vec![Part { files: vec!["module".to_owned()], asked, start: false }];
+            ran.parts = vec![Part { files: vec!["module".to_owned()], asked, start: false, by: Vec::new() }];
         }
         ran
     };
@@ -355,11 +355,13 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
     assert!(ran_for(&ends["whole"], &file("module")), "{ends:?}");
 }
 
-/// Test 13 of the contract where nobody watched: a part of the start hides nothing, and the same part without the word hides
-/// the file.
+/// Test 13 of the contract where nobody watched: a part of the start hides nothing, and neither does one with programs. The
+/// same part without these words hides the file.
 #[test]
-fn a_part_of_the_start_hides_nothing_where_nobody_watched() {
-    for start in [false, true] {
+fn a_part_of_the_start_or_of_programs_hides_nothing_where_nobody_watched() {
+    for (start, by) in [(false, None), (true, None), (false, Some("/bin/cat"))] {
+        let by: Vec<String> = by.into_iter().map(str::to_owned).collect();
+        let counts = start || !by.is_empty();
         let scratch = Scratch::new();
         scratch.write("module", "a=1\n");
         let answer = |_: Option<&str>, asked: &Question| match asked {
@@ -368,8 +370,8 @@ fn a_part_of_the_start_hides_nothing_where_nobody_watched() {
         };
         let run = |name: &str| {
             let mut ran = done(name, Vec::new());
-            ran.parts =
-                vec![Part { files: vec!["module".to_owned()], asked: vec![got(own("part", name), "1")], start }];
+            let (files, asked) = (vec!["module".to_owned()], vec![got(own("part", name), "1")]);
+            ran.parts = vec![Part { files, asked, start, by: by.clone() }];
             ran
         };
         let mut plugin = Closures::new(vec![asker("a", "P")], answer, run);
@@ -377,8 +379,8 @@ fn a_part_of_the_start_hides_nothing_where_nobody_watched() {
         runs_then_keeps(&scratch, &mut plugin);
         scratch.write("module", "a=2\n");
         let ends = scratch.drive(&mut plugin);
-        assert_eq!(ran_for(&ends["a"], &file("module")), start, "{ends:?}");
-        assert_eq!(ends["a"] == KEPT, !start, "{ends:?}");
+        assert_eq!(ran_for(&ends["a"], &file("module")), counts, "{ends:?}");
+        assert_eq!(ends["a"] == KEPT, !counts, "{ends:?}");
     }
 }
 
@@ -492,7 +494,9 @@ fn an_answer_that_was_given_before_what_the_unit_needs_was_settled() {
     scratch.write("in", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(ran_for(&ends["c"], &file("in")));
-    assert_eq!(ends["d"], KEPT, "d does not need c, so it is decided before c runs");
+    // `d` needs `c` for nothing, so it is decided before `c` runs and kept on the answer that it had. The run decides it
+    // again at `c`'s end, because its own answer rests on what `c` makes (`Reads::of`), and so it runs in this run.
+    assert!(ran_for(&ends["d"], &question), "{ends:?}");
     assert!(ran_for(&ends["b"], &question), "{ends:?}");
 }
 

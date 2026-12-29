@@ -56,6 +56,7 @@ impl Compiler for Taken {
             failed,
             outputs,
             asked: Vec::new(),
+            touched: Vec::new(),
             keys: std::fs::read(theirs(&files.part("qkeys"))).ok(),
             missing: Vec::new(),
             took_ms: u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX),

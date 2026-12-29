@@ -329,6 +329,36 @@ def forms(has_right, others=False):
 KEPT = ("Garden.A", "Garden.B", *(f"Garden.{name}" for name, form in rights.FORMS.items() if form.is_kept))
 KEPT_WITHOUT = ("Garden.A", "Garden.B", *(f"Garden.{name}" for name, form in rights.FORMS.items() if form.is_kept_without))
 two_changes = lambda path, first, second: [(f"{path} is another one", write(path, second)), ("and as it was", write(path, first))]
+# Compile-time code of one module writes into a directory of the project and writes the mark `done` last; compile-time code of
+# another module waits for that mark and then counts what is there. Nothing but the mark orders the two, and it orders them
+# whichever compiles first, so a build from nothing has one result. No output of the writing module stands for these files: its
+# plug-in names them as what it wrote (`Ran::touched`), and the engine then decides the module that lists them again at its end.
+# The mark is written once and never again, so that a build in which nothing changed leaves the directory as it was: else the
+# listing module compiles in each build, whatever the engine does, and the case shows nothing.
+WRITES = """import Lean.Elab.Command
+
+run_cmd do
+  IO.FS.createDirAll "shared"
+  IO.FS.writeFile "shared/one" "one"
+{}  unless (← System.FilePath.pathExists "shared/done") do
+    IO.FS.writeFile "shared/done" "done"
+""".format
+LISTS = """import Lean.Elab.Command
+open Lean Elab Command
+
+run_cmd do
+  let dir : System.FilePath := "shared"
+  let mut there := false
+  for _ in [0:600] do
+    if there then
+      break
+    there ← (dir / "done").pathExists
+    if !there then
+      IO.sleep 100
+  unless there do
+    throwError "the mark of the other module never came"
+  logInfo m!"{(← dir.readDir).size}"
+"""
 
 CASES = {
     "file-absent": Case(
@@ -509,6 +539,13 @@ CASES = {
         "a module counts the files of a directory",
         files(**look(SAY('(← System.FilePath.readDir "seeds").size'))) | {"seeds/bean": ""},
         [("one more comes", write("seeds/pea", "")), ("one gets another text", write("seeds/pea", "green\n")), ("one goes", remove("seeds/bean"))],
+    ),
+    "written-beside": Case(
+        "compile-time code writes in a directory that compile-time code of another module lists",
+        files(**{"Garden/Give.lean": WRITES(""), "Garden/List.lean": LISTS}),
+        [("nothing changes", nothing), ("one more entry is written", write("Garden/Give.lean", WRITES('  IO.FS.writeFile "shared/two" "two"\n')))],
+        # Lake keeps `Garden.List` on the listing from before: it compares what a module read before anything of this build ran.
+        lake=False,
     ),
     "outside": Case(
         "a module reads a file above the project",

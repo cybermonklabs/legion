@@ -149,7 +149,7 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
     loop {
         // As in the run, where nothing runs.
         let all_hold = now.values().all(|one| matches!(one, Now::Holds(_) | Now::Restores(..)));
-        let ready = plan.take(all_hold);
+        let ready = plan.take(all_hold, usize::MAX);
         if ready.is_empty() {
             now.extend(plan.waiting().map(|(unit, need)| (unit.to_owned(), Now::Waits(need.to_owned()))));
             unordered(engine, &plan, &mut now);
@@ -275,13 +275,30 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
 /// be one that another unit makes, and nobody knows which, so each unit that makes others is wanted then.
 fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[String]) -> Result<()> {
     let units = engine.units(maker)?;
-    let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())))?;
     let of_project: BTreeMap<&str, bool> = units.iter().map(|unit| (unit.unit.as_str(), unit.makes)).collect();
     let seeks = maker.is_none() && wanted.iter().any(|one| !of_project.contains_key(one.as_str()));
     let mut are_wanted: BTreeSet<String> = wanted.iter().cloned().collect();
     are_wanted.extend(of_project.iter().filter(|(_, makes)| seeks && **makes).map(|(unit, _)| (*unit).to_owned()));
     let is_wanted = |unit: &str| maker.is_none() && (wanted.is_empty() || are_wanted.contains(unit));
+    // To follow what each unit needs costs more than to see that each has a record of this version.
+    if engine.store().has_waiting() && units.iter().any(|unit| engine.store().records(&unit.unit).is_empty()) {
+        engine.meet(needed(&units, |unit| maker.is_some() || is_wanted(unit)));
+    }
+    let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())))?;
     plan.add(maker, &units, &reads, is_wanted)
+}
+
+/// Those of these units that are wanted, with all that they need.
+fn needed(units: &[Unit], is_wanted: impl Fn(&str) -> bool) -> impl Iterator<Item = &str> {
+    let by_name: HashMap<&str, &Unit> = units.iter().map(|unit| (unit.unit.as_str(), unit)).collect();
+    let mut next: Vec<&Unit> = units.iter().filter(|unit| is_wanted(&unit.unit)).collect();
+    let mut needed: BTreeSet<&str> = BTreeSet::new();
+    while let Some(unit) = next.pop() {
+        if needed.insert(&unit.unit) {
+            next.extend(unit.needs.iter().filter_map(|need| by_name.get(need.as_str())));
+        }
+    }
+    needed.into_iter()
 }
 
 /// A request to run units.
@@ -298,6 +315,8 @@ struct Settled {
     decided: usize,
     /// How many had one when this one got it, itself included.
     settled: usize,
+    /// How many had one when the last of this one and of those that it made got it.
+    with_made: usize,
 }
 
 struct Drive<'a, 'b> {
@@ -330,6 +349,10 @@ struct Drive<'a, 'b> {
 
 /// How long to wait before a claim is asked for again that another run held.
 const ASKS_AGAIN: Duration = Duration::from_millis(500);
+
+/// How many units it decides at a time while others run. An end is heard between two portions, so what waits for that end
+/// waits no longer than one takes.
+const PORTION: usize = 256;
 
 impl<'a, 'b> Drive<'a, 'b> {
     fn new(engine: &'a mut Engine<'b>, wanted: &'a [String], jobs: usize) -> Self {
@@ -365,12 +388,19 @@ impl<'a, 'b> Drive<'a, 'b> {
             if self.waits_for_others() && self.ask_at <= Instant::now() && self.engine.can_ask() {
                 self.claim_busy()?;
             }
-            while !self.is_late && self.engine.can_ask() && self.decide()? {}
+            // Only until a unit can start. The others are decided while that one runs, a portion at a time.
+            let mut is_left = !self.is_late && self.engine.can_ask();
+            while is_left && self.queue.is_empty() && self.open.is_empty() {
+                is_left = self.decide()?;
+            }
+            if is_left && !self.open.is_empty() {
+                is_left = self.decide()?;
+            }
             if !self.is_late {
                 self.start()?;
             }
             if !self.open.is_empty() || self.waits_for_others() {
-                self.wait()?;
+                self.wait(is_left && self.engine.can_ask())?;
                 continue;
             }
             if self.is_late {
@@ -411,7 +441,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         self.plan = Plan::default();
         self.list(None)?;
         loop {
-            let ready = self.plan.take(true);
+            let ready = self.plan.take(true, usize::MAX);
             if ready.is_empty() {
                 self.engine.only(self.plan.all());
                 return Ok(self.plan.release() || self.plan.waiting().next().is_some());
@@ -421,7 +451,13 @@ impl<'a, 'b> Drive<'a, 'b> {
                 let is_before = |one: &Settled, other: &str| {
                     self.settled.get(other).is_some_and(|other| other.settled <= one.decided)
                 };
-                let needs = |one: &&Settled| unit.needs.iter().all(|need| is_before(one, need));
+                // What a unit needs is the other one with all that it made, unless that one is needed alone.
+                let has_all = |one: &Settled, need: &str| {
+                    let is_alone = self.plan.unit(need).is_some_and(|need| need.needed_alone);
+                    let count = |need: &Settled| if is_alone { need.settled } else { need.with_made };
+                    self.settled.get(need).is_some_and(|need| count(need) <= one.decided)
+                };
+                let needs = |one: &&Settled| unit.needs.iter().all(|need| has_all(one, need));
                 let Some(one) = one.filter(needs) else {
                     self.plan.hold_back(&unit.unit)?;
                     continue;
@@ -451,7 +487,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             self.plan.settle(&maker, true)?;
             return Ok(true);
         }
-        let ready = self.plan.take(self.open.is_empty() && self.queue.is_empty() && self.busy.is_empty());
+        let most = if self.open.is_empty() { usize::MAX } else { PORTION };
+        let ready = self.plan.take(self.open.is_empty() && self.queue.is_empty() && self.busy.is_empty(), most);
         if ready.is_empty() {
             return Ok(false);
         }
@@ -609,7 +646,14 @@ impl<'a, 'b> Drive<'a, 'b> {
         }
         let one = match (self.settled.remove(&unit.unit), end) {
             (Some(before), End::Kept(_)) if before.end.is_good() => Settled { decided, ..before },
-            (_, end) => Settled { end, decided, settled: self.count },
+            (_, end) => {
+                for maker in self.plan.makers(&unit.unit) {
+                    if let Some(maker) = self.settled.get_mut(maker) {
+                        maker.with_made = self.count;
+                    }
+                }
+                Settled { end, decided, settled: self.count, with_made: self.count }
+            }
         };
         self.settled.insert(unit.unit.clone(), one);
         Ok(())
@@ -658,15 +702,19 @@ impl<'a, 'b> Drive<'a, 'b> {
         Ok(())
     }
 
-    /// Waits until the plug-in says something, and takes all that it said by then.
-    fn wait(&mut self) -> Result<()> {
+    /// Waits until the plug-in says something, and takes all that it said by then. Where there are more units to decide, it
+    /// waits for nothing and takes only what is there.
+    fn wait(&mut self, is_left: bool) -> Result<()> {
         let late = self.open.values().filter_map(|open| open.until).min();
         let write = self.engine.write_by();
         let ask = self.waits_for_others().then_some(self.ask_at);
         let until = late.into_iter().chain(write).chain(ask).min();
-        match self.engine.event(until)? {
+        let now = Instant::now();
+        let is_time = until.is_some_and(|until| until <= now);
+        match self.engine.event(if is_left { Some(now) } else { until })? {
             Some(heard) => self.hear(heard)?,
             None if late.is_some_and(|late| late <= Instant::now()) => return self.late(),
+            None if is_left && !is_time => return Ok(()),
             // Also where it is only time to ask for a unit again: the other run may wait for what is not written yet.
             None => return self.engine.flush(),
         }

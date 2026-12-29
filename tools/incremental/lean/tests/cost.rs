@@ -7,7 +7,7 @@ use incremental::message::Question;
 use incremental::store::{Maker, Record, Store};
 use leanplug::{opens, plug};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, symlink};
@@ -276,6 +276,36 @@ fn what_an_older_version_said_of_a_directory_is_not_believed() {
     project.say_made_by("4", "Use");
     assert_eq!(project.run().0, first, "another version made it");
     assert_eq!(project.run().0, BTreeMap::new(), "it is made anew");
+}
+
+/// The files of a module that left the project go, because Lean would find them. Here only a record of another version of the
+/// program names them, and each module of the project has one of this version, so nothing else asks for that record.
+#[test]
+fn what_a_module_left_goes_where_only_another_version_made_it() {
+    let project = Project::new("left", "-- one\n", 4);
+    let has = |count: usize| {
+        let names: Vec<String> = (0..count).map(|at| format!("Use.M{at}")).collect();
+        fs::write(project.0.join("root/project.json"), project.json(&names, &[]).to_string()).unwrap();
+    };
+    let records = || -> BTreeSet<PathBuf> {
+        fs::read_dir(project.0.join("store/records")).unwrap().map(|file| file.unwrap().path()).collect()
+    };
+    project.run();
+    let of_four = records();
+    project.write("Use.M4", "import Fast\n");
+    has(5);
+    assert_eq!(project.run().0.into_keys().collect::<Vec<_>>(), ["Use.M4"]);
+    let mut store = Store::open(&project.0.join("store")).unwrap();
+    let record = Record { id: String::new(), of: None, ..Record::clone(&store.records("Use.M4")[0]) };
+    records().difference(&of_four).for_each(|file| fs::remove_file(file).unwrap());
+    let maker = Maker { plugin: "lean".to_owned(), version: "4".to_owned(), ..Maker::default() };
+    store.write(&Rc::new(maker), vec![record]).unwrap();
+    let olean = |name: &str| project.0.join("root/.lake/build/lib/lean/Use").join(format!("{name}.olean"));
+    assert!(olean("M3").exists() && olean("M4").exists());
+    fs::remove_file(project.source("Use.M4")).unwrap();
+    has(4);
+    assert_eq!(project.run().0, BTreeMap::new(), "each module that is left has its own result");
+    assert!(olean("M3").exists() && !olean("M4").exists());
 }
 
 /// A record that does not say all that its compile read, and a module that only a later build imports it from.

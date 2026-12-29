@@ -15,6 +15,7 @@ pub mod answer;
 mod cache;
 mod child;
 mod filter;
+mod guard;
 mod mem;
 mod net;
 mod notify;
@@ -160,6 +161,8 @@ pub struct Settings {
     /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
     /// of the tests give any, to show that a check of the record can fail at all.
     pub blind: Vec<i64>,
+    /// Another planted fault: the tables of sockets are read from this directory and not from `/proc/<number>/net`.
+    pub sockets: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -176,6 +179,7 @@ impl Default for Settings {
             cache: None,
             known: Arc::default(),
             blind: Vec::new(),
+            sockets: None,
         }
     }
 }
@@ -262,7 +266,9 @@ pub fn start(
     let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
     let watching = if way == Way::Notify {
-        let keeper = child::Keeper::new(filter::build(filter::RET_USER_NOTIF, &settings.blind))?;
+        let filter = || filter::build(filter::RET_USER_NOTIF, &settings.blind);
+        let keeper = child::Keeper::new(filter())?;
+        let _ = world.guard.set(guard::Guard::new(filter()));
         Some(notify::watch(keeper, &world, settings.threads, settings.hand_over))
     } else {
         None
@@ -305,6 +311,19 @@ impl Watched {
     /// by which path, and so is one that was open at the look. Without the look there are none.
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         self.world.at_start(unit, files)
+    }
+
+    /// What of these files, with all that is below them, only these programs used for this unit, each named as in the
+    /// questions. A client that answers for that gives it to [`seen`](Self::seen) as `parts`, and has to ask this first.
+    ///
+    /// A program is a file, by its real path, and what it did is what each process did while the kernel ran that file. So a
+    /// script is its interpreter, a process that was only forked is still the program that made it, and whoever starts a
+    /// file uses it. A program whose bytes the record does not have is as any other, and so is one that nobody could tell.
+    /// Where another program used a file, or used what one of these did there for the unit, that file is none of these.
+    /// Nothing is where the client does not accept [`PLUG_IN`]. What a program reads from a file that another one opened
+    /// and handed to it counts as a use by that other one.
+    pub fn used_by(&self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {
+        self.world.used_by(unit, files, programs)
     }
 
     /// Whether some process marked the begin of this unit.

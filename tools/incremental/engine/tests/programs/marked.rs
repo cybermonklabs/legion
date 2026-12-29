@@ -14,6 +14,10 @@
 //! and the child marks nothing) or `again` (it becomes itself again in the same process). With `never` it does not look, and with
 //! `late` it reads its file before the look and again after it. With `looks` it asks before the look where its file is, and with
 //! `looks-late` it asks after it too what lies there. For a unit `warm:` this very process reads `prog`, looks, and does nothing more.
+//!
+//! A unit `by:<program>,<program>:<line>` gives the line to a shell, and says that `store` is the memory of these programs. If one
+//! of them is below `tools`, it answers for `tools` too. A unit `startby:<program>,<program>:<what>` is as `start:`, and its part
+//! names these programs too. `me` is this one.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -58,8 +62,9 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" => {
-            let out = std::process::Command::new("/bin/sh").args(["-c", what]).output();
+        "shell" | "by" => {
+            let line = if how == "by" { what.split_once(':').expect("programs and a line").1 } else { what };
+            let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
         // Reads a file and writes it in capitals beside it.
@@ -83,7 +88,8 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             "cached".to_owned()
         }
         // The unit's own program, which does the rest.
-        "start" => {
+        "start" | "startby" => {
+            let what = if how == "start" { what } else { what.split_once(':').expect("programs and what it does").1 };
             let out = std::process::Command::new("./prog").args(["started", name, what]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
@@ -155,6 +161,10 @@ fn started(unit: &str, what: &str) {
         _ if what == "child" => {
             let child = std::process::Command::new(&itself).arg("quiet").status().expect("a child");
             assert!(child.success());
+        }
+        Some(("cat", path)) => {
+            let cat = std::process::Command::new("/bin/cat").arg(path).output().expect("a program");
+            assert!(cat.status.success());
         }
         _ if what == "again" => {
             let error = std::os::unix::process::CommandExt::exec(std::process::Command::new(&itself).arg("quiet"));
@@ -261,6 +271,22 @@ fn main() {
             if ["start", "warm"].contains(&how) {
                 let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
                 ran["parts"] = json!([{"files": ["prog"], "asked": asked, "start": true}]);
+            }
+            if ["by", "startby"].contains(&how) {
+                let me = std::env::current_exe().expect("this").display().to_string();
+                let named = what.split(':').next().expect("the programs").split(',');
+                let programs: Vec<&str> = named.map(|one| if one == "me" { &me } else { one }).collect();
+                ran["parts"] = match how {
+                    "startby" => json!([{"files": ["prog"], "asked": [], "start": true, "by": programs}]),
+                    _ if what.starts_with("tools/") => {
+                        json!([{"files": ["store"], "asked": [], "by": programs}, {"files": ["tools"], "asked": []}])
+                    }
+                    _ => json!([{"files": ["store"], "asked": [], "by": programs}]),
+                };
+            }
+            // One that found nothing to do.
+            if name == "skips" {
+                ran["outputs"] = json!({"word": {"text": "skip"}});
             }
             // One that knows of something that nobody can see.
             if name == "claims" {
