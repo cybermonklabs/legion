@@ -87,9 +87,10 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 		return nil, nil, err
 	}
 
-	units, unitOf := groupMoveDecls(p)
+	units, unitOf, bridgeWarnings := groupMoveDecls(p)
 	names := movePlacementNames(p)
-	var warnings, blockers []string
+	warnings := bridgeWarnings
+	var blockers []string
 	for _, unit := range units {
 		for _, d := range unit.members {
 			unit.registers = unit.registers || p.registersMoveRoute(d)
@@ -242,7 +243,7 @@ func isMoveTest(d *decl) bool {
 	return d.kind == "test" || d.file.kind == "test" || d.file.kind == "xtest" || strings.HasSuffix(d.file.name, "_test.go")
 }
 
-func groupMoveDecls(p *pkg) ([]*moveUnit, map[*decl]*moveUnit) {
+func groupMoveDecls(p *pkg) ([]*moveUnit, map[*decl]*moveUnit, []string) {
 	parent := map[*decl]*decl{}
 	var root func(*decl) *decl
 	root = func(d *decl) *decl {
@@ -277,6 +278,18 @@ func groupMoveDecls(p *pkg) ([]*moveUnit, map[*decl]*moveUnit) {
 			}
 		}
 	}
+	var warnings []string
+	for _, d := range p.decls {
+		if !isTestBridge(d) || parent[d] == nil {
+			continue
+		}
+		target := p.testBridgeTarget(d)
+		if target == nil {
+			warnings = append(warnings, fmt.Sprintf("test bridge has no single target: %s", moveLocation(d)))
+			continue
+		}
+		parent[root(d)] = root(target)
+	}
 	var units []*moveUnit
 	unitOf := map[*decl]*moveUnit{}
 	for _, d := range p.decls {
@@ -293,7 +306,7 @@ func groupMoveDecls(p *pkg) ([]*moveUnit, map[*decl]*moveUnit) {
 		unit.members = append(unit.members, d)
 		unitOf[d] = unit
 	}
-	return units, unitOf
+	return units, unitOf, warnings
 }
 
 func movePlacementNames(p *pkg) map[*decl][]string {
