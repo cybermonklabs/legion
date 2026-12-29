@@ -1248,21 +1248,21 @@ func (r *stepModelsLive) awaitAdmission(issue *stepModelsIssue) stepModelsAdmiss
 	var read stepModelsAdmission
 	admitted := testwait.Holds(stepModelsAdmissionWait, 200*time.Millisecond, func() bool {
 		read = r.admissionOf(issue)
-		return read.phase == string(phase.Planning) && read.slots == 1 && read.active &&
-			read.status == "in_progress" && read.dispatchStatus == "in_progress" && read.snapshotStatus == "in_progress" &&
+		return read.phase == string(phase.Admitted) && read.slots == 1 && read.active &&
+			read.status == "in_progress" && read.snapshotStatus == "in_progress" &&
 			read.labeled && read.open && read.seq >= issue.lastSeq && read.snapshotRevision >= read.seq && read.generation == 1
 	})
 	switch {
 	case admitted:
 	case read.phase == "":
 		r.top.Fatalf("the daemon did not admit %s within %s: it holds no record of it", issue.key, stepModelsAdmissionWait)
-	case read.phase != string(phase.Planning):
-		r.top.Fatalf("%s stands in %s after its admission, want planning, the phase of an admitted issue that holds its slot: last read %+v", issue.key, read.phase, read)
+	case read.phase != string(phase.Admitted):
+		r.top.Fatalf("%s stands in %s after its admission, want admitted while its plan task runs: last read %+v", issue.key, read.phase, read)
 	case read.slots != 1 || !read.active:
 		r.top.Fatalf("%s holds %d admission slots and the daemon's active admission is %t, want one slot held actively", issue.key, read.slots, read.active)
-	case read.status != "in_progress" || read.dispatchStatus != "in_progress" || read.snapshotStatus != "in_progress":
-		r.top.Fatalf("%s stands at status %q, dispatch status %q and workflow status %q after its admission, want in_progress at each",
-			issue.key, read.status, read.dispatchStatus, read.snapshotStatus)
+	case read.status != "in_progress" || read.snapshotStatus != "in_progress":
+		r.top.Fatalf("%s stands at status %q in the daemon's record and %q in Dispatch's workflow after its admission, want in_progress at both",
+			issue.key, read.status, read.snapshotStatus)
 	case !read.labeled || !read.open:
 		r.top.Fatalf("%s's workflow reads labeled %t and open %t, want both of an admitted issue", issue.key, read.labeled, read.open)
 	case read.seq < issue.lastSeq || read.snapshotRevision < read.seq:
