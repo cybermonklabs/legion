@@ -31,6 +31,8 @@ artifact_retirements owned content
 artifact_reviews owned content
 artifact_version_counts owned content
 artifact_version_forms owned content
+artifact_version_pass_owed server content
+artifact_version_pass_sweep server content
 artifact_versions owned content
 artifacts owned content
 ask_block_refs link repositories
