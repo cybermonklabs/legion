@@ -5,8 +5,8 @@
 
 alter table pull_request_heads
   add column ci_reconcile_retry_at timestamptz,
-  add column ci_reconcile_read_failures integer not null default 0,
-  add column ci_reconcile_workflow_failures integer not null default 0;
+  add column ci_reconcile_read_failures bigint not null default 0,
+  add column ci_reconcile_workflow_failures bigint not null default 0;
 
 do $$
 begin
