@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubreceipts"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -25,9 +26,9 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	}
 	database := storetest.Open(t)
 	stepDone("database clone")
-	fixture := filepath.Join("..", "..", "githubrate", "testdata", "native")
-	var manifest githubrate.NativeManifest
-	var membership githubrate.NativeMembership
+	fixture := filepath.Join("..", "..", "githubreceipts", "testdata", "native")
+	var manifest githubreceipts.NativeManifest
+	var membership githubreceipts.NativeMembership
 	read := func(name string, into any) {
 		t.Helper()
 		body, err := os.ReadFile(filepath.Join(fixture, name))
@@ -84,7 +85,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	manifest.Start, manifest.End, manifest.ApprovedAt, manifest.Caller = opened.At, closed.At, opened.At.Add(-time.Minute), "proxy"
 	manifest.Revision = natsDownCommit
 	membership.Start, membership.End = opened.At, closed.At
-	membership.Participants = []githubrate.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
+	membership.Participants = []githubreceipts.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
 	dir := t.TempDir()
 	write := func(name string, value any) {
 		t.Helper()
@@ -110,7 +111,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reader on real production receipts: %v\n%s", err, body)
 	}
-	var got githubrate.NativeCostResult
+	var got githubreceipts.NativeCostResult
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatal(err)
 	}
