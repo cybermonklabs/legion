@@ -5,11 +5,13 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { inboxQuery } from "../../api/queries";
 import { readOut } from "../../api/query-client";
@@ -17,7 +19,10 @@ import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { RefusalHost } from "../../components/refusal-host";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { useInboxWrites } from "./ask-writes";
 
 const inboxKey = inboxQuery().queryKey;
@@ -231,6 +236,46 @@ function AssignWrite({
   return null;
 }
 
+export type AssignFacts = { askId: string; issueKey: string; unassigned: boolean; viewer: string };
+
+function useDrawnAssign(askId: string, issueKey: string): { held: boolean; write: AskAssignWrite } {
+  const writes = useInboxWrites(AskAssignWritesContext);
+  const { draw } = writes;
+  useLayoutEffect(() => draw(askId, issueKey), [askId, draw, issueKey]);
+  const write = writes.of(askId);
+  const held = useHeldThroughAnswer(write.pending);
+  return { held, write };
+}
+
+function AssignButton({
+  held,
+  inMenu,
+  issueKey,
+  viewer,
+  write,
+}: {
+  held: boolean;
+  inMenu: boolean;
+  issueKey: string;
+  viewer: string;
+  write: AskAssignWrite;
+}): ReactNode {
+  return (
+    <Button
+      aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
+      data-inbox-assign=""
+      onClick={(event) => {
+        armHeldClick(event);
+        write.submit(viewer);
+      }}
+      pending={held}
+      role={inMenu ? "menuitem" : undefined}
+    >
+      {write.pending ? "Assigning…" : "Assign to me"}
+    </Button>
+  );
+}
+
 export function AssignToMe({
   askId,
   issueKey,
@@ -240,25 +285,17 @@ export function AssignToMe({
   issueKey: string;
   viewer: string;
 }): ReactNode {
-  const writes = useInboxWrites(AskAssignWritesContext);
-  const { draw } = writes;
-  useLayoutEffect(() => draw(askId, issueKey), [askId, draw, issueKey]);
-  const write = writes.of(askId);
-  const held = useHeldThroughAnswer(write.pending);
+  const { held, write } = useDrawnAssign(askId, issueKey);
   return (
     <>
       <span className="inline-flex items-center xl:any-pointer-coarse:min-h-11">
-        <Button
-          aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
-          data-inbox-assign=""
-          onClick={(event) => {
-            armHeldClick(event);
-            write.submit(viewer);
-          }}
-          pending={held}
-        >
-          {write.pending ? "Assigning…" : "Assign to me"}
-        </Button>
+        <AssignButton
+          held={held}
+          inMenu={false}
+          issueKey={issueKey}
+          viewer={viewer}
+          write={write}
+        />
       </span>
       {write.failed ? (
         <div className="basis-full">
@@ -270,5 +307,52 @@ export function AssignToMe({
         </div>
       ) : null}
     </>
+  );
+}
+
+export function HeadAssign({
+  askId,
+  inMenu = false,
+  issueKey,
+  unassigned,
+  viewer,
+}: AssignFacts & { inMenu?: boolean }): ReactNode {
+  const { held, write } = useDrawnAssign(askId, issueKey);
+  const refusalHost = useContext(RefusalHost);
+  if (!unassigned && !write.pending && !write.failed) return null;
+  const inHostRow = refusalHost !== null;
+  const message = write.error ?? `Could not assign ${issueKey} to you.`;
+  const note = !write.failed ? null : inHostRow && write.discard !== undefined ? (
+    <KeptWriteNotice
+      alert
+      message={message}
+      oneLine
+      onDiscard={write.discard}
+      onRetry={write.retry}
+      retrying={held}
+    />
+  ) : (
+    <QueryError message={message} onRetry={write.retry} retrying={held} />
+  );
+  return (
+    <span className="relative inline-flex shrink-0 items-center xl:any-pointer-coarse:min-h-11">
+      <AssignButton
+        held={held}
+        inMenu={inMenu}
+        issueKey={issueKey}
+        viewer={viewer}
+        write={write}
+      />
+      {note === null ? null : refusalHost !== null ? (
+        createPortal(note, refusalHost)
+      ) : (
+        <span
+          // biome-ignore lint/plugin/literal-style: without a head refusal row to stand in, the note keeps main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
+          className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}
+        >
+          {note}
+        </span>
+      )}
+    </span>
   );
 }

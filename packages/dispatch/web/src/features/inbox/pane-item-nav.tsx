@@ -8,6 +8,13 @@ import {
 } from "react";
 
 import { dsCardHead } from "../../theme/classes";
+import {
+  type DrawnHead,
+  HeadControlsPlace,
+  HeadIssuePlace,
+  HeadKindPlace,
+  HeadRefusalPlace,
+} from "./head-parts";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 const InPaneCardColumn = createContext(false);
@@ -31,25 +38,13 @@ function holdsOneLine(line: HTMLElement): boolean | undefined {
 }
 
 export function PaneItemHead({
-  children,
-  controls,
   copy,
+  drawn,
   frame,
-  issue,
-  kind,
-  refusal,
 }: {
-  children?: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: the head's own parts, built by AskFrameHead and ThreadHead; this component only stands them in the pane's first line and its second
-  controls: ReactNode;
   copy: string | undefined;
-  frame?: RefObject<HTMLDivElement | null>;
-  // biome-ignore lint/plugin/free-element-prop: the head's own issue place, built by its card
-  issue: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: the head's own kind mark, built by its card
-  kind: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: the head's refusal host, which the card's writes portal into
-  refusal: ReactNode;
+  drawn: DrawnHead;
+  frame: RefObject<HTMLDivElement | null>;
 }): ReactNode {
   const [line, setLine] = useState<HTMLDivElement | null>(null);
   const [wide, setWide] = useState(false);
@@ -78,11 +73,10 @@ export function PaneItemHead({
           className={`@container/askhead relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${wide ? "grid-cols-[minmax(0,1fr)_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
           ref={frame}
         >
-          {issue ?? <span />}
-          {wide ? controls : null}
-          {kind}
-          {children}
-          {refusal}
+          {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
+          {wide ? <HeadControlsPlace drawn={drawn} /> : null}
+          <HeadKindPlace drawn={drawn} />
+          <HeadRefusalPlace drawn={drawn} />
         </div>
       </div>
       {wide ? null : (
@@ -90,7 +84,7 @@ export function PaneItemHead({
           className={`@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`}
           data-pane-head-second=""
         >
-          {controls}
+          <HeadControlsPlace drawn={drawn} />
         </div>
       )}
     </div>
