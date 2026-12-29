@@ -11,6 +11,12 @@ metadata:
     dispatch-loadtest/role: runner
 spec:
   backoffLimit: 0
+  # A node that starts can evict the pod for one of its own; another pod then takes the work.
+  podFailurePolicy:
+    rules:
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
   activeDeadlineSeconds: __RUNNER_DEADLINE__
   template:
     metadata:

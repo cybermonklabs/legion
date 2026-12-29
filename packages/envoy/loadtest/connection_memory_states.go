@@ -34,6 +34,7 @@ const (
 	memorySessionsPoll  = 2 * time.Second
 	memorySessionsGone  = time.Minute
 	memorySessionsReads = 30 * time.Second
+	memoryHugePagesRead = 10 * time.Second
 )
 
 // The shared pool's sessions name no pool. A server from before every other pool had a name leaves its
@@ -56,7 +57,13 @@ select count(*) filter (where pg_terminate_backend(a.pid))
 from pg_stat_activity a join unnest($1::int[], $2::timestamptz[]) as s(pid, started) on a.pid = s.pid and a.backend_start = s.started`
 
 type connectionMemoryStates struct {
-	States []connectionMemoryState `json:"states"`
+	HugePages *hugePages              `json:"huge_pages,omitempty"`
+	States    []connectionMemoryState `json:"states"`
+}
+
+type hugePages struct {
+	Status string `json:"status,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 type connectionMemoryState struct {
@@ -147,6 +154,18 @@ func (r sessionReader) count(ctx context.Context) (c sessionCount, err error) {
 	return c, err
 }
 
+func (r sessionReader) hugePages(ctx context.Context) *hugePages {
+	ctx, cancel := context.WithTimeout(ctx, memoryHugePagesRead)
+	defer cancel()
+	var h hugePages
+	if err := r.with(ctx, func(ctx context.Context, conn *pgx.Conn) error {
+		return conn.QueryRow(ctx, "show huge_pages_status").Scan(&h.Status)
+	}); err != nil {
+		h.Error = strings.Join(strings.Fields(err.Error()), " ")
+	}
+	return &h
+}
+
 func (r sessionReader) end(ctx context.Context, sessions []dispatchSession) error {
 	pids, started := make([]int32, 0, len(sessions)), make([]time.Time, 0, len(sessions))
 	for _, s := range sessions {
@@ -234,7 +253,8 @@ divide the instance's memory by. A session's pool is its application_name; the s
 none ("shared", or "unnamed" on a server that leaves other pools without one too). The harness's own sessions,
 loadgen-* and psql, are left out, and each read closes its own.
 
--state drain counts once and prints the state, whose times cluster.sh adds. The others add a state to -states,
+-state drain counts once, reads the instance's huge_pages_status (or says why it could not, which loses no count)
+and prints both with the state, whose times cluster.sh adds. The others add a state to -states,
 with a count at its start and one at its end, and hold it until %d whole clock minutes have passed: step_end as
 Dispatch stands; shared_ended once it has ended every session of the shared pool (pg_terminate_backend);
 stopped once no session of Dispatch is left.`, memoryStateMinutes))
@@ -264,7 +284,7 @@ stopped once no session of Dispatch is left.`, memoryStateMinutes))
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(connectionMemoryStates{States: []connectionMemoryState{{Name: memoryStateDrain, Counts: []sessionCount{count}}}})
+		return json.NewEncoder(out).Encode(connectionMemoryStates{HugePages: r.hugePages(ctx), States: []connectionMemoryState{{Name: memoryStateDrain, Counts: []sessionCount{count}}}})
 	}
 	file, _, err := readStepFile[connectionMemoryStates](*states, "states", "the states of the sessions' memory", true)
 	if err != nil {

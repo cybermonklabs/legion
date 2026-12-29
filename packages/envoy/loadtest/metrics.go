@@ -373,6 +373,14 @@ type windowSeries struct {
 	Unstamped  int64
 	Unmeasured bool
 	Reason     string
+	ByScrape   []processByScrape `json:"ByScrape,omitempty"`
+}
+
+type processByScrape struct {
+	Address string    `json:"address"`
+	Pod     string    `json:"pod,omitempty"`
+	Last    time.Time `json:"last_scrape"`
+	AfterS  float64   `json:"after_window_s"`
 }
 
 func processCounter(series map[string]float64) float64 {
@@ -418,7 +426,12 @@ func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 	return out
 }
 
-func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
+// A build of the server need not log a final metrics line. No process ends in the drain that
+// cluster.sh keeps after the window, so a process scraped once more after it has counted every
+// request that the window sent, and its last scrape stands for the line.
+const finalScrapeDrain = time.Minute
+
+func sampleWindow(windowStart, windowEnd time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
 	out := windowSeries{Delta: map[string]float64{}}
 	for _, p := range procs {
 		out.Unstamped += p.Unstamped
@@ -466,6 +479,12 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 		var last map[string]float64
 		if len(good) > 0 {
 			last = good[len(good)-1].Series
+		}
+		complete := p.Final != nil && p.Final.Complete
+		if p.Ended && !complete && len(good) > 0 && !good[len(good)-1].At.Before(windowEnd.Add(finalScrapeDrain)) {
+			at := good[len(good)-1].At
+			out.ByScrape = append(out.ByScrape, processByScrape{Address: p.Address, Pod: p.Pod, Last: at, AfterS: at.Sub(windowEnd).Seconds()})
+			p.Ended, p.Final = false, nil
 		}
 		switch {
 		case p.Final != nil:

@@ -1296,16 +1296,16 @@ func (c *campaign) run(ctx context.Context) error {
 func stampUTC(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // firstHolds is whether -first-alone still keeps a run of shape, or the move of a copy (""), from
-// starting: until -first-passed only the named shape's first run goes on the prepared copy.
+// starting: until -first-passed only the named shapes' first runs go on the prepared copy.
 func (c *campaign) firstHolds(shape string) bool {
-	return c.st.Config.FirstAlone != "" && c.st.FirstPassed == "" && shape != c.st.Config.FirstAlone
+	return c.st.Config.FirstAlone != "" && c.st.FirstPassed == "" && !slices.Contains(strings.Split(c.st.Config.FirstAlone, ","), shape)
 }
 
 func (c *campaign) firstWait() error {
 	if err := c.writeResults(); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: %s's first run goes alone and is over; every other run and each move of the copy wait for -first-passed REFERENCE", errCampaignWaits, c.st.Config.FirstAlone)
+	return fmt.Errorf("%w: the first run that goes alone, -first-alone %s, is over; every other run and each move of the copy wait for -first-passed REFERENCE", errCampaignWaits, c.st.Config.FirstAlone)
 }
 
 func (c *campaign) loadRulingWait() error {
@@ -4928,7 +4928,7 @@ func speedText(dir string) string {
 }
 
 func (c *campaign) readingsAfterHourText(j *campaignJob) []string {
-	lines := []string{networkText(j.Dir), speedText(j.Dir)}
+	lines := append([]string{networkText(j.Dir), speedText(j.Dir)}, roundTripText(j.Dir)...)
 	count, unread := queueCountShipped(j.Dir)
 	switch {
 	case unread != "":
@@ -7572,7 +7572,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
 	oneRecallCheck := fs.Bool("one-recall-check", false, "a copy derived from the prepared copy, a clone of it with the same rows and graphs, runs no recall check of its own: the prepared copy's decides its runs (default: each copy runs its own)")
 	noControls := fs.Bool("no-controls", false, "plan each second run alone, without its two controls (default: each with both)")
-	firstAlone := fs.String("first-alone", "", "the shape on the prepared copy whose first run goes alone: no other run starts and no copy is moved until -first-passed")
+	firstAlone := fs.String("first-alone", "", "the shape on the prepared copy whose first run goes alone, or several with a comma between them: no other run starts and no copy is moved until -first-passed")
 	firstPassed := fs.String("first-passed", "", "with -resume, the reference of the word that the run of -first-alone went well enough for the others to start, given while it still runs or once it has ended")
 	clusterSh := fs.String("cluster-sh", "", "the cluster.sh whose run-job --create makes each Job (required)")
 	image := fs.String("image", "", "the loadtest image the Jobs run, REF@sha256:<digest> (required)")
@@ -8274,8 +8274,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if _, ok := table.shape(cfg.FirstWaveWaits); !ok {
 		return fmt.Errorf("-first-wave-waits %s is no shape of the table", cfg.FirstWaveWaits)
 	}
-	if s, ok := table.shape(cfg.FirstAlone); cfg.FirstAlone != "" && (!ok || s.Copy != tableCopyPrepared) {
-		return fmt.Errorf("-first-alone %s is no shape of the table on the prepared copy", cfg.FirstAlone)
+	for name := range strings.SplitSeq(cfg.FirstAlone, ",") {
+		if s, ok := table.shape(name); cfg.FirstAlone != "" && (!ok || s.Copy != tableCopyPrepared) {
+			return fmt.Errorf("-first-alone names %q, no shape of the table on the prepared copy", name)
+		}
 	}
 	if _, ok := table.shape(cfg.MemorySplit); cfg.MemorySplit != "" && !ok {
 		return fmt.Errorf("-connection-memory-split %s is no shape of the table", cfg.MemorySplit)

@@ -248,6 +248,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 
 	measures = append(measures, judgeDiagnostics(in)...)
 	measures = append(measures, voidMeasures(in.Void)...)
+	measures = append(measures, sqlProxyVoidMeasures(in.SQLProxies)...)
 	measures = append(measures, searchVoidMeasures(in)...)
 	measures = append(measures, writeLimitVoidMeasure(in.CloudSQLIO, in.DiskLimits))
 
@@ -300,6 +301,12 @@ func diagnostic(id string, value float64, unit string) measure {
 
 func judgeDiagnostics(in judgeInput) []measure {
 	var out []measure
+	for _, p := range in.Window.ByScrape {
+		m := diagnostic(measureLastScrapeAfterWindow, p.AfterS, unitSeconds)
+		m.Reason = fmt.Sprintf("the process at %s (%s) logged no complete final metrics line, so its counters are those of its last scrape, %.0f s after the window's end; what it served after that, as it stopped, is not counted",
+			p.Address, p.Pod, p.AfterS)
+		out = append(out, m)
+	}
 	if !in.Window.Unmeasured {
 		for _, class := range in.Families {
 			h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepClass(class))
@@ -1366,20 +1373,24 @@ func voidMeasures(v *voidReadings) []measure {
 		return append(out, unmeasured(measureVoidNoPodCPU, unitRatio, voidPodCPU, compareBelow, "the run names no Dispatch pod of the window, in cgroup.jsonl or envoy-processes.jsonl"))
 	}
 	for _, p := range v.DispatchCPU {
-		id := fmt.Sprintf(measureVoidPodCPUFormat, p.Pod)
-		if p.Unmeasured != "" || p.CoresP95 == nil || p.LimitCores == nil {
-			out = append(out, unmeasured(id, unitRatio, voidPodCPU, compareBelow, p.Pod+": "+p.Unmeasured))
-			continue
-		}
-		share := *p.CoresP95 / *p.LimitCores
-		state := measurePass
-		if share >= voidPodCPU {
-			state = measureFail
-		}
-		out = append(out, measure{ID: id, Value: new(share), Unit: unitRatio, Limit: new(voidPodCPU), Comparison: compareBelow, State: state,
-			Reason: fmt.Sprintf("p95 minute %.3f cores of a %.3f-core limit over %d minutes", *p.CoresP95, *p.LimitCores, p.Minutes)})
+		out = append(out, podCPUVoidMeasure(measureVoidPodCPUFormat, p))
 	}
 	return out
+}
+
+func podCPUVoidMeasure(format string, p podCPUReading) measure {
+	m := measure{ID: fmt.Sprintf(format, p.Pod), Unit: unitRatio, Limit: new(voidPodCPU), Comparison: compareBelow}
+	if p.Unmeasured != "" || p.CoresP95 == nil || p.LimitCores == nil {
+		m.State, m.Reason = measureUnmeasured, p.Pod+": "+p.Unmeasured
+		return m
+	}
+	share := *p.CoresP95 / *p.LimitCores
+	m.Value, m.State = new(share), measurePass
+	if share >= voidPodCPU {
+		m.State = measureFail
+	}
+	m.Reason = fmt.Sprintf("p95 minute %.3f cores of a %.3f-core limit over %d minutes", *p.CoresP95, *p.LimitCores, p.Minutes)
+	return m
 }
 
 const (

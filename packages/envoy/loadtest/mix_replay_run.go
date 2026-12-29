@@ -131,8 +131,8 @@ func (mr *mixRun) presented(req mixRequest) *atomic.Int64 {
 func newMixStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	s := cfg.mixReplay
 	p := &population{name: populationBaseline, mix: cfg.mix, routes: cfg.routes, requests: s.totalPerSecond(),
-		eventStream: eventStream, requestStream: requestStream, sessions: make([]session, s.sessions)}
-	return &step{cfg: cfg, lg: lg, nonce: nonce, pops: []*population{p}, ids: s.sessionIDs()}
+		eventStream: eventStream, requestStream: requestStream, sessions: make([]session, s.registered)}
+	return &step{cfg: cfg, lg: lg, nonce: nonce, pops: []*population{p}, ids: s.registeredIDs(s.sessionIDs())}
 }
 
 func (st *step) prepareMix(ctx context.Context) error {
@@ -186,7 +186,7 @@ func (st *step) mixPlan(base float64, start, winStart, winEnd time.Time) []rateS
 func (st *step) runMix(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
 	mr := st.mix
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: st.newPacer()}
-	d := newMixDrawer(mr.setup, st.ids, st.nonce, func() int64 { return st.marker.Add(1) })
+	d := newMixDrawer(mr.setup, mr.setup.sessionIDs(), st.nonce, func() int64 { return st.marker.Add(1) })
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -812,6 +812,7 @@ type mixRecord struct {
 	Uploads           mixUploadCounts    `json:"uploads"`
 	Edits             mixEditCounts      `json:"edits"`
 	Sessions          int                `json:"sessions"`
+	Registered        int                `json:"registered_sessions"`
 	PollsPerSecond    float64            `json:"polls_per_second"`
 	LiveSockets       mixSocketCounts    `json:"live_sockets"`
 	DocSockets        mixSocketCounts    `json:"doc_sockets"`
@@ -864,7 +865,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		Sockets:  s.sockets,
-		Remapped: mr.remapped.Load(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
+		Remapped: mr.remapped.Load(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
 		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
 		Edits:       s.edits.counts(),
 		LiveSockets: live,
