@@ -581,12 +581,15 @@ export function AskThread({
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
   );
+  const bare = replies.length === 0 && (held || composer === null);
 
   return (
     <section
       aria-label="Replies"
       className={
-        embedded && !framed ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`
+        (embedded && !framed) || bare
+          ? "space-y-3"
+          : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`
       }
       data-ask-thread=""
       data-testid={`thread-${ask.id}`}

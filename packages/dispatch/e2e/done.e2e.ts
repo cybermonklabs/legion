@@ -727,6 +727,34 @@ test("the answered card's act line and record stand at the card body's inset", a
   }
 });
 
+// SLOW(>=2s): a whole Done seed, then one answered card opened at 1440 px.
+test("the answered card draws no replies rule while it holds no reply", async ({ browser }) => {
+  const items = await seedDoneItems();
+  const { context, page } = await aliceAt(browser, WIDE);
+  try {
+    await page.goto("/?show=done");
+    await selectRow(page, items.browser);
+    const card = answerCard(page, items.browser);
+    await expect(agreeOf(card)).toBeVisible();
+    const replies = await card.evaluate((node) => {
+      const section = node.querySelector("[data-ask-thread]");
+      if (section == null) throw new Error("the answered card draws no replies section");
+      return {
+        borderTop: getComputedStyle(section).borderTopWidth,
+        height: Math.round(section.getBoundingClientRect().height),
+        reply: node.querySelector("[data-held-foot] textarea") !== null,
+      };
+    });
+    expect(replies, "an empty replies section draws no rule and takes no room").toEqual({
+      borderTop: "0px",
+      height: 0,
+      reply: true,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
 // If this test fails because it is brittle, delete it.
 test("done items at 1440x900", async ({ browser }) => {
