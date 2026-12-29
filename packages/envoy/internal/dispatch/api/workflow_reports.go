@@ -1205,11 +1205,6 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	return receipt, nil
 }
 
-type runReportRead struct {
-	report.Receipt
-	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
-}
-
 func (s *server) retainAssignedSideReview(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, afterReceipt string, author model.Actor) (bool, any, error) {
 	pull, place := input.PullRequest, launch.Placement
 	if pull == nil || place == nil || place.PullRequest <= 0 || pull.Number == place.PullRequest ||
@@ -1294,6 +1289,20 @@ func checkReportHandoffText(body string) error {
 		}
 	}
 	return nil
+}
+
+type runReportRead struct {
+	report.Receipt
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
+}
+
+func newRunReportRead(receipt *report.Receipt, reader *displayTreeReader) *runReportRead {
+	if receipt == nil {
+		return nil
+	}
+	read := &runReportRead{Receipt: *receipt}
+	shapeHandoffBody(reader, read.Body, &read.FieldTrees)
+	return read
 }
 
 func (s *server) getRunReport(w http.ResponseWriter, r *http.Request) {
@@ -1392,9 +1401,8 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point run
 		WriteJSON(w, http.StatusOK, *point.Answer)
 		return
 	}
-	read := runReportRead{Receipt: receipt}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	shapeHandoffBody(reader, read.Body, &read.FieldTrees)
+	read := newRunReportRead(&receipt, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, read)
 }

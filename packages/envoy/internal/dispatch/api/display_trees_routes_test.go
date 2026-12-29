@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,13 +23,20 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -203,7 +211,11 @@ var storedTextRegistry = []storedTextField{
 	{decisionReading{}, "Text", treeSibling, nil, "GET /api/v1/issues/{key}/decisions", nil},
 	{commentBodyV2{}, "Body", treeSibling, bodyMode, "GET /api/v2/comments/{id}/body", nil},
 	{commentBodyBlockV2{}, "Text", treeSibling, bodyMode, "GET /api/v2/comments/{id}/body", nil},
-	{report.Facts{}, "Body", treeHandoffFields, nil, "the run report reads", nil},
+	{report.Facts{}, "Body", treeHandoffFields, nil, "the run report reads and the workflow read", nil},
+	{report.PlanTask{}, "Text", treeSibling, nil, "the workflow read's plan and the finished plans of a project", nil},
+	{report.PlanTask{}, "RolePrompt", treeSibling, nil, "the workflow read's plan and the finished plans of a project", nil},
+	{report.AttemptPlanTask{}, "Text", treeSibling, nil, "the workflow read's attempts", nil},
+	{report.AttemptPlanTask{}, "RolePrompt", treeSibling, nil, "the workflow read's attempts", nil},
 	{lensRead{}, "Verdict", treeSibling, nil, "GET /api/v1/lenses", nil},
 	{lensFindingRead{}, "Text", treeSibling, nil, "GET /api/v1/lenses", nil},
 	{lensReadKind{}, "Words", treeSibling, nil, "GET /api/v1/lenses", nil},
@@ -229,6 +241,10 @@ type plainTextField struct {
 const (
 	plainIssueTitle   = "an issue's title is plain text"
 	plainDocumentName = "a document's name is plain text"
+	plainTaskGuidance = "it is taken out of the task's text or of an attribute, and text_tree draws the text"
+	plainCutWords     = "it is plain words cut from a stored text: a section's heading or a table's cell"
+	plainProgramWords = "a program writes it: a label, a cause, a description or a line of a log"
+	plainUndrawn      = "no page draws it as Markdown"
 )
 
 var plainTextFields = []plainTextField{
@@ -261,6 +277,63 @@ var plainTextFields = []plainTextField{
 	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
 	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
 	{decisionEntry{}, "Question", "the question of an entry is its text, and text_tree draws it"},
+	{report.PlanTaskGuidance{}, "Skills", plainTaskGuidance},
+	{report.PlanTaskGuidance{}, "Docs", plainTaskGuidance},
+	{report.TaskSlot{}, "CancelReason", plainUndrawn},
+	{issueCloseState{}, "Reason", plainUndrawn},
+	{displaymodel.CheckResultSupersession{}, "Reason", plainUndrawn},
+	{displaymodel.CheckResult{}, "Verdict", plainProgramWords},
+	{displaymodel.Decision{}, "Heading", plainCutWords},
+	{model.BlockTableCell{}, "Text", plainCutWords},
+	{artifactSectionChange{}, "Heading", plainCutWords},
+	{artifactSectionChange{}, "AfterHeading", plainCutWords},
+	{model.CheckResultRetracted{}, "Reason", plainUndrawn},
+	{model.CheckCI{}, "Line", plainProgramWords},
+	{model.SpecCheckPredicate{}, "Verdict", plainProgramWords},
+	{model.AskResolution{}, "DispatchWords", plainUndrawn},
+	{displaymodel.SessionAnswerWithTrees{}, "DispatchWords", plainUndrawn},
+	{askRewriteRead{}, "Reason", plainUndrawn},
+	{askRewriteRead{}, "Instructions", plainUndrawn},
+	{decisionEntry{}, "UncertaintyReason", plainUndrawn},
+	{definitionRead{}, "Words", "the words as the person selected them"},
+	{definitionAgent{}, "Question", plainUndrawn},
+	{definitionAgent{}, "Answer", plainUndrawn},
+	{reviewer.Definition{}, "Words", "the words as the person selected them"},
+	{report.Receipt{}, "Reason", plainUndrawn},
+	{report.Facts{}, "RatingReason", plainUndrawn},
+	{report.StepRecord{}, "RatingReason", plainUndrawn},
+	{model.PlanRating{}, "Reason", plainUndrawn},
+	{report.Facts{}, "Verdict", plainProgramWords},
+	{report.ReviewCheckReadiness{}, "Reason", plainProgramWords},
+	{report.TaskCheck{}, "Reason", plainProgramWords},
+	{wire.PendingEntry{}, "Reason", plainUndrawn},
+	{wire.LauncherCredentialResp{}, "Reason", plainUndrawn},
+	{issueCloseRecord{}, "Reason", plainUndrawn},
+	{issueReadV2{}, "StartHoldReason", plainProgramWords},
+	{agentStateRow{}, "MachineLabel", plainProgramWords},
+	{forwardMergesResponse{}, "Reason", plainProgramWords},
+	{GoingAction{}, "Description", plainProgramWords},
+	{goingActionV2{}, "Description", plainProgramWords},
+	{envoy.Session{}, "MachineLabel", plainProgramWords},
+	{model.IssueRouteReach{}, "RouteStatusReason", plainProgramWords},
+	{goingrun.Run{}, "StopReason", plainProgramWords},
+	{deliveryrank.Unread{}, "Reason", plainProgramWords},
+	{legion.RankUnread{}, "Reason", plainProgramWords},
+	{legionBoardColumn{}, "Label", plainProgramWords},
+	{legionBoardWaiting{}, "Reason", plainProgramWords},
+	{mergeBotShadowDifferenceV2{}, "Reason", plainProgramWords},
+	{mergeBotJournalEntryV2{}, "RefusedReason", plainProgramWords},
+	{mergeBotStagingV2{}, "Verdict", plainProgramWords},
+	{mergeBotTreeCheckV2{}, "Verdict", plainProgramWords},
+	{newIssueSettings{}, "Label", plainProgramWords},
+	{routeIndexEntry{}, "Description", plainProgramWords},
+	{routeIndexV2Entry{}, "Description", plainProgramWords},
+	{toolspec.ToolField{}, "Description", plainProgramWords},
+	{searchRecordRead{}, "Words", "the words that a person typed into the search"},
+	{searchRecordRead{}, "FallbackReason", plainProgramWords},
+	{model.SpecCheckRunRead{}, "Reason", plainProgramWords},
+	{specform.Finding{}, "Excerpt", "the words of a spec that its form check quotes, taken out as plain words"},
+	{specFormUnread{}, "Line", "the line of a spec that its form check could not read, quoted as written"},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {
@@ -314,6 +387,69 @@ func plainTextProblems(fields []plainTextField) []string {
 	}
 	sort.Strings(problems)
 	return problems
+}
+
+var wordsThatNameAText = []string{
+	"text", "body", "reason", "question", "answer", "description", "words", "prompt", "instructions", "verdict", "excerpt", "heading", "label", "line",
+}
+
+// TestEachTextOfAReadHasATreeOrAReason fails for a field of a read's answer that is named as a text
+// is and stands neither in storedTextRegistry nor in plainTextFields, so a read cannot start to send
+// a stored text without its tree unnoticed.
+func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
+	t.Parallel()
+	judged := map[string]bool{}
+	judge := func(row any, field string) {
+		holder := reflect.TypeOf(row)
+		held, _ := holder.FieldByName(field)
+		for _, position := range held.Index[:len(held.Index)-1] {
+			holder = holder.Field(position).Type
+			for holder.Kind() == reflect.Pointer {
+				holder = holder.Elem()
+			}
+		}
+		judged[holder.String()+"."+field] = true
+	}
+	for _, entry := range storedTextRegistry {
+		judge(entry.row, entry.field)
+	}
+	for _, entry := range plainTextFields {
+		judge(entry.row, entry.field)
+	}
+	unjudged := map[string]string{}
+	for _, route := range (&server{}).routes() {
+		read := route.Method + " " + route.Pattern
+		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
+			continue
+		}
+		shape := route.shape()
+		bodies := []any{shape.Response}
+		for _, answer := range shape.Also {
+			bodies = append(bodies, answer.Body)
+		}
+		walked := map[reflect.Type]bool{}
+		for _, body := range bodies {
+			if body == nil {
+				continue
+			}
+			walkAnswerObjects(reflect.TypeOf(body), walked, func(_ reflect.Type, members map[string]reflect.StructField, holders map[string]reflect.Type) {
+				for name, member := range members {
+					held := member.Type
+					for held.Kind() == reflect.Pointer || held.Kind() == reflect.Slice {
+						held = held.Elem()
+					}
+					field := holders[name].String() + "." + member.Name
+					if held.Kind() == reflect.String && member.Tag.Get("enum") == "" && !judged[field] &&
+						slices.Contains(wordsThatNameAText, name[strings.LastIndexByte(name, '_')+1:]) {
+						unjudged[field] = read
+					}
+				}
+			})
+		}
+	}
+	for _, field := range slices.Sorted(maps.Keys(unjudged)) {
+		t.Errorf("%s answers %s, which has no entry in storedTextRegistry and no reason in plainTextFields", unjudged[field], field)
+	}
 }
 
 func walkAnswerObjects(row reflect.Type, walked map[reflect.Type]bool, visit func(reflect.Type, map[string]reflect.StructField, map[string]reflect.Type)) {
@@ -564,6 +700,10 @@ var relatedAsked = map[string]any{
 }
 
 var storedTextReads = map[string]storedTextRead{
+	workflowStoredTextRead: {
+		also: []string{"/api/v2/issues/$plannedIssue/workflow"},
+		why:  "the drive's plan is the default steps, whose tasks have no words of a document",
+	},
 	relatedRead: {
 		target: "/api/v1/projects/$project/related",
 		body:   relatedAsked,
@@ -749,6 +889,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 				continue
 			}
 			read.target = drive.target
+			if drive.stepReportTarget != "" {
+				read.also = append(slices.Clone(read.also), drive.stepReportTarget)
+			}
 		}
 		targets := make([]string, 0, 1+len(read.also))
 		for _, at := range append([]string{read.target}, read.also...) {
@@ -1343,6 +1486,14 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		add(child(payload, "suggestion"), "payload.suggestion", "replace_with", pmdoc.DisplayBody)
 		add(payload, "payload", "ask_question", pmdoc.DisplayLatest)
 		replyBlock()
+	case "plan.recorded":
+		tasks, _ := payload["tasks"].([]any)
+		for index, raw := range tasks {
+			task, _ := raw.(map[string]any)
+			at := "payload.tasks." + strconv.Itoa(index)
+			add(task, at, "text", pmdoc.DisplayLatest)
+			add(task, at, "role_prompt", pmdoc.DisplayLatest)
+		}
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
 		if child(payload, "reply_block") != nil {
@@ -1359,7 +1510,7 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		add(child(payload, "components"), "payload.components", "reason", pmdoc.DisplayLatest)
 	case "architecture.synced", "artifact.created", "artifact.version", "handoff.recorded",
 		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
+		"priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
 		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":

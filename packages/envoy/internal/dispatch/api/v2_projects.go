@@ -293,7 +293,14 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(finished.Issues, query.pageQuery))
+	listed := pageOf(finished.Issues, query.pageQuery)
+	if wantsDisplayTrees(r) {
+		WriteJSON(w, http.StatusOK, page[finishedIssueRead]{
+			Items: finishedIssueReads(listed.Items), Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset,
+		})
+		return
+	}
+	WriteJSON(w, http.StatusOK, listed)
 }
 
 type architectureSourcesV2Query struct {

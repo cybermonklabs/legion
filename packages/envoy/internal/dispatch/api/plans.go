@@ -1026,6 +1026,12 @@ func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 	if filter.Limit > 0 {
 		read.Total, read.FinishedTotal = &finished.Total, &finished.FinishedTotal
 	}
+	if wantsDisplayTrees(r) {
+		WriteJSON(w, http.StatusOK, projectPlansRead{
+			Project: read.Project, Issues: finishedIssueReads(read.Issues), Total: read.Total, FinishedTotal: read.FinishedTotal,
+		})
+		return
+	}
 	WriteJSON(w, http.StatusOK, read)
 }
 

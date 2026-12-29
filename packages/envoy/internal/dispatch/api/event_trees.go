@@ -61,6 +61,8 @@ func eventTextsReader(eventType string) func(raw json.RawMessage, visit eventTex
 		return renameEventPayloadTexts
 	case "issue.created", "issue.updated", "issue.closed":
 		return issueEventPayloadTexts
+	case model.PlanRecordedEventType:
+		return planEventPayloadTexts
 	}
 	switch family, _, _ := strings.Cut(eventType, "."); family {
 	case "ask":

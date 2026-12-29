@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -29,11 +27,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"of its newest run name them, each null where they name none. planned_or_rated=true keeps only an " +
 			"issue with a plan or at least one rating, and total then counts those alone. It writes nothing, and a " +
 			"read-only token may call it. limit 1 to 200 (default 50) and offset. 404 " +
-			"PROJECT_NOT_FOUND for a project that does not exist.",
+			"PROJECT_NOT_FOUND for a project that does not exist. With Dispatch-Trees: 1, text_tree and role_prompt_tree stand beside a " +
+			"plan task's text and role_prompt.",
 		Handler:  s.listProjectPlansV2,
 		Resource: "plans", Kind: kindCollection, TimeFields: []string{"closed_at"},
 		Query:    projectPlansV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.FinishedIssue]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[finishedIssueRead]{}},
 		Refusals: listRefusals(projectMissingRefusal),
 	}
 })

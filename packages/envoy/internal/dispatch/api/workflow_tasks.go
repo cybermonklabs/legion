@@ -36,6 +36,7 @@ type issueWorkflowSnapshot struct {
 
 type issueWorkflowRead struct {
 	issueWorkflowSnapshot
+	Plan     *planRecordRead        `json:"plan"`
 	Attempts []workflowAttemptRead  `json:"attempts" nullable:"false"`
 	People   workflowPeopleRead     `json:"people"`
 	Asks     []workflowIssueAskRead `json:"asks" nullable:"false"`
@@ -43,7 +44,8 @@ type issueWorkflowRead struct {
 
 type workflowAttemptRead struct {
 	report.TaskAttempt
-	Report *runReportRead `json:"report,omitempty"`
+	Definition attemptPlanTaskRead `json:"definition"`
+	Report     *runReportRead      `json:"report,omitempty"`
 }
 
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -90,17 +92,17 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		trees := builtDisplayTrees(true)
 		read := issueWorkflowRead{
 			issueWorkflowSnapshot: answer,
+			Plan:                  newPlanRecordRead(answer.Plan, trees),
 			Attempts:              make([]workflowAttemptRead, len(answer.Attempts)),
 			People:                newWorkflowPeopleRead(answer.People, trees),
 			Asks:                  make([]workflowIssueAskRead, len(answer.Asks)),
 		}
 		for index, attempt := range answer.Attempts {
-			read.Attempts[index].TaskAttempt = attempt
-			if attempt.Report != nil {
-				shaped := &runReportRead{Receipt: *attempt.Report}
-				shapeHandoffBody(trees, shaped.Body, &shaped.FieldTrees)
-				read.Attempts[index].Report = shaped
-			}
+			line := &read.Attempts[index]
+			line.TaskAttempt = attempt
+			line.Definition.AttemptPlanTask = attempt.Definition
+			line.Definition.shape(trees)
+			line.Report = newRunReportRead(attempt.Report, trees)
 		}
 		for index, ask := range answer.Asks {
 			if wait := ask.Wait; wait != nil {

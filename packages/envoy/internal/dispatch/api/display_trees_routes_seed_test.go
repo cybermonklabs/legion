@@ -29,6 +29,7 @@ func newStoredTextWorld(t *testing.T) *driveWorld {
 	world.seedReportReads(t)
 	world.seedWorkflowReads(t)
 	world.seedWorkflowStoredTexts(t)
+	world.seedPlanStoredTexts(t)
 	world.seedStoredTexts(t)
 	run, err := world.rig.served.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: drivePerson}, "",
 		"Which ledger does the **page** draw its rows from?")
@@ -78,6 +79,34 @@ func (w *driveWorld) answersCursorBeforeAnAnswer(t *testing.T) string {
 		return fmt.Sprintf("%d changed", len(changed)), len(changed) > 0
 	})
 	return url.QueryEscape(cursor)
+}
+
+func (w *driveWorld) seedPlanStoredTexts(t *testing.T) {
+	t.Helper()
+	const token = "plan-text-fixture-daemon"
+	daemon := newBrokerCaller(t)
+	tour := &routeTour{handler: w.rig.handler, brokerTokens: w.rig.broker}
+	tour.brokerSays(token, liveDaemonTokenOf(daemon.jkt, w.values["project"]))
+	planned := func(title string) (rig taskWorkflowRig, task string) {
+		issue := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": w.values["project"], "title": title, "force": true,
+		}, http.StatusCreated))
+		rig = taskWorkflowRig{routeTour: tour, issue: issue, daemon: tourCaller{Token: token, Broker: daemon}}
+		document := createIssueDocument(t, w.rig.handler, issue.Key, "plan.md",
+			":::plan_role{#prober type=\"testing\" model=\"fixture-unavailable\"}\nProbe the **built** page.\n:::\n\n"+
+				":::plan_task{#audit role=\"prober\" agent=\"probe-team\"}\nCheck that the *page* draws `each` row.\n:::\n")
+		wantStatus(t, "select the plan whose task and role have words", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
+			"tasks": []map[string]any{{"id": "audit", "role": "prober", "type": "testing", "agent": "probe-team", "model": "fixture-unavailable"}},
+		}), http.StatusOK)
+		return rig, document.RefKey + "#audit@1"
+	}
+	taken, task := planned("A plan task that has words is taken")
+	wantStatus(t, "take the task that has words", taken.call(t, http.MethodPost, "/tasks/"+url.PathEscape(task)+"/take",
+		taken.daemon, takeTaskBody(uuid.NewString(), uuid.NewString(), taken.revision(t, "audit"))), http.StatusOK)
+	w.values["plannedIssue"] = taken.issue.Key
+	finished, _ := planned("Finished work whose plan has words")
+	closeIssue(t, w.rig.handler, finished.issue.Key)
 }
 
 func (w *driveWorld) seedWorkflowStoredTexts(t *testing.T) {
