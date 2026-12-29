@@ -63,6 +63,7 @@ function dispatchListeners(): HarnessListener[] {
       id: "dispatch",
       key: "dispatch",
       name: "the Dispatch server",
+      env: { DISPATCH_E2E_NO_TEST_HOOKS: serversHaveTestHooks ? "0" : "1" },
     } as const;
     if (serversHaveTestHooks) return [server];
     // Each reset restarts a server without hooks. Given no key, a server makes a new one at each
@@ -70,7 +71,7 @@ function dispatchListeners(): HarnessListener[] {
     return [
       {
         ...server,
-        env: { DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: harnessSigningKey },
+        env: { ...server.env, DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: harnessSigningKey },
         heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_PORT" },
       },
     ];
@@ -94,6 +95,7 @@ function dispatchListeners(): HarnessListener[] {
   const inputs = (name: string, webDist: string | undefined, binary: string | undefined) => ({
     ...signInInputs,
     ...rumInputs,
+    DISPATCH_E2E_NO_TEST_HOOKS: serversHaveTestHooks ? "0" : "1",
     DISPATCH_E2E_PROCESS_NAME: name,
     ...(webDist ? { DISPATCH_E2E_SERVER_WEB_DIST: webDist } : {}),
     ...(binary ? { DISPATCH_E2E_SERVER_BIN: binary } : {}),
