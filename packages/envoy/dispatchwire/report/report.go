@@ -111,6 +111,9 @@ type Confirmation struct {
 	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty"`
 	PrecedingReview  *Receipt          `json:"preceding_review,omitempty"`
 	ReportWriteRoute string            `json:"report_write_route,omitempty" enum:"reports"`
+	// HiddenFromProject is no part of Placement: a daemon compares the places of two confirmations, and
+	// a pull request that is hidden between them has not moved.
+	HiddenFromProject bool `json:"hidden_from_project,omitempty"`
 }
 
 const (

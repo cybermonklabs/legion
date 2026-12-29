@@ -1774,6 +1774,13 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, closeRepo, mergeCommit, childCommit)
 	wantBases(t, "the child's check uses the terminal pull's protected merge", readAfterMerge(t, child.handler, child.issue)["d1"],
 		branchBasis("main", mergeCommit))
+	for _, sees := range []bool{true, false} {
+		ctx := workflowstore.WithDependencyVisibility(t.Context(), func(string, bool) bool { return sees })
+		merges, err := workflowstore.ChildContainingMerges(ctx, child.database.Pool, child.issue, closeRepo)
+		if err != nil || (len(merges) == 1) != sees {
+			t.Fatalf("a reader who may see the parent=%t got the merges %+v, %v", sees, merges, err)
+		}
+	}
 	wantCloseRefused(t, child.close(t, child.daemon, uuid.NewString(), child.revision(t)), apicode.CloseCheckPending, "d1")
 	recordAfterMerge(t, child.handler, child.issue, check, "tester", "pass", mergeCommit)
 	request := uuid.NewString()

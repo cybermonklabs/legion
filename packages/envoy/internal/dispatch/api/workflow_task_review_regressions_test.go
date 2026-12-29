@@ -274,22 +274,7 @@ func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {
 		t.Fatalf("plan did not bind the two real foreign inputs before the privacy change: %+v", needs)
 	}
 	project := legionProjectOf(private.issue.Key)
-	ctx := t.Context()
-	tx, err := tour.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, tour.served.deps.Events, project, "alice", actor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, tour.served.deps.Events, project, model.ProjectPrivate, actor); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	makeSightProjectPrivate(t, tour, project)
 	wantStatus(t, "the waiting daemon cannot see the now-private input issue", private.call(t, http.MethodGet, "/workflow", waiter.daemon, nil), http.StatusNotFound)
 	for _, reader := range []tourCaller{waiter.daemon, outageByItsDaemon(t, tour, other.project(t), nil).As} {
 		snapshot, body := read(reader)
@@ -306,6 +291,140 @@ func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {
 	approved, _ := read(tourPerson("alice"))
 	if !reflect.DeepEqual(approved.Plan, before.Plan) {
 		t.Errorf("the authorized reader's selected plan changed when another reader lost scope: before=%+v after=%+v", before.Plan, approved.Plan)
+	}
+}
+
+func TestAHiddenTasksResultReleasesTheTaskThatNeedsIt(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
+	hidden := newDependencyPlanIssue(t, tour, "work")
+	consumer := newDependencyPlanIssue(t, tour, "work")
+	const repository = "example/hidden-source"
+	commit := strings.Repeat("ab", 20)
+	source := graphTask("work")
+	source["repository"] = repository
+	wantStatus(t, "select the needed task", tour.serve(hidden.selection(t, uuid.NewString(), 2, source)), http.StatusOK)
+	wantStatus(t, "need it while it is visible", tour.serve(consumer.selection(t, uuid.NewString(), 2,
+		graphTask("work", hidden.need("work")))), http.StatusOK)
+	makeSightProjectPrivate(t, tour, legionProjectOf(hidden.issue.Key))
+	read := func() workflowstore.TaskWorkflow {
+		t.Helper()
+		response := wantStatus(t, "read the waiting issue as its daemon", consumer.call(t, http.MethodGet, "/workflow", consumer.daemon, nil), http.StatusOK)
+		for _, concealed := range []string{hidden.issue.Key, repository, commit} {
+			if strings.Contains(response.Body.String(), concealed) {
+				t.Fatalf("the daemon's workflow names %s of the hidden task: %s", concealed, response.Body)
+			}
+		}
+		return *decodeBody[issueWorkflowSnapshot](t, response).TaskWorkflow
+	}
+	if slot := taskSlotIn(t, read(), "work"); slot.Ready {
+		t.Fatalf("the task is ready before the hidden task has a result: %+v", slot)
+	}
+	team := uuid.NewString()
+	grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the hidden task", hidden.call(t, http.MethodPost,
+		"/tasks/"+selectedDependencyTaskPath(t, hidden, "work")+"/take", hidden.daemon,
+		takeTaskBody(team, uuid.NewString(), hidden.revision(t, "work"))), http.StatusOK))
+	worker := hidden.worker(t, "session-hidden-input")
+	binding := hidden.confirm(t, grant.Attempt, team, worker)
+	wantStatus(t, "report the hidden task's result", hidden.submit(t, grant.Attempt, binding, worker,
+		report.Facts{Summary: "Finished", Commit: commit, Body: "{}"}), http.StatusOK)
+
+	full := taskSlotIn(t, *readDependencyWorkflow(t, consumer.taskWorkflowRig).TaskWorkflow, "work").DependencyInputs
+	if len(full) != 1 || full[0].Issue != hidden.issue.Key || full[0].Revision != commit {
+		t.Fatalf("a reader of both issues got inputs %+v, want the hidden task's result", full)
+	}
+	slot := taskSlotIn(t, read(), "work")
+	if !slot.Ready || len(slot.DependencyInputs) != 0 {
+		t.Fatalf("the daemon's slot = %+v, want it ready and without the hidden input", slot)
+	}
+	body := takeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+	body["dependency_inputs"] = slot.DependencyInputs
+	taken := decodeBody[taskTakeResult](t, wantStatus(t, "take the task with the inputs that the daemon was shown", consumer.call(t, http.MethodPost,
+		"/tasks/"+selectedDependencyTaskPath(t, consumer, "work")+"/take", consumer.daemon, body), http.StatusOK))
+	if saved := taskAttemptIn(t, *readDependencyWorkflow(t, consumer.taskWorkflowRig).TaskWorkflow, taken.Attempt).Definition.DependencyInputs; !slices.Equal(saved, full) {
+		t.Fatalf("the attempt stored inputs %+v, want all of %+v", saved, full)
+	}
+	consumerWorker := consumer.worker(t, "session-hidden-input-user")
+	consumerBinding := consumer.confirm(t, taken.Attempt, taken.TeamRun, consumerWorker)
+	wantStatus(t, "report the task that used the hidden result", consumer.submit(t, taken.Attempt, consumerBinding, consumerWorker,
+		report.Facts{Summary: "Finished", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK)
+	if attempt := taskAttemptIn(t, read(), taken.Attempt); !attempt.PassStands || len(attempt.Definition.DependencyInputs) != 0 {
+		t.Fatalf("the daemon's attempt = %+v, want a standing pass without the hidden input", attempt)
+	}
+}
+
+func TestANewNeedOnAHiddenTaskIsRefusedAsOneOnAMissingTask(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
+	hidden := newDependencyPlanIssue(t, tour, "work")
+	retaining := newDependencyPlanIssue(t, tour, "work")
+	consumer := newDependencyPlanIssue(t, tour, "work")
+	importing := defaultDependencyIssue(t, tour)
+	wantStatus(t, "need the task while it is visible", tour.serve(retaining.selection(t, uuid.NewString(), 2,
+		graphTask("work", hidden.need("work")))), http.StatusOK)
+	held := func() []workflowstore.TaskNeed {
+		t.Helper()
+		return readDependencyWorkflow(t, retaining.taskWorkflowRig).Plan.Tasks[0].QualifiedNeeds
+	}
+	before := held()
+	if len(before) != 1 || before[0].Issue != hidden.issue.Key || before[0].TaskKey == "" {
+		t.Fatalf("the visible need bound %+v, want the task of %s", before, hidden.issue.Key)
+	}
+	editToVersion(t, tour.handler, consumer.issue.Document, 2, map[string]any{
+		"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
+	})
+	makeSightProjectPrivate(t, tour, legionProjectOf(hidden.issue.Key))
+	missing := legionProjectOf(hidden.issue.Key) + "-4040"
+	planBody := func(version, generation int, need workflowstore.TaskNeed) map[string]any {
+		return map[string]any{"source": "owner", "artifact_id": consumer.issue.Document, "version": version, "generation": generation,
+			"tasks": []map[string]any{graphTask("work", need.Reference)}}
+	}
+	for _, write := range []struct {
+		name string
+		send func(t *testing.T, need workflowstore.TaskNeed) *httptest.ResponseRecorder
+	}{
+		{"select a plan", func(t *testing.T, need workflowstore.TaskNeed) *httptest.ResponseRecorder {
+			return consumer.call(t, http.MethodPut, "/plans/"+uuid.NewString(), consumer.daemon, planBody(1, 2, need))
+		}},
+		{"select a plan over v1", func(t *testing.T, need workflowstore.TaskNeed) *httptest.ResponseRecorder {
+			return consumer.serve(consumer.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPut,
+				Pattern: "/api/v1/issues/" + consumer.issue.Key + "/plans/" + uuid.NewString()}},
+				tourRequest{As: consumer.daemon, Body: planBody(1, 2, need)}, ""))
+		}},
+		{"save a later version of the selected plan", func(t *testing.T, need workflowstore.TaskNeed) *httptest.ResponseRecorder {
+			return consumer.call(t, http.MethodPut, "/plans/"+consumer.plan, consumer.daemon, planBody(2, 1, need))
+		}},
+		{"import a plan", func(t *testing.T, need workflowstore.TaskNeed) *httptest.ResponseRecorder {
+			task := graphTask("work", need.Reference)
+			task["qualified_needs"] = []workflowstore.TaskNeed{need}
+			return importing.call(t, http.MethodPut, "/workflow/import", importing.daemon, map[string]any{
+				"import_id": uuid.NewString(), "attempts": []map[string]any{},
+				"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 2, "tasks": []map[string]any{task}},
+			})
+		}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			onHidden := write.send(t, before[0])
+			absent := before[0]
+			absent.Issue = missing
+			absent.Reference = strings.Replace(absent.Reference, hidden.issue.Key, missing, 1)
+			onMissing := write.send(t, absent)
+			if onHidden.Code != http.StatusBadRequest || onMissing.Code != onHidden.Code ||
+				strings.ReplaceAll(onHidden.Body.String(), hidden.issue.Key, missing) != onMissing.Body.String() {
+				t.Fatalf("a need on the hidden task answered %d %s, one on a missing task %d %s; want one refusal",
+					onHidden.Code, onHidden.Body, onMissing.Code, onMissing.Body)
+			}
+			if !strings.Contains(onHidden.Body.String(), "missing, inaccessible or not an executable task") {
+				t.Fatalf("the write was refused before its need was read: %s", onHidden.Body)
+			}
+		})
+	}
+	wantStatus(t, "select another plan with the need that the last one holds", tour.serve(retaining.selection(t, uuid.NewString(), 3,
+		graphTask("work", hidden.need("work")))), http.StatusOK)
+	if after := held(); !slices.Equal(after, before) {
+		t.Fatalf("the stored need became %+v, want %+v", after, before)
 	}
 }
 

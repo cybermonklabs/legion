@@ -136,8 +136,8 @@ type TaskWorkflow struct {
 
 // OpeningGitHubReference records the native import's original GitHub subject.
 type OpeningGitHubReference struct {
-	Repository   string `json:"repository"`
-	Number       int    `json:"number"`
+	Repository   string `json:"repository,omitempty"`
+	Number       int    `json:"number,omitempty"`
 	Kind         string `json:"kind,omitempty"`
 	RepositoryID int64  `json:"repository_id,omitempty" minimum:"1"`
 	PullID       int64  `json:"pull_id,omitempty" minimum:"1"`
@@ -305,20 +305,21 @@ type TaskCheckSet struct {
 
 // TaskPull holds an attributed pull request's exact base and head, and its merge when known.
 type TaskPull struct {
-	Repository      string           `json:"repository"`
-	Number          int              `json:"number"`
-	RepositoryID    int64            `json:"repository_id,omitempty" minimum:"1"`
-	PullID          int64            `json:"pull_id,omitempty" minimum:"1"`
-	Head            string           `json:"head"`
-	Merge           string           `json:"merge,omitempty"`
-	State           string           `json:"state"`
-	Base            string           `json:"base"`
-	BaseCommit      string           `json:"base_commit,omitempty"`
-	Protected       bool             `json:"protected"`
-	HeadRepository  string           `json:"head_repository,omitempty"`
-	OriginalAuthor  string           `json:"original_author,omitempty"`
-	OriginalBranch  string           `json:"original_branch,omitempty"`
-	GitHubReadiness *GitHubReadiness `json:"github_readiness,omitempty"`
+	Repository        string           `json:"repository"`
+	Number            int              `json:"number"`
+	RepositoryID      int64            `json:"repository_id,omitempty" minimum:"1"`
+	PullID            int64            `json:"pull_id,omitempty" minimum:"1"`
+	Head              string           `json:"head"`
+	Merge             string           `json:"merge,omitempty"`
+	State             string           `json:"state"`
+	Base              string           `json:"base"`
+	BaseCommit        string           `json:"base_commit,omitempty"`
+	Protected         bool             `json:"protected"`
+	HeadRepository    string           `json:"head_repository,omitempty"`
+	OriginalAuthor    string           `json:"original_author,omitempty"`
+	OriginalBranch    string           `json:"original_branch,omitempty"`
+	GitHubReadiness   *GitHubReadiness `json:"github_readiness,omitempty"`
+	HiddenFromProject bool             `json:"hidden_from_project,omitempty"`
 }
 
 // TaskDefect connects delivered work to the receipt that found a defect in it.

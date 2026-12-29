@@ -541,7 +541,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 					t.Fatalf("the exact tester slot did not reopen: %+v", slot)
 				}
 				if !slot.Ready {
-					raw, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, reopened.Project), f.database.Pool, f.issue.Key)
+					raw, err := workflowstore.ReadTaskWorkflow(ctx, f.database.Pool, f.issue.Key)
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -1,8 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +24,7 @@ type preparedPlacementFixture struct {
 	body                            map[string]any
 	queued                          map[string]any
 	importID, planID, attempt, team string
+	branch                          string
 	want                            report.Placement
 }
 
@@ -30,6 +34,7 @@ func newPreparedPlacementFixture(t *testing.T) preparedPlacementFixture {
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), preparedFixtureRepo)
 	f := preparedPlacementFixture{
 		taskWorkflowRig: rig, importID: uuid.NewString(), planID: uuid.NewString(), attempt: uuid.NewString(), team: uuid.NewString(),
+		branch: "legion/" + rig.issue.Key + ".d",
 		want: report.Placement{Workspace: "issue", PlaceKey: rig.issue.Key, Repository: preparedFixtureRepo,
 			Revision: preparedFixtureHead, PullRequest: preparedPlacementNumber},
 	}
@@ -60,6 +65,40 @@ func newPreparedPlacementFixture(t *testing.T) preparedPlacementFixture {
 func (f preparedPlacementFixture) importWorkflow(t *testing.T, events int) {
 	t.Helper()
 	checkImportReceipt(t, f.call(t, http.MethodPut, "/workflow/import", f.daemon, f.body), f.importID, f.planID, events)
+}
+
+// reportSource makes the input's report name the prepared pull at its head.
+func (f preparedPlacementFixture) reportSource() {
+	source := f.body["attempts"].([]map[string]any)[0]
+	source["launches"].([]map[string]any)[0]["agent_key"] = "implementer"
+	sent := source["report"].(map[string]any)
+	sent["commit"], sent["pull_request"] = f.want.Revision, report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest}
+}
+
+// reviewIsCurrent makes the queued attempt an earlier version's approval of the input's work, and returns the review's id.
+func (f preparedPlacementFixture) reviewIsCurrent(t *testing.T) string {
+	t.Helper()
+	delete(f.queued, "prepared_placement")
+	f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["attests"] = []string{"i"}
+	worker := f.worker(t, "session-imported-reviewer")
+	handoff := handoffIDOf(t, wantCreated(t, "write the legacy review handoff",
+		postHandoff(t, f.handler, f.issue.Key, "review", `{"summary":"Reviewed the change"}`)))
+	f.reportSource()
+	source := f.body["attempts"].([]map[string]any)[0]
+	f.queued["legacy_task"], f.queued["legacy_place"], f.queued["legacy_review_id"] = "d", 1, importedPullReview
+	f.queued["inputs"] = []map[string]any{{"attempt": source["id"], "attests": true}}
+	f.queued["launches"] = []map[string]any{{
+		"number": 1, "session": worker.Token, "retired": true,
+		"binding_id": uuid.NewString(), "agent_key": "reviewer", "placement": f.want,
+	}}
+	review := uuid.NewString()
+	f.queued["report"] = map[string]any{
+		"id": review, "issue": f.issue.Key, "run": f.attempt, "launch": 1,
+		"session": worker.Token, "status": report.Historical, "summary": "Reviewed the change",
+		"verdict": "pass", "commit": f.want.Revision, "pull_request": report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest},
+		"handoff_id": handoff, "handoff_version": 1,
+	}
+	return review
 }
 
 func (f preparedPlacementFixture) savedImport(t *testing.T) string {
@@ -117,7 +156,7 @@ func (f preparedPlacementFixture) observePull(t *testing.T, repository, head, st
 	t.Helper()
 	at := time.Now().UTC()
 	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
-		Repo: preparedFixtureRepo, Number: preparedPlacementNumber, HeadSHA: head, HeadRef: "legion/" + f.issue.Key + ".d",
+		Repo: preparedFixtureRepo, Number: preparedPlacementNumber, HeadSHA: head, HeadRef: f.branch,
 		BaseRef: "main", State: state, IssueKey: owner, AttributionComplete: attributed, AttributionSource: "branch",
 		VerifiedHeadRepository: repository, EventAt: &at, CheckedAt: &at, URL: "https://github.com/acme/widgets/pull/47",
 	}); err != nil {
@@ -187,25 +226,9 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPreparedPlacementFixture(t)
-			delete(f.queued, "prepared_placement")
-			plan := f.body["plan"].(map[string]any)
-			plan["tasks"].([]map[string]any)[1]["attests"] = []string{"i"}
-			const legacyReviewID = 438
-			worker := f.worker(t, "session-imported-reviewer")
-			handoff := handoffIDOf(t, wantCreated(t, "write the legacy review handoff",
-				postHandoff(t, f.handler, f.issue.Key, "review", `{"summary":"Reviewed the change"}`)))
-			pull := report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest}
-			source := f.body["attempts"].([]map[string]any)[0]
-			source["launches"].([]map[string]any)[0]["agent_key"] = "implementer"
-			sourceReport := source["report"].(map[string]any)
-			sourceReport["commit"], sourceReport["pull_request"] = f.want.Revision, pull
+			review := f.reviewIsCurrent(t)
 			f.queued["current"] = tc.current
-			f.queued["legacy_task"], f.queued["legacy_place"], f.queued["legacy_review_id"] = "d", 1, legacyReviewID
-			f.queued["inputs"] = []map[string]any{{"attempt": source["id"], "attests": true}}
-			imported := []map[string]any{{
-				"number": 1, "session": worker.Token, "retired": true,
-				"binding_id": uuid.NewString(), "agent_key": "reviewer", "placement": f.want,
-			}}
+			imported := f.queued["launches"].([]map[string]any)
 			if tc.relaunched {
 				relaunch := f.worker(t, "session-relaunched-reviewer")
 				imported = append(imported, map[string]any{
@@ -214,21 +237,14 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 				})
 			}
 			f.queued["launches"] = imported
-			review := uuid.NewString()
-			f.queued["report"] = map[string]any{
-				"id": review, "issue": f.issue.Key, "run": f.attempt, "launch": 1,
-				"session": worker.Token, "status": report.Historical, "summary": "Reviewed the change",
-				"verdict": "pass", "commit": f.want.Revision, "pull_request": pull,
-				"handoff_id": handoff, "handoff_version": 1,
-			}
 			f.observePull(t, f.want.Repository, f.want.Revision, "open", &f.issue.Key, true)
 			f.importWorkflow(t, 1)
 			frozen := f.savedImport(t)
 			f.importWorkflow(t, 0)
 			got := f.readAttempt(t)
 			var reviewID int
-			if err := json.Unmarshal(got["legacy_review_id"], &reviewID); err != nil || reviewID != legacyReviewID {
-				t.Fatalf("workflow legacy review = %s (%v), want %d", got["legacy_review_id"], err, legacyReviewID)
+			if err := json.Unmarshal(got["legacy_review_id"], &reviewID); err != nil || reviewID != importedPullReview {
+				t.Fatalf("workflow legacy review = %s (%v), want %d", got["legacy_review_id"], err, importedPullReview)
 			}
 			var launches []struct {
 				Number    int               `json:"number"`
@@ -461,6 +477,127 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 			f.observePull(t, preparedFixtureRepo, preparedMovedHead, "open", &issue, true)
 			wantStatus(t, "refuse reconfirmation after the exact observation moves", f.call(t, http.MethodPut, path, f.daemon, binding), http.StatusConflict)
 			f.launchCount(t, 1)
+		})
+	}
+}
+
+func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
+	repositoryID, pullID := testPullIDs(preparedFixtureRepo, preparedPlacementNumber)
+	type identity struct{ repository, pull int64 }
+	whole, repositoryAlone, pullAlone := identity{repositoryID, pullID}, identity{repository: repositoryID}, identity{pull: pullID}
+	repositoryPath := "/repos/" + preparedFixtureRepo
+	pullPath := fmt.Sprintf("%s/pulls/%d", repositoryPath, preparedPlacementNumber)
+	type answers map[string]http.HandlerFunc
+	failed := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	redirected := func(id int64) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			WriteJSON(w, http.StatusOK, map[string]any{"id": id, "full_name": "acme/widgets-renamed", "default_branch": "main"})
+		}
+	}
+	elsewhere := func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": preparedPlacementNumber,
+			"base": map[string]any{"repo": map[string]any{"id": repositoryID + 1, "full_name": preparedFixtureRepo}}})
+	}
+	for _, tc := range []struct {
+		name, role     string
+		imported, want identity
+		github         answers
+		deferred       int
+		refused        bool
+		reportWaits    bool
+	}{
+		{name: "GitHub answers both ids", want: whole},
+		{name: "GitHub answers the repository's id alone", github: answers{pullPath: failed}, want: repositoryAlone},
+		{name: "GitHub answers neither", github: answers{repositoryPath: failed}},
+		{name: "GitHub's two answers disagree", github: answers{pullPath: elsewhere}, deferred: http.StatusConflict, want: whole},
+		{name: "the import's repository id, and GitHub answers both", imported: repositoryAlone, want: whole},
+		{name: "the import's repository id, and GitHub answers neither", imported: repositoryAlone, github: answers{repositoryPath: failed}, want: repositoryAlone},
+		{name: "the import's repository id, and GitHub's two answers disagree", imported: repositoryAlone, github: answers{pullPath: elsewhere}, deferred: http.StatusConflict, want: whole},
+		{name: "the import's repository id, and its name leads to another repository", imported: repositoryAlone, github: answers{repositoryPath: redirected(repositoryID + 1)}, deferred: http.StatusConflict, want: whole},
+		{name: "the import's repository id, and GitHub answers another", imported: identity{repository: repositoryID + 1}, refused: true},
+		{name: "both of the import's ids, and GitHub answers neither", imported: whole, github: answers{repositoryPath: failed}, want: whole},
+		{name: "both of the import's ids, and the repository has a new name", imported: whole, github: answers{repositoryPath: redirected(repositoryID)}, want: whole},
+		{name: "the import's pull id, and GitHub answers both", imported: pullAlone, want: whole},
+		{name: "the import's pull id, and GitHub answers the repository's alone", imported: pullAlone, github: answers{pullPath: failed}, want: whole, reportWaits: true},
+		{name: "the import's pull id, and GitHub answers neither", imported: pullAlone, github: answers{repositoryPath: failed}, deferred: http.StatusServiceUnavailable, want: whole},
+		{name: "the import's pull id, and GitHub answers another", imported: identity{pull: pullID + 1}, refused: true},
+		{name: "a tester's import with the repository's id alone", role: "tester", imported: repositoryAlone, want: repositoryAlone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPreparedPlacementFixture(t)
+			f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = cmp.Or(tc.role, "implementer")
+			f.serveTaskPullIdentity(preparedFixtureRepo, preparedPlacementNumber)
+			for path, answer := range tc.github {
+				f.github.answer(http.MethodGet, path, answer)
+			}
+			prepared, want := f.want, f.want
+			prepared.RepositoryID, prepared.PullID = tc.imported.repository, tc.imported.pull
+			want.RepositoryID, want.PullID = tc.want.repository, tc.want.pull
+			f.queued["prepared_placement"] = prepared
+			f.importWorkflow(t, 1)
+			binding := f.binding(t)
+			confirm := func(step string, accepted bool) {
+				t.Helper()
+				status := cmp.Or(tc.deferred, http.StatusConflict)
+				if accepted {
+					status = http.StatusOK
+				}
+				response := wantStatus(t, step, f.call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1"+durableReportBind, f.daemon, binding), status)
+				if !accepted {
+					return
+				}
+				if got := decodeBody[report.Confirmation](t, response); got.Placement == nil || *got.Placement != want {
+					t.Fatalf("%s: launch placement = %+v, want %+v", step, got.Placement, want)
+				}
+				f.launchCount(t, 1)
+			}
+			if tc.deferred != 0 {
+				confirm("confirm before GitHub bears the import out", false)
+				f.launchCount(t, 0)
+				tc.deferred = 0
+				f.serveTaskPullIdentity(preparedFixtureRepo, preparedPlacementNumber)
+			}
+			confirm("confirm before the session starts", !tc.refused)
+			if tc.refused {
+				f.launchCount(t, 0)
+				return
+			}
+			confirm("repeat the confirmation", true)
+			worker := f.worker(t, "session-prepared-identity")
+			binding.Session = worker.Token
+			confirm("attach the session", true)
+			f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &f.issue.Key, true)
+			confirm("repeat it once the pull is stored without GitHub's ids", tc.imported == identity{})
+			submit := func(ids identity) *httptest.ResponseRecorder {
+				t.Helper()
+				facts := report.Facts{Summary: "Finished the prepared task", Commit: preparedFixtureHead, Body: "{}", PullRequest: &report.ResultPullRequest{
+					Repository: preparedFixtureRepo, Number: preparedPlacementNumber, RepositoryID: ids.repository, PullID: ids.pull}}
+				if tc.role == "tester" {
+					facts.Verdict = "pass"
+				}
+				return f.submit(t, f.attempt, binding.BindingID, worker, facts)
+			}
+			if tc.reportWaits {
+				wantStatus(t, "report while GitHub still answers the repository's id alone", submit(identity{}), http.StatusServiceUnavailable)
+			}
+			store := func(id identity) {
+				t.Helper()
+				seedExec(t, f.database, "store the pull's ids", `update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
+					where repo = $1 and number = $2`, preparedFixtureRepo, preparedPlacementNumber, id.repository, id.pull)
+			}
+			store(whole)
+			confirm("repeat it once the pull is stored with its ids", true)
+			store(identity{repositoryID, pullID + 1})
+			confirm("repeat it once the number names another pull", tc.want.pull == 0)
+			store(identity{repositoryID + 1, pullID})
+			confirm("repeat it once the name is another repository's", tc.want.repository == 0)
+
+			store(whole)
+			f.serveTaskPullIdentity(preparedFixtureRepo, preparedPlacementNumber)
+			receipt := decodeBody[report.Receipt](t, wantStatus(t, "report from the launch", submit(whole), http.StatusOK))
+			if pull := receipt.PullRequest; receipt.Status != report.Accepted || pull == nil || pull.RepositoryID != repositoryID || pull.PullID != pullID {
+				t.Fatalf("the launch's report is %+v, want it accepted with both ids", receipt)
+			}
 		})
 	}
 }

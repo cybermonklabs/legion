@@ -228,6 +228,10 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if err != nil {
 		return nil, nil, err
 	}
+	answer, err = s.cutTaskWriteAnswer(ctx, tx, writer, target.issue, target.run, answer)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -243,7 +247,8 @@ type runReportPullRead struct {
 	// conflict is whether GitHub's answers for the repository and the pull named different repositories.
 	conflict bool
 	// missing is whether GitHub answered that the pull request does not exist.
-	missing bool
+	missing      bool
+	redirectedTo int64
 }
 
 func (*runReportPullRead) Error() string { return "the workflow write needs a GitHub identity read" }
@@ -271,7 +276,11 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 		answer, err := client.Repository(ctx, token, owner, repo)
 		// A launch records the repository its placement names now. A later report may follow GitHub's
 		// redirect, which names the same repository after a rename or a transfer.
-		if err != nil || answer.ID <= 0 || read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
+		if err != nil || answer.ID <= 0 {
+			return
+		}
+		if read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
+			read.redirectedTo = answer.ID
 			return
 		}
 		read.id.RepositoryID = answer.ID
@@ -524,10 +533,10 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 }
 
 func (s *server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, bindReportLaunch)
+	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, s.bindReportLaunch)
 }
 
-func bindReportLaunch(write *runReportWrite) (any, error) {
+func (s *server) bindReportLaunch(write *runReportWrite) (any, error) {
 	r := write.request
 	input := v2Body[report.Binding](r)
 	id, err := runReportUUID("binding_id", input.BindingID)
@@ -539,7 +548,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if input.TeamRun != "" {
-		return bindTaskLaunch(write, input, number, id)
+		return s.bindTaskLaunch(write, input, number, id)
 	}
 	if !write.writer.provesProjectDaemon(write.project) {
 		return nil, errReportDaemon
@@ -711,7 +720,7 @@ func (s *server) releaseMergerCI(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, write.writer.callerProject), write.tx, write.issue)
+	workflow, err := readTaskWorkflowForWrite(ctx, write.tx, write.issue)
 	if err != nil {
 		return err
 	}
@@ -1116,7 +1125,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return write.keepRefusal(launch.Number, errorf(apicode.RunReportInput, "%s", refused.Message))
 		}
 	} else {
-		taskReport, err = taskReportFor(write, launch, input.Facts)
+		taskReport, err = s.taskReportFor(write, launch, input.Facts)
 		if err != nil {
 			return write.keepRefusal(launch.Number, err)
 		}
@@ -1385,7 +1394,12 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point run
 		}
 		receipt = *point.Answer
 	}
-	WriteJSON(w, http.StatusOK, receipt)
+	answer, err := s.cutTaskWriteAnswer(ctx, pool, writer, target.issue, target.run, receipt)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

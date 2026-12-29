@@ -14,10 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -30,6 +33,7 @@ const (
 	reloadFailurePull      = 41
 	reloadFailureCheck     = "build"
 	reloadFailureOtherRepo = "acme/gadgets"
+	reloadFailureConcealed = "HHH-7-concealed"
 )
 
 type reloadFailureCase struct {
@@ -46,6 +50,9 @@ type reloadFailureCase struct {
 	recipient     string
 	alsoRepos     []string
 	alsoPassed    bool
+	// hidden marks the pull request as one that the project may not see, and gives its title and branch the words of
+	// the issue that hides it.
+	hidden bool
 }
 
 var reloadFailureFailed = [3]string{"no", "fail", "failure"}
@@ -74,6 +81,8 @@ func TestACIFailureDispatchRecordsWhileTheDaemonRunsReachesOneRoleOnce(t *testin
 		{name: "no one hears of a job that ended with no result", roles: []string{"implementer"}, result: [3]string{"no", "no_result", "cancelled"}},
 		{name: "no one hears of a case outside the schema", roles: []string{"implementer"}, result: [3]string{"no", "fail", "outside"}},
 		{name: "no one hears of a failure at another head", roles: []string{"implementer"}, elsewhere: true},
+		{name: "the implementer hears of a hidden pull request by its address", roles: []string{"implementer", "tester"}, hidden: true,
+			recipient: "implementer"},
 		{name: "a restart tells no one again", roles: []string{"implementer"}, restart: true, recipient: "implementer"},
 		{name: "the implementer's running launch hears of it", roles: []string{"implementer"}, running: "implementer",
 			launched: "fix-author", recipient: "implementer"},
@@ -93,7 +102,7 @@ func TestACIFailureDispatchRecordsWhileTheDaemonRunsReachesOneRoleOnce(t *testin
 func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 	r := newBusRig(t)
 	issue := r.key(3)
-	r.seedRoot(r.rootAt(issue, phase.Implementing))
+	seedReloadRoot(r, issue)
 	recordOutboxWrites(t, r.st.Pool())
 	var mu sync.Mutex
 	launch := func(agent claim.Agent) claim.Token {
@@ -134,7 +143,7 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 		}
 		mu.Lock()
 		reads++
-		snapshot := reloadFailureSnapshot(r.cfg.Project, issue, c, failed)
+		snapshot := reloadFailureSnapshot(r, issue, c, failed)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(snapshot); err != nil {
@@ -167,15 +176,14 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 		}
 		return messages
 	}
-	seq := int64(10)
 	publishFailure := func() busEvent {
-		seq++
-		event := r.event(issue, "check.state_changed", seq, busSession, map[string]any{
-			"issue": issue, "repo": liveRepo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": c.result[0],
-			"reason": c.result[1], "ci_case": c.result[2], "checks": []string{reloadFailureCheck}, "roles": []string{},
-			"pull_requests": []int{reloadFailurePull},
+		event := r.storeNext(issue, func(seq int64) busEvent {
+			return r.event(issue, "check.state_changed", seq, busSession, map[string]any{
+				"issue": issue, "repo": liveRepo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": c.result[0],
+				"reason": c.result[1], "ci_case": c.result[2], "checks": []string{reloadFailureCheck}, "roles": []string{},
+				"pull_requests": []int{reloadFailurePull},
+			})
 		})
-		r.store(event)
 		r.publish(event)
 		return event
 	}
@@ -223,6 +231,9 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 		}
 	} else if !strings.HasPrefix(message.Body, want) || !strings.HasSuffix(message.Role, "-"+c.recipient) {
 		t.Fatalf("the daemon told %s %q, want the %s told %q", message.Role, message.Body, c.recipient, want)
+	}
+	if strings.Contains(message.Body, reloadFailureConcealed) {
+		t.Fatalf("the daemon passed on the words of the hidden pull request: %q", message.Body)
 	}
 	key := workflow.TaskCheckFailureKey(issue, liveRepo, reloadFailureHead, reloadFailureCheck, claim.Token(message.Role))
 	if got := marks(); !slices.Equal(got, []string{key}) {
@@ -294,7 +305,7 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 		c.alsoRepos, c.alsoPassed = []string{reloadFailureOtherRepo}, otherPassed
 	}
 	for _, issue := range issues {
-		r.seedRoot(r.rootAt(issue, phase.Implementing))
+		seedReloadRoot(r, issue)
 	}
 	recordOutboxWrites(t, r.st.Pool())
 	var mu sync.Mutex
@@ -305,7 +316,7 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 				continue
 			}
 			mu.Lock()
-			snapshot := reloadFailureSnapshot(r.cfg.Project, issue, c, failed[issue])
+			snapshot := reloadFailureSnapshot(r, issue, c, failed[issue])
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
@@ -339,7 +350,6 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 	r.boot()
 	testwait.Eventually(t, "the daemon's boot to end", func() bool { return len(r.lines("legion daemon started", nil)) == 1 })
 	var want []string
-	seq := int64(10)
 	for _, issue := range issues {
 		mu.Lock()
 		failed[issue] = true
@@ -351,14 +361,13 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 			} else {
 				want = append(want, fmt.Sprintf("%s: The CI job for check %q failed for %s#%d at %s.", issue, reloadFailureCheck, repo, reloadFailurePull+i, reloadFailureHead))
 			}
-			seq++
-			event := r.event(issue, "check.state_changed", seq, busSession, map[string]any{
-				"issue": issue, "repo": repo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": state,
-				"reason": reason, "ci_case": ciCase, "checks": []string{reloadFailureCheck}, "roles": []string{},
-				"pull_requests": []int{reloadFailurePull + i},
-			})
-			r.store(event)
-			r.publish(event)
+			r.publish(r.storeNext(issue, func(seq int64) busEvent {
+				return r.event(issue, "check.state_changed", seq, busSession, map[string]any{
+					"issue": issue, "repo": repo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": state,
+					"reason": reason, "ci_case": ciCase, "checks": []string{reloadFailureCheck}, "roles": []string{},
+					"pull_requests": []int{reloadFailurePull + i},
+				})
+			}))
 		}
 	}
 	slices.Sort(want)
@@ -383,7 +392,19 @@ func testCIFailureKeyScope(t *testing.T, twoIssues, otherPassed bool) {
 	}
 }
 
-func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bool) map[string]any {
+// seedReloadRoot records the issue in the daemon and lets it read the issue's events. The daemon uses no workflow
+// before it has read each event that it missed up to the workflow's revision.
+func seedReloadRoot(r *busRig, issue string) {
+	root := r.rootAt(issue, phase.Implementing)
+	r.seedRoot(root)
+	r.board.feed(issue, root.LastDispatchSeq)
+}
+
+func reloadFailureSnapshot(r *busRig, issue string, c reloadFailureCase, failed bool) map[string]any {
+	project := r.cfg.Project
+	r.board.mu.Lock()
+	last := r.board.lastSeq(issue)
+	r.board.mu.Unlock()
 	revision, state, reason, ciCase, head := int64(900), "unknown", "ci", "", reloadFailureHead
 	if failed {
 		revision, state, reason, ciCase = 1000, c.result[0], c.result[1], c.result[2]
@@ -425,11 +446,15 @@ func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bo
 		}
 		sets = append(sets, map[string]any{"repository": repo, "head": head, "serial": revision, "current": !c.elsewhere,
 			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": st, "reason": re, "ci_case": ca, "event_cursor": revision}}})
-		pulls = append(pulls, map[string]any{"repository": repo, "number": reloadFailurePull + i, "head": reloadFailureHead,
-			"state": "open", "base": "main", "protected": false})
+		pull := map[string]any{"repository": repo, "number": reloadFailurePull + i, "head": reloadFailureHead,
+			"state": "open", "base": "main", "protected": false}
+		if c.hidden {
+			pull["hidden_from_project"], pull["title"], pull["original_branch"] = true, reloadFailureConcealed, reloadFailureConcealed
+		}
+		pulls = append(pulls, pull)
 	}
 	return map[string]any{
-		"issue": issue, "project": project, "revision": revision, "repository": liveRepo, "open": true,
+		"issue": issue, "project": project, "revision": last, "repository": liveRepo, "open": true,
 		"status": "in_progress", "labeled": true,
 		"approval":  map[string]any{"required": false, "approved": true, "revision": revision, "cited": []any{}},
 		"admission": map[string]any{"eligible": true, "rank": nil, "blocked_by": []any{}},
@@ -479,5 +504,73 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 	want := fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.", reloadFailureCheck, pull.Repository, pull.Number, pull.Head)
 	if got := notices(); len(got) != 1 || !strings.HasPrefix(got[0], want) {
 		t.Fatalf("the failed check queued %q, want a notice beginning %q", got, want)
+	}
+}
+
+// A pull request that Dispatch hides from the project reaches its daemon alone, and the daemon passes
+// on its address and commits. The title, the text and the branch can each name the hidden issue.
+func TestARepairOfAHiddenPullRequestIsToldItsAddressAndNoneOfItsWords(t *testing.T) {
+	t.Parallel()
+	const job, log = "Linux / build", "https://example.invalid/runs/123/job/456"
+	const words = reloadFailureConcealed
+	attempt := report.TaskAttempt{ID: custodyTestAttempt, Task: "work", TaskKey: "default/work", Current: true, FixCheck: reloadFailureCheck,
+		Definition: report.AttemptPlanTask{ID: "work", Role: "implementer"}}
+	failure := report.TaskCIFailure{Source: "earlier", Fix: attempt.ID, Round: "round", Repository: liveRepo, Head: reloadFailureHead,
+		Check: reloadFailureCheck, Serial: 1, JobName: new(job), LogURL: new(log)}
+	encoded, err := json.Marshal(report.TaskWorkflow{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Tasks:    []report.TaskSlot{{ID: "work", Key: attempt.TaskKey, Role: "implementer", Attempt: attempt.ID}},
+		Attempts: []report.TaskAttempt{attempt},
+		PullRequests: []report.TaskPull{{Repository: liveRepo, Number: reloadFailurePull, RepositoryID: 100, PullID: 200, Head: reloadFailureHead,
+			State: "open", Base: "main", OriginalBranch: words, OriginalAuthor: words, HiddenFromProject: true}},
+		Checks: []report.TaskCheckSet{{Repository: liveRepo, Head: reloadFailureHead, Serial: 1, Current: true,
+			Checks: []report.TaskCheck{{ID: reloadFailureCheck, State: "no", Reason: "fail", CI: "failure", Cursor: 1}}}},
+		CIFailures: []report.TaskCIFailure{failure}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(encoded, &answer); err != nil {
+		t.Fatal(err)
+	}
+	pull := answer["pull_requests"].([]any)[0].(map[string]any)
+	pull["title"], pull["body"], pull["head_ref"] = words, words, words
+	if encoded, err = json.Marshal(answer); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot dispatch.WorkflowSnapshot
+	if err := json.Unmarshal(encoded, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "work", Role: "implementer"}}}
+
+	brief := renderTaskLaunchBrief(snapshot, snapshot.Attempts[0],
+		store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: custodyTestIssue, Task: "work", Attempt: attempt.ID, Launch: 1}},
+		report.Confirmation{Placement: &report.Placement{Repository: liveRepo, PullRequest: reloadFailurePull, Revision: reloadFailureHead, RepositoryID: 100, PullID: 200}}, false)
+	for _, want := range []string{
+		fmt.Sprintf("Assigned pull request: %s#%d.", liveRepo, reloadFailurePull),
+		fmt.Sprintf("CI check %s failed in %s at revision %s on job %s.\n[Job log](%s)", reloadFailureCheck, liveRepo, reloadFailureHead, job, log),
+	} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("the repair's start text omits %q:\n%s", want, brief)
+		}
+	}
+	if strings.Contains(brief, words) {
+		t.Errorf("the repair's start text passes on the hidden pull request's words:\n%s", brief)
+	}
+
+	st := taskCustodyTestStore(t)
+	w := &workflowRuntime{pool: st.Pool(), records: record.NewStore(), bootStore: st, log: quietLogger()}
+	if err := w.tellTaskCheckFailures(t.Context(), snapshot); err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	if err := st.Pool().QueryRow(t.Context(), `select array(select payload->>'body' from outbox where issue = $1 and kind = $2 order by id)`,
+		custodyTestIssue, string(record.OutboxKindRoleMessage)).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-%s",
+		reloadFailureCheck, liveRepo, reloadFailurePull, reloadFailureHead, custodyTestIssue, reloadFailureCheck)
+	if !slices.Equal(notices, []string{want}) {
+		t.Errorf("the failed check queued %q, want only %q", notices, want)
 	}
 }

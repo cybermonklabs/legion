@@ -16,6 +16,9 @@
     "head_repository": {
       "type": "string"
     },
+    "hidden_from_project": {
+      "type": "boolean"
+    },
     "merge": {
       "type": "string"
     },

@@ -45,7 +45,7 @@ func (s *server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	workflow, err := readTaskWorkflowForWrite(ctx, tx, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

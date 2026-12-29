@@ -38,7 +38,7 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	ctx := taskDependencyContext(request.Context(), write.writer.callerProject)
+	ctx := request.Context()
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
@@ -85,7 +85,9 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 			return err
 		}
 		opening := taskLaunchOpeningPull(workflow, a)
-		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, number, opening, write.defaultHead)
+		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, number, opening, write.defaultHead, func(pull *report.TaskPull) (bool, error) {
+			return s.pullHiddenFromDaemon(ctx, tx, write.writer, workflow, a, pull.Repository, pull.Number)
+		})
 		if err != nil {
 			return err
 		}

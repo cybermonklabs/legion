@@ -87,7 +87,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		if saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
 			keptTask != slot.Key ||
 			!taskTeamMatches(keptTeam, keptProject, take.TeamRun, project) || revision != take.ReadinessRevision ||
-			!taskAuthorityMatches(saved.Authority, authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
+			!taskAuthorityMatches(saved.Authority, authority) || !matchingDependencyInputs(ctx, saved.Definition.DependencyInputs, take.DependencyInputs, true) {
 			return report.TaskGrant{}, false, ErrTaskStale
 		}
 		if saved.TeamIssue != "" && saved.TeamIssue != w.Issue {
@@ -124,7 +124,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		fix = previous.FixCheck
 	}
 	dependencies, ready := w.DependencyInputs(*task)
-	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
+	if !ready || !matchingDependencyInputs(ctx, dependencies, take.DependencyInputs, false) {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
 	if err := authorizeGrant(); err != nil {

@@ -28,6 +28,10 @@ type dependencyResultsReader struct {
 	active    map[DependencyNode]bool
 	blockers  map[string]resolvedTaskDependencies
 	legacy    map[string]map[string]legacyBlockerBasis
+	// onlyVisible leaves out the issues that the caller may not see, for a read whose results are
+	// answered as they are. A task's readiness counts every issue: without the hidden ones a task
+	// that needs their work would never start.
+	onlyVisible bool
 }
 
 type legacyBlockerBasis struct {
@@ -73,9 +77,17 @@ func (w *TaskWorkflow) UnresolvedAdmissionBlockers(ctx context.Context, q store.
 
 type dependencyVisibilityKey struct{}
 
-// WithDependencyVisibility scopes result reads to the projects the caller may access.
+// WithDependencyVisibility scopes what an answer names of other issues' results to the projects
+// the caller may access. It changes no task's readiness and no stored input.
 func WithDependencyVisibility(ctx context.Context, visible func(project string, private bool) bool) context.Context {
 	return context.WithValue(ctx, dependencyVisibilityKey{}, visible)
+}
+
+func (r *dependencyResultsReader) reads(ctx context.Context, issue string) (bool, error) {
+	if !r.onlyVisible {
+		return true, nil
+	}
+	return r.visible(ctx, issue)
 }
 
 func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bool, error) {
@@ -96,22 +108,52 @@ func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bo
 
 // FilterTaskDependencyEvidence removes issue references the workflow snapshot's reader cannot see.
 func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store.Queryer) error {
-	var tasks []*PlanTask
-	if w.Plan != nil {
-		for i := range w.Plan.Tasks {
-			tasks = append(tasks, &w.Plan.Tasks[i])
+	visibility, err := w.TaskDependencyEvidenceVisibility(ctx, q)
+	if err != nil {
+		return err
+	}
+	for _, task := range w.dependencyEvidenceTasks() {
+		task.FilterReferenceIssues(func(issue string) bool { return visibility.issues[issue] })
+		task.DependencyInputs = slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
+			return !visibility.Visible(input)
+		})
+	}
+	filterSlot := func(slot *TaskSlot) {
+		slot.DependencyInputs = slices.DeleteFunc(slices.Clone(slot.DependencyInputs), func(input TaskDependencyResult) bool {
+			return !visibility.Visible(input)
+		})
+		if slot.DelegatedResult != nil && !visibility.Visible(*slot.DelegatedResult) {
+			slot.DelegatedResult = nil
 		}
 	}
-	for i := range w.Attempts {
-		tasks = append(tasks, (*PlanTask)(&w.Attempts[i].Definition))
+	for i := range w.Tasks {
+		filterSlot(&w.Tasks[i])
 	}
+	if w.PlanCustody != nil {
+		filterSlot(w.PlanCustody)
+	}
+	return nil
+}
+
+type TaskDependencyEvidenceVisibility struct {
+	issues map[string]bool
+	owners map[string]string
+}
+
+func (v TaskDependencyEvidenceVisibility) Visible(input TaskDependencyResult) bool {
+	return v.issues[input.Issue] && (v.owners[input.Evidence] == "" || v.issues[v.owners[input.Evidence]])
+}
+
+// TaskDependencyEvidenceVisibility is shared by snapshot projection and take validation.
+func (w *TaskWorkflow) TaskDependencyEvidenceVisibility(ctx context.Context, q store.Queryer) (TaskDependencyEvidenceVisibility, error) {
+	tasks := w.dependencyEvidenceTasks()
 	var issues []string
 	for _, task := range tasks {
 		issues = task.AppendReferenceIssues(issues)
 	}
 	owners, err := dependencyEvidenceIssues(ctx, q, tasks)
 	if err != nil {
-		return err
+		return TaskDependencyEvidenceVisibility{}, err
 	}
 	for _, issue := range owners {
 		issues = append(issues, issue)
@@ -124,18 +166,37 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 		}
 		allowed, err := r.visible(ctx, issue)
 		if err != nil {
-			return err
+			return TaskDependencyEvidenceVisibility{}, err
 		}
 		seen[issue] = allowed
 	}
-	for _, task := range tasks {
-		task.FilterReferenceIssues(func(issue string) bool { return seen[issue] })
-		task.DependencyInputs = slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
-			owner := owners[input.Evidence]
-			return owner != "" && !seen[owner]
-		})
+	return TaskDependencyEvidenceVisibility{issues: seen, owners: owners}, nil
+}
+
+func (w *TaskWorkflow) dependencyEvidenceTasks() []*PlanTask {
+	var tasks []*PlanTask
+	if w.Plan != nil {
+		for i := range w.Plan.Tasks {
+			tasks = append(tasks, &w.Plan.Tasks[i])
+		}
 	}
-	return nil
+	for i := range w.Attempts {
+		tasks = append(tasks, (*PlanTask)(&w.Attempts[i].Definition))
+	}
+	appendSlot := func(slot TaskSlot) {
+		task := &PlanTask{DependencyInputs: slices.Clone(slot.DependencyInputs)}
+		if slot.DelegatedResult != nil {
+			task.DependencyInputs = append(task.DependencyInputs, *slot.DelegatedResult)
+		}
+		tasks = append(tasks, task)
+	}
+	for _, slot := range w.Tasks {
+		appendSlot(slot)
+	}
+	if w.PlanCustody != nil {
+		appendSlot(*w.PlanCustody)
+	}
+	return tasks
 }
 
 func dependencyEvidenceIssues(ctx context.Context, q store.Queryer, tasks []*PlanTask) (map[string]string, error) {
@@ -354,8 +415,8 @@ func (r *dependencyResultsReader) workflow(ctx context.Context, issue string) (*
 	if workflow, ok := r.workflows[issue]; ok {
 		return workflow, nil
 	}
-	visible, err := r.visible(ctx, issue)
-	if err != nil || !visible {
+	reads, err := r.reads(ctx, issue)
+	if err != nil || !reads {
 		return nil, err
 	}
 	workflow, err := readTaskWorkflowFacts(ctx, r.q, issue)
@@ -549,8 +610,8 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 		if err != nil {
 			return nil, err
 		}
-		visible, err := r.visible(ctx, owner)
-		if err != nil || !visible {
+		reads, err := r.reads(ctx, owner)
+		if err != nil || !reads {
 			return nil, err
 		}
 	}
@@ -711,6 +772,7 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 		return nil, err
 	}
 	reader := newDependencyResultsReader(q)
+	reader.onlyVisible = true
 	owner, err := reader.workflow(ctx, parent)
 	if err != nil || owner == nil || !owner.Plan.TaskForm() {
 		return nil, err
@@ -772,8 +834,8 @@ func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue strin
 	if result, read := r.closed[issue]; read {
 		return result, nil
 	}
-	visible, err := r.visible(ctx, issue)
-	if err != nil || !visible {
+	reads, err := r.reads(ctx, issue)
+	if err != nil || !reads {
 		return nil, err
 	}
 	rows, err := r.q.Query(ctx, `

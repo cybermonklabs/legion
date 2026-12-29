@@ -71,7 +71,7 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 				return nil, false, err
 			}
 		}
-		return answer, true, settleImportedRunReports(ctx, tx, workflow.Issue, input.Attempts)
+		return answer, true, s.settleImportedRunReports(ctx, tx, writer, workflow.Issue, input.Attempts)
 	})
 }
 
@@ -93,7 +93,7 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 			return errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
 		}
 	}
-	return assertPlanDependencyGraph(ctx, tx, &candidate)
+	return assertPlanDependencyGraph(ctx, tx, caller, &candidate)
 }
 
 func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {
@@ -130,7 +130,7 @@ func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue stri
 	return err
 }
 
-func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, imported []workflowstore.TaskImportAttempt) error {
+func (s *server) settleImportedRunReports(ctx context.Context, tx pgx.Tx, writer issueWriter, issue string, imported []workflowstore.TaskImportAttempt) error {
 	if len(imported) == 0 {
 		return nil
 	}
@@ -141,7 +141,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 	for _, converted := range imported {
 		attempt := workflow.Attempt(converted.ID)
 		if converted.LegacyReviewID != 0 {
-			if err := settleImportedReview(ctx, tx, workflow, attempt, converted); err != nil {
+			if err := s.settleImportedReview(ctx, tx, writer, workflow, attempt, converted); err != nil {
 				return err
 			}
 			continue
@@ -220,7 +220,7 @@ func importedReviewHistorical(workflow *workflowstore.TaskWorkflow, attempt *wor
 
 // settleImportedReview applies a converted legacy approval only while its attempt and launch are
 // current. Otherwise the review stays history only, with no decision and no defect.
-func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt) error {
+func (s *server) settleImportedReview(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt) error {
 	if converted.LegacyReviewID <= 0 || converted.Decision != "" || attempt == nil || attempt.Definition.Role != "reviewer" ||
 		converted.LegacyTask == "" || converted.LegacyPlace <= 0 || converted.Report == nil {
 		return workflowstore.ErrTaskStale
@@ -250,7 +250,13 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 		return workflowstore.ErrTaskStale
 	}
 	pull := workflow.Pull(ref.Repository, ref.Number)
-	if pull == nil || pull.Head == "" || pull.HeadRepository == "" {
+	unread := pull == nil || pull.Head == "" || pull.HeadRepository == ""
+	if !unread {
+		if unread, err = s.pullHiddenFromDaemon(ctx, tx, writer, workflow, attempt, ref.Repository, ref.Number); err != nil {
+			return err
+		}
+	}
+	if unread {
 		return errorf(apicode.RunReportConflict, "Dispatch has not recorded the imported review's pull request head")
 	}
 	if pull.Head != receipt.Commit || !strings.EqualFold(pull.HeadRepository, ref.Repository) ||

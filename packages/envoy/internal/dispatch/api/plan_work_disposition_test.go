@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -117,6 +119,30 @@ func TestTaskPlanEarlierRunWorkNeedsDisposition(t *testing.T) {
 				if selected.ID != second || selected.Generation != 2 || selected.Document.Version != 2 ||
 					!reflect.DeepEqual(before, workflow()) || len(planEventsOf(t, rig.database, rig.issue.Key)) != eventCount {
 					t.Fatalf("a refused amendment changed the selected version or workflow: selected=%+v", selected)
+				}
+				const number = 931847
+				seedExec(t, rig.database, "name the retained report's pull", `update workflow_run_reports
+					set result_pull_request = jsonb_build_object('repository', $3::text, 'number', $4::int)
+					where issue_key = $1 and run_id = $2::uuid`, rig.issue.Key, attempt, dispositionRepo, number)
+				seedExec(t, rig.database, "record the retained pull's head", `insert into pull_request_heads
+					(repo, number, issue_key, head_sha, head_ref, base_ref, state, merge_commit_sha)
+					values ($1, $2, $3, $4, 'retained-work', 'main', 'open', '')`, dispositionRepo, number, rig.issue.Key, taskWorkflowHead)
+				rig.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+					return workflowPullSight{}, nil
+				}
+				t.Cleanup(func() { rig.served.workflowPullVisibility = nil })
+				public := put(uuid.NewString(), 2, 3, []map[string]any{gate}, fields)
+				publicError := decodeBody[errorBody](t, wantStatus(t, "insider retains the archive refusal's commit", public, http.StatusBadRequest))
+				if publicError.Code != apicode.PlanInput.Name() || !strings.Contains(publicError.Error, taskWorkflowHead) {
+					t.Fatalf("insider lost the stored commit: %s", public.Body)
+				}
+				rig.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+					return workflowPullSight{SourceHidden: []workflowstore.PullReference{{Repository: dispositionRepo, Number: number}}}, nil
+				}
+				limited := put(uuid.NewString(), 2, 3, []map[string]any{gate}, fields)
+				limitedError := decodeBody[errorBody](t, wantStatus(t, "outsider receives the same refusal without its commit", limited, http.StatusBadRequest))
+				if limitedError.Code != publicError.Code || limitedError.Error != strings.ReplaceAll(publicError.Error, " at "+taskWorkflowHead, "") {
+					t.Fatalf("archive refusal changed beyond its commit: public=%s limited=%s", public.Body, limited.Body)
 				}
 				return
 			}
