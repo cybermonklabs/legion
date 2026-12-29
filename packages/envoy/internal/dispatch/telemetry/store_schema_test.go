@@ -1148,8 +1148,12 @@ func TestTheNextPassCorrectsSnapshotRowsOfOneInstant(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the first Update: %v", err)
 			}
-			if !tied.merged && stored != len(keys) {
-				t.Errorf("the first Update stored %d rows, want %d: each project whose newest rows disagree", stored, len(keys))
+			wantStored := len(keys)
+			if tied.merged {
+				wantStored = 1
+			}
+			if stored != wantStored {
+				t.Errorf("the first Update stored %d rows, want %d", stored, wantStored)
 			}
 			if hidden := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupArray(repository)) FROM events.private_repositories WHERE has("+array(keys)+", upper(splitByChar('/', repository)[1]))"); hidden != array(repositories) {
 				t.Errorf("after the first Update events.private_repositories lists %s, want %s", hidden, array(repositories))
@@ -1238,6 +1242,14 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 		}
 	}
 
+	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.public_projects\n")
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := admin.Exec(ctx, original); err != nil {
+			t.Errorf("restore events.public_projects: %v", err)
+		}
+	})
 	if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW events.public_projects DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "+
 		"SELECT project_key FROM events.project_visibility_ranked GROUP BY project_key HAVING argMax(visibility, (event_id, is_snapshot)) = 'public'"); err != nil {
 		t.Fatalf("control: rank the ranked copy by (event_id, is_snapshot) alone: %v", err)
