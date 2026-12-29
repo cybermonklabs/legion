@@ -26,9 +26,10 @@ envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> -
 `barrier-read` passes only when all of these hold:
 
 1. The `auth.conf` in the hub's ConfigMap declares a static user, as every hub's render does, and every static user of it, in the authorization block or in an account, refuses both stream barriers and both flow-control forms of the context records.
+   The file must be in the form that the render writes: a file with another key or another spelling of one is refused, though nats-server reads it.
    It judges each user as the hub's render does ([The hub's users](nats-hub.md#the-hubs-users)): an allow that overlaps none of the four passes, and so does an allow of `>` beside explicit denies of all four, a hand-written user's as any other's.
 
-2. On a stack with a callout, whose `auth.conf` names its callout block `auth_callout` or `auth_hook`, as nats-server reads either, the auth service's rollout has ended, and every running pod of its Deployment runs `--auth-floor` or a commit GitHub compares as ahead of it.
+2. On a stack with a callout, whose `auth.conf` holds an `auth_callout` block, the auth service's rollout has ended, and every running pod of its Deployment runs `--auth-floor` or a commit GitHub compares as ahead of it.
    The commit is read from the images each pod runs, never from the Deployment's reference: every platform of each image must name one revision, the same for each container of a pod and for every pod.
 
 3. The hub's StatefulSet status is current, every pod of its declared replicas is running, on its update revision, and that revision's pod template carries the deny digest (`envoy-infra.sjawhar.dev/deny-render`) of the `auth.conf` the ConfigMap holds; on a stack with a callout, every pod also started after the auth service's rollout ended.
@@ -36,7 +37,7 @@ envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> -
    Its refusal of a pod template without that digest names no remedy: a restart keeps the template's annotation, and only an apply of the hub's render writes it.
    Its refusal of a pod that is not running names none either.
 
-`step-read` passes only on a stack with a callout, since a layout step places every client the callout admits, when the auth service passes the same floor rule, the release tag of `--render-release` names `--auth-floor` or a commit GitHub compares as ahead of it, and `--expected-render` holds an authorization block with a callout block, `auth_callout` or `auth_hook`, and at least one user, each of which refuses the same four subjects.
+`step-read` passes only on a stack with a callout, since a layout step places every client the callout admits, when the auth service passes the same floor rule, the release tag of `--render-release` names `--auth-floor` or a commit GitHub compares as ahead of it, and `--expected-render` holds an authorization block with an `auth_callout` block and at least one user, each of which refuses the same four subjects.
 An earlier auth service reads no step tag and would place every client in one account, and the step's render, with its static users' denies, comes from that plugin release.
 The read takes the release's commit from its tag, as GitHub resolves `envoy-infra-v<version>` when the read runs, so a moved tag could misname the release that the step's apply runs.
 That residual is accepted: the held command's post-apply proof (below), which shows what the servers enforce, bounds it.
