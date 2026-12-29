@@ -152,7 +152,6 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-
   pi_envoy_build:
     needs: plan_and_reserve
     if: >-
@@ -172,7 +171,8 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
+      - &plugin_install
+        name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Set release version
@@ -199,7 +199,8 @@ jobs:
           path: packages/pi-envoy/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
+      - &credential_tripwire
+        name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
   pi_legion_build:
@@ -221,8 +222,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      - *plugin_install
 
       - name: Set release version
         env:
@@ -248,8 +248,7 @@ jobs:
           path: packages/pi-legion/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   pi_dispatch_build:
     needs: plan_and_reserve
@@ -270,8 +269,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      - *plugin_install
 
       - name: Write the release into the manifest
         env:
@@ -291,9 +289,7 @@ jobs:
           path: plugins/pi-dispatch/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
-
+      - *credential_tripwire
 
   claude_envoy_build:
     needs: plan_and_reserve
@@ -314,8 +310,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      - *plugin_install
 
       - name: Set release version
         env:
@@ -347,9 +342,7 @@ jobs:
           path: packages/claude-envoy/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
-
+      - *credential_tripwire
 
   codex_envoy_build:
     needs: plan_and_reserve
@@ -370,8 +363,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      - *plugin_install
 
       - name: Set release version
         env:
@@ -406,8 +398,7 @@ jobs:
           path: ${{ runner.temp }}/codex-envoy-tarball/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   pi_cipher_build:
     needs: plan_and_reserve
@@ -428,8 +419,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      - *plugin_install
 
       - name: Write the release into the manifest
         env:
@@ -450,9 +440,7 @@ jobs:
           path: plugins/pi-cipher/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
-
+      - *credential_tripwire
 
   claude_code_cipher_build:
     needs: plan_and_reserve
@@ -473,8 +461,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      - *plugin_install
 
       - name: Write the release into the manifest
         env:
@@ -495,9 +482,7 @@ jobs:
           path: plugins/claude-code-cipher/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
-
+      - *credential_tripwire
 
   codex_cipher_build:
     needs: plan_and_reserve
@@ -518,8 +503,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      - *plugin_install
 
       - name: Write the release into the manifest
         env:
@@ -540,9 +524,7 @@ jobs:
           path: plugins/codex-cipher/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
-
+      - *credential_tripwire
 
   claude_code_dispatch_build:
     needs: plan_and_reserve
@@ -563,8 +545,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      - *plugin_install
 
       - name: Write the release into the manifest
         env:
@@ -589,9 +570,7 @@ jobs:
           path: packages/claude-code-dispatch/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
-
+      - *credential_tripwire
 
   codex_dispatch_build:
     needs: plan_and_reserve
@@ -612,8 +591,7 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      - *plugin_install
 
       - name: Write the release into the manifest
         env:
@@ -638,8 +616,7 @@ jobs:
           path: plugins/codex-dispatch/*.tgz
           if-no-files-found: error
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   worker_image:
     needs: [plan_and_reserve, image_source]
@@ -1212,8 +1189,7 @@ jobs:
           name: legion-envoy-dispatch-grant
           path: ${{ runner.temp }}/dispatch-grant.json
           if-no-files-found: error
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   infra_build:
     needs: plan_and_reserve
@@ -1257,8 +1233,7 @@ jobs:
           path: assets/
           if-no-files-found: error
           compression-level: 0
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   nats_hub_build:
     needs: [plan_and_reserve, image_source]
@@ -1307,8 +1282,7 @@ jobs:
           name: nats-hub-oci
           path: ${{ runner.temp }}/nats-hub.oci.tar
           if-no-files-found: error
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   postgres_fixture_test:
     if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.image_source.result == 'success'
@@ -1417,7 +1391,6 @@ jobs:
         with: *upload_archive_inputs
       - *image_credential_tripwire
 
-
   postgres_fixture_build:
     needs: [plan_and_reserve, image_source]
     if: >-
@@ -1466,7 +1439,6 @@ jobs:
       - name: Check this job holds no credential
         run: .github/scripts/release-push.sh no-credential
 
-
   envoy_publish:
     needs: [plan_and_reserve, envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
     if: >-
@@ -1490,7 +1462,6 @@ jobs:
       version: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.version }}
       notes: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.notes == 'true' }}
 
-
   infra_publish:
     needs: [plan_and_reserve, infra_build, nats_hub_build, postgres_fixture_build]
     if: >-
@@ -1511,7 +1482,6 @@ jobs:
       provider_version: ${{ needs.infra_build.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
       postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}
-
 
   publish:
     needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, codex_envoy_build, pi_cipher_build, claude_code_cipher_build, codex_cipher_build, claude_code_dispatch_build, codex_dispatch_build, worker_image, dist_build]
