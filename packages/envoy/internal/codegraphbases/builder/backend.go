@@ -103,7 +103,7 @@ type parentCandidate struct {
 }
 
 type parentStore interface {
-	ReadIndex(context.Context, string, string, int64, string) (codegraphbases.Index, int64, error)
+	ReadParentCandidates(context.Context, string, string, int64, string) (codegraphbases.Index, error)
 	Download(context.Context, string, string, int64, string, codegraphbases.Entry, string) (int64, error)
 }
 
@@ -116,7 +116,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		reads.Go(func() {
 			readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			indexes[i], _, errs[i] = store.ReadIndex(readCtx, req.Buckets[region], req.Repo, req.RepositoryID, req.Engine.Hash)
+			indexes[i], errs[i] = store.ReadParentCandidates(readCtx, req.Buckets[region], req.Repo, req.RepositoryID, req.Engine.Hash)
 		})
 	}
 	reads.Wait()

@@ -333,3 +333,80 @@ func TestPublicationSourcesRevisionRaceThenEqualAndDelayedList(t *testing.T) {
 		t.Fatalf("empty list = %+v, %v", list, err)
 	}
 }
+
+func TestStoredIndexReadRefusesMisCasedEntries(t *testing.T) {
+	t.Parallel()
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	entry := publishFixture(t, store, publicationWest, publicationEntry(1, 1, fake.now()), "fixture database")
+	name := publicationIndex(engine)
+	canonical, ok := fake.object(publicationWest, name)
+	if !ok {
+		t.Fatal("canonical index was not stored")
+	}
+	read := func() (codegraphbases.Index, int64, error) {
+		return store.ReadIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine.Hash)
+	}
+	index, generation, err := read()
+	if err != nil || generation != canonical.generation || len(index.Entries) != 1 || index.Entries[0].Generation != entry.Generation {
+		t.Fatalf("canonical stored index = %+v at generation %d, error %v", index, generation, err)
+	}
+	fake.put(publicationWest, name, withMisCasedStoredField(t, canonical.body, "entries", "Entries"), canonical.created)
+	index, generation, err = read()
+	if err == nil || errors.Is(err, storage.ErrObjectNotExist) {
+		t.Fatalf("mis-cased Entries returned index %+v at generation %d, error %v; want a wire refusal", index, generation, err)
+	}
+}
+
+func TestListPublicationRefusesMisCasedStoredRevision(t *testing.T) {
+	t.Parallel()
+	fake, store := newPublicationStore(t)
+	const name = codegraphbases.SourcesObjectName
+	canonicalList := codegraphbases.Sources{Revision: 3, Sources: []codegraphbases.Source{}}
+	if changed, err := store.PublishSources(t.Context(), publicationWest, canonicalList); !changed || err != nil {
+		t.Fatalf("seed canonical source list = (%v, %v)", changed, err)
+	}
+	canonical, ok := fake.object(publicationWest, name)
+	if !ok {
+		t.Fatal("canonical source list was not stored")
+	}
+	b := jobStorage{store: store, request: Request{
+		Sources: codegraphbases.Sources{Revision: 2, Sources: []codegraphbases.Source{}},
+	}}
+	publish := b.operations(jobspec.List, "", "", "").writeSources
+	if err := publish(t.Context(), publicationWest); err != nil {
+		t.Fatalf("publishing an older revision over a canonical list: %v", err)
+	}
+	if unchanged, ok := fake.object(publicationWest, name); !ok || unchanged.generation != canonical.generation {
+		t.Fatal("the older revision replaced the canonical source list")
+	}
+	bad := fake.put(publicationWest, name, withMisCasedStoredField(t, canonical.body, "revision", "Revision"), canonical.created)
+	fake.beforeWrite(publicationWest, name, func() {
+		t.Error("the builder attempted to overwrite the malformed source list")
+	})
+	if err := publish(t.Context(), publicationWest); err == nil || errors.Is(err, storage.ErrObjectNotExist) {
+		t.Errorf("publishing over a mis-cased stored Revision = %v, want a wire refusal", err)
+	}
+	if unchanged, ok := fake.object(publicationWest, name); !ok || unchanged.generation != bad.generation || !bytes.Equal(unchanged.body, bad.body) {
+		t.Fatal("the malformed list object changed after the attempted publication")
+	}
+}
+
+func withMisCasedStoredField(t *testing.T, canonical []byte, key, misCasedKey string) []byte {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(canonical, &fields); err != nil {
+		t.Fatal(err)
+	}
+	value, ok := fields[key]
+	if _, duplicate := fields[misCasedKey]; !ok || duplicate {
+		t.Fatalf("expected %q and no %q in canonical payload %s", key, misCasedKey, canonical)
+	}
+	delete(fields, key)
+	fields[misCasedKey] = value
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}

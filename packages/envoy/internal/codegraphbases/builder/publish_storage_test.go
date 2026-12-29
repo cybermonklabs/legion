@@ -366,7 +366,9 @@ func (f *publicationStorage) seedEntry(t *testing.T, bucket string, engine codeg
 	entry.Database = newRef("codegraph.db.zst")
 	entry.Raw = codegraphbases.Digest{Size: int64(len(body)), SHA256: sha}
 	entry.PublishedAt = entry.Created.UTC()
-	f.putJSON(bucket, publicationIndex(engine), codegraphbases.Index{Engine: engine, Entries: []codegraphbases.Entry{entry}}, entry.Created)
+	f.putJSON(bucket, publicationIndex(engine), codegraphbases.Index{
+		Engine: engine, Entries: []codegraphbases.Entry{entry}, Withdrawn: []string{}, Retired: []codegraphbases.RetiredEntry{},
+	}, entry.Created)
 }
 
 func readPublicationIndex(t *testing.T, store *codegraphbases.Store, bucket string, engine codegraphbases.Engine) codegraphbases.Index {
