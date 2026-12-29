@@ -52,7 +52,7 @@ func seed() error {
 	}
 	records := record.NewStore()
 	engine := newEngine(records, input.Project)
-	if err := store.Transact(factContext(ctx), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := transactSeed(ctx, st, input.Project, func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		issue := record.Issue{Key: input.Issue, Repo: input.Repository, DefaultBranch: "main", GitHubRepo: input.Repository,
 			Tree: input.Issue, Project: input.Project, Title: input.Title, Phase: phase.Admitted, Generation: 1, Status: "in_progress",

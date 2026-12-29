@@ -347,6 +347,11 @@ export function mergeReplay(
   };
 }
 
+function pageResultShows(state: AgentConversation, result: AgentStreamToolResult): boolean {
+  if (!Object.hasOwn(state.results, result.toolCallId)) return true;
+  return result.isError && state.results[result.toolCallId]?.isError !== true;
+}
+
 export function mergeHistory(
   state: AgentConversation,
   frames: readonly unknown[]
@@ -365,10 +370,7 @@ export function mergeHistory(
         completions ??= new Map();
         completions.set(previous.id, frame.message.parts);
       }
-    } else if (
-      frame.kind === "tool-result" &&
-      !Object.hasOwn(state.results, frame.result.toolCallId)
-    ) {
+    } else if (frame.kind === "tool-result" && pageResultShows(state, frame.result)) {
       older = applyRenderableFrame(older, frame);
     }
   }
@@ -399,6 +401,10 @@ export function mergeHistory(
 }
 
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
+
+export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
+  readonly title?: string;
+};
 
 export interface StreamPosition {
   readonly at: number;
@@ -500,16 +506,16 @@ export function toThreadMessages(
         if (message.role !== "assistant") return [];
         if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
         const result = state.results[part.toolCallId];
-        return [
-          {
-            argsText: part.argsText,
-            isError: result?.isError ?? false,
-            result: result?.output,
-            toolCallId: part.toolCallId,
-            toolName: part.toolName,
-            type: "tool-call" as const,
-          },
-        ];
+        const call: ToolThreadPart = {
+          argsText: part.argsText,
+          isError: result?.isError ?? false,
+          result: result?.output,
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          type: "tool-call",
+          ...(part.title === undefined ? {} : { title: part.title }),
+        };
+        return [call];
       }),
     createdAt: new Date(message.at),
     id: message.id,
