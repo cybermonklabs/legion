@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { unmatchedSkillOffers } from "../../shared/skills";
 import {
   readSessionSkills,
   skillCallsQuery,
@@ -555,6 +556,24 @@ if (import.meta.main) {
     ["native-stale-elision", localRead, "[Stale result elided - 13 tokens]"],
     ["native-fallback-truncation", localRead, "[Output truncated]"],
   ] as const;
+  const standaloneReceipts = [
+    [
+      "native-empty-file-notice",
+      guideCommand,
+      `[Skill file: ${guideHeader}]\nLine 1 is beyond end of file (0 lines total). The file is empty.`,
+    ],
+    ["native-header-only", guideCommand, `[Skill file: ${guideHeader}]\r\n \t\r\n`],
+    ["native-actual-guide", guideCommand, guideText],
+    [
+      "native-resource-guide",
+      guideCommand,
+      "[Skill file: /fixture/garden-tools/skills/sample/SKILL.md]\n# Guide café",
+    ],
+    ["native-error-text", guideCommand, "Error: ENOENT: no such file or directory"],
+    ["native-empty-directory", localRead, "(empty directory)"],
+    ["native-directory-listing", localRead, ".\n  - example.txt"],
+    ["native-local-guide", localRead, "# Sample guide\nRead both examples."],
+  ] as const;
   const evidenceCalls = [
     ["launch", "cat skills/launch/SKILL.md", 20, true, 1],
     ["completed", "cat skills/completed/SKILL.md", 30, true, 2],
@@ -619,6 +638,7 @@ if (import.meta.main) {
     ["native-blank", guideCommand, 20, false, 20],
     ["native-split", guideCommand, 20, false, 20],
     ["native-preview", guideCommand, 20, false, 20],
+    ...standaloneReceipts.map(([id, command]) => [id, command, 20, false, 20] as const),
     ...truncatedNotices.map(([id]) => [id, guideCommand, 20, false, 20] as const),
     ...placeholderOnly.map(([id, command]) => [id, command, 20, false, 20] as const),
     ["shell-incomplete", "cat skills/incomplete/SKILL.md", 20, false, 20],
@@ -726,6 +746,7 @@ if (import.meta.main) {
     resultRow("native-split", 20, guideText, { textChars: Array.from(guideText).length + 4 }),
     resultRow("native-split", 20, "\nEnd", { textChars: Array.from(guideText).length + 4 }),
     resultRow("native-preview", 20, guideText, { source: "preview" }),
+    ...standaloneReceipts.map(([id, , text]) => resultRow(id, 20, text)),
     ...truncatedNotices.map(([id, notice]) => resultRow(id, 20, `${guideText}\n\n${notice}`)),
     ...placeholderOnly.map(([id, , notice]) => resultRow(id, 20, notice)),
     resultRow(
@@ -770,6 +791,26 @@ if (import.meta.main) {
     new AbortController().signal,
     "window"
   );
+  assert.deepEqual(
+    standaloneReceipts.map(([id]) => {
+      const reads = evidence.reads.filter((read) => read.id === `${id}:0`);
+      return [
+        id,
+        reads.map(({ state, reason }) => [state, reason]),
+        unmatchedSkillOffers(["unrelated-example"], reads).map(({ state }) => state),
+      ];
+    }),
+    [
+      ["native-empty-file-notice", [["unknown", "result-missing"]], ["unknown"]],
+      ["native-header-only", [["unknown", "result-missing"]], ["unknown"]],
+      ["native-actual-guide", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-resource-guide", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-error-text", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-empty-directory", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-directory-listing", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-local-guide", [["loaded", null]], ["not_observed"]],
+    ]
+  );
   const evidenceStates = Object.fromEntries(
     evidenceRow.candidates.map(([id]) => [
       id,
@@ -797,13 +838,21 @@ if (import.meta.main) {
     "native-quoted-local": ["unknown"],
     ...Object.fromEntries(missingResultIds.map((id) => [id, ["unknown"]])),
     "native-ambiguous-line": ["unknown"],
-    "native-whole": ["loaded"],
+    "native-whole": ["unknown"],
     "native-wrong-namespace": ["unknown"],
     "native-quoted": ["unknown"],
     "native-undated": ["unknown"],
     "native-blank": ["unknown"],
     "native-split": ["unknown"],
     "native-preview": ["unknown"],
+    "native-empty-file-notice": ["unknown"],
+    "native-header-only": ["unknown"],
+    "native-actual-guide": ["unknown"],
+    "native-resource-guide": ["unknown"],
+    "native-error-text": ["unknown"],
+    "native-empty-directory": ["unknown"],
+    "native-directory-listing": ["unknown"],
+    "native-local-guide": ["loaded"],
     ...Object.fromEntries(truncatedNotices.map(([id]) => [id, ["unknown"]])),
     ...Object.fromEntries(placeholderOnly.map(([id]) => [id, ["unknown"]])),
     "shell-incomplete": ["unknown"],
@@ -823,29 +872,29 @@ if (import.meta.main) {
     const candidate = projected.get(id);
     const reads = evidence.reads.filter((read) => read.id.startsWith(`${id}:`));
     assert(candidate && reads.length > 0, id);
-    assert.equal(candidate.length, 12, id);
+    assert.equal(candidate.length, 11, id);
     assert.match(String(candidate[10]), /^[A-F0-9]{64}$/, id);
-    assert.equal(candidate[11], null, id);
     for (const read of reads) assert.equal(read.reason, "bundle-result-unattributed", read.id);
   }
   assert.deepEqual(
     projected.get("native-quoted-bundle")?.slice(1),
     projected.get("native-genuine-bundle")?.slice(1)
   );
+  assert.deepEqual(
+    projected.get("native-actual-guide")?.slice(1),
+    projected.get("native-resource-guide")?.slice(1)
+  );
   for (const id of [...missingResultIds, "native-ambiguous-line"]) {
-    assert.deepEqual(projected.get(id)?.slice(8), [null, null, "", null], id);
+    assert.deepEqual(projected.get(id)?.slice(8), [null, null, ""], id);
     assert.equal(reasons.get(`${id}:0`), "result-missing", id);
   }
   assert.equal(Number(projected.get("native-whole")?.[8]), at + 20);
-  assert.deepEqual(projected.get("native-whole")?.slice(9), ["output", "", guideHeader]);
-  assert.equal(projected.get("native-quoted")?.[11], null);
-  assert.equal(
-    projected.get("native-wrong-namespace")?.[11],
-    "/fixture/tool-shed/skills/sample/SKILL.md"
-  );
+  assert.deepEqual(projected.get("native-whole")?.slice(9), ["output", ""]);
+  assert.equal(projected.get("native-quoted")?.[9], "output");
+  assert.equal(projected.get("native-wrong-namespace")?.[9], "output");
   assert.equal(reasons.get("native-quoted:0"), "reader-not-supported");
   assert.equal(reasons.get("native-wrong-namespace:0"), "reader-not-supported");
-  assert.deepEqual(projected.get("native-undated")?.slice(8), [null, "output", "", guideHeader]);
+  assert.deepEqual(projected.get("native-undated")?.slice(8), [null, "output", ""]);
   assert.equal(reasons.get("native-undated:0"), "result-missing");
   assert.equal(Number(projected.get("native-blank")?.[8]), at + 20);
   assert.equal(projected.get("native-blank")?.[9], null);
@@ -866,16 +915,16 @@ if (import.meta.main) {
   assert.equal(reasons.get("completed:0"), "shell-output-unverified");
   assert(!JSON.stringify(evidenceRows).includes("No such file or directory"));
   console.log(
-    "skill result control: exact receipt keys, standalone header, unattributed bundle text, truncated output"
+    "skill result control: exact receipt keys, native reader notices, unattributed results, truncated output"
   );
 
   const historicalCalls = `values(${quote(evidenceFields)},
-    ('${h}','${s}','before','retained.jsonl','read','{"path":"skill://retained"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','before','retained.jsonl','read','{"path":"/fixture/skills/retained/SKILL.md:raw"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','unresolved','retained.jsonl','read','{"path":"skill://garden-tools/seeds"}',${time(-8)},${time(-7)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','upper-receipt','retained.jsonl','read','{"path":"skill://upper"}',${time(-6)},${time(-5)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','reset','replaced.jsonl','read','{"path":"skill://reset"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','late','retained.jsonl','read','{"path":"skill://late"}',${time(-10)},${time(-9)},false,NULL,false,NULL,3,1),
-    ('${h}','${s}','left-boundary','retained.jsonl','read','{"path":"skill://left"}',${time(0)},${time(1)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','left-boundary','retained.jsonl','read','{"path":"/fixture/skills/left/SKILL.md:raw"}',${time(0)},${time(1)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','right-boundary','retained.jsonl','read','{"path":"skill://right"}',${time(120_000)},${time(120_001)},false,NULL,false,NULL,1,1))`;
   const historicalOffer = JSON.stringify("<skills>\n- garden-tools/seeds: Seeds.\n</skills>");
   const excludedOffer = json("<skills>\n- garden-tools/roses: Roses.\n</skills>");
@@ -883,7 +932,7 @@ if (import.meta.main) {
     "transcripts.calls": historicalCalls,
     "transcripts.tool_calls": historicalCalls,
     "transcripts.messages": `values(${quote(resultFields)},
-      ${resultRow("before", 1, "[Skill file: /skills/retained/SKILL.md]\n# Retained", {
+      ${resultRow("before", 1, "# Retained", {
         file: "retained.jsonl",
         timestamp: time(-9),
       })},
@@ -891,7 +940,7 @@ if (import.meta.main) {
         file: "retained.jsonl",
         timestamp: time(120_000),
       })},
-      ${resultRow("left-boundary", 3, "[Skill file: /skills/left/SKILL.md]\n# In the window", {
+      ${resultRow("left-boundary", 3, "# In the window", {
         file: "retained.jsonl",
         timestamp: time(1),
       })})`,

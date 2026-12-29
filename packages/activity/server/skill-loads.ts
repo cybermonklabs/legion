@@ -10,8 +10,14 @@ export type SkillToolCall = {
   exit_code: number | null;
   isAsync: boolean | null;
   resultAt: number | null;
-  resultKind: "output" | "file-error" | "launch" | "truncated" | null;
-  resultHeader?: string | null;
+  resultKind:
+    | "output"
+    | "file-error"
+    | "launch"
+    | "truncated"
+    | "empty-read"
+    | "directory-read"
+    | null;
   /** Identifies the requested operand order. Stored bundle text has no per-member receipts. */
   listHash?: string;
 };
@@ -40,7 +46,6 @@ export type SkillLoad = {
 } & Outcome;
 
 const skillScheme = "skill://";
-const skillFilename = "/SKILL.md";
 const nativeSkillName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const readSelectors = /(?::(?:raw|[0-9,+-]+))+$/u;
 const wholeSelectorItem = /^\s*:?[0-9+-]+(?::(?:raw|[0-9+-]+))*(?=[;,\s]|$)/;
@@ -90,7 +95,11 @@ function outcome(row: SkillToolCall, shellOperands: number, hasSetup = false): O
       reason: row.is_error || row.resultKind === "file-error" ? "tool-error" : "nonzero-exit",
     };
   }
-  if (row.resultAt === null || row.resultKind === null)
+  if (
+    row.resultAt === null ||
+    row.resultKind === null ||
+    (row.tool === "read" && row.resultKind === "empty-read")
+  )
     return { state: "unknown", reason: "result-missing" };
   if (row.resultKind === "truncated") return { state: "unknown", reason: "partial-read" };
   if (row.resultKind === "launch")
@@ -148,22 +157,6 @@ function readOperand(part: string): ReadOperand {
   return { selectors, file, nativePath, skill, name };
 }
 
-function guideHeader(skill: string, header: string | null | undefined): boolean {
-  if (!header) return false;
-  const separator = skill.indexOf("/");
-  if (separator < 0) return header.endsWith(`/${skill}${skillFilename}`);
-  const namespace = skill.slice(0, separator);
-  const leaf = skill.slice(separator + 1);
-  return (
-    header.endsWith(`/${namespace}/skills/${leaf}${skillFilename}`) ||
-    header.endsWith(`/${namespace}/dist/skills/${leaf}${skillFilename}`)
-  );
-}
-
-function companionHeader(path: string, header: string | null | undefined): boolean {
-  return !!header && !header.endsWith(skillFilename) && header.endsWith(`/${path}`);
-}
-
 function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
   const parameters = args(command);
   if (row.tool === "Skill") {
@@ -200,34 +193,30 @@ function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
       inferred.filter(({ name }) => name !== undefined).length > 1);
   const operands = verified ? verified.map(readOperand) : isList ? inferred : [readOperand(path)];
   const bundled = operands.length > 1 || !!listHash;
-  const result = outcome(row, 0);
+  const result = outcome(
+    !bundled && operands[0]?.skill !== undefined && row.resultKind === "file-error"
+      ? { ...row, resultKind: "output" }
+      : row,
+    0
+  );
   const unattributed =
     bundled && (result.state !== "unknown" || result.reason === "reader-not-supported");
   const reads: SkillLoad[] = [];
-  for (const { selectors, file, nativePath, skill, name } of operands) {
+  for (const { selectors, file, skill, name } of operands) {
     if (!name) continue;
     const partial =
       (selectors !== undefined && /\d/.test(selectors)) ||
       (row.tool === "Read" &&
         (typeof parameters?.limit === "number" ||
           (typeof parameters?.offset === "number" && parameters.offset > 1)));
-    const raw = selectors?.includes(":raw");
     let read = result;
-    if (
-      !bundled &&
-      skill &&
-      nativePath === skill &&
-      skill.includes("/") &&
-      !raw &&
-      (result.state === "loaded" || result.reason === "partial-read") &&
-      companionHeader(skill, row.resultHeader)
-    ) {
-      continue;
-    }
     if (result.state === "loaded" && partial && (!bundled || verified))
       read = { state: "unknown", reason: "partial-read" };
     else if (unattributed) read = { state: "unknown", reason: "bundle-result-unattributed" };
-    else if (result.state === "loaded" && skill && (raw || !guideHeader(skill, row.resultHeader)))
+    else if (
+      result.state === "loaded" &&
+      (skill || (row.tool === "read" && row.resultKind === "directory-read"))
+    )
       read = { state: "unknown", reason: "reader-not-supported" };
     reads.push({
       name,

@@ -54,15 +54,13 @@ const store: StoreReader = async function* (sql, params, decode) {
         "worker-call",
         start + 1,
         "read",
-        '{"path":"skill://example"}',
+        '{"path":"/guides/example/SKILL.md"}',
         start + 2,
         false,
         null,
         false,
         start + 2,
         "output",
-        "",
-        "/guides/example/SKILL.md",
       ],
     ],
   });
@@ -112,8 +110,8 @@ test("keeps in-window results and earlier results separate for the selected sess
             id: "worker-call:0",
             at: "2025-01-01T00:00:00.001Z",
             name: "example",
-            file: null,
-            method: "skill-uri",
+            file: "/guides/example/SKILL.md",
+            method: "file-path",
             state: "loaded",
             reason: null,
           },
@@ -160,7 +158,7 @@ test("proof-backed reads with a success flag and no matched result stay unknown"
   ]);
 });
 
-test("proof-backed standalone reads use the resolved first header without a list receipt", async () => {
+test("a complete native URI result without provenance stays Unknown", async () => {
   const rows: StoreReader = async function* (_sql, _params, decode) {
     yield decode({
       sessionId: "worker",
@@ -179,8 +177,6 @@ test("proof-backed standalone reads use the resolved first header without a list
           false,
           start + 2,
           "output",
-          "",
-          "/guides/garden-tools/skills/example/SKILL.md",
         ],
       ],
     });
@@ -193,8 +189,8 @@ test("proof-backed standalone reads use the resolved first header without a list
       name: "garden-tools/example",
       file: null,
       method: "skill-uri",
-      state: "loaded",
-      reason: null,
+      state: "unknown",
+      reason: "reader-not-supported",
     },
   ]);
 });
@@ -211,15 +207,13 @@ test("keeps unproven qualified reads and excludes a deeper offered path", async 
           "loaded",
           start + 1,
           "read",
-          '{"path":"skill://watering"}',
+          '{"path":"/guides/watering/SKILL.md"}',
           start + 2,
           false,
           null,
           false,
           start + 2,
           "output",
-          "",
-          "/guides/watering/SKILL.md",
         ],
         [
           "unfinished",
@@ -244,8 +238,6 @@ test("keeps unproven qualified reads and excludes a deeper offered path", async 
           false,
           start + 5,
           "output",
-          "",
-          "/guides/garden-tools/skills/prune/SKILL.md",
         ],
         [
           "earlier",
@@ -380,15 +372,13 @@ test("keeps inferred list operands in order without evidence for any member", as
           "loaded",
           start + 1,
           "read",
-          '{"path":"skill://watering"}',
+          '{"path":"/guides/watering/SKILL.md"}',
           start + 2,
           false,
           null,
           false,
           start + 2,
           "output",
-          "",
-          "/guides/watering/SKILL.md",
         ],
         [
           "mixed",
@@ -544,8 +534,6 @@ test("a tool result after the window end cannot prove a load inside it", async (
           false,
           target.to + 1,
           "output",
-          "",
-          "/guides/late/SKILL.md",
         ],
       ],
       changed: 0,

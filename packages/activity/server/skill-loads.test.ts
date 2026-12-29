@@ -94,7 +94,6 @@ test.each([
     ...catCall,
     tool: "read",
     command: '{"path":"skill://pi-envoy/zephyr"}',
-    resultHeader: "/sample/pi-envoy/skills/zephyr/SKILL.md",
     ...receipt,
   });
   expect(readTuples(reads)).toEqual([
@@ -108,39 +107,25 @@ test("proof-backed native read requires a whole result", () => {
     tool: "read",
     command: '{"path":"skill://pi-envoy/zephyr"}',
     resultKind: "truncated",
-    resultHeader: "/sample/pi-envoy/skills/zephyr/SKILL.md",
   });
   expect(readTuples(reads)).toEqual([["pi-envoy/zephyr", "skill-uri", "unknown", "partial-read"]]);
 });
 
 test.each([
-  ["zephyr", "/sample/skills/zephyr/SKILL.md", "zephyr"],
-  ["maple-tools/zephyr", "/sample/maple-tools/skills/zephyr/SKILL.md", "maple-tools/zephyr"],
-  [
-    "maple-tools/zephyr/SKILL.md",
-    "/sample/maple-tools/skills/zephyr/SKILL.md",
-    "maple-tools/zephyr",
-  ],
-  ["maple-tools/zephyr", "/sample/maple-tools/dist/skills/zephyr/SKILL.md", "maple-tools/zephyr"],
-  [
-    "maple-tools/zephyr/SKILL.md",
-    "/sample/maple-tools/dist/skills/zephyr/SKILL.md",
-    "maple-tools/zephyr",
-  ],
-] as const)(
-  "proof-backed URI %s uses its first-line file receipt %s",
-  (path, resultHeader, name) => {
-    const reads = parseSkillLoads({
-      ...catCall,
-      tool: "read",
-      command: JSON.stringify({ path: `skill://${path}` }),
-      resultHeader,
-    });
-    expect(reads).toEqual([
-      { name, method: "skill-uri", file: null, state: "loaded", reason: null },
-    ]);
-  }
-);
+  ["zephyr", "zephyr"],
+  ["zephyr/SKILL.md", "zephyr"],
+  ["maple-tools/zephyr", "maple-tools/zephyr"],
+  ["maple-tools/zephyr/SKILL.md", "maple-tools/zephyr"],
+  ["zephyr:raw", "zephyr"],
+  ["maple-tools/zephyr:raw", "maple-tools/zephyr"],
+] as const)("keeps the canonical attempt for a complete URI result at %s", (path, name) => {
+  const reads = parseSkillLoads({
+    ...catCall,
+    tool: "read",
+    command: JSON.stringify({ path: `skill://${path}` }),
+  });
+  expect(readTuples(reads)).toEqual([[name, "skill-uri", "unknown", "reader-not-supported"]]);
+});
 
 test("proof-backed direct file read keeps a complete raw result", () => {
   const reads = parseSkillLoads({
@@ -159,28 +144,6 @@ test("proof-backed direct file read keeps a complete raw result", () => {
   ]);
 });
 
-test.each([
-  ["zephyr", null, "zephyr"],
-  ["pi-envoy/zephyr", null, "pi-envoy/zephyr"],
-  ["pi-envoy/zephyr", "/sample/linden-tools/skills/zephyr/SKILL.md", "pi-envoy/zephyr"],
-  ["pi-envoy/zephyr", "/sample/alt-pi-envoy/skills/zephyr/SKILL.md", "pi-envoy/zephyr"],
-  ["pi-envoy/zephyr", "/sample/pi-envoy/zephyr/SKILL.md", "pi-envoy/zephyr"],
-  ["pi-envoy/zephyr", "/sample/shop___pi-envoy___v1/skills/zephyr/SKILL.md", "pi-envoy/zephyr"],
-  ["zephyr:raw", null, "zephyr"],
-  ["pi-envoy/zephyr:raw", null, "pi-envoy/zephyr"],
-] as const)(
-  "proof-backed URI %s remains Unknown with file receipt %s",
-  (path, resultHeader, name) => {
-    const reads = parseSkillLoads({
-      ...catCall,
-      tool: "read",
-      command: JSON.stringify({ path: `skill://${path}` }),
-      resultHeader,
-    });
-    expect(readTuples(reads)).toEqual([[name, "skill-uri", "unknown", "reader-not-supported"]]);
-  }
-);
-
 test("proof-backed Skill launch acknowledgement cannot prove guide content", () => {
   const reads = parseSkillLoads({
     ...catCall,
@@ -192,13 +155,12 @@ test("proof-backed Skill launch acknowledgement cannot prove guide content", () 
 });
 
 test.each(["maple-tools/reference/zephyr", "maple-tools/zephyr/SKILL.md/SKILL.md"])(
-  "proof-backed native read rejects %s even with a guide-shaped receipt",
+  "native read rejects %s even with a complete result",
   (path) => {
     const reads = parseSkillLoads({
       ...catCall,
       tool: "read",
       command: JSON.stringify({ path: `skill://${path}` }),
-      resultHeader: "/sample/maple-tools/skills/zephyr/SKILL.md",
     });
     expect(reads).toEqual([]);
   }
@@ -241,14 +203,21 @@ test("an async launch followed by a successful completion still lacks output", (
 
 test("a false success flag cannot override a matched file error", () => {
   expect(parseSkillLoads({ ...catCall, resultKind: "file-error" })[0]?.state).toBe("failed");
-  expect(
-    parseSkillLoads({
-      ...catCall,
-      tool: "read",
-      command: '{"path":"skill://guide"}',
-      resultKind: "file-error",
-    })[0]?.state
-  ).toBe("failed");
+});
+
+test("a native URI failure needs a recorded error status", () => {
+  const call = {
+    ...catCall,
+    tool: "read",
+    command: '{"path":"skill://guide"}',
+    resultKind: "file-error",
+  } as const;
+  expect(readTuples(parseSkillLoads(call))).toEqual([
+    ["guide", "skill-uri", "unknown", "reader-not-supported"],
+  ]);
+  expect(readTuples(parseSkillLoads({ ...call, is_error: true }))).toEqual([
+    ["guide", "skill-uri", "failed", "tool-error"],
+  ]);
 });
 
 test("a shell bundle cannot prove its members without a captured result", () => {
@@ -342,7 +311,6 @@ test.each(["skill://SKILL.md", "skill://SKILL.md/SKILL.md"])(
       ...catCall,
       tool: "read",
       command: JSON.stringify({ path }),
-      resultHeader: "/fixture/skills/SKILL.md/SKILL.md",
     };
     expect(parseSkillLoads(call)).toEqual([]);
   }
@@ -440,13 +408,12 @@ test.each([
   const otherCall = {
     ...catCall,
     tool: "read",
-    command: '{"path":"skill://pi-envoy/watering"}',
-    resultHeader: "/guides/pi-envoy/skills/watering/SKILL.md",
+    command: '{"path":"/guides/watering/SKILL.md"}',
   };
   const reads = [...parseSkillLoads(call), ...parseSkillLoads(otherCall)];
   expect(readTuples(reads)).toEqual([
     ["hollow-tools/spindle", "skill-uri", "unknown", "reader-not-supported"],
-    ["pi-envoy/watering", "skill-uri", "loaded", null],
+    ["watering", "file-path", "loaded", null],
   ]);
   expect(unmatchedSkillOffers(offered, reads)).toEqual([
     { name: "hazel-tools/spindle/SKILL.md", state: "not_observed" },
@@ -467,16 +434,15 @@ test("keeps the canonical stem and matches both offered spellings in a verified 
   ]);
 });
 
-test("loads one canonical bare guide when both spellings are offered", () => {
+test("matches both offered spellings to one canonical bare guide attempt", () => {
   const offered = ["canopy", "canopy/SKILL.md"];
   const call = {
     ...catCall,
     tool: "read",
     command: '{"path":"skill://canopy/SKILL.md"}',
-    resultHeader: "/guides/canopy/SKILL.md",
   };
   const reads = parseSkillLoads(call);
-  expect(readTuples(reads)).toEqual([["canopy", "skill-uri", "loaded", null]]);
+  expect(readTuples(reads)).toEqual([["canopy", "skill-uri", "unknown", "reader-not-supported"]]);
   expect(unmatchedSkillOffers(offered, reads)).toEqual([]);
 });
 
@@ -539,7 +505,6 @@ test("a successful line selection is recorded as a partial read", () => {
       ...catCall,
       tool: "read",
       command: '{"path":"skill://guide:1-5"}',
-      resultHeader: "/skills/guide/SKILL.md",
     })[0]
   ).toMatchObject({ name: "guide", state: "unknown", reason: "partial-read" });
 });

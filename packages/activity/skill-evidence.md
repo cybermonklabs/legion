@@ -28,15 +28,17 @@ The guide’s leaf name cannot be `SKILL.md`.
 Deeper, malformed or traversing URIs produce no guide attempt.
 The response keeps the canonical name and leaves the file field empty for URI reads.
 
-A complete standalone URI result needs a first line such as `[Skill file: /example/skills/outline/SKILL.md]`.
-A bare guide needs the final segments `/outline/SKILL.md`.
-A qualified guide needs exact final segments `/maple-tools/skills/outline/SKILL.md` or `/maple-tools/dist/skills/outline/SKILL.md` for either request spelling.
-A nested path such as `/example/skills/maple-tools/outline/SKILL.md` can belong to a companion and leaves the qualified guide Unknown.
-Historical qualified reads from cache layouts such as `/example/market___maple-tools___v1/skills/outline/SKILL.md` stay Unknown even when the result body was captured in full.
-A missing, mismatched or later quoted header leaves the canonical URI attempt Unknown.
-The `:raw` selector suppresses the native file header, and a resource at the same URI can also return text without a header.
-A resource whose text starts with a matching file header can look like a standalone file read in the capture.
-A matching non-guide header such as `/example/skills/maple-tools/references` identifies the `skill://maple-tools/references` request as a companion and emits no guide row.
+A `skill://` request can open a guide file or return a resource.
+The transcript keeps the rendered text and the tool’s completion status.
+A resource can return the same `[Skill file: ...]` line and body as a guide.
+With that capture, a complete URI result stays Unknown with `reader-not-supported`.
+Activity keeps a plausible two-segment attempt even when the result text looks like a companion.
+A recorded tool error can establish Failed for a standalone URI.
+An empty-file notice or a file banner with no body gives `result-missing`.
+
+A matched whole result for an explicit local `SKILL.md` path can establish Loaded.
+The `:raw` selector changes the output format and still allows a whole file read.
+A native directory listing at such a path stays Unknown with `reader-not-supported`.
 Line selections such as `:1-20` leave a partial read and are stripped from a reported local file path.
 
 `read` accepts semicolon lists and recorded comma or whitespace lists.
@@ -44,7 +46,8 @@ A comma between line ranges stays part of the selector.
 The path-list notice can establish the requested operands and their order, including local paths with spaces.
 The stored text joins the members' output with blank lines and has no record of which member produced each line.
 An earlier file or resource can contain a quoted guide header, companion header or exact file error.
-Activity reports plausible guide attempts in order and leaves a whole bundle Unknown with `bundle-result-unattributed`.
+Activity reports plausible guide attempts in order.
+Whole results without member attribution give `bundle-result-unattributed`, while missing and incomplete results keep their own reasons.
 An unrelated offer stays Unknown unless a separate read establishes that a guide loaded.
 
 The shell grammar accepts a single invocation such as `cat -- a/{x,y}/SKILL.md a/README.md`.
@@ -58,6 +61,8 @@ Expansion produces `a/x/SKILL.md` and `a/y/SKILL.md` in the example.
 Literal non-skill files count as operands when deciding whether a failed bundle can be attributed.
 
 The proven file readers are `cat`, `/bin/cat` and `/usr/bin/cat`.
+A successful literal `cat` with several operands establishes that each path opened.
+Its combined output does not give the body length of each file.
 A literal `head` or `tail` command is recorded with unknown coverage.
 Other command combinations are outside the grammar, as are options other than `--`, quotes, nested or unclosed braces, substitutions, globs, redirects and pipelines.
 No tool text is executed.

@@ -195,10 +195,11 @@ function skillEvidenceQuery(period: SkillPeriod) {
           OR match(m.text, '(?i)\\[redacted(?:[: ][^\\r\\n\\]]*)?\\]')
           OR match(m.text, '(?m)^[[:blank:]]*(?:[0-9]+:[[:blank:]]*)?(?:…|\\.{3})[[:blank:]]*(?:\\r?$|[0-9]+ (?:lines?|chars?)\\\\b)'),
           'truncated',
+        match(m.text, '[^[:space:]]') AND match(m.text, '^(?:\\[Skill file: [^\\r\\n\\]]+\\](?:\\r?\\n|$))?[[:space:]]*(?:Line [0-9]+ is beyond end of file \\(0 lines total\\)\\. The file is empty\\.[[:space:]]*)?$'), 'empty-read',
+        match(m.text, '^\\(empty directory\\)[[:space:]]*$|^\\.\\r?\\n  - '), 'directory-read',
         match(m.text, '[^[:space:]]'), 'output', NULL)),
         if(startsWith(m.text, 'Note: interpreted as '),
-          hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), ''),
-        nullIf(extract(m.text, '^\\[Skill file: ([^\\r\\n\\]]+)\\](?:\\r?\\n|$)'), '')
+          hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), '')
       ), m.batch) AS receipt
     FROM transcripts.messages AS m
     LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
@@ -216,7 +217,7 @@ function skillEvidenceQuery(period: SkillPeriod) {
     SELECT session_id,
       groupArray((call_id, toUnixTimestamp64Milli(assumeNotNull(at)), reader, arguments,
         toUnixTimestamp64Milli(outcome.1), outcome.2, outcome.3, outcome.4,
-        receipt.2.1, receipt.2.2, receipt.2.3, receipt.2.4)) AS candidates
+        receipt.2.1, receipt.2.2, receipt.2.3)) AS candidates
     FROM (
       SELECT c.session_id AS session_id, c.call_id AS call_id, c.at AS at,
         c.reader AS reader, c.arguments AS arguments, c.outcome AS outcome,
@@ -288,9 +289,10 @@ const callGroup = z.object({
       int.nullable(),
       z.boolean().nullable(),
       int.nullable(),
-      z.enum(["output", "file-error", "launch", "truncated"]).nullable(),
+      z
+        .enum(["output", "file-error", "launch", "truncated", "empty-read", "directory-read"])
+        .nullable(),
       z.string().optional(),
-      text.optional(),
     ])
   ),
   changed: z.union([z.literal(0), z.literal(1)]),
@@ -367,7 +369,6 @@ export async function readSessionSkills(
           resultAt,
           resultKind,
           listHash,
-          resultHeader,
         ]) =>
           parseSkillLoads({
             tool,
@@ -381,7 +382,6 @@ export async function readSessionSkills(
             isAsync,
             resultAt,
             resultKind,
-            resultHeader: resultHeader ?? null,
             ...(listHash ? { listHash } : {}),
           }).map((read, index) => ({
             ...read,
