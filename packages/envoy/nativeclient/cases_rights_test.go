@@ -209,7 +209,7 @@ func TestCase_A2(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
 				if verb == native.RoleCallVerbRefuse {
-					r.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never("no")) }
+					r.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.Never }
 				}
 				var from time.Time
 				r.svc.treat = func(q request, _ int) *treatment {
@@ -450,7 +450,7 @@ func TestCase_A4(t *testing.T) {
 				r.config.Rights = run.old
 				r.host.answers = func(g *given) *nativeclient.Answer {
 					if g.Text == "two" {
-						return new(nativeclient.Never("no"))
+						return &nativeclient.Never
 					}
 					return &nativeclient.Handled
 				}
@@ -1187,6 +1187,63 @@ func TestAHostThatGaveTheRoleUpHearsNoRefusal(t *testing.T) {
 	})
 }
 
+func TestCase_A1_TheLookGoesBesideTheRelease(t *testing.T) {
+	t.Parallel()
+	for name, treats := range map[string]func(string) *treatment{
+		"the release has no answer":       func(string) *treatment { return &treatment{loseRequest: true} },
+		"the service names a wait for it": func(verb string) *treatment { return &treatment{answer: unavailable(verb, 10*time.Minute)} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, planner)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbRelease {
+						return treats(q.Verb)
+					}
+					return nil
+				}
+				r.start(t)
+				after(10 * time.Second)
+				looks := len(r.svc.sent(native.RoleCallVerbRead, planner))
+				r.SetRights(rights("narrow"))
+				after(3 * time.Second)
+				wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordNotAllowed)
+				tenureCount(t, r, native.RoleCallVerbRelease, planner, 1)
+				tenureCount(t, r, native.RoleCallVerbRead, planner, looks+1)
+			})
+		})
+	}
+}
+
+func TestCase_A7_TheLookBeforeAClaimByForceHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, _ int) *treatment {
+			return &treatment{loseRequest: q.Verb == native.RoleCallVerbRead}
+		}
+		r.start(t)
+		after(10 * time.Second)
+		r.SetRights(rights("other"))
+		after(10 * time.Second)
+		claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
+		tenureClaim(t, r, reviewer, true)
+		after(12 * time.Minute)
+		soft := 0
+		for _, q := range r.svc.sent(native.RoleCallVerbClaim, reviewer)[claims:] {
+			if q.claim.Mode != native.RoleClaimModeSoft {
+				t.Errorf("a claim by force goes without a look: %+v", q)
+			}
+			soft++
+		}
+		if soft < 7 || soft > 8 {
+			t.Errorf("%d soft claims go in the 12 minutes after new rights, want one at each heartbeat", soft)
+		}
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill)
+	})
+}
+
 func TestNotAllowedReleasesNoEpochThatIsOver(t *testing.T) {
 	t.Parallel()
 	for name, ends := range map[string]func(*rig){
@@ -1225,4 +1282,86 @@ func TestNotAllowedReleasesNoEpochThatIsOver(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestWhatIsOwedOutlivesAProjectThatIsPrivateForATime(t *testing.T) {
+	t.Parallel()
+	for _, done := range []string{"before", "while"} {
+		t.Run("the host is done "+done+" the project is private", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(3 * time.Second)
+				private, epoch := false, r.svc.leaseOf(reviewer).epoch
+				r.svc.with(func() {
+					delete(r.svc.leases, reviewer)
+					r.svc.treat = func(q request, _ int) *treatment {
+						switch {
+						case q.Verb == native.RoleCallVerbReceipt && private:
+							return &treatment{loseRequest: true}
+						case !private:
+							return nil
+						case q.Verb == native.RoleCallVerbClaim:
+							return &treatment{answer: claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed})}
+						case q.Verb == native.RoleCallVerbRead:
+							return &treatment{answer: leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNotAllowed})}
+						}
+						return nil
+					}
+					private = true
+				})
+				one := r.host.open(reviewer)[0]
+				if done == "before" {
+					r.host.answer(one, nativeclient.Handled)
+				}
+				pushRaw(r, reviewer.Name, epoch)
+				after(5 * time.Second)
+				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordNotAllowed)
+				if done == "while" {
+					r.host.answer(one, nativeclient.Handled)
+				}
+				after(time.Second)
+				r.svc.with(func() { private = false })
+				tenureClaim(t, r, reviewer, false)
+				after(time.Minute)
+				wantTexts(t, r, reviewer, "one")
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
+func TestALookThatWaitsGivesWayToTheOneBeforeAClaimByForce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, planner)
+		r.start(t)
+		after(10 * time.Second)
+		looks := len(r.svc.sent(native.RoleCallVerbRead, planner))
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbRead && n == looks+1 {
+				return &treatment{answer: unavailable(q.Verb, time.Minute)}
+			}
+			return nil
+		}
+		tenureClaim(t, r, planner, true)
+		after(time.Second)
+		r.SetRights(rights("narrow"))
+		after(5 * time.Second)
+		wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordNotAllowed)
+		tenureClaim(t, r, planner, true)
+		after(3 * time.Minute)
+		at := map[time.Time]int{}
+		for _, q := range r.svc.sent(native.RoleCallVerbRead, planner)[looks:] {
+			if at[q.At]++; at[q.At] > 1 {
+				t.Errorf("%d reads of the holder go out in one moment, %s", at[q.At], q.At)
+			}
+		}
+		if len(at) < 2 {
+			t.Fatalf("%d reads go out, want one after the time that the service named", len(at))
+		}
+	})
 }

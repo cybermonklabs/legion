@@ -57,6 +57,8 @@ type row struct {
 	flows      bool
 	unread     bool
 	run        uint64
+	giving     *entry
+	givingIn   uint64
 	rests      bool
 	restFrom   uint64
 	lastAnswer time.Time
@@ -85,10 +87,7 @@ func (r *row) serve(ctx context.Context) {
 			continue
 		case next != nil:
 			err := r.host.Give(ctx, next.item, func(a Answer) uint64 { return r.answer(next, given, a) })
-			r.returned()
-			if err != nil {
-				r.answer(next, given, NotNow)
-			}
+			r.gave(next, given, err)
 			continue
 		}
 		if rest <= 0 {
@@ -147,6 +146,7 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 	e := r.entries[at]
 	e.state = open
 	e.given++
+	r.giving, r.givingIn = e, r.run
 	if _, before := r.asked[e.id]; !before {
 		r.asked[e.id] = r.clock.Now()
 	}
@@ -158,6 +158,20 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.answerLocked(e, given, a)
+}
+
+func (r *row) gave(e *entry, given uint64, err error) {
+	r.mu.Lock()
+	r.giving, r.called = nil, time.Time{}
+	if err != nil {
+		r.answerLocked(e, given, NotNow)
+	}
+	r.mu.Unlock()
+	r.changed()
+}
+
+func (r *row) answerLocked(e *entry, given uint64, a Answer) uint64 {
 	at := slices.Index(r.entries, e)
 	if at < 0 || e.state != open || e.given != given {
 		return r.putOffs
@@ -294,6 +308,9 @@ func (r *row) add(gap *Item, copies []*entry, anew bool) {
 	}
 	for _, c := range copies {
 		if knows(func(e *entry) bool { return e.id == c.id }) {
+			if r.giving != nil && r.giving.id == c.id {
+				r.givingIn = r.run
+			}
 			continue
 		}
 		c.run = r.run
@@ -325,7 +342,8 @@ func (r *row) holds() bool {
 }
 
 func (r *row) holdsLocked() bool {
-	return slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.Copy != nil })
+	return r.giving != nil && r.givingIn == r.run ||
+		slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.Copy != nil })
 }
 
 func (r *row) busy() bool {

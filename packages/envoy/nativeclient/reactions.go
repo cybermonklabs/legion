@@ -13,6 +13,7 @@ const (
 	nothing reaction = iota
 	repeat
 	hold
+	holdAndClaim
 	pend
 	lose
 	forbid
@@ -38,9 +39,11 @@ type standing struct {
 	wanted    bool
 	held      bool
 	epoch     uint64
+	newer     bool
 	lost      bool
 	forbidden bool
 	wishes    bool
+	ending    bool
 }
 
 func waitOf(retryAfterMs uint64) verdict {
@@ -89,6 +92,7 @@ func afterRead(raw []byte, s standing) (verdict, error) {
 		return verdict{}, nil
 	case native.LeaseResultNoLease:
 		switch {
+		case s.newer:
 		case s.held:
 			return verdict{do: claimAgain}, nil
 		case s.lost:
@@ -98,17 +102,27 @@ func afterRead(raw []byte, s standing) (verdict, error) {
 	}
 	h := a.Holder
 	switch {
+	case a.HolderEpoch < s.epoch:
+	case s.ending && h == nil:
 	case h == nil || h.Session != s.session:
-		if concerns || !s.wanted {
+		if concerns || !s.wanted || s.ending {
 			return verdict{do: lose, holder: h}, nil
 		}
 	case h.ClientInstanceID != s.instance:
-		if concerns && s.wanted {
+		if !s.wanted || s.ending {
+			return verdict{do: lose, holder: h}, nil
+		}
+		if concerns {
 			return verdict{do: pend}, nil
 		}
+	case s.ending && h.HandedBack:
+	case s.ending && s.wanted:
+		return verdict{do: hold, epoch: a.HolderEpoch}, nil
 	case s.held && s.wanted && a.HolderEpoch == s.epoch && !h.HandedBack:
-	case s.wanted && !s.forbidden:
+	case s.wanted && !s.forbidden && h.HandedBack:
 		return verdict{do: claimSoftly, epoch: a.HolderEpoch}, nil
+	case s.wanted && !s.forbidden:
+		return verdict{do: holdAndClaim, epoch: a.HolderEpoch}, nil
 	case !h.HandedBack:
 		return verdict{do: giveUp, epoch: a.HolderEpoch}, nil
 	}
@@ -187,8 +201,11 @@ func beforeHardClaim(raw []byte, s standing) (v verdict, epoch *uint64, err erro
 func afterBlindClaim(raw []byte, s standing) (verdict, error) {
 	s.lost = true
 	v, err := afterRead(raw, s)
-	if v.do == lose && v.holder == nil {
+	switch {
+	case v.do == lose && v.holder == nil:
 		v.do = claimSoftly
+	case v.do == nothing && s.held:
+		v = verdict{do: holdAndClaim, epoch: s.epoch}
 	}
 	return v, err
 }
