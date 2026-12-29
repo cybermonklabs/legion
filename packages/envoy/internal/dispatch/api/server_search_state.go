@@ -34,6 +34,7 @@ type serverSearchState struct {
 	nearCopyRowID          func() string
 	referencesBound        time.Duration
 	searchFallbackBudget   time.Duration
+	searchWholeTexts       int
 	slotWait               time.Duration
 	searchBound            time.Duration
 	searchCutKeywordBudget time.Duration

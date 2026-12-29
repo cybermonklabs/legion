@@ -253,6 +253,113 @@ func TestTheTestOfATextAtACutCostsNoMoreInAProjectOfMoreIssues(t *testing.T) {
 	}
 }
 
+func TestASearchWalksNoApproximateIndexOfAKindItComparesWhole(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	at := store.TextVersions{Cut: built.cut.Time()}
+	unsorted := append(slices.Clone(searchMeaningScan), "set local enable_sort = off")
+	walked := func(project, sql string) []string {
+		t.Helper()
+		bound, err := asof.Bind(sql, built.cut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit,
+			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		args := searchMeaningQueryArguments(asof.WithCut(t.Context(), built.cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
+		var indexes []string
+		for _, node := range explaintest.Nodes(t, explainSearch(t, built.database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs", "search at the cut", 1)) {
+			if strings.HasPrefix(node.Index, "embeddings_cosine_") {
+				indexes = append(indexes, node.Index)
+			}
+		}
+		slices.Sort(indexes)
+		return slices.Compact(indexes)
+	}
+	indexes := map[int]string{searchIssueKind: "embeddings_cosine_issue", searchAskKind: "embeddings_cosine_ask_part", searchMessageKind: "embeddings_cosine_message_block"}
+	for whole := range searchMeaningIndexedKinds + 1 {
+		if whole&^searchMeaningIndexedKinds != 0 {
+			continue
+		}
+		var want []string
+		for kind, index := range indexes {
+			if whole&(1<<kind) == 0 {
+				want = append(want, index)
+			}
+		}
+		slices.Sort(want)
+		if got := walked(built.project, searchAsOfMeaningQueryComparing(at, true, meaningOneProject, whole, 0)); !slices.Equal(got, want) {
+			t.Errorf("with no sort the search that compares the kinds %05b whole walks %v, want the vector index of each other kind, %v", whole, got, want)
+		}
+	}
+}
+
+func TestASearchAtACutComparesAKindWholeUpToItsLimit(t *testing.T) {
+	t.Parallel()
+	built := newUnsharedCutReadsCorpus(t, cutReadsCounts)
+	database, cut := built.database, built.cut
+	seedExec(t, database, "embed a tenth of the project's texts after the cut", `
+		update embeddings set embedded_at = $2::timestamptz + interval '1 hour'
+		where project_key = $1 and id in (select id from embeddings where project_key = $1 order by md5(id) limit (select count(*) / 10 from embeddings where project_key = $1))`, built.project, cut.Time())
+	held := map[string]int{}
+	rows, err := database.Pool.Query(t.Context(), `select kind, count(*) from embeddings where project_key = $1 and embedded_at <= $2 group by kind`, built.project, cut.Time())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var kind string
+		var count int
+		if err := rows.Scan(&kind, &count); err != nil {
+			t.Fatal(err)
+		}
+		held[kind] = count
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	kinds := []struct {
+		kind  int
+		texts string
+	}{{searchIssueKind, "issue"}, {searchAskKind, "ask_part"}, {searchMessageKind, "message_block"}}
+	if held["issue"] == 0 || held["ask_part"] == 0 || held["message_block"] == 0 {
+		t.Fatalf("the project holds %v texts at the cut, want some of each kind", held)
+	}
+	statements := &statementCounter{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}})
+	for _, asked := range []searchKinds{0, searchNoKind &^ (1 << searchAskKind)} {
+		query := url.Values{"q": {searchAtCutQuery}, "project": {built.project}}
+		if asked != 0 {
+			query.Set("kind", "ask")
+		}
+		target := withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+		count := searchStatementSent(t, statements, handler, target, cut.String(), "counts of the project's texts",
+			func(sql string) bool { return strings.Contains(sql, "held) <= $2") }, cutRoutedPageCheck(0))
+		for _, of := range kinds {
+			if counted := strings.Contains(count.SQL, "x.kind = '"+of.texts+"'"); counted != (asked&(1<<of.kind) == 0) {
+				t.Errorf("GET %s: the texts of %s are counted: %t, want only those of a kind that the search asks for", target, of.texts, counted)
+			}
+			for limit, name := range map[int]string{held[of.texts]: "as many as", held[of.texts] - 1: "one more than"} {
+				served.searchWholeTexts = limit
+				var whole searchKinds
+				for _, other := range kinds {
+					if held[other.texts] <= limit && asked&(1<<other.kind) == 0 {
+						whole |= 1 << other.kind
+					}
+				}
+				want, err := asof.Bind(searchAsOfMeaningQueryComparing(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject, whole, asked), cut)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sent := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
+					func(sql string) bool { return strings.Contains(sql, "meaning_ask_candidates") }, cutRoutedPageCheck(0))
+				if sent.SQL != want {
+					t.Errorf("GET %s with %s the limit of %d texts of %s, of %v: the search does not compare the kinds %05b whole, and no other", target, name, limit, of.texts, held, whole)
+				}
+			}
+		}
+	}
+}
+
 func searchArmCosts(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]float64 {
 	t.Helper()
 	plan := explainSearch(t, database, statement, searchMeaningScan, "costs", "search at the cut", 1)

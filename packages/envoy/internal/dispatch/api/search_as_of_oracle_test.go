@@ -251,7 +251,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // Each of these tests runs before the parallel tests of its shard: beside them its searches get too
 // little CPU to end within the cap on a busy machine.
 //
-// In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
+// In each case it holds the search of the project searched (searchAsOfMeaningQueryComparing against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
 // In original each case holds three searches more by rules 1 to 6, each a case of its own: the
 // search that names no project (searchAsOfMeaningQuery against main's meaningEveryProject), whose
@@ -259,7 +259,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // narrowed by a filter (cutReadsFilters), one by the status most of its issues hold, whose arms
 // read each issue's status at the cut (searchAsOfIssueStatus), and one by an updated_since that
 // some posts pass and some fail, whose post arms read each post's written time at the cut
-// (searchAsOfWrittenSince). In the status search, every case for both readers also holds the
+// (searchAsOfPostFilters). In the status search, every case for both readers also holds the
 // head's issue arm to reading at least one version and fewer versions than the windows it
 // checks (cutReadsVersionHolds): row filters must run before the version read, even under a plan
 // of main that reads a version for every window and so lets the old order pass rule 6.
@@ -679,7 +679,7 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	rawByProject map[string]map[string]map[string]int, parameters searchParameters) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
-	parameters.versions = &versions
+	parameters.versions, parameters.wholeKinds = &versions, searchMeaningIndexedKinds&^parameters.kinds
 	statement, _ := meaningStatementAtACut(parameters)
 	query, scope := url.Values{"q": {parameters.text}, "limit": {strconv.Itoa(parameters.limit)}}, meaningEveryProject
 	if parameters.project != "" {
@@ -1223,8 +1223,8 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
 	var answer displaymodel.SearchResponse
-	routed := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
-		func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
+	searchStatementSent(t, statements, handler, target, cut.String(), "statements that read embeddings, the count that the held table stops",
+		func(sql string) bool { return strings.Contains(sql, "from embeddings x") },
 		func(answered displaymodel.SearchResponse) string {
 			answer = answered
 			return ""
@@ -1237,7 +1237,6 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 		t.Fatalf("%s control routed page at offset 0: cutRoutedPageCheck = %q, want it to report %q", label, problem, contracts.SearchDegradedMeaningTimeout)
 	}
 	t.Logf("%s control routed page at offset 0: cutRoutedPageCheck found %s", label, problem)
-	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
 }
 
 func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, pageSize int, label string) []cutRoutedPage {
@@ -1701,13 +1700,12 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	at := cut.Literal()
 	planted := search.live
 	for _, of := range []struct{ kind, table, post string }{{"ask", "asks", "k"}, {"message", "messages", "m"}} {
-		for _, filters := range []string{searchAsOfPostFilters(of.post, at), searchAsOfEntryWrittenSince(of.table)} {
-			if count := strings.Count(planted.SQL, filters); count != 1 {
-				t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
-					label, count, of.kind, filters)
-			}
-			planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
+		filters := searchAsOfPostFilters(of.table, of.post, at)
+		if count := strings.Count(planted.SQL, filters); count != 1 {
+			t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
+				label, count, of.kind, filters)
 		}
+		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 	}
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
 		return "took the status and updated_since filters out of the " + kind + " arm"
