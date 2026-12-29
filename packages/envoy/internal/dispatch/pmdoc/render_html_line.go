@@ -13,7 +13,7 @@ func (r *renderer) htmlProbeHead() string {
 	previous := ""
 	for _, frame := range r.scopes {
 		part := strings.TrimPrefix(frame.prefix, previous)
-		switch frame.node.Type {
+		switch frame.node.renderType() {
 		case "list_item":
 			opener.WriteString("- " + part[2:])
 		case "footnote_definition":

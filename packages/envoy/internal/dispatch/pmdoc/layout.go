@@ -20,6 +20,7 @@ type Layout struct {
 	partial     *partialRecords
 	records     *layoutRecords
 	wholeCause  string
+	census      *[]blockCarryUnit
 
 	readerRefused []int
 	readerErrors  []error
@@ -72,6 +73,7 @@ func onlyAnEmptyParagraphLayout() *Layout {
 		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph},
 		wholeCause: causeFewerThanTwoBlocks,
 		records: &layoutRecords{schema: ServedSchema(), rootEmpty: true, readAlone: true},
+		census:  &[]blockCarryUnit{},
 	}
 }
 

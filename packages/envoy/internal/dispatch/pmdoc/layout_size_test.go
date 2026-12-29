@@ -30,6 +30,14 @@ func TestLayoutSizeCountsRetainedStructuralPayloads(t *testing.T) {
 		{"source lookup keys", func() *Layout {
 			return &Layout{footnotes: layoutFootnotes{keys: keyFootnoteSources([]string{strings.Repeat("k", 1000)})}}
 		}, 2000 + int(unsafe.Sizeof(footnoteKey{}))},
+		{"carry census", func() *Layout {
+			writing := carryWriting{text: strings.Repeat("w", 1000)}
+			unit := &carryUnit{
+				nodes: []carryNode{{id: strings.Repeat("i", 1000), held: &carryHeld{parts: []carryAskPart{{text: strings.Repeat("p", 1000)}}}}},
+				more:  &carryUnitMore{leading: &writing, record: &carryRecord{leaves: []carryLeaf{{writings: [4]carryWriting{writing}}}}},
+			}
+			return &Layout{census: &[]blockCarryUnit{{unit: unit}}}
+		}, 4000 + int(unsafe.Sizeof(blockCarryUnit{})+unsafe.Sizeof(carryUnit{})+unsafe.Sizeof(carryNode{}))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if held := layoutSize(row.make()) - base; held < row.min {

@@ -226,15 +226,10 @@ func settledWithoutDefinitions(doc *Node, found bool) *Node {
 }
 
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (doc *Node, found bool, err error) {
-	return parseForWriteHoldingLayoutDefinitions(markdown, live, held, readFrontmatter, within, leading, budget, nil)
+	return parseForWriteHoldingLayout(markdown, live, held, readFrontmatter, within, leading, budget, nil)
 }
 
-func parseForWriteHoldingLayout(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (*Node, error) {
-	doc, _, err := parseForWriteHoldingLayoutDefinitions(markdown, live, held, readFrontmatter, within, leading, budget, layout)
-	return doc, err
-}
-
-func parseForWriteHoldingLayoutDefinitions(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (doc *Node, found bool, err error) {
+func parseForWriteHoldingLayout(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (doc *Node, found bool, err error) {
 	doc, definitions, err := parseWrite(markdown, leading, readFrontmatter, within, budget)
 	found = definitions.found
 	if err != nil {
