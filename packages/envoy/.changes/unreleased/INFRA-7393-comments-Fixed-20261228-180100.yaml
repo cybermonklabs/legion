@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Code comments that held text moved out of the server README are deleted, the package comment of
+  `internal/dispatch/asof` among them. Each fact of theirs that the code cannot show is now on its
+  module's page, in `packages/envoy/ARCHITECTURE.md` or in the doc comment of the exported
+  declaration that it documents.
+  The usage of `natstail` says that `NATS_URLS` overrides `envoy.natsUrls`, which service token or
+  Google identity token it connects with, and which of those variables conflict.
+  `ENVOY_SESSION_GONE_HORIZON` says that Dispatch keeps a gone holder's event for the role's next
+  holder. The help of `redeliver-webhooks --dry-run` says that a dry run still opens the redelivery
+  bucket and records GitHub's rate limits.
+time: 2026-12-28T18:01:00Z
+custom:
+    Issue: INFRA-7393
