@@ -7,6 +7,7 @@ import (
 	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -254,9 +255,9 @@ func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 // binary on a second database, with the project-access check on and, once each person has logged
 // in, a deadline required, as an IAP deployment's broker runs. A future not-held deadline verifies,
 // names that deadline's whole second and is not lapsed. A held person verifies with Held set: the
-// listener refuses a held caller after verification, not the verifier. A passed deadline verifies
-// and the release's own Lapsed judges it lapsed, so no reader of that release takes it for a fresh
-// admission.
+// listener refuses a held caller after verification, not the verifier. A passed deadline either
+// verifies with the release's own Lapsed judging it lapsed or is refused as broker_unreachable
+// for zero validity; neither outcome admits a fresh caller.
 //
 //nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
@@ -272,7 +273,7 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	binary, revision := candidateBrokerForHoldWindow(t)
 	giveUp := giveUpLine(t)
 	captures := openScalarCaptures(t, "candidate", "candidate", revision, revision)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp, "BROKER_TEST_SECOND=")})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	const session, uid = "released-client-session", "released-client-pod"
@@ -305,7 +306,7 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
 		heldPerson: projectaccess.MemberFull, deadlinePerson: projectaccess.MemberFull, passedPerson: projectaccess.MemberFull,
 	})
-	gateEnv := append(projectAccessEnv(t, storetest.URL(t), cluster, github, dispatch), giveUp)
+	gateEnv := append(projectAccessEnv(t, storetest.URL(t), cluster, github, dispatch), giveUp, "BROKER_TEST_SECOND=")
 	gate := startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	heldKey, heldToken := releasedSession(t, gate.Addr, apiToken, heldPerson, "released-client-ivy")
@@ -343,9 +344,33 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 		t.Fatalf("the passed deadline = %d %+v, want active, not held, not_held_until %d and explicit valid_for 0", status, answer, oauthwire.NotHeldUntilPassed)
 	}
 	passed := client.verify(t, gated.base, apiToken, passedKey, passedToken)[0]
-	if passed.Outcome != "verified" || passed.Caller.Person != passedPerson || !passed.Lapsed {
-		t.Errorf("the actual released verifier read the passed deadline as %+v, want verified as %s and lapsed: a reader of that release must never take it for a fresh admission", passed, passedPerson)
+	verifiedLapsed := passed.Outcome == "verified" && passed.Caller.Person == passedPerson && passed.Lapsed
+	refusedLapsed := passed.Outcome == "standing_lapsed" && !passed.Lapsed && passed.Caller.Person == ""
+	if !verifiedLapsed && !refusedLapsed {
+		t.Errorf("the actual released verifier read the passed deadline as %+v, want verified as %s and lapsed or standing_lapsed: a reader of that release must never take it for a fresh admission", passed, passedPerson)
 	}
+}
+
+func startReleasedBroker(t *testing.T, binary string, env []string) *brokerProcess {
+	t.Helper()
+	p := startBroker(t, brokerOptions{Binary: binary, Env: env, NoWaitForListening: true})
+	p.awaitListeningLine(t)
+	return p
+}
+
+func awaitReleasedIssuerReady(t *testing.T, broker *liveBroker, apiToken, because string) {
+	t.Helper()
+	testwait.UntilPolling(t, time.Second, "the released broker's authenticated issuer read ("+because+")", func() (string, bool) {
+		status, _, body := broker.scalarAnswer(t, "issuer-readiness-token-not-issued", apiToken)
+		if status == http.StatusOK && len(body) == 1 && body["active"] == false {
+			return "200 inactive", true
+		}
+		if status == http.StatusServiceUnavailable && body["code"] == "ISSUER_UNAVAILABLE" {
+			return fmt.Sprintf("%d %v", status, body), false
+		}
+		t.Fatalf("introspection = %d %v, want 200 with exactly {\"active\": false} or transient 503 ISSUER_UNAVAILABLE: %s", status, body, because)
+		return "", false
+	})
 }
 
 // TestThePreviousScalarProducerResponse captures the actual previous producer's answers for the
@@ -372,16 +397,17 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	_, revision := candidateBroker(t)
 	captures := openScalarCaptures(t, "previous", client.version, client.commit, revision)
-	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+	dispatch := projectaccesstest.NewReleasedServer(t, map[string]projectaccesstest.Row{
 		project: {Visibility: "private", Owner: person},
 	}, map[string]string{
 		person: projectaccess.MemberFull, heldPerson: projectaccess.MemberFull, deadlinePerson: projectaccess.MemberFull,
 	})
-	env := projectAccessEnv(t, databaseURL, cluster, github, dispatch)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: env})
+	env := append(projectAccessEnv(t, databaseURL, cluster, github, dispatch), "BROKER_TEST_SECOND=")
+	broker := startReleasedBroker(t, binary, env)
 	broker.Await(t, "token exchange")
 	key := proofKey(t)
 	live := newLiveBroker(broker.Addr, key)
+	awaitReleasedIssuerReady(t, live, apiToken, "initial issuer reads finish before pod registration")
 	const session, uid = "old-producer-session", "old-producer-pod"
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid), session, accountToken(t, cluster, clusterKey, registrarAccount))
 	form := exchangeForm(mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, uid), session)
@@ -417,9 +443,10 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 
 	stopBroker(t, broker)
 	dispatch.SetHeld(heldPerson, true)
-	broker = startBroker(t, brokerOptions{Binary: binary, Env: env})
+	broker = startReleasedBroker(t, binary, env)
 	broker.Await(t, "token exchange")
 	gated := newPlainBroker(broker.Addr)
+	awaitReleasedIssuerReady(t, gated, apiToken, "serving issuer reads finish before the hold observation")
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	observed = observeScalar(t, gated, deadlineToken, apiToken)

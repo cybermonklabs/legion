@@ -45,6 +45,15 @@ func (c Covered) Line() string {
 	return directivePrefix + "covers " + c.Identity.String() + " applied sha256:" + c.Applied
 }
 
+func (b Baseline) Header() string {
+	var text strings.Builder
+	text.WriteString(baselineMarker + "\n" + directivePrefix + "from " + b.From + "\n" + directivePrefix + "release " + b.Release + "\n")
+	for _, c := range b.Covers {
+		text.WriteString(c.Line() + "\n")
+	}
+	return text.String()
+}
+
 func IsBaselineText(sql string) bool {
 	line, _, _ := strings.Cut(sql, "\n")
 	return strings.TrimSuffix(line, "\r") == baselineMarker
@@ -131,12 +140,8 @@ func checkBaselines(migrations []Migration) []error {
 				problems = append(problems, fmt.Errorf("baseline %s line %d covers %s, which is a baseline itself: a baseline covers ordinary files alone", baseline.Name, line, file.Name))
 			case covered.Identity != file.Identity() && !slices.Contains(file.Replaces, covered.Identity):
 				problems = append(problems, fmt.Errorf("baseline %s line %d pins the identity %s, which %s neither is nor names in a replaces line", baseline.Name, line, covered.Identity, file.Identity()))
-			case !acceptsApplied(migrations, *file, covered.Applied):
-				problems = append(problems, fmt.Errorf("baseline %s line %d pins the applied text sha256:%s, which %s neither is nor names in a replaces line, and no file that supersedes it does", baseline.Name, line, covered.Applied, file.Identity()))
-			default:
-				if newer, superseded := SupersededBy(migrations, *file); superseded && !slices.ContainsFunc(baseline.Baseline.Covers, func(c Covered) bool { return c.Version == newer.Version }) {
-					problems = append(problems, fmt.Errorf("baseline %s line %d covers %s and not %s, which supersedes it: a baseline covers both or neither, since every deployed database ran what a baseline covers; correct %s with an ordinary new migration", baseline.Name, line, file.Name, newer.Name, file.Name))
-				}
+			case !file.acceptsText(covered.Applied):
+				problems = append(problems, fmt.Errorf("baseline %s line %d pins the applied text sha256:%s, which %s neither is nor names in a replaces line", baseline.Name, line, covered.Applied, file.Identity()))
 			}
 		}
 		if older != nil {
@@ -235,22 +240,11 @@ func (p Plan) Len() int {
 	return len(p.Steps)
 }
 
-// RunMode says whether a run may skip superseded migrations.
-type RunMode uint8
-
-const (
-	// NormalRun applies the selected versions and skips a superseded one whose superseder the run
-	// applies or the table records.
-	NormalRun RunMode = iota
-	// ExactRun applies every listed version the table lacks, and records no skip.
-	ExactRun
-)
-
-func PlanRun(migrations []Migration, recorded map[int]bool, selected func(version int) bool, mode RunMode) Plan {
+func PlanRun(migrations []Migration, recorded map[int]bool, selected func(version int) bool) Plan {
 	var plan Plan
 	if len(recorded) == 0 {
 		for i := range migrations {
-			if m := &migrations[i]; m.Baseline != nil && selectsAllOf(migrations, m, selected) && (mode == NormalRun || !coversSuperseded(migrations, *m)) {
+			if m := &migrations[i]; m.Baseline != nil && selectsAllOf(migrations, m, selected) {
 				plan.Baseline = m
 			}
 		}
@@ -262,49 +256,16 @@ func PlanRun(migrations []Migration, recorded map[int]bool, selected func(versio
 			covered[c.Version] = true
 		}
 	}
-
-	skipped := make(map[int]bool)
-	repairs := make(map[int]bool)
-	if mode == NormalRun {
-		for _, m := range migrations {
-			if m.Supersedes == nil {
-				continue
-			}
-			old, ok := supersededMigration(migrations, *m.Supersedes)
-			if ok && !recorded[old.Version] && (selected(m.Version) || recorded[m.Version]) {
-				skipped[old.Version] = true
-				repairs[m.Version] = recorded[m.Version] && selected(old.Version)
-			}
-		}
-	}
 	for _, m := range migrations {
 		switch {
-		case repairs[m.Version]:
-			plan.Steps = append(plan.Steps, m)
 		case !selected(m.Version):
 		case plan.Baseline != nil && (m.Baseline != nil || covered[m.Version]):
-		case recorded[m.Version] || skipped[m.Version]:
+		case recorded[m.Version]:
 		default:
-			if mode == ExactRun {
-				m.Supersedes = nil
-			}
 			plan.Steps = append(plan.Steps, m)
 		}
 	}
 	return plan
-}
-
-func coversSuperseded(set []Migration, baseline Migration) bool {
-	for _, c := range baseline.Baseline.Covers {
-		for _, m := range set {
-			if m.Version == c.Version {
-				if _, ok := SupersededBy(set, m); ok {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func selectsAllOf(migrations []Migration, baseline *Migration, selected func(version int) bool) bool {
@@ -330,15 +291,16 @@ func Through(target int) func(version int) bool {
 
 // ExecBaseline is Exec for a baseline's statements: it pins tx (Pin), runs them while the lock watch
 // reads what tx's backend waits for, and pins tx again, all under l's Timeout and
-// MigrationStatementTimeout, as Exec runs a migration that declares no bound of its own (Load
+// StatementTimeout, as Exec runs a migration that declares no bound of its own (Load
 // refuses a baseline that declares one), but takes no first lock (takeFirstLocks). Every table the
 // baseline touches is one it creates, which the first lock skips, and a runner runs it only on a
 // database whose version table it reads empty again under its advisory lock; where an object it
 // creates already exists, the first such CREATE fails (a function's or a type's before any table's,
 // since pg_dump writes those first) and the baseline's one transaction rolls back; an extension
-// already installed stays at its version, since the baseline creates each with IF NOT EXISTS. The
-// first lock's scan of a baseline's text would cost about a second at each empty boot under -race
-// and protect nothing. It refuses an ordinary file before it sends a statement.
+// already installed stays at its version, since the baseline creates each with IF NOT EXISTS, unless
+// the text its caller passes also updates it. The first lock's scan of a baseline's text would cost
+// about a second at each empty boot under -race and protect nothing. It refuses an ordinary file
+// before it sends a statement.
 func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.Baseline == nil {
 		return fmt.Errorf("migration %s is no baseline; ExecBaseline runs a baseline alone", migration.Name)

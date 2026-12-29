@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -23,11 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+const tourNewerContentVersion = "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
+
 type tourRefusal struct {
-	Name   string
-	Change func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
-	Code   apicode.Code
-	// ExplicitResponse requires a response at Code's status, not the operation's default.
+	Name             string
+	Change           func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
+	Code             apicode.Code
 	ExplicitResponse bool
 }
 
@@ -242,10 +245,8 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-// If this test fails because it is brittle, delete it.
-func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRoute) {
+	tour := newRouteTour(t).walking(table)
 	contract := newTourContract(t)
 	steps := tourSteps()
 	first := map[string]tourStep{}
@@ -263,13 +264,11 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := setup
-					request.Path = maps.Clone(request.Path)
-					request.Path[missing.Param] = missing.Value
+					request := missing.naming(route, setup)
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}
-			if route.Auth != authPublic {
+			if route.Caller.Kind != callerNone {
 				t.Run("no credential", func(t *testing.T) {
 					request := setup
 					request.As = tourCaller{}
@@ -486,8 +485,6 @@ func madePrivateUntilHeld(t *testing.T, tour *routeTour, key string) {
 	})
 }
 
-const tourNewerContentVersion = "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
-
 func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 		t.Helper()
@@ -498,3 +495,9 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 		return request
 	}
 }
+
+const (
+	tourCICheckBroken   = ":::check{#c1 ci_check=\"go-test\"}\nThe server builds at the head.\n:::\n"
+	tourAskBlockBroken  = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n\nAfter.\n"
+	tourMarkdownRefused = "<details>x</details>"
+)

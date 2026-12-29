@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// limited-token gate inside it (refuseLimitedToken), which verifies no broker-issued token
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
@@ -39,25 +38,17 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 func isDispatchJudge(r *http.Request) bool {
-	caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-	return ok && caller.err == nil && caller.actor.Kind == "session" &&
-		caller.actor.Service != nil && *caller.actor.Service == oauthwire.DispatchJudge
+	actor, ok := resolvedActor(r.Context())
+	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
-func servesDispatchJudge(r *http.Request, name string) bool {
+func (admission *JudgeAdmission) admits(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
-	if r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
+	if admission == nil || r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
 		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
 		return false
 	}
-	switch name {
-	case "GET /api/v1/issues/{key}", "GET /api/v1/asks/{id}":
-		return true
-	case "GET /api/v1/issues/{key}/artifacts/{slug}/text":
-		return r.PathValue("slug") == "spec"
-	default:
-		return false
-	}
+	return admission.Slug == "" || r.PathValue("slug") == admission.Slug
 }
 
 type brokerSocketKeptKey struct{}

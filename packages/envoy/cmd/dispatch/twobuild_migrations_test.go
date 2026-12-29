@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -85,6 +86,20 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 			t.Fatalf("the declared next release left out the baselines %v; this row leaves out %v", gotLeftOut, leftOut)
 		}
 		current.path = filepath.Join(variant, "envoy-dispatch")
+		binary, err := os.ReadFile(current.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			if !bytes.Contains(binary, file.edited) {
+				t.Fatalf("the declared next release does not embed the text this row edits %s to", file.release.Name)
+			}
+		}
+		for _, migration := range set {
+			if slices.Contains(leftOut, migration.Name) && bytes.Contains(binary, []byte(migration.SQL)) {
+				t.Fatalf("the declared next release embeds the baseline %s, which this row leaves out", migration.Name)
+			}
+		}
 		return current, files
 	}
 	dir := t.TempDir()
@@ -119,8 +134,16 @@ func accepts(m pgmigrate.Migration, checksum string) bool {
 }
 
 func appliedTextRefusal(m pgmigrate.Migration, applied string) string {
+	declared := ""
+	if len(m.Replaces) > 0 {
+		names := make([]string, len(m.Replaces))
+		for i, replaced := range m.Replaces {
+			names[i] = replaced.String()
+		}
+		declared = ", whose replaces lines name only " + strings.Join(names, ", ")
+	}
 	version := strconv.Itoa(m.Version)
-	return "version " + version + ", " + m.RecordedIdentity().String() + ", records applied text sha256:" + applied + ", which this build's file " + m.Identity().String() + " does not accept"
+	return "version " + version + " is recorded as " + m.RecordedIdentity().String() + ", which this build's file of version " + version + ", " + m.Identity().String() + declared + ", accepts, but the text applied under it has sha256 " + applied
 }
 
 func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {

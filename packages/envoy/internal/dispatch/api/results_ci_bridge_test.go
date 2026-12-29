@@ -366,7 +366,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 			t.Fatalf("durable evidence at the merged head: CI=%+v standing=%+v; want %s/%s from %s",
 				check.CI, check.PassStands, state, answer, result)
 		}
-		body, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, newCIGate(repo, 70), nil)
+		body, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, false, newCIGate(repo, 70), nil)
 		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.State != state ||
 			body.Checks[0].PassStands.Answer != answer {
 			t.Fatalf("gate at the merged head: %+v, err=%v; want %s/%s", body.Checks, err, state, answer)
@@ -412,8 +412,8 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 			t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
 		}
 		got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70)
-		if err != nil || !got.Read || len(got.Failing) != 0 || len(got.RecordUndecided) != 0 {
-			t.Fatalf("verified absence at the gate: %+v (%v); want read and passing", got, err)
+		if err != nil || !got.Read || len(got.Failing) != 0 || len(got.RecordUndecided) != 0 || !got.DependsOnCI {
+			t.Fatalf("verified absence at the gate: %+v (%v); want read and passing, resting on CI", got, err)
 		}
 		failed, _, _ := r.counted(errors.New("the database did not answer"))
 		if got, err := failed.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || got.Read ||
@@ -482,7 +482,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
 			t.Errorf("pending run with fallback: %+v (%v); want Read=true, failing [%s], no record_undecided", got, err, block)
 		}
-		body, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, newCIGate(repo, 70), nil)
+		body, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, false, newCIGate(repo, 70), nil)
 		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.Case != ciCaseNotCompleted {
 			t.Errorf("pending run with fallback lost its CI case: %+v (%v)", body.Checks, err)
 		}

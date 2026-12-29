@@ -1055,6 +1055,56 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	}
 }
 
+func TestTheWorkerImagesBazelServerKeepsItsTemporaryFilesInTheTMPDIREveryRoleIsTold(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const systemRC, root = "/etc/bazel.bazelrc", "../../../../.."
+	dockerfile, err := os.ReadFile(filepath.Join(root, "packages/daemon/docker/worker.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sources []string
+	for line := range strings.Lines(string(dockerfile)) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "COPY" || fields[len(fields)-1] != systemRC {
+			continue
+		}
+		if slices.ContainsFunc(fields[1:len(fields)-2], func(flag string) bool { return strings.HasPrefix(flag, "--from=") }) {
+			t.Errorf("worker.Dockerfile copies %s from another stage (%q), want the checkout's file, which this test reads", systemRC, strings.TrimSpace(line))
+		}
+		sources = append(sources, fields[len(fields)-2])
+	}
+	if len(sources) != 1 {
+		t.Fatalf("worker.Dockerfile copies %v to %s, want one file: Bazel's server is a JVM, which ignores TMPDIR, and Bazel's client unsets JAVA_TOOL_OPTIONS before it starts the server, so a startup line of the system rc is what puts the JVM's temporary files in TMPDIR",
+			sources, systemRC)
+	}
+	rc, err := os.ReadFile(filepath.Join(root, sources[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tmpdirs []string
+	for line := range strings.Lines(string(rc)) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		dir, ok := strings.CutPrefix(line, "startup --host_jvm_args=-Djava.io.tmpdir=")
+		if !ok {
+			t.Errorf("%s holds the line %q, want only the startup line that names the JVM's temporary directory", sources[0], line)
+			continue
+		}
+		tmpdirs = append(tmpdirs, dir)
+	}
+	for _, role := range r.launcherRoles() {
+		if told := envOf(workerOf(t, r, roleSpec(t, role)))["TMPDIR"]; !slices.Equal(tmpdirs, []string{told}) {
+			t.Errorf("%s names the JVM's temporary directories %v, want the one %s is told as TMPDIR, %q", sources[0], tmpdirs, role, told)
+		}
+	}
+}
+
 func TestEveryRoleIsToldTheLeakCheckItsPodInstalls(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -2054,8 +2104,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				got     []string
 				carried map[string]bool
 			}{
-				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange), volumes},
-				{"legionMountPaths", legionMountPaths(exchange), mounts},
+				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange, false), volumes},
+				{"legionMountPaths", legionMountPaths(exchange, false), mounts},
 			} {
 				listed := map[string]bool{}
 				for _, entry := range list.got {
@@ -3426,9 +3476,15 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	}
 }
 
-func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
+func TestOhMyPiUsesExclusiveSessionsForAssignedIDsAndResumes(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignedOptions := goldenOptions()
+	dispatchBroker("")(&assignedOptions)
+	assigned, err := configure(assignedOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3437,18 +3493,20 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 	controllerResumed := controllerSpec(t)
 	controllerResumed.Generation, controllerResumed.BootToken, controllerResumed.ResumeSessionFile = 2, "boot-g2", controllerSession
 	for name, tc := range map[string]struct {
+		rt   *Runtime
 		spec runtime.SpawnSpec
 		want []string
 	}{
-		"a resumed Oh My Pi worker":    {resumed, []string{"1"}},
-		"the resumed controller":       {controllerResumed, []string{"1"}},
-		"a fresh Oh My Pi worker":      {workerSpec(t), nil},
-		"the fresh controller":         {controllerSpec(t), nil},
-		"a resumed Claude Code worker": {claudeResumeSpec(t), nil},
+		"a fresh Oh My Pi worker with an assigned ID":    {assigned, workerSpec(t), []string{"1"}},
+		"a resumed Oh My Pi worker":                      {r, resumed, []string{"1"}},
+		"the resumed controller":                         {r, controllerResumed, []string{"1"}},
+		"a fresh Oh My Pi worker without an assigned ID": {r, workerSpec(t), nil},
+		"the fresh controller without an assigned ID":    {r, controllerSpec(t), nil},
+		"a resumed Claude Code worker":                   {r, claudeResumeSpec(t), nil},
 	} {
-		l := launchOf(t, r, tc.spec)
+		l := launchOf(t, tc.rt, tc.spec)
 		var values []string
-		for _, entry := range launcherCommand(l, r).Env {
+		for _, entry := range launcherCommand(l, tc.rt).Env {
 			if variable, value, _ := strings.Cut(entry, "="); variable == "OMP_SESSION_EXCLUSIVE" {
 				values = append(values, value)
 			}
@@ -3456,7 +3514,7 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 		if !slices.Equal(values, tc.want) {
 			t.Errorf("%s's start command sets OMP_SESSION_EXCLUSIVE to %q, want %q", name, values, tc.want)
 		}
-		pod := r.podTemplate(l).Spec
+		pod := tc.rt.podTemplate(l).Spec
 		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 			for _, v := range c.Env {
 				if v.Name == "OMP_SESSION_EXCLUSIVE" {

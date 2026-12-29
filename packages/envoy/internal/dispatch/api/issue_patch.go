@@ -16,14 +16,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -73,7 +74,7 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
 	writer, err := s.requestWriter(r, call.fields.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if call.fields.Labels != nil {
@@ -168,132 +169,153 @@ type issueWriteResult struct {
 	reopenedAbove   reopenedIssues
 }
 
-func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
-	input, actor := call.fields, call.writer.actor
-	mutation := goingMutation(ctx)
-	restoreRank := mutation != nil && mutation.rank != nil
-	changesBlockers := input.NeedsAdd != nil || input.NeedsRemove != nil
-	if input.waits.provided && changesBlockers {
-		return issueWriteResult{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
+type issueWriteRead struct {
+	changesBlockers               bool
+	waits                         issueWaitsInput
+	blockerAdds, blockerRemoves   []string
+	advances                      []string
+	status                        string
+	labels, labelsAdd             []string
+	priority                      *int
+	priorityProvided              bool
+	assignee                      *string
+	assigneeProvided              bool
+	parent                        *string
+	parentProvided                bool
+	components                    *componentsInput
+	componentsProvided            bool
+	repo, dueDate                 *string
+	repoProvided, dueDateProvided bool
+	parentKey                     string
+	targets                       issueWaitsInput
+	closes                        bool
+	p0                            p0Write
+}
+
+func (s *server) readIssueWrite(ctx context.Context, call issueWriteCall) (issueWriteRead, error) {
+	input := call.fields
+	var read issueWriteRead
+	read.changesBlockers = input.NeedsAdd != nil || input.NeedsRemove != nil
+	if input.waits.provided && read.changesBlockers {
+		return issueWriteRead{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
 	}
-	waits, err := resolveIssueWaits(input.waits)
-	if err != nil {
-		return issueWriteResult{}, err
+	var err error
+	if read.waits, err = resolveIssueWaits(input.waits); err != nil {
+		return issueWriteRead{}, err
 	}
-	waitsProvided := waits.provided
-	blockerAdds, blockerRemoves, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.blockerAdds, read.blockerRemoves, err = normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove); err != nil {
+		return issueWriteRead{}, err
 	}
-	var advances []string
 	if input.Advances != nil {
-		var err error
-		advances, err = normalizeIssueAdvances(*input.Advances)
-		if err != nil {
-			return issueWriteResult{}, err
+		if read.advances, err = normalizeIssueAdvances(*input.Advances); err != nil {
+			return issueWriteRead{}, err
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
+		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
 		if *input.Title == "" {
-			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
+			return issueWriteRead{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
 		if length := text.Units16(*input.Title); length > contracts.IssueTitleMax {
-			return issueWriteResult{}, capExceededError("title", length, contracts.IssueTitleMax)
+			return issueWriteRead{}, capExceededError("title", length, contracts.IssueTitleMax)
 		}
 	}
-	status := ""
 	if input.Status != nil {
-		status = strings.TrimSpace(*input.Status)
-		if status == "" {
-			return issueWriteResult{}, errorf(apicode.InvalidIssue, "status must not be blank")
+		read.status = strings.TrimSpace(*input.Status)
+		if read.status == "" {
+			return issueWriteRead{}, errorf(apicode.InvalidIssue, "status must not be blank")
 		}
-		if !model.IsIssueStatus(status) {
-			return issueWriteResult{}, errorf(apicode.InvalidStatus, "status is not in the Legion lifecycle")
+		if !model.IsIssueStatus(read.status) {
+			return issueWriteRead{}, errorf(apicode.InvalidStatus, "status is not in the Legion lifecycle")
 		}
 	}
-	if input.RefuseOpenForeignChildren && status != "retro" && status != "done" {
-		return issueWriteResult{}, errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
+	if input.RefuseOpenForeignChildren && read.status != "retro" && read.status != "done" {
+		return issueWriteRead{}, errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
 	}
 	if input.Route != nil && *input.Route != "" {
 		if _, err := model.ParseRoute(*input.Route); err != nil {
-			return issueWriteResult{}, errorf(apicode.RouteInvalid, "invalid route")
+			return issueWriteRead{}, errorf(apicode.RouteInvalid, "invalid route")
 		}
 	}
-	var labels, labelsAdd []string
 	if input.Labels != nil && input.LabelsAdd != nil {
-		return issueWriteResult{}, errorf(apicode.LabelsInput, "labels and labels_add cannot both be set")
+		return issueWriteRead{}, errorf(apicode.LabelsInput, "labels and labels_add cannot both be set")
 	}
 	if input.Labels != nil {
 		own := ""
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
 			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), repoLabelPrefix)
 		}) {
-			var err error
 			if own, err = heldOwnRepoLabel(ctx, s.deps.Store.Pool, call.key); err != nil {
-				return issueWriteResult{}, err
+				return issueWriteRead{}, err
 			}
 		}
-		if labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
-			return issueWriteResult{}, err
+		if read.labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+			return issueWriteRead{}, err
 		}
 	}
 	if input.LabelsAdd != nil {
-		var err error
-		labelsAdd, err = normalizeIssueLabels(*input.LabelsAdd)
-		if err != nil {
-			return issueWriteResult{}, err
+		if read.labelsAdd, err = normalizeIssueLabels(*input.LabelsAdd); err != nil {
+			return issueWriteRead{}, err
 		}
 	}
-	priority, priorityProvided, err := parseIssuePriority(input.Priority)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.priority, read.priorityProvided, err = parseIssuePriority(input.Priority); err != nil {
+		return issueWriteRead{}, err
 	}
-	assignee, assigneeProvided, err := s.parseIssueAssignee(ctx, input.Assignee, call.key)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.assignee, read.assigneeProvided, err = s.parseIssueAssignee(ctx, input.Assignee, call.key); err != nil {
+		return issueWriteRead{}, err
 	}
-	parent, parentProvided, err := parseIssueParent(input.Parent)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.parent, read.parentProvided, err = parseIssueParent(input.Parent); err != nil {
+		return issueWriteRead{}, err
 	}
-	components, componentsProvided, err := parseIssueComponents(input.Components)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.components, read.componentsProvided, err = parseIssueComponents(input.Components); err != nil {
+		return issueWriteRead{}, err
 	}
-	repo, repoProvided, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.repo, read.repoProvided, err = parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue); err != nil {
+		return issueWriteRead{}, err
 	}
-	dueDate, dueDateProvided, err := parseIssueDueDate(input.DueDate)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.dueDate, read.dueDateProvided, err = parseIssueDueDate(input.DueDate); err != nil {
+		return issueWriteRead{}, err
 	}
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
-			link.Kind = pmdoc.LineFeeds(link.Kind)
+			link.Kind = lineending.ToLF(link.Kind)
 		}
 	}
-
-	key := call.key
-	parentKey := ""
-	if parent != nil {
-		parentKey = *parent
+	if read.parent != nil {
+		read.parentKey = *read.parent
 	}
-	targets := waits
+	read.targets = read.waits
 	if input.NeedsAdd != nil {
-		targets = needsAddWaits(blockerAdds)
+		read.targets = needsAddWaits(read.blockerAdds)
 	}
 	callerProject := call.writer.callerProject
-	if (callerProject != "" || viewerHidesRows(ctx)) && (parentKey != "" || len(targets.targets) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, targets, parentKey); err != nil {
-			return issueWriteResult{}, err
+	if (callerProject != "" || viewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
+		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, read.targets, read.parentKey); err != nil {
+			return issueWriteRead{}, err
 		}
 	}
-	closes := input.Status != nil && status == "done"
-	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
-	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
+	read.closes = input.Status != nil && read.status == "done"
+	read.p0 = p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
+	return read, nil
+}
+
+func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	input, actor := call.fields, call.writer.actor
+	mutation := goingMutation(ctx)
+	restoreRank := mutation != nil && mutation.rank != nil
+	read, err := s.readIssueWrite(ctx, call)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	waits, waitsProvided, changesBlockers := read.waits, read.waits.provided, read.changesBlockers
+	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
+	labels, labelsAdd := read.labels, read.labelsAdd
+	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
+	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
+	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
+	key, parentKey, targets, callerProject := call.key, read.parentKey, read.targets, call.writer.callerProject
+	closes, p0 := read.closes, read.p0
 	if closes {
 		if err := s.probeEqualMove(ctx, call); err != nil {
 			return issueWriteResult{}, err
@@ -313,7 +335,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			read, err := s.readCloseChecks(ctx, key, edit)
+			read, err := s.readCloseChecks(ctx, key, edit, false)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
@@ -349,12 +371,34 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
-	var checkStatusRights bool
+	var checkStatusRights, provenSessions, authorityChain bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil || restoreRank {
+	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
+	if readsProject {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
+		if input.Status != nil || parentProvided {
+			var err error
+			if provenSessions, err = readProvenSessionsShared(ctx, tx, project); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
+	// The GitHub link reservations follow the proven-sessions setting, so that no write holds a
+	// reservation while it waits on the setting's writer.
+	if input.ExternalLinks != nil {
+		var lockKeys []string
+		for _, link := range *input.ExternalLinks {
+			if github, ok := githubLinkForms(link.URL); ok {
+				lockKeys = append(lockKeys, github.lockKey)
+			}
+		}
+		if err := lockGitHubIssueLinks(ctx, tx, lockKeys); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if readsProject {
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
 		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
 		if dependencyWrite {
@@ -362,6 +406,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
+		authorityChain = checkStatusRights || provenSessions
 		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
@@ -382,10 +427,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 
+	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	moveWrite := p0
+	if parentAbsent {
+		moveWrite.parent = nil
+	}
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
-		if move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
+		if move, err = readPriorityMove(ctx, tx, key, moveWrite); err != nil {
 			return issueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
@@ -396,9 +449,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	named := make([]string, 0, 3+len(inheriting))
-	if parent != nil {
+	if parent != nil && !parentAbsent {
 		named = append(named, *parent)
-		if checkStatusRights {
+		if authorityChain {
 			var ancestors []string
 			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
 				return issueWriteResult{}, err
@@ -424,7 +477,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -493,6 +546,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		moved = &move
 	}
 	if parentProvided && parent != nil {
+		if parentAbsent {
+			return issueWriteResult{}, parentNotFound(*parent)
+		}
 		if err := validateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -556,7 +612,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		statusAfter = &status
 	}
 	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
+	statusAuthority, err := s.authorizeManagementWrite(ctx, tx, call.writer, plan.steps[0], provenSessions, labelsAfter, true)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -703,7 +759,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		opened:   scopedAskIDs(restore.restored),
 	})
 	if input.ExternalLinks != nil {
-		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -857,7 +913,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	payload.P0Role = p0Role
 	payload.StatusRights = statusAuthority.marked
-	if statusAuthority.controller {
+	if statusAuthority.controller && statusChanged {
 		payload.StatusRole = "controller"
 	}
 	payload.WriteID = call.writeID
@@ -982,7 +1038,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	if call.comment != nil {
-		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, call.comment.author, commentBody)
+		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(key), call.comment.author, commentBody)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1220,41 +1276,115 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
-// refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
-func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+// githubIssueLinkPattern captures the GitHub repository, repository name, number and trailing slash.
+var githubIssueLinkPattern = regexp.MustCompile(`^(?i:https?://github\.com/)((?:` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `))/(?i:issues|pull)/([1-9][0-9]*)(/?)$`)
+
+type githubExternalLink struct {
+	lockKey    string
+	comparison string
+	issuesURL  string
+	pullURL    string
+}
+
+// githubLinkForms identifies the GitHub number and both URL forms. The comparison retains the
+// scheme, trailing slash and exact suffix, and the stored link keeps its original spelling.
+func githubLinkForms(linkURL string) (githubExternalLink, bool) {
+	end := strings.IndexAny(linkURL, "?#")
+	if end < 0 {
+		end = len(linkURL)
+	}
+	address, suffix := linkURL[:end], linkURL[end:]
+	match := githubIssueLinkPattern.FindStringSubmatch(address)
+	if match == nil || match[2] == "." || match[2] == ".." {
+		return githubExternalLink{}, false
+	}
+	scheme, _, _ := strings.Cut(address, "://")
+	base, path := scheme+"://github.com/"+match[1]+"/", match[3]+match[4]
+	issuesURL := base + "issues/" + path
+	return githubExternalLink{
+		lockKey:    githubIssueLockKey(match[1], match[3]),
+		comparison: strings.ToLower(issuesURL) + suffix,
+		issuesURL:  issuesURL + suffix,
+		pullURL:    base + "pull/" + path + suffix,
+	}, true
+}
+
+// githubIssueLockKey names the reservation shared by imports and patches of one GitHub number.
+func githubIssueLockKey(repo, number string) string {
+	return strings.ToLower(repo) + "#" + number
+}
+
+// lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
+// Sorting gives patches that write several links the same lock order.
+func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseTakenExternalLinks checks committed owners in request order. The caller holds the GitHub
+// link reservations, and an issue may retain any exact spelling it already holds.
+func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existing, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
 	}
-	urls := make([]string, len(links))
-	for index, link := range links {
-		urls[index] = link.URL
+	var exactURLs, foldedURLs []string
+	for _, link := range links {
+		if github, ok := githubLinkForms(link.URL); ok {
+			foldedURLs = append(foldedURLs, github.issuesURL, github.pullURL)
+		} else {
+			exactURLs = append(exactURLs, link.URL)
+		}
 	}
 	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
-		where l.url = any($1) and l.issue_key <> $2`, urls, key)
+		where (l.url = any($1) or lower(l.url) = any(array(select lower(url) from unnest($2::text[]) as input(url))))
+			and l.issue_key <> $3
+		order by l.issue_key`, exactURLs, foldedURLs, key)
 	if err != nil {
 		return err
 	}
 	viewer, held := viewerFrom(ctx)
-	hides := held && !viewerSeesEveryRow(viewer)
-	owners := make(map[string]string, len(links))
+	hides := held && !access.SeesEveryRow(viewer)
+	const hiddenOwner = "an issue of another project"
+	exactOwners := make(map[string]string, len(links))
+	foldedOwners := make(map[string]string, len(foldedURLs))
 	var url, owner, project string
 	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = "an issue of another project"
+			owner = hiddenOwner
 		}
-		owners[url] = owner
+		exactOwners[url] = owner
+		if github, ok := githubLinkForms(url); ok {
+			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenOwner {
+				foldedOwners[github.comparison] = owner
+			}
+		}
 		return nil
 	}); err != nil {
 		return err
+	}
+	retained := make(map[string]bool, len(existing))
+	for _, link := range existing {
+		retained[link.URL] = true
 	}
 	for _, link := range links {
 		if err := validateExternalURL(link.URL); err != nil {
 			return err
 		}
-		if owner, taken := owners[link.URL]; taken {
+		owner := exactOwners[link.URL]
+		if (owner == "" || owner == hiddenOwner) && !retained[link.URL] {
+			if github, ok := githubLinkForms(link.URL); ok {
+				owner = cmp.Or(foldedOwners[github.comparison], owner)
+			}
+		}
+		if owner != "" {
 			return errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, owner)
 		}
-		owners[link.URL] = key
+		exactOwners[link.URL] = key
 	}
 	return nil
 }

@@ -13,18 +13,16 @@ import (
 	"strings"
 	"testing/fstest"
 
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 var stores = []struct {
 	name, dir, former string
-	rule              pgmigrate.EditRule
 	isNew             bool
 }{
-	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false},
-	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false},
-	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", pgmigrate.ReplacesRule, true},
+	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", false},
+	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", false},
+	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", true},
 }
 
 const forwardNames = "*.up.sql"
@@ -75,7 +73,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				continue
 			}
 		}
-		check, err := checkStore(root, base, store.name, store.dir, store.former, store.rule)
+		check, err := checkStore(root, base, store.name, store.dir, store.former)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 			return 2
@@ -184,7 +182,7 @@ func (b *changeBase) read(dir string) (fstest.MapFS, error) {
 	return files, nil
 }
 
-func checkStore(root string, base *changeBase, store, dir, former string, rule pgmigrate.EditRule) (*pgmigrate.EditCheck, error) {
+func checkStore(root string, base *changeBase, store, dir, former string) (*pgmigrate.EditCheck, error) {
 	baseDir := dir
 	if former != "" && !base.holds(dir) {
 		baseDir = former
@@ -201,10 +199,7 @@ func checkStore(root string, base *changeBase, store, dir, former string, rule p
 	if err != nil {
 		return nil, err
 	}
-	if store == "dispatch" {
-		return pgmigrate.CheckEdits(store, rule, baseSet, head, dispatchstore.DeferredIndexVersion), nil
-	}
-	return pgmigrate.CheckEdits(store, rule, baseSet, head), nil
+	return pgmigrate.CheckEdits(store, baseSet, head), nil
 }
 
 func newIn(root string, base *changeBase, dir, former string, others []string) (int, error) {

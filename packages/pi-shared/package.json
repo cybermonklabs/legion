@@ -49,6 +49,10 @@
       "types": "./src/startup-turn.ts",
       "bun": "./src/startup-turn.ts"
     },
+    "./host-agent-registry": {
+      "types": "./src/host-agent-registry.ts",
+      "bun": "./src/host-agent-registry.ts"
+    },
     "./subagent-session": {
       "types": "./src/subagent-session.ts",
       "bun": "./src/subagent-session.ts"

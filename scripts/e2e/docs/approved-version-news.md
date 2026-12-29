@@ -17,6 +17,7 @@
   `--control` runs part one against the daemon and the Dispatch of the base commit, `e3152081a4c3`, the parent of #3995's commit that the script names in `news_change`, taken with `git archive`.
   `--base-commit <rev>` does the same against another commit.
   That run must fail at A2's first one-approval check, in that check's own words.
+  Copied Go drivers and missing-seam templates use the selected base's module-derived import prefix; other source bytes and seam selection remain unchanged.
   A model for part two and a loopback PostgreSQL; no GitHub, no cluster
 
 ```sh
@@ -166,7 +167,7 @@ Either flag runs part one alone: the control is part one's, and part two carries
 
 Every part a session touches is the real one.
 Each pane is a real `omp --mode rpc` (`LEGION_OMP_PATH`) under the real `legion worker-shim`, started by `internal/daemon/localruntime_live_test.go` as for [`role-prompt-rule.sh`](./role-prompt-rule.md#role-prompt-rulesh), with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed into an Oh My Pi profile of the run's own, and this checkout's `dispatch` first on its `PATH`.
-Its model is the real one: the gateway `ANTHROPIC_BASE_URL` names, reached through a proxy of the driver's own that counts each model request and keeps nothing of it, with `APPROVED_VERSION_NEWS_MODEL` (default `claude-opus-5-5`) for every model role at the `xhigh` thinking level, the fleet's own model and level.
+Its model is the real one: the gateway `ANTHROPIC_BASE_URL` names, reached through a proxy of the driver's own that counts each model request and keeps nothing of it, with `APPROVED_VERSION_NEWS_MODEL` (default `claude-opus-5-6`) for every model role at the `xhigh` thinking level, the fleet's own model and level.
 The prompts are written for the model the fleet runs, so a cheaper one measures that model rather than the prompts: on `claude-sonnet-5-5` at `medium` the head arm's architect wrote the child's version 2, named the rule against an approval request, and sent no message.
 The driver's counting proxy reads the key file at each model request and adds the key to the request it forwards.
 Each pane's `ANTHROPIC_API_KEY`, which the profile's `apiKey: ANTHROPIC_API_KEY` reads, holds only a placeholder, so a session that prints its environment shows no key.

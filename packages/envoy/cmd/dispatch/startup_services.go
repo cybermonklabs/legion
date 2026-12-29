@@ -40,10 +40,10 @@ func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 }
 
 func (startup *startupState) prepareServices() {
-	boot, dataDir := startup.boot, startup.dataDir
+	boot, dataDir, runner := startup.boot, startup.dataDir, &startup.runner
 	database, serverURL := startup.database, startup.serverURL
 	signIn := signInFlow(boot)
-	if signIn != nil {
+	if signIn != nil && runner.allows(jobSignIn) {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
 	}
 
@@ -64,12 +64,15 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
+	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		Metrics:     startup.met,
 	})
+	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
@@ -132,7 +135,7 @@ func (startup *startupState) configureRuntime() {
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
-	go receipts.Run(ctx)
+	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
 
 	answersLatency := sessionanswers.NewLatency(time.Now)
@@ -233,6 +236,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.RoomQueryDeadline = boot.RoomQueryDeadline
+	built.StoreDeliveryLimit = boot.StoreDeliveryLimit
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
@@ -282,6 +286,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled

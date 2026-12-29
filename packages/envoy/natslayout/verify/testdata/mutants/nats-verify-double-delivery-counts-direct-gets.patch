@@ -1,0 +1,14 @@
+# nats-verify-double-delivery-counts-direct-gets: double-delivery counts the direct gets that a store account's own $JS.API.> import drops, so a same-name direct-get import into a JetStream-enabled account is refused.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/direct-get-and-next-same-name-delivery-rule
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -892,7 +892,7 @@
+ 			if a.JetStream == nil {
+ 				continue
+ 			}
+-			if m, ok := natsgrant.SubjectsMeet(x.LocalSubject(), jsAPI+">"); ok && !subjectUnder(m, jsAPI+"DIRECT.GET.>") && !subjectUnder(m, jsAPI+"CONSUMER.MSG.NEXT.>") {
++			if m, ok := natsgrant.SubjectsMeet(x.LocalSubject(), jsAPI+">"); ok && !subjectUnder(m, jsAPI+"CONSUMER.MSG.NEXT.>") {
+ 				j.refuse(RuleDoubleDelivery, a.Name, x.LocalSubject(), "the server's own $JS.API.> import of a store account also takes %s", m)
+ 			}
+ 		}

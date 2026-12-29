@@ -98,8 +98,8 @@
 # named directory or file instead, tracked or not (find -print0, which lists a dot directory's
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
-# or a packed Codex or Pi Legion plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
-# Claude and Codex use packages/claude-envoy; Pi Legion uses packages/pi-legion.
+# or a packed Codex, Pi Legion or Pi Dispatch plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
+# Claude and Codex use packages/claude-envoy; Pi Legion packages/pi-legion; Pi Dispatch plugins/pi-dispatch.
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # reference pages and media captions exist only after the build. The first two rules and the
 # fourth also read every listed path, directories included, as git and find print it
@@ -135,9 +135,9 @@
 # public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
 # ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree (each
-# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel test
-# //:check_private_names, which it selects when a pull request changes one, a fork's pull request
-# included. private-names.yaml adds the deployment's list for a
+# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel tests
+# //:check_private_names_*, one for each part of the tree. It selects those whose part a pull
+# request changes, a fork's pull request included. private-names.yaml adds the deployment's list for a
 # same-repository pull request. The release workflows scan their notes and packed plugins, and the
 # docs workflow scans the built site.
 set -euo pipefail
@@ -498,7 +498,7 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
   list_unchecked+=" job over the built site, the publish jobs in worker-image.yaml and release-envoy-listener.yaml"
   list_unchecked+=" over their changelog entries, and worker-image.yaml's publish job over the whole packed pi-legion"
-  list_unchecked+=" package, the"
+  list_unchecked+=" and pi-dispatch packages, the"
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
   list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
   list_unchecked+=" $by_hand_command"
@@ -636,8 +636,10 @@ parallel_prefilter() {
   # Overlap input reads on the read-only tree. Separate each slot's paths and diagnostics so
   # simultaneous writes cannot mix records or break the masking of a path in an error message.
   # A worker reports a search error as exit 1 so xargs waits for all workers before we read.
+  # 1,000 files a batch: a disk under Linux's BFQ scheduler serves a new process first, and soon no
+  # longer. A search of a few long batches then waits behind the disk's other readers.
   # shellcheck disable=SC2016 # the batch's own shell expands its arguments and status
-  sanitized xargs -0 -r -P "${#outputs[@]}" --process-slot-var=PRIVATE_NAME_SCAN_SLOT \
+  sanitized xargs -0 -r -n 1000 -P "${#outputs[@]}" --process-slot-var=PRIVATE_NAME_SCAN_SLOT \
     env -u SHELLOPTS -u BASHOPTS sh -c '
       case $PRIVATE_NAME_SCAN_SLOT in 0 | 1 | 2 | 3) ;; *) exit 1 ;; esac
       output=$1.$PRIVATE_NAME_SCAN_SLOT; shift

@@ -41,9 +41,22 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch": struct(
+        label = "//bazel/postgres:server_dispatch",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
+        },
+        data = [],
+    ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
-        env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
+        env = {
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum",
+        },
         data = [],
     ),
     "postgres_bun": struct(
@@ -55,10 +68,20 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_large": struct(
+        label = "//bazel/postgres:server_large",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_large",
+        },
+        data = [],
+    ),
     "postgres_pg_stat": struct(
         label = "//bazel/postgres:server_pg_stat",
         env = {
             "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
         },
         data = [],
     ),
@@ -135,6 +158,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_migrated_in_memory": struct(
+        label = "//bazel/clickhouse:server_migrated_in_memory",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.http}",
         },
         data = [],
     ),

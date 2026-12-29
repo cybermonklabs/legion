@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -272,13 +271,13 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	holder, err := notify.New(r.front.url, strings.TrimSpace(string(daemonToken))).Publish(ctx, topic, "rig smoke "+marker,
+	taken, err := notify.New(r.front.url, strings.TrimSpace(string(daemonToken))).Publish(ctx, topic, "rig smoke "+marker,
 		map[string]string{"kind": "rig-smoke", "claim": string(token), "reason": marker}, "rig-smoke-"+marker)
 	cancel()
 	if err != nil {
 		r.fails("publish", "publish to %s: %v", topic, err)
 	}
-	r.note("the publish to %s answered 200, stored for the holder %q", topic, holder)
+	r.note("the publish to %s answered 200, stored for the holder %q", topic, taken.Holder)
 	var cards []string
 	if !testwait.Holds(2*time.Minute, time.Second, func() bool {
 		cards = rigCards(r.claim(token).SessionFile, marker)
@@ -289,9 +288,12 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 	if len(cards) != 1 {
 		r.fails("delivery", "%d Envoy cards of %s's transcript hold %s, want one:\n%s", len(cards), token, marker, strings.Join(cards, "\n---\n"))
 	}
-	time.Sleep(60 * time.Second)
-	if cards = rigCards(r.claim(token).SessionFile, marker); len(cards) != 1 {
-		r.fails("delivery", "60s on, %d Envoy cards of %s's transcript hold %s, want one:\n%s", len(cards), token, marker, strings.Join(cards, "\n---\n"))
+	watched := time.Now()
+	if testwait.Holds(60*time.Second, time.Second, func() bool {
+		cards = rigCards(r.claim(token).SessionFile, marker)
+		return len(cards) > 1
+	}) || len(cards) != 1 {
+		r.fails("delivery", "%s on, %d Envoy cards of %s's transcript hold %s, want one:\n%s", time.Since(watched).Round(time.Second), len(cards), token, marker, strings.Join(cards, "\n---\n"))
 	}
 	r.note("the transcript holds the message once:\n%s", indentOutput(cards[0]))
 	var ours []rigNotice
@@ -449,7 +451,7 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
 	}
 	key := ticks[0].key
-	if _, createdAt, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
+	if _, createdAt, _, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
 		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's key legion-outbox:<row>:<created_at>", session, first, key)
 	}
 	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
@@ -579,33 +581,6 @@ func (r *rig) registered(assertion string, token claim.Token) (session string) {
 	}
 	r.note("the listener lists %s's session: %s", token, row.raw)
 	return session
-}
-
-func rigChildRunning(pid int, path string) int {
-	want, err := filepath.Abs(path)
-	if err == nil {
-		want, err = filepath.EvalSymlinks(want)
-	}
-	if err != nil {
-		return 0
-	}
-	lists, _ := filepath.Glob(filepath.Join("/proc", strconv.Itoa(pid), "task", "*", "children"))
-	for _, list := range lists {
-		children, err := os.ReadFile(list)
-		if err != nil {
-			continue
-		}
-		for _, field := range strings.Fields(string(children)) {
-			child, err := strconv.Atoi(field)
-			if err != nil {
-				continue
-			}
-			if exe, err := os.Readlink(filepath.Join("/proc", field, "exe")); err == nil && exe == want {
-				return child
-			}
-		}
-	}
-	return 0
 }
 
 func rigCards(path, text string) []string {

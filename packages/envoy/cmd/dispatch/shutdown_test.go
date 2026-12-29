@@ -40,7 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -105,7 +106,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -139,88 +140,6 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 		strings.Contains(output, "requests still in flight") {
 		t.Errorf("HTTP shutdown did not drain before the document service started")
 	}
-	process.checkSettledAtShutdown(t, database, artifactID)
-}
-
-const inFlightSettleDelay = 400 * time.Millisecond
-
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
-func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
-	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		SettleDelay: inFlightSettleDelay,
-		Env:         map[string]string{"DISPATCH_TEST_HTTP_DRAIN": quickHTTPDrain.String()},
-	})
-	process.waitHealthy(t)
-	key, artifactID := process.createIssue(t)
-	process.editOwingSettlement(t, database, artifactID)
-	edited := time.Now()
-
-	holder := lockIssue(t, database, key)
-	go func() {
-		_, _ = process.renameIssue(key, "Renamed")
-	}()
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("Dispatch's output:\n%s", process.Output.String())
-		}
-	})
-	titlePID := waitForRenameBehind(t, database, holder)
-	t.Logf("the title change queued behind the issue lock %v after the edit", time.Since(edited))
-	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(pids) == 0 && !settlementOwed(t, database, artifactID) {
-			number, _, _ := latestVersion(t, database, artifactID)
-			t.Fatalf("the edit's settlement timer fired and its settlement committed before the row took the issue's lock: "+
-				"the document owes no settlement %v after the edit, its latest version is %d, and no settlement waits on the lock, "+
-				"so the signal would find nothing owed (inFlightSettleDelay %v is shorter than the row's steps from the edit to the lock)",
-				time.Since(edited), number, inFlightSettleDelay)
-		}
-		if len(pids) > 1 {
-			t.Fatalf("before SIGTERM, settlement backends %v queue behind the issue lock, want exactly the timer's one settlement", pids)
-		}
-		return pids, len(pids) == 1
-	})
-	timerPID := timer[0]
-	t.Logf("the edit's settlement queued behind the issue lock %v after the edit", time.Since(edited))
-
-	signalled := process.Terminate(t)
-	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
-	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
-	notTimer := func(pid uint32) bool { return pid != timerPID }
-	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
-		if err != nil {
-			t.Fatal(err)
-		}
-		queued := slices.ContainsFunc(pids, notTimer)
-		if !queued {
-			output := process.Output.String()
-			for _, stopped := range []string{"stop document settlement before durable append drain", "document settlement stopped at the shutdown budget"} {
-				if strings.Contains(output, stopped) {
-					t.Fatalf("Shutdown's drain budget stopped its settlement before it queued behind the issue lock (%q, with settlement backends %v behind the lock)", stopped, pids)
-				}
-			}
-		}
-		return pids, queued
-	})
-	shutdownPID := waiting[slices.IndexFunc(waiting, notTimer)]
-	if titlePID == timerPID || titlePID == shutdownPID || timerPID == shutdownPID {
-		t.Fatalf("the title change, timer's settlement and Shutdown's settlement must use different backends, got %d, %d and %d", titlePID, timerPID, shutdownPID)
-	}
-	t.Logf("the title change pid %d", titlePID)
-	t.Logf("the timer's settlement pid %d", timerPID)
-	t.Logf("Shutdown's settlement pid %d", shutdownPID)
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the issue lock: %v", err)
-	}
-	process.WaitExit(t, "SIGTERM")
-	t.Logf("released the issue lock with settlement backends %v waiting; exited %v after SIGTERM", waiting, time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
@@ -520,7 +439,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	conn, response, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", http.Header{
@@ -619,7 +538,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
@@ -808,9 +727,16 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	app := testGitHubApp(t, githubServer.URL)
 
-	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
+	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:       database.Pool,
+		Leases:     intakeLeasesOf(t, database.Pool),
+		GitHub:     app,
+		Broker:     events.NewBroker(),
+		Attributor: delivery.NewAttributor(),
+	})
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -849,7 +775,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
 		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 		served <- err
 	}()
 	cancel()
@@ -919,9 +845,16 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
+	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:       database.Pool,
+		Leases:     intakeLeasesOf(t, database.Pool),
+		GitHub:     testGitHubApp(t, githubServer.URL),
+		Broker:     events.NewBroker(),
+		Attributor: delivery.NewAttributor(),
+	})
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -954,11 +887,6 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 		t.Fatalf("lock the issue: %v", err)
 	}
 	return holder
-}
-
-func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
-	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
 }
 
 func (p *dispatchProcess) renameIssue(key, title string) (int, error) {
@@ -1530,6 +1458,22 @@ func readWith[T any](read T, output fmt.Stringer) withOutput[T] {
 
 func (r withOutput[T]) String() string { return fmt.Sprintf("%+v\n%s", r.read, r.output) }
 
+type lazyText func() string
+
+func (text lazyText) String() string { return text() }
+
+type answerError struct{ error }
+
+func (e answerError) Unwrap() error { return e.error }
+
+func failOnAnswer(t *testing.T, err error) {
+	t.Helper()
+	if errors.As(err, new(answerError)) || errors.Is(err, pgx.ErrNoRows) ||
+		errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatal(err)
+	}
+}
+
 type dispatchOptions struct {
 	NATSURL         string
 	SkipProvision   bool
@@ -1681,7 +1625,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 	var nextLook time.Time
 	err := testwait.InHelper("dispatchProcess.healthyOrGiveUp", "Dispatch to serve on its own port", func() bool {
 		if exited() {
-			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
+			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(ctx), dispatchOutputHeading, p.Output.String())
 			return true
 		}
 		if !listened {
@@ -1726,7 +1670,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 			return false
 		}
 	}
-	ctx := testwait.Context(t)
+	ctx := testwait.ReadingContext(t)
 	var failed error
 	testwait.UntilChanged(t, "Dispatch to log "+strconv.Quote(listening), func() (*cmdtest.LockedBuffer, bool, <-chan struct{}) {
 		output, changed := p.Output.Snapshot()
@@ -1734,7 +1678,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 	})
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
-			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
+			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(ctx), dispatchOutputHeading, p.Output.String())
 			return withOutput[string]{}, true
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
@@ -1753,7 +1697,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 	return failed
 }
 
-func (p *dispatchProcess) exitCause() string {
+func (p *dispatchProcess) exitCause(ctx context.Context) string {
 	output := strings.TrimRight(p.Output.String(), "\n")
 	if strings.TrimSpace(output) == "" {
 		return "It wrote no output."
@@ -1761,7 +1705,7 @@ func (p *dispatchProcess) exitCause() string {
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
 		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
-			return connectionRefusalCause(line, p.databaseURL, p.budget)
+			return connectionRefusalCause(ctx, line, p.databaseURL, p.budget)
 		}
 	}
 	last := lines[max(0, len(lines)-exitCauseLines):]
@@ -1816,12 +1760,16 @@ func (p *dispatchProcess) call(t *testing.T, method, path, body string, status i
 }
 
 func (p *dispatchProcess) tryCall(method, path, body string, status int) ([]byte, error) {
-	answer, err := p.trySend(method, path, body, asUser(dispatchTestLogin))
+	return p.tryCallWithin(context.Background(), method, path, body, status)
+}
+
+func (p *dispatchProcess) tryCallWithin(ctx context.Context, method, path, body string, status int) ([]byte, error) {
+	answer, err := p.trySendWithin(ctx, method, path, body, asUser(dispatchTestLogin))
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	if answer.status != status {
-		return nil, fmt.Errorf("%s %s: status %d, want %d: %s", method, path, answer.status, status, answer.body)
+		return nil, answerError{fmt.Errorf("%s %s: status %d, want %d: %s", method, path, answer.status, status, answer.body)}
 	}
 	return answer.body, nil
 }
@@ -1838,7 +1786,11 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
-	request, err := http.NewRequest(method, p.url(path), strings.NewReader(body))
+	return p.trySendWithin(context.Background(), method, path, body, header)
+}
+
+func (p *dispatchProcess) trySendWithin(ctx context.Context, method, path, body string, header http.Header) (httpAnswer, error) {
+	request, err := http.NewRequestWithContext(ctx, method, p.url(path), strings.NewReader(body))
 	if err != nil {
 		return httpAnswer{}, err
 	}
@@ -1888,7 +1840,7 @@ type streamEnd struct {
 
 func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
+	conn, response, err := socketDialer(t).Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
 		"X-Dispatch-User": {dispatchTestLogin},
 	})
 	if err != nil {
@@ -1906,12 +1858,27 @@ func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	return conn
 }
 
+func socketDialer(t *testing.T) *gws.Dialer {
+	t.Helper()
+	dialer := *gws.DefaultDialer
+	dialer.HandshakeTimeout = 0
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		dialer.HandshakeTimeout = time.Until(deadline)
+		if dialer.HandshakeTimeout <= 0 {
+			t.Errorf("the shared wait's give-up for the socket's handshake has passed")
+			dialer.HandshakeTimeout = -time.Nanosecond
+		}
+	}
+	return &dialer
+}
+
 func (p *dispatchProcess) watchAgent(t *testing.T, conn *gws.Conn, session string) {
 	t.Helper()
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "agent", "view": map[string]string{"kind": "agent", "session_id": session}}); err != nil {
 		t.Fatalf("subscribe the live socket to the agent view: %v", err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	giveUp, _ := testwait.GiveUpAt(t)
+	_ = conn.SetReadDeadline(giveUp)
 	for {
 		var frame struct {
 			Type, Sub string
@@ -2004,13 +1971,21 @@ func replaceText(t *testing.T, editor *docstest.Peer, old, replacement string) {
 
 func settlementOwed(t *testing.T, database *store.Store, artifactID string) bool {
 	t.Helper()
-	var owed bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
-	).Scan(&owed); err != nil {
-		t.Fatalf("read the pending settlement: %v", err)
+	owed, err := trySettlementOwed(context.Background(), database, artifactID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return owed
+}
+
+func trySettlementOwed(ctx context.Context, database *store.Store, artifactID string) (bool, error) {
+	var owed bool
+	if err := database.Pool.QueryRow(ctx,
+		`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
+	).Scan(&owed); err != nil {
+		return false, fmt.Errorf("read the pending settlement: %w", err)
+	}
+	return owed, nil
 }
 
 func settlementMarkedAt(t *testing.T, database *store.Store, artifactID string) time.Time {
@@ -2034,9 +2009,14 @@ func waitForSettlementMarkedAfter(t *testing.T, database *store.Store, artifactI
 
 func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID string, owed bool) {
 	t.Helper()
-	testwait.Until(t, "the document's pending-settlement row to be "+map[bool]string{true: "there", false: "gone"}[owed], func() (bool, bool) {
-		held := settlementOwed(t, database, artifactID)
-		return held, held == owed
+	state := map[bool]string{true: "there", false: "gone"}
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the document's pending-settlement row to be "+state[owed], func() (string, bool) {
+		held, err := trySettlementOwed(reading, database, artifactID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return "the row is " + state[held], held == owed
 	})
 }
 

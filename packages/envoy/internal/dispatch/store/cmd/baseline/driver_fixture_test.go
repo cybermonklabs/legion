@@ -51,7 +51,7 @@ const recordFirstText = RECORD_FIRST_TEXT
 
 type Migration struct {
 	Version int
-	Name, SQL, Checksum, RecordedName, RecordedChecksum, Applied, Supersedes string
+	Name, SQL, Checksum, RecordedName, RecordedChecksum, Applied string
 }
 
 func (m Migration) AppliedChecksum() string { return m.Applied }
@@ -71,14 +71,12 @@ func EmbeddedMigrations() ([]Migration, error) {
 		m := Migration{Version: version, Name: name, SQL: string(text), Checksum: checksum,
 			RecordedName: name, RecordedChecksum: checksum, Applied: checksum}
 		for line := range strings.Lines(m.SQL) {
-			if strings.HasPrefix(line, "-- replaces: ") && m.RecordedName == name && m.RecordedChecksum == checksum {
+			if strings.HasPrefix(line, "-- replaces: ") {
 				parts := strings.Fields(line)
 				m.RecordedName = parts[2]
 				m.RecordedChecksum = strings.TrimPrefix(parts[3], "sha256:")
 				if recordFirstText { m.Applied = m.RecordedChecksum }
-			}
-			if strings.HasPrefix(line, "-- pgmigrate:supersedes ") {
-				m.Supersedes = strings.Fields(line)[2]
+				break
 			}
 		}
 		migrations = append(migrations, m)
@@ -93,8 +91,14 @@ func EmbeddedMigrations() ([]Migration, error) {
 
 type Store struct { databaseURL string }
 
+func psql(ctx context.Context, databaseURL string, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, "psql", args...)
+	command.Args = append(command.Args, "--dbname=" + databaseURL)
+	return command
+}
+
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	command := exec.CommandContext(ctx, "psql", "--no-psqlrc", "--quiet", "--dbname=" + databaseURL, "-c", "select 1")
+	command := psql(ctx, databaseURL, "--no-psqlrc", "--quiet", "-c", "select 1")
 	if output, err := command.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("reach the fixture database: %w: %s", err, output)
 	}
@@ -105,17 +109,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 	migrations, err := EmbeddedMigrations()
 	if err != nil { return err }
 	for _, m := range migrations {
-		if slices.ContainsFunc(migrations, func(n Migration) bool { return n.Supersedes == m.Name }) { continue }
 		var sql strings.Builder
 		sql.WriteString("create table if not exists schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text);\n")
 		sql.WriteString(m.SQL)
 		fmt.Fprintf(&sql, "\ninsert into schema_migrations (version, name, checksum, applied_checksum) values (%d, '%s', '%s', '%s');\n", m.Version, m.RecordedName, m.RecordedChecksum, m.Applied)
-		for _, old := range migrations {
-			if old.Name == m.Supersedes {
-				fmt.Fprintf(&sql, "insert into schema_migrations (version, name, checksum, applied_checksum) values (%d, '%s', '%s', '%s');\n", old.Version, old.RecordedName, old.RecordedChecksum, m.Applied)
-			}
-		}
-		command := exec.CommandContext(ctx, "psql", "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1", "--dbname=" + s.databaseURL)
+		command := psql(ctx, s.databaseURL, "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1")
 		command.Stdin = strings.NewReader(sql.String())
 		if output, err := command.CombinedOutput(); err != nil {
 			return fmt.Errorf("migrate fixture file %s: %w: %s", m.Name, err, output)

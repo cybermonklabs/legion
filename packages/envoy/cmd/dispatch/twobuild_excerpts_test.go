@@ -98,11 +98,10 @@ func (s *excerptSide) start(t *testing.T) {
 func (s *excerptSide) launch(t *testing.T) {
 	t.Helper()
 	options := dispatchOptions{
-		NATSURL:       s.nats,
-		SigningKey:    multiprocessSigningKey,
-		WebDist:       s.webDist,
-		Env:           referenceIndexWakeEnv(),
-		SkipProvision: true,
+		NATSURL:    s.nats,
+		SigningKey: multiprocessSigningKey,
+		WebDist:    s.webDist,
+		Env:        referenceIndexWakeEnv(),
 	}
 	s.process = s.binary.start(t, s.databaseURL, options)
 }
@@ -1882,11 +1881,17 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	}
 
 	blocksFor := func(sharedDocID, twinDocID string) func() (map[string]orderedBlock, map[string]orderedBlock) {
-		return sync.OnceValues(func() (map[string]orderedBlock, map[string]orderedBlock) {
-			sharedBlocks, _ := readDocumentBlocks(t, rolledBack.process, sharedDocID)
-			twinBlocks, _ := readDocumentBlocks(t, twin.process, twinDocID)
+		var (
+			blocksOnce               sync.Once
+			sharedBlocks, twinBlocks map[string]orderedBlock
+		)
+		return func() (map[string]orderedBlock, map[string]orderedBlock) {
+			blocksOnce.Do(func() {
+				sharedBlocks, _ = readDocumentBlocks(t, rolledBack.process, sharedDocID)
+				twinBlocks, _ = readDocumentBlocks(t, twin.process, twinDocID)
+			})
 			return sharedBlocks, twinBlocks
-		})
+		}
 	}
 
 	compareRollbackAgainstTwin := func(stage string, wantCuts map[string]string) {

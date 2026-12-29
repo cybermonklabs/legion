@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Comment and message thread reads, the Inbox's ask threads and the count of a reader's unread
+  replies from agents walk each thread by an index lookup keyed by each visited reply's parent,
+  rather than scanning unrelated history at every depth. Reply order, cycle handling and grouping
+  are unchanged.
+time: 2026-12-25T04:26:03Z
+custom:
+  Issue: LINUX-3826

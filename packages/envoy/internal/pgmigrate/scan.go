@@ -14,9 +14,18 @@ func nonTransactionalHeader(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
 
+const directivePrefix = "-- pgmigrate:"
+
 const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 func misplacedMarker(name, sql string, header int) error {
+	body := sql
+	for range header {
+		_, body, _ = strings.Cut(body, "\n")
+	}
+	if !strings.Contains(body, directivePrefix) {
+		return nil
+	}
 	return scanSQL(sql, func(token sqlToken) error {
 		if token.kind != sqlComment {
 			return nil
@@ -49,7 +58,7 @@ var statementTimeoutForm = regexp.MustCompile(`^-- pgmigrate:statement-timeout (
 var errFirstStatement = errors.New("the migration's first statement")
 
 func statementTimeoutDeclaration(name, sql string) (time.Duration, int, error) {
-	if !containsFold(sql, statementTimeoutMarker) {
+	if !containsMarkerFold(sql, statementTimeoutMarker) {
 		return 0, 0, nil
 	}
 	var declared time.Duration
@@ -169,11 +178,19 @@ func blankComments(text string, out []byte, at int, body bool) {
 func Statements(text string) []string {
 	blanked := WithoutComments(text)
 	var statements []string
-	for _, span := range statementSpans(text) {
-		if statement := strings.TrimSpace(blanked[span[0]:span[1]]); statement != "" {
+	from := 0
+	cut := func(to int) {
+		if statement := strings.TrimSpace(blanked[from:to]); statement != "" {
 			statements = append(statements, statement)
 		}
 	}
+	lexSQL(text, true, func(token sqlToken) {
+		if token.kind == sqlOther && text[token.start:token.end] == ";" {
+			cut(token.start)
+			from = token.end
+		}
+	}, nil)
+	cut(len(text))
 	return statements
 }
 

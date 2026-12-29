@@ -1683,7 +1683,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 					}
 				}
 				said, _ := line["error"].(string)
-				if want := fmt.Sprintf("the listener refused the message itself (%d: %s)", answer.status, answer.refusal); !strings.Contains(said, topic) || !strings.Contains(said, want) {
+				if want := fmt.Sprintf("the message itself is refused (%d: %s)", answer.status, answer.refusal); !strings.Contains(said, topic) || !strings.Contains(said, want) {
 					t.Errorf("the refusal line's error = %q, want it to name the topic %s and %q", said, topic, want)
 				}
 				if failed := loggedLines(t, logs.String(), `"msg":"outbox row failed"`); len(failed) != 0 {
@@ -1721,6 +1721,7 @@ type listenerStandIn struct {
 	mu        sync.Mutex
 	status    int
 	body      string
+	serve     func(http.ResponseWriter, listenerwire.PublishRequest)
 	holders   map[string]string
 	published []listenerwire.PublishRequest
 }
@@ -1754,6 +1755,10 @@ func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.published = append(l.published, request)
+	if l.serve != nil {
+		l.serve(w, request)
+		return
+	}
 	w.WriteHeader(l.status)
 	_, _ = io.WriteString(w, l.body)
 }
@@ -1935,7 +1940,7 @@ func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int6
 	return queueConflictNoticeOn(t, listener.publisher)
 }
 
-func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
+func queueConflictNoticeOn(t *testing.T, publisher notify.Roles) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -3802,12 +3807,12 @@ type outboxPublish struct {
 	holder              string
 }
 
-func (p *outboxPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
+func (p *outboxPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return notify.Published{}, p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	return false, "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return notify.Published{}, p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
 func (p *outboxPublisher) record(published outboxPublish) error {
@@ -4000,7 +4005,7 @@ func TestOutboxClaimWritesLeaveTheStoredStepAlone(t *testing.T) {
 			if err := s.PutDelivery(ctx, c.Token, supervise.Delivery{ID: "delivery", Task: "work the phase"}); err != nil {
 				t.Fatal(err)
 			}
-			c.State, c.Over = supervise.StateWorking, true
+			c.State, c.Over = supervise.StateQueued, true
 			if over, err := tc.write(s, c); err != nil || !over {
 				t.Fatalf("write the claim = %t, %v, want true, nil", over, err)
 			}
@@ -4008,7 +4013,7 @@ func TestOutboxClaimWritesLeaveTheStoredStepAlone(t *testing.T) {
 			if err != nil || !known {
 				t.Fatalf("read the updated claim = known %t, %v", known, err)
 			}
-			if stored.State != supervise.StateWorking || !stored.Over {
+			if stored.State != supervise.StateQueued || !stored.Over {
 				t.Fatalf("the stored claim = %+v, want its ordinary state and over mark updated", stored)
 			}
 			if stored.Step != fresh {
@@ -4680,9 +4685,6 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 		{name: "a status write", kind: record.OutboxKindDispatchStatus, payload: record.OrdinaryStatusWrite("done", "in_progress", ""),
 			route: "PATCH /api/v1/issues/LEGION-2", meets: func(d *outboxDispatch, noRoute error) { d.statusErr = noRoute },
 			logged: "outbox status write refused by Dispatch; its architect is told what the issue holds now", told: "The status done is not set"},
-		{name: "a notice post", kind: record.OutboxKindDispatchMessage, payload: record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"},
-			route: "POST /api/v1/issues/LEGION-2/comments", meets: func(d *outboxDispatch, noRoute error) { d.postErr = noRoute },
-			logged: "outbox Dispatch comment refused and dropped; its architect is told", told: "READY #42 at head"},
 		{name: "a claim release", kind: record.OutboxKindClaimRelease, payload: record.ClaimRelease{},
 			route: "GET /api/v1/issues/LEGION-2", meets: func(d *outboxDispatch, noRoute error) { d.getErr = noRoute },
 			logged: claimRefusedLine},

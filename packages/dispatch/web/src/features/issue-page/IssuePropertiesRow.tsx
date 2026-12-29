@@ -56,7 +56,7 @@ export function IssuePropertiesRow({
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const status = writes.pendingStatus ?? issue.status;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  const waiting = useWaitingItems(issue.key, true).items;
+  const waiting = useWaitingItems(issue.key, { fullIssue: true, trees: true }).items;
   const requested = waiting.flatMap((item) =>
     item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
   );

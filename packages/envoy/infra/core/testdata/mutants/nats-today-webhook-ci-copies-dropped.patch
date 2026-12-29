@@ -1,0 +1,16 @@
+# nats-today-webhook-ci-copies-dropped: at each step CLIENTS imports no stored publish of the CI copy and receipt streams, which the webhook listener publishes today.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-webhook
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-webhook
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -275,8 +275,6 @@
+ 	}
+ 	for _, ci := range []struct{ stream, subjects string }{
+ 		{topology.CIEventsStream, topology.CIEventsSubjects},
+-		{topology.CICopiesStream, topology.CICopiesSubjects},
+-		{topology.CIReceiptsStream, topology.CIReceiptsSubjects},
+ 	} {
+ 		b.service(holder(ci.stream), ClientsAccount, ci.subjects, Response{})
+ 	}

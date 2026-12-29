@@ -5,6 +5,7 @@ export interface HostModel {
   readonly id: string;
   readonly identity?: { readonly class?: string };
   readonly api?: string;
+  readonly maxTokens?: number;
   readonly reasoning?: boolean;
   readonly thinking?: { readonly prefixBinding?: boolean };
   readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };
@@ -107,8 +108,13 @@ export interface SessionSwitchEvent {
 }
 
 export interface BeforeAgentStartEvent {
+  readonly reason: "prompt" | "revive" | "wake";
   readonly prompt: string;
   readonly systemPrompt?: readonly string[];
+}
+
+export interface BeforeProviderRequestEvent {
+  readonly payload?: unknown;
 }
 
 export interface ExtensionMessage {
@@ -280,7 +286,10 @@ export interface PiEventContract {
   readonly session_compact: { readonly event: unknown; readonly result: undefined };
   readonly auto_compaction_end: { readonly event: unknown; readonly result: undefined };
   readonly context: { readonly event: ContextEvent; readonly result: ContextEventResult };
-  readonly before_provider_request: { readonly event: unknown; readonly result: undefined };
+  readonly before_provider_request: {
+    readonly event: BeforeProviderRequestEvent;
+    readonly result: unknown;
+  };
   readonly session_before_compact: {
     readonly event: SessionBeforeCompactEvent;
     readonly result: undefined;
@@ -427,6 +436,9 @@ export interface HostSlashCommand {
 export interface PiApi {
   readonly zod: PiZod;
   readonly agents?: ExtensionAgentsApi;
+  readonly events?: {
+    readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
+  };
   readonly sendMessage: (
     message:
       | {

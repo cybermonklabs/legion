@@ -375,6 +375,7 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
 	r := newStepRecordsRig(t, 1)
 	planner := r.worker(claim.RolePlanner)

@@ -10,15 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
-	PassDocumentSearchFill = "document-search-fill"
-	PassSessionTitlesFill  = "session-titles-fill"
+	PassIssueLastEventFill = "issue-last-event-fill"
 	PassVersionCountsFill  = "version-counts-fill"
-	PassTaskRunStartsFill  = "task-run-starts-fill"
-	PassIssueSessionsFill  = "issue-sessions-fill"
 	PassDecisionsPhase1    = "decisions-phase-1"
 	PassParentStatusRepair = "parent-status-repair"
 	PassProjectOwners      = "project-owners"
@@ -105,13 +101,14 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
-	recorded, err := migrationRows(ctx, tx, migrations)
+	recorded, err := recordedVersions(ctx, tx)
 	if err != nil {
 		return Report{}, err
 	}
 	var report Report
 	for _, migration := range migrations {
 		if _, ok := recorded[migration.Version]; !ok {
+			// Name already includes the version, including the leading zeros of numbered files.
 			report.Missing = append(report.Missing, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 		}
 	}
@@ -121,18 +118,12 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		args               []any
 		skip               bool
 	}{
-		{name: PassDocumentSearchFill, table: "document_search_backfill",
-			query: `select exists (select 1 from public.document_search_backfill where done = true)`},
-		{name: PassSessionTitlesFill, table: "session_titles_backfill",
-			query: `select not exists (select 1 from public.session_titles_backfill)`},
+		{name: PassIssueLastEventFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassIssueLastEventFill, build.ReleaseBuild}},
 		{name: PassVersionCountsFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
-		{name: PassTaskRunStartsFill, table: "release_pass_receipts",
-			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
-			args:  []any{PassTaskRunStartsFill, build.ReleaseBuild}},
-		{name: PassIssueSessionsFill, table: "issue_sessions_fill",
-			query: `select not exists (select 1 from public.issue_sessions_fill)`},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.HoldDecisionsStep},
@@ -172,22 +163,27 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	return report, nil
 }
 
-func migrationRows(ctx context.Context, q store.Queryer, migrations []pgmigrate.Migration) (map[int]struct{}, error) {
-	rows, err := pgmigrate.ReadRecorded(ctx, q, "schema_migrations")
-	if err != nil {
+func recordedVersions(ctx context.Context, q store.Queryer) (map[int]struct{}, error) {
+	if exists, err := tableExists(ctx, q, "schema_migrations"); err != nil || !exists {
 		return nil, err
 	}
-	if _, err := pgmigrate.Reconcile(migrations, rows); err != nil {
-		return nil, fmt.Errorf("release migrations refused: %w", err)
+	rows, err := q.Query(ctx, `select version from public.schema_migrations`)
+	if err != nil {
+		return nil, fmt.Errorf("read recorded migration versions: %w", err)
 	}
-	recorded := make(map[int]struct{}, len(rows))
-	for _, row := range rows {
-		recorded[row.Version] = struct{}{}
+	recorded := make(map[int]struct{})
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
+		recorded[version] = struct{}{}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read recorded migration versions: %w", err)
 	}
 	return recorded, nil
 }
 
 func checkProjectOwners(ctx context.Context, q store.Queryer) (bool, error) {
+	// The projects table predates its owner column. If either is absent, the pass is not ready.
 	found, err := readBool(ctx, q, `select exists (
 		select 1 from pg_catalog.pg_attribute where attrelid = to_regclass('public.projects')
 			and attname = 'owner' and attnum > 0 and not attisdropped)`)

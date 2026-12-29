@@ -35,7 +35,8 @@ import {
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 
 export const stopped = {
@@ -253,6 +254,18 @@ async function openSession<H>(
         attempt: Number(accept[2]),
       });
     }
+    const take = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname);
+    if (take?.[1] !== undefined) {
+      const post = stored.get(take[1]);
+      if (post === undefined) return Response.json({ code: "DELIVERY_NOT_FOUND" }, { status: 404 });
+      return Response.json({
+        comment_id: take[1],
+        body: post,
+        delivery: "steer",
+        accepted_as: "user_turn",
+        attempt: Number(take[2]),
+      });
+    }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
     return Response.json({
       session_id: sid,
@@ -300,7 +313,7 @@ async function openSession<H>(
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const control = agentStreamControlSubject(sid);
   const subject = legacyAgentSubject(sid);
   const frames: AgentStreamTurnFrame[] = [];
@@ -311,7 +324,7 @@ async function openSession<H>(
         invalidFrame = error;
         return;
       }
-      const frame: unknown = JSON.parse(codec.decode(message.data));
+      const frame: unknown = message.json();
       if (
         typeof frame !== "object" ||
         frame === null ||
@@ -325,16 +338,11 @@ async function openSession<H>(
     },
   });
   await connection.flush();
-  await connection.request(
-    control,
-    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL })),
-    { timeout: Math.floor(timeLeft()) }
-  );
+  await connection.request(control, JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }), {
+    timeout: Math.floor(timeLeft()),
+  });
   const ping = setInterval(() => {
-    connection.publish(
-      control,
-      codec.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
-    );
+    connection.publish(control, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
   }, 5_000);
   cleanup.push(async () => {
     clearInterval(ping);
@@ -349,7 +357,7 @@ async function openSession<H>(
       newHeaders: headers,
       sessionID: sid,
       subject,
-      payload: codec.encode(payload),
+      payload: encoder.encode(payload),
       seq,
       stopped: closed,
     });
@@ -422,6 +430,60 @@ async function openSession<H>(
       await relay(JSON.stringify(envelope));
       return id;
     },
+    async post(body: string) {
+      const id = randomUUID();
+      const label = `post-${id.slice(0, 8)}`;
+      stored.set(id, body);
+      const actor = { id: "alice", kind: "user" };
+      const target = `session:${sid}`;
+      const createdAt = new Date().toISOString();
+      const envelope = {
+        dedupe_key: label,
+        event_id: `dispatch-${label}`,
+        issued_at: Date.now(),
+        payload: JSON.stringify({
+          event: {
+            id: 0,
+            seq: 0,
+            type: "comment.created",
+            issue_key: null,
+            artifact_id: null,
+            project: "",
+            actor,
+            notify: false,
+            created_at: createdAt,
+            payload: {
+              id,
+              issue_key: null,
+              artifact_id: null,
+              artifact_name: "",
+              direct_session_id: sid,
+              broadcast_id: null,
+              author: actor,
+              body,
+              reply_to: null,
+              answers: null,
+              ask_id: null,
+              created_at: createdAt,
+              edited_at: null,
+              deleted_at: null,
+              deleted_by: null,
+              mentions: [{ target, delivery: "steer", session_id: sid }],
+              deliveries: [],
+              reply_block: null,
+            },
+          },
+          delivery: { attempt: 1, mode: "steer", comment_id: id, target },
+        }),
+        payload_summary: body,
+        source: "dispatch",
+        source_event_id: "1",
+        topic: subject,
+        trace_id: label,
+      };
+      await relay(JSON.stringify(envelope));
+      return id;
+    },
     async nextModel(what: string) {
       const turn = await observe(what, () => modelTurns[modelIndex]);
       modelIndex += 1;
@@ -440,12 +502,10 @@ async function openSession<H>(
       });
     },
     async interrupt(turnId: string, limitMs = Math.floor(timeLeft())) {
-      const data = codec.encode(
-        JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
-      );
+      const data = JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL });
       const answer = await connection.request(control, data, { timeout: limitMs });
-      const parsed = parseAgentStreamInterruptAnswer(JSON.parse(codec.decode(answer.data)));
-      if (parsed === null) throw new Error(`Invalid stop answer: ${codec.decode(answer.data)}`);
+      const parsed = parseAgentStreamInterruptAnswer(answer.json());
+      if (parsed === null) throw new Error(`Invalid stop answer: ${answer.string()}`);
       return parsed;
     },
   };

@@ -3,14 +3,9 @@ import path from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { logger } from "@oh-my-pi/pi-utils";
+import { hostAgentRegistry } from "./host-agent-registry";
 import { envoyPluginInterface } from "./interface";
 import type { CommandContext, SessionContext } from "./pi-types";
-
-// Static import would fail plugin loading on hosts without this optional registry module.
-const agentRegistry = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry").then(
-  (module) => module.AgentRegistry,
-  () => undefined
-);
 
 export type SessionIdentityContext = Pick<SessionContext | CommandContext, "sessionManager">;
 
@@ -50,7 +45,7 @@ function transcriptSaysSubagent(context: SessionIdentityContext): boolean {
 }
 
 function registeredSubagent(context: SessionIdentityContext): boolean | undefined {
-  const roster = agentRegistry?.global().list();
+  const roster = hostAgentRegistry?.global().list();
   if (roster === undefined) return undefined;
   const sessionID = context.sessionManager.getSessionId();
   const sessionFile = context.sessionManager.getSessionFile();
@@ -73,7 +68,7 @@ export function liveAgentSession(session: string): LiveAgentSession | undefined 
 }
 
 export function hostAgentRoster(): readonly AgentRef[] {
-  return agentRegistry?.global().list() ?? [];
+  return hostAgentRegistry?.global().list() ?? [];
 }
 
 export function liveSessionCompacting(session: string): boolean {

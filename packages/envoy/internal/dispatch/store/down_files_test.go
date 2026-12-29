@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -29,18 +30,10 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 	admin := adminDatabaseURL(t)
 	var store *Store
 	var next int
-	fail := func(err error) {
-		t.Log(err)
-		failures = append(failures, err)
-	}
 	applyAgain := func(through int) {
-		for offset, pending := range migrations[next:through] {
-			apply := applyForTemplate
-			if offset == 0 {
-				apply = (*Store).applyMigration
-			}
-			if err := apply(store, ctx, migrations, pending); err != nil {
-				fail(fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
+		for _, pending := range migrations[next:through] {
+			if err := store.applyMigration(ctx, migrations, pending); err != nil {
+				failures = append(failures, fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
 				store.Pool.Close()
 				store = nil
 				return
@@ -75,9 +68,9 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
-			fail(fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
-		} else if diff := schemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
-			fail(fmt.Errorf(
+			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
+		} else if diff := dbcompare.SchemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
+			failures = append(failures, fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
 		} else {
@@ -202,7 +195,7 @@ func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *template
 }
 
 func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	if migration.NonTransactional || migration.Baseline != nil || migration.Supersedes != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
+	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
 		return store.applyMigration(ctx, migrations, migration)
 	}
 	conn, err := store.Pool.Acquire(ctx)
@@ -211,17 +204,8 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	}
 	defer conn.Release()
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := store.locking.Pin(ctx, tx); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
-		}
-		if err := store.locking.Pin(ctx, tx); err != nil {
-			return err
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	}); err != nil {
@@ -422,31 +406,20 @@ func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS, parts 
 
 func TestDownFilesUseTheirOperatorTransactionMode(t *testing.T) {
 	t.Parallel()
-	const temporaryDown = `create temporary table rollback_rows on commit drop as select a from down_mode_probe;
-		delete from down_mode_probe where a not in (select a from rollback_rows);
-		alter table down_mode_probe drop column b;`
 	for _, tc := range []struct {
 		name, sql string
 		mode      downRunMode
-		sqlState  string
+		fails     bool
 		column    bool
 		index     bool
 	}{
-		{"ordinary lock", "lock table down_mode_probe in access exclusive mode nowait; alter table down_mode_probe drop column b", downInOneTransaction, "", false, true},
-		{"ordinary late failure", "alter table down_mode_probe drop column b; select 1/0", downInOneTransaction, pgerrcode.DivisionByZero, true, true},
-		{"file-owned transaction", "begin; alter table down_mode_probe drop column b; commit", downOwnTransaction, "", false, true},
-		{"file-owned late failure", "begin; alter table down_mode_probe drop column b; select 1/0; commit", downOwnTransaction, pgerrcode.DivisionByZero, true, true},
-		{"concurrent index drop", "drop index concurrently if exists down_mode_probe_idx", downOutsideATransaction, "", true, false},
-		{"comment-only no-op", "-- BEGIN; DROP INDEX CONCURRENTLY; LOCK TABLE;\n", downInOneTransaction, "", true, true},
-		{"quoted words and DO body", "select 'BEGIN; DROP INDEX CONCURRENTLY'; do $$ begin lock table down_mode_probe in access exclusive mode; end; $$", downInOneTransaction, "", true, true},
-		{"temporary rows until commit", temporaryDown, downInOneTransaction, "", false, true},
-		{"VACUUM needs no transaction", "alter table down_mode_probe drop column b; vacuum down_mode_probe", downInOneTransaction, pgerrcode.ActiveSQLTransaction, true, true},
-		{"file-owned serializable transaction", `BeGiN IsOlAtIoN LeVeL SeRiAlIzAbLe;
-			do $$begin
-				if current_setting('transaction_isolation') <> 'serializable' then
-					raise exception 'rollback transaction isolation was ignored';
-				end if;
-			end$$;` + "\n" + temporaryDown + "\nCoMmIt;", downOwnTransaction, "", false, true},
+		{"ordinary lock", "lock table down_mode_probe in access exclusive mode nowait; alter table down_mode_probe drop column b", downInOneTransaction, false, false, true},
+		{"ordinary late failure", "alter table down_mode_probe drop column b; select 1/0", downInOneTransaction, true, true, true},
+		{"file-owned transaction", "begin; alter table down_mode_probe drop column b; commit", downOwnTransaction, false, false, true},
+		{"file-owned late failure", "begin; alter table down_mode_probe drop column b; select 1/0; commit", downOwnTransaction, true, true, true},
+		{"concurrent index drop", "drop index concurrently if exists down_mode_probe_idx", downOutsideATransaction, false, true, false},
+		{"comment-only no-op", "-- BEGIN; DROP INDEX CONCURRENTLY; LOCK TABLE;\n", downInOneTransaction, false, true, true},
+		{"quoted words and DO body", "select 'BEGIN; DROP INDEX CONCURRENTLY'; do $$ begin lock table down_mode_probe in access exclusive mode; end; $$", downInOneTransaction, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -465,9 +438,9 @@ func TestDownFilesUseTheirOperatorTransactionMode(t *testing.T) {
 			}
 			defer func() { _ = conn.Close(context.Background()) }()
 			err = runDownFile(ctx, conn, tc.name, tc.sql)
-			if tc.sqlState != "" {
-				if !ReadSQLState(err).Is(tc.sqlState) {
-					t.Fatalf("run = %v, want SQLSTATE %s", err, tc.sqlState)
+			if tc.fails {
+				if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+					t.Fatalf("run = %v, want division by zero", err)
 				}
 			} else if err != nil {
 				t.Fatal(err)

@@ -56,10 +56,10 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 
 // An issue's read at a cut runs its first batch, whose statements read the history the shadows put
 // in front of the tables they name, under issueReadAtCutStatementTimeout, not the role's default.
-// At a cut the store runs the batch in a read-only transaction of its own, and the bound is read
+// At a cut the decorator runs the batch in a read-only transaction of its own, and the bound is read
 // there, by a statement queued after it (boundIssueReadAtCut). The read itself sends the bound
-// first: the statements of its read at a cut, traced, open with it once the store has begun the
-// batch's transaction, and the read of the present sends none. The pool's own is the role's
+// first: the statements of its read at a cut, traced, open with it once the decorator has begun
+// the batch's transaction, and the read of the present sends none. The pool's own is the role's
 // default after.
 func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
@@ -119,11 +119,9 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 // The priorities read's full statement runs read-only under priorityReadStatementTimeout, not the
 // role's default: priorityReadBatch sends it in one pipeline behind the set_configs that make its
 // transaction read-only and bound it, and a statement queued after it in that pipeline, in the same
-// implicit transaction, reads both. readPriorities sends that pipeline with the statement it picks
-// (priorityReadQuery once both priority_members fills are done, priorityReadIssuesQuery while the
-// fields fill is not, priorityReadWalkQuery while the membership fill is not): its statements,
-// traced, are the two set_configs and then that statement. The pool's own are the role's default
-// and read-write after.
+// implicit transaction, reads both. readPriorities sends that pipeline with priorityReadQuery: its
+// statements, traced, are the two set_configs and then that statement. The pool's own are the
+// role's default and read-write after.
 func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -164,13 +162,13 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	counter.mu.Unlock()
 	bounded := false
 	for index := 2; index < len(sent); index++ {
-		if (sent[index].sql == priorityReadQuery || sent[index].sql == priorityReadIssuesQuery || sent[index].sql == priorityReadWalkQuery) &&
+		if sent[index].sql == priorityReadQuery &&
 			sent[index-2].sql == store.ReadOnlyConfig &&
 			sent[index-1].sql == store.StatementTimeoutConfig(priorityReadStatementTimeout) {
 			bounded = true
 		}
 	}
 	if !bounded {
-		t.Fatalf("readPriorities sent none of priorityReadQuery, priorityReadIssuesQuery and priorityReadWalkQuery just after the set_configs of its read-only bound: %v", sent)
+		t.Fatalf("readPriorities sent no priorityReadQuery just after the set_configs of its read-only bound: %v", sent)
 	}
 }

@@ -21,11 +21,6 @@ const (
 	sessionAnswersMaxChars = 100_000
 )
 
-const (
-	sessionAnswersRoute   = http.MethodGet + " /api/v1/agents/{session_id}/answers"
-	sessionAnswersV2Route = http.MethodGet + " /api/v2/agents/{session_id}/answers"
-)
-
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks."
 
@@ -38,9 +33,8 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	session, err := requestSessionID(r)
@@ -76,7 +70,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	var cursor string
 	if !atCut && !limited {
-		horizon, err := s.sinceHorizon(r.Context())
+		horizon, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -167,7 +161,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	horizon, err := s.sinceHorizon(r.Context())
+	horizon, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

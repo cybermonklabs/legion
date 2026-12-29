@@ -46,9 +46,6 @@ func runInventory(args []string, stdout, stderr io.Writer) int {
 	} else {
 		set, err = store.EmbeddedMigrations()
 	}
-	if err == nil {
-		err = pgmigrate.CheckDeferredSupersedes(set, store.DeferredIndexVersion)
-	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "inventory: no answer: the set refused: %v\n", err)
 		return exitNoAnswer
@@ -104,11 +101,16 @@ func readRecordedCopy(text string) ([]pgmigrate.Recorded, error) {
 	return recorded, nil
 }
 
-// writeInventory writes what the runner's next boot does with recorded, the rows of a version
+// writeInventory writes what the runner's next run does with recorded, the rows of a version
 // table, against set, each line beginning `inventory <label>:`, and answers whether the database
 // is eligible: its runner refuses no row, and, where it records any version, it records every
 // version each baseline of set covers, so the baseline is recorded and never run there. A table
-// that records nothing is eligible: its next boot runs the newest baseline.
+// that records nothing is eligible: its next run runs the newest baseline.
+//
+// The next run is envoy-dispatch migrate, whose plan, the whole set's, the inventory prints, or a
+// step-off boot. On a database that records versions, such a boot leaves the optional index
+// migrations (deferredIndexVersion in the store), and a baseline that covers one the database
+// lacks, until after it serves.
 func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, recorded []pgmigrate.Recorded) bool {
 	line := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(w, "inventory %s: %s\n", label, fmt.Sprintf(format, args...))
@@ -153,12 +155,12 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		line("REFUSED %v", refusal)
 	}
 	for _, version := range check.NoFile {
-		line("version %d has no file in this set; the next boot leaves its row as it is", version)
+		line("version %d has no file in this set; the next run leaves its row as it is", version)
 	}
 	if len(check.Refusals) > 0 {
-		line("the next boot refuses this table, so it applies and records nothing")
+		line("the next run refuses this table, so it applies and records nothing")
 	} else {
-		writeNextBoot(line, set, versions, baselines)
+		writeNextRun(line, set, versions, baselines)
 	}
 	writeHighestCut(line, ordinary, versions, refused, len(recorded) == 0)
 	if eligible {
@@ -169,29 +171,31 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	return eligible
 }
 
-func writeNextBoot(line func(string, ...any), set []pgmigrate.Migration, versions map[int]bool, baselines []pgmigrate.Migration) {
-	plan := pgmigrate.PlanRun(set, versions, pgmigrate.Through(math.MaxInt), pgmigrate.NormalRun)
+func writeNextRun(line func(string, ...any), set []pgmigrate.Migration, versions map[int]bool, baselines []pgmigrate.Migration) {
+	plan := pgmigrate.PlanRun(set, versions, pgmigrate.Through(math.MaxInt))
 	var applied []string
+	records := map[int]bool{}
 	for _, step := range plan.Steps {
-		if versions[step.Version] && step.Supersedes != nil {
-			line("the next boot repairs the missing skip record of %s from %s without executing either file", step.Supersedes.Name, step.Name)
-		} else if step.Baseline == nil {
+		if step.Baseline != nil {
+			records[step.Version] = true
+		} else {
 			applied = append(applied, step.Name)
 		}
 	}
 	if plan.Baseline != nil {
-		line("the next boot runs baseline %s, then applies %s", plan.Baseline.Name, countedFiles(applied))
+		line("the next run runs baseline %s, then applies %s", plan.Baseline.Name, countedFiles(applied))
 		return
 	}
-	line("the next boot applies %s", countedFiles(applied))
+	line("the next run applies %s", countedFiles(applied))
 	if len(baselines) == 0 {
 		line("the set holds no baseline")
 	}
 	for _, baseline := range baselines {
-		if versions[baseline.Version] {
+		switch {
+		case records[baseline.Version]:
+			line("the next run records baseline %s", baseline.Name)
+		case versions[baseline.Version]:
 			line("baseline %s is recorded already", baseline.Name)
-		} else {
-			line("the next boot records baseline %s", baseline.Name)
 		}
 	}
 }
@@ -202,26 +206,13 @@ func writeHighestCut(line func(string, ...any), ordinary []pgmigrate.Migration, 
 		return
 	}
 	var last, blocking *pgmigrate.Migration
-	var pairEnd int
-	var held []string
 	for i := range ordinary {
 		if m := &ordinary[i]; versions[m.Version] && !refused[m.Version] {
-			if next, ok := pgmigrate.SupersededBy(ordinary, *m); ok {
-				pairEnd = max(pairEnd, next.Version)
-				held = append(held, fmt.Sprintf("%s (superseded by %s)", m.Name, next.Name))
-			}
-			if m.Version >= pairEnd {
-				last = m
-				held = nil
-			}
+			last = m
 			continue
 		}
 		blocking = &ordinary[i]
 		break
-	}
-	note := ""
-	if len(held) > 0 {
-		note = "; cut held below " + strings.Join(held, ", ")
 	}
 	switch {
 	case blocking == nil && last == nil:
@@ -229,9 +220,9 @@ func writeHighestCut(line func(string, ...any), ordinary []pgmigrate.Migration, 
 	case blocking == nil:
 		line("every ordinary file qualifies, through version %d", last.Version)
 	case last == nil:
-		line("no cut is eligible: version %d is the first ordinary file this table lacks or refuses%s", blocking.Version, note)
+		line("no cut is eligible: version %d is the first ordinary file this table lacks or refuses", blocking.Version)
 	default:
-		line("the highest eligible cut is version %d; version %d is the first ordinary file this table lacks or refuses%s", last.Version, blocking.Version, note)
+		line("the highest eligible cut is version %d; version %d is the first ordinary file this table lacks or refuses", last.Version, blocking.Version)
 	}
 }
 

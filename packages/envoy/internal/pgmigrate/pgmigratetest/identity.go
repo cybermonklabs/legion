@@ -95,14 +95,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 			t.Fatalf("the runner accepted the boot; want a refusal naming %q", wants)
 		}
 		t.Logf("refusal: %v", err)
-		advice := "reset it (drop it, create it empty and let the server migrate it)"
-		if strings.Contains(err.Error(), "records applied text sha256:") {
-			advice = "deploy the newest release that this database ran, or a later one"
-			if strings.Contains(err.Error(), "reset") || strings.Contains(err.Error(), "-- replaces:") {
-				t.Errorf("unsafe applied-text refusal: %v", err)
-			}
-		}
-		for _, want := range append(wants, advice) {
+		for _, want := range append(wants, "reset it (drop it, create it empty and let the server migrate it)") {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("refusal = %q, want it to say %q", err, want)
 			}
@@ -162,7 +155,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		renamed := identity("0002_renamed.up.sql", identitySecond)
 		refused(t, db, migrate(ctx, withThird("0002_renamed.up.sql", identitySecond)),
 			"version 2 is recorded as "+second.String(), "this build's file of version 2 is "+renamed.String(),
-			"if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
+			"if the edit is intended (a replaces line is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
 		want(t, db, preparedRows...)
 	})
 
@@ -170,7 +163,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		db, migrate := prepared(t)
 		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", identitySecondEdited)),
 			"version 2 is recorded as "+second.String(), "this build's file of version 2 is "+edited.String(),
-			"if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
+			"if the edit is intended (a replaces line is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
 		want(t, db, preparedRows...)
 	})
 
@@ -248,10 +241,11 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 			t.Fatalf("create the database with the edited set: %v", err)
 		}
 		want(t, db, row(1, first, first.Checksum), row(2, second, sum(declaring)))
-		appliedText := "records applied text sha256:" + sum(declaring)
-		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", identitySecond)), appliedText, "deployment's release record")
+		appliedText := "the text applied under it has sha256 " + sum(declaring)
+		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", identitySecond)), appliedText)
 		another := "create table identity_second (id bigint, other jsonb)\n-- replaces: " + second.String() + "\n"
-		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", another)), appliedText, "newest release")
+		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", another)), appliedText,
+			"add this line to 0002_second.up.sql, after its replaces lines: -- replaces: 0002_second.up.sql sha256:"+sum(declaring))
 		if err := migrate(ctx, identitySet(map[string]string{"0001_first.up.sql": identityFirst, "0002_second.up.sql": declaring})); err != nil {
 			t.Fatalf("control: the edited set itself: %v", err)
 		}

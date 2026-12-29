@@ -42,6 +42,8 @@ func (m Migration) AppliedChecksum() string {
 	return m.Checksum
 }
 
+// EarlierTexts with FirstText records an edited file's first text as applied whichever text ran, also
+// where the edit changed a statement, so that a release that holds only the first text still starts.
 type EarlierTexts struct {
 	FirstText bool
 	Versions  map[int]string
@@ -99,7 +101,7 @@ func replacesLineFor(id Identity, version int) (string, bool) {
 }
 
 func readReplaces(name string, version int, sql string) ([]Identity, error) {
-	if !containsFold(sql, replacesMarker) {
+	if !containsMarkerFold(sql, replacesMarker) {
 		return nil, nil
 	}
 	var replaces []Identity
@@ -148,9 +150,15 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 	return replaces, nil
 }
 
-func containsFold(s, substr string) bool {
-	for i := 0; i+len(substr) <= len(s); i++ {
-		if strings.EqualFold(s[i:i+len(substr)], substr) {
+func containsMarkerFold(sql, marker string) bool {
+	colon := strings.IndexByte(marker, ':')
+	for at := colon; at < len(sql); at++ {
+		next := strings.IndexByte(sql[at:], ':')
+		if next < 0 {
+			return false
+		}
+		at += next
+		if hasPrefixFold(sql[at-colon:], marker) {
 			return true
 		}
 	}
@@ -254,19 +262,8 @@ func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 			check.Backfills = append(check.Backfills, Fix{Version: row.Version, To: migration.RecordedIdentity()})
 		case row.Identity != migration.Identity() && !slices.Contains(migration.Replaces, row.Identity):
 			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration})
-		case row.Applied != "" && !acceptsApplied(migrations, *migration, row.Applied):
-			refusal := &Refusal{Recorded: row, File: *migration, Text: true}
-			for _, other := range recorded {
-				if other.Version != row.Version && (other.Applied == row.Applied || other.Identity.Checksum == row.Applied) {
-					copy := other
-					refusal.Superseder = &copy
-					break
-				}
-			}
-			check.Refusals = append(check.Refusals, refusal)
 		case row.Applied != "" && !migration.acceptsText(row.Applied):
-			newer, _ := SupersededBy(migrations, *migration)
-			check.Skipped = append(check.Skipped, SupersedeStatus{Old: migration.Name, New: newer.Name})
+			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration, Text: true})
 		case row.Identity == migration.RecordedIdentity():
 			check.Matching++
 		default:
@@ -277,10 +274,9 @@ func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 }
 
 type Refusal struct {
-	Recorded   Recorded
-	File       Migration
-	Text       bool
-	Superseder *Recorded
+	Recorded Recorded
+	File     Migration
+	Text     bool
 }
 
 func (r *Refusal) Error() string {
@@ -293,19 +289,24 @@ func (r *Refusal) Error() string {
 		}
 		declared = ", whose replaces lines name only " + strings.Join(names, ", ")
 	}
-	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it)"
-	const replacesSafe = "a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead"
+	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, and need not keep its data, reset it (drop it, create it empty and let the server migrate it); otherwise start again the release that last ran on it, unless a migration was applied since"
+	const replacesSafe = "a replaces line is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's tests show; otherwise put the landed file back, or reset a database that need not keep its data"
 	if r.Text {
-		newer := ""
-		if r.Superseder != nil {
-			newer = fmt.Sprintf(" by %s (version %d)", r.Superseder.Identity.Name, r.Superseder.Version)
+		line, ok := replacesLineFor(Identity{Name: file.Name, Checksum: r.Recorded.Applied}, version)
+		head := fmt.Sprintf("version %d is recorded as %s, which this build's file of version %d, %s%s, accepts, but the text applied under it has sha256 %s, which neither that file nor its replaces lines name: %s",
+			version, r.Recorded.Identity, version, file.Identity(), declared, r.Recorded.Applied, reset)
+		if !ok {
+			return head + "; no replaces line can name that text"
 		}
-		return fmt.Sprintf("version %d, %s, records applied text sha256:%s%s, which this build's file %s does not accept; this migration may have been skipped by a newer release, so this build refuses to start: deploy the newest release that this database ran, or a later one; where the superseder came with that newest release, the release that ran before it is safe too; the deployment's release record names those safe releases",
-			version, r.Recorded.Identity, r.Recorded.Applied, newer, file.Identity())
+		if first := file.RecordedIdentity(); first == file.Identity() {
+			firstLine, _ := replacesLineFor(first, version)
+			return fmt.Sprintf("%s; if this build's file is meant to accept that text (%s), add these two lines to %s, in this order: %s and %s", head, replacesSafe, file.Name, firstLine, line)
+		}
+		return fmt.Sprintf("%s; if this build's file is meant to accept that text (%s), add this line to %s, after its replaces lines: %s", head, replacesSafe, file.Name, line)
 	}
 	line, ok := replacesLineFor(r.Recorded.Identity, version)
 	if !ok {
-		return fmt.Sprintf("version %d is recorded as %q sha256 %q, and this build's file of version %d is %s%s: %s; no replaces line can name what this row records, so a reset is the one remedy",
+		return fmt.Sprintf("version %d is recorded as %q sha256 %q, and this build's file of version %d is %s%s: %s; no replaces line can name what this row records",
 			version, r.Recorded.Identity.Name, r.Recorded.Identity.Checksum, version, file.Identity(), declared, reset)
 	}
 	return fmt.Sprintf("version %d is recorded as %s, and this build's file of version %d is %s%s: %s; if the edit is intended (%s), add this line to %s, after the replaces lines it has (its first replaces line names the identity version %d first shipped with): %s",
@@ -397,14 +398,7 @@ func RecheckRecorded(ctx context.Context, q versionTable, table string, migratio
 	if err != nil {
 		return false, nil, fmt.Errorf("read what %s records of migration %s: %w", table, migration.Name, err)
 	}
-	fixes, err = reconcileRows(ctx, q, table, migrations, []Recorded{recordedRow(migration.Version, name, checksum, text)})
-	if IsRefusal(err) {
-		rows, readErr := readRecorded(ctx, q, table, IdentityColumnNames)
-		if readErr != nil {
-			return true, nil, readErr
-		}
-		fixes, err = reconcileRows(ctx, q, table, migrations, rows)
-	}
+	fixes, err = reconcileRows(ctx, q, table, []Migration{migration}, []Recorded{recordedRow(migration.Version, name, checksum, text)})
 	return true, fixes, err
 }
 
@@ -441,10 +435,6 @@ func LogFixes(table string, fixes []Fix) {
 	}
 }
 
-type SupersedeStatus struct {
-	Old, New string
-}
-
 type VersionCheck struct {
 	Table     string
 	Recorded  int
@@ -454,8 +444,6 @@ type VersionCheck struct {
 	NoFile    []int
 	Pending   []string
 	Refusals  []error
-	Skipped   []SupersedeStatus
-	WillSkip  []SupersedeStatus
 }
 
 func (c *VersionCheck) OK() bool {
@@ -464,8 +452,7 @@ func (c *VersionCheck) OK() bool {
 
 func (c *VersionCheck) Write(w io.Writer) {
 	if c.Recorded == 0 {
-		fmt.Fprintf(w, "versions: NOTHING CHECKED: %s records no version or does not exist on this connection's search_path, so no row was compared with a file\n", c.Table)
-		c.writePending(w)
+		fmt.Fprintf(w, "versions: NOTHING CHECKED: %s records no version or does not exist on this connection's search_path, so no row was compared with a file; the next boot would apply every migration\n", c.Table)
 		fmt.Fprintln(w, "versions: NOT OK")
 		return
 	}
@@ -480,24 +467,14 @@ func (c *VersionCheck) Write(w io.Writer) {
 	for _, refusal := range c.Refusals {
 		fmt.Fprintf(w, "versions: REFUSED %v\n", refusal)
 	}
-	c.writePending(w)
+	if len(c.Pending) > 0 {
+		fmt.Fprintf(w, "versions: pending, applied at the next boot: %s\n", strings.Join(c.Pending, ", "))
+	}
 	if c.OK() {
 		fmt.Fprintln(w, "versions: ok")
 		return
 	}
 	fmt.Fprintln(w, "versions: NOT OK")
-}
-
-func (c *VersionCheck) writePending(w io.Writer) {
-	for _, skipped := range c.Skipped {
-		fmt.Fprintf(w, "versions: skipped %s, applied %s in its place\n", skipped.Old, skipped.New)
-	}
-	for _, skipped := range c.WillSkip {
-		fmt.Fprintf(w, "versions: next boot skips %s, superseded by %s\n", skipped.Old, skipped.New)
-	}
-	if len(c.Pending) > 0 {
-		fmt.Fprintf(w, "versions: pending, applied at the next boot: %s\n", strings.Join(c.Pending, ", "))
-	}
 }
 
 func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, table string) (*VersionCheck, error) {
@@ -529,12 +506,7 @@ func CheckRecorded(migrations []Migration, recorded []Recorded) *VersionCheck {
 		versions[row.Version] = true
 	}
 	for _, migration := range migrations {
-		if versions[migration.Version] {
-			continue
-		}
-		if newer, ok := SupersededBy(migrations, migration); ok {
-			check.WillSkip = append(check.WillSkip, SupersedeStatus{Old: migration.Name, New: newer.Name})
-		} else {
+		if !versions[migration.Version] {
 			check.Pending = append(check.Pending, migration.Name)
 		}
 	}

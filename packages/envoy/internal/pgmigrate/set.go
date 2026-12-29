@@ -20,7 +20,6 @@ type Migration struct {
 	SQL              string
 	Checksum         string
 	Replaces         []Identity
-	Supersedes       *Identity
 	AppliedAs        string
 	NonTransactional bool
 	StatementTimeout time.Duration
@@ -78,13 +77,16 @@ type Migration struct {
 // identifiers out, which migrationid.Check holds Dispatch's set to and
 // pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
 //
-// A runner reads its set with LoadBuilt rather than this, and reads a marked migration's
+// A Postgres runner reads its set with LoadBuilt rather than this, and reads a marked migration's
 // statement when it applies it with this package's own scanner (ExecNonTransactional,
-// scanConcurrentIndex), not with the libpg_query parse this makes: LoadBuilt says why.
+// scanConcurrentIndex), not with the libpg_query parse this makes.
 func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }
 
+// LoadBuilt does not parse a marked migration's statement, so in the Postgres stores one that Load
+// refuses fails only at its turn, when earlier pending migrations can have applied. Each store's tests
+// run Load on its embedded set to catch that first.
 func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }
@@ -162,10 +164,6 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			problems = append(problems, err)
 			continue
 		}
-		if migration.Supersedes, err = readSupersedes(name, migration.SQL); err != nil {
-			problems = append(problems, err)
-			continue
-		}
 		if migration.Baseline != nil && migration.StatementTimeout > 0 {
 			problems = append(problems, fmt.Errorf(
 				"baseline %s line %d declares a statement timeout, which ExecBaseline does not apply: a baseline's statements run under MigrationStatementTimeout, so remove the declaration",
@@ -213,7 +211,6 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		start = end
 	}
 	problems = append(problems, checkBaselines(migrations)...)
-	problems = append(problems, checkSupersedes(migrations)...)
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}

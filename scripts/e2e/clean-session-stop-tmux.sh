@@ -664,6 +664,12 @@ check_clean_stop_of_a_claude_role() {
   note "the daemon recorded the clean stop of $session: $stop_record"
 }
 
+control_answer=
+control_answered() {
+  control_answer=$(jq -c -R 'fromjson? | objects | select(.id == "control")' "$work/control.out" | sed -n 1p)
+  [ -n "$control_answer" ]
+}
+
 check_unseen_kill_waits_out_the_horizon() {
   local session killed_ms killed_at reading registered horizon_elapsed gone_at
   mkdir -p "$work/control-home/.omp" "$work/control-agent"
@@ -686,10 +692,9 @@ check_unseen_kill_waits_out_the_horizon() {
     refuse "the control session wrote no pid" || return 1
   wait_until 300 "the control session to print ready" grep -q '"type":"ready"' "$work/control.out" || return 1
   printf '%s\n' '{"type":"get_state","id":"control"}' >&"$control_fd"
-  wait_until 60 "the control session to answer get_state" \
-    grep -q '"id":"control"' "$work/control.out" || return 1
-  session=$(jq -r -R 'fromjson? | objects | select(.id == "control") | .data.sessionId' "$work/control.out" | sed -n 1p)
-  [ -n "$session" ] || refuse "the control session named no id" || return 1
+  wait_until 60 "the control session to answer get_state" control_answered || return 1
+  session=$(jq -r '.data.sessionId // empty' <<<"$control_answer")
+  [ -n "$session" ] || refuse "the control session named no id: $control_answer" || return 1
   wait_until 180 "the control session to register live" state_is "$session" live || return 1
   registered=$(last_seen "$session") ||
     refuse "no last_seen for the control session while it is live" || return 1

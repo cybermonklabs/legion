@@ -1,3 +1,4 @@
+import { basename } from "node:path"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
   type CodexInboxItem,
@@ -14,9 +15,35 @@ import {
   releaseCodexHookTake,
   returnCodexHookTake,
 } from "../src/legion/codex-phase-news"
-import { CodexRoleBinding, codexRoleBindingPath, readCodexThreadMarker, readPrivateRoleState } from "../src/legion/codex-role-binding"
+import {
+  CodexRoleBinding,
+  codexRoleBindingPath,
+  readCodexThreadMarker,
+  readPrivateRoleState,
+} from "../src/legion/codex-role-binding"
 import { recordTakenMessage } from "../src/taken-messages"
 import { readUpdateAnsweredMark } from "../src/update-answered-marker"
+
+const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+const ROLLOUT_FILE_NAME = new RegExp(
+  `^rollout-(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})-(${UUID})(?:_${UUID})?\\.jsonl(?:\\.zst)?$`,
+)
+
+function rolloutThreadId(transcriptPath: unknown): string | undefined {
+  if (typeof transcriptPath !== "string") return undefined
+  const [, year, month, day, hour, minute, second, thread] =
+    ROLLOUT_FILE_NAME.exec(basename(transcriptPath)) ?? []
+  if (thread === undefined) return undefined
+  const date = new Date(0)
+  date.setUTCFullYear(Number(year), Number(month) - 1, Number(day))
+  const valid =
+    date.getUTCMonth() === Number(month) - 1 &&
+    date.getUTCDate() === Number(day) &&
+    Number(hour) < 24 &&
+    Number(minute) < 60 &&
+    Number(second) < 60
+  return valid ? thread.toLowerCase() : undefined
+}
 
 async function managedParent(sessionID: string) {
   const home = process.env["CODEX_HOME"]
@@ -31,16 +58,25 @@ async function managedParent(sessionID: string) {
   if (binding.threadId !== sessionID || !Number.isSafeInteger(generation) || generation < 1) {
     throw new Error("The Codex hook has no current parent role receipt")
   }
-  return { home, sessionID, claimToken: binding.claimToken, generation, updateDirectory: `${markerFile}.update` }
+  return {
+    home,
+    sessionID,
+    claimToken: binding.claimToken,
+    generation,
+    updateDirectory: `${markerFile}.update`,
+    retryLockedUntil: AbortSignal.abort(),
+  }
 }
 
 function isAcceptedDispatchMessage(
   item: CodexInboxItem,
   sessionId: string,
 ): item is CodexInboxItem & { readonly dispatchMessageId: string } {
-  return item.dispatchMessageId !== undefined &&
+  return (
+    item.dispatchMessageId !== undefined &&
     item.take?.sessionId === sessionId &&
     item.take.messageId === item.dispatchMessageId
+  )
 }
 
 async function postToolUse(text: string): Promise<void> {
@@ -49,6 +85,12 @@ async function postToolUse(text: string): Promise<void> {
   const sessionId = input.session_id
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
+  if ("agent_id" in input && typeof input.agent_id === "string" && input.agent_id !== "") return
+  if (
+    !("transcript_path" in input) ||
+    rolloutThreadId(input.transcript_path) !== sessionId.toLowerCase()
+  )
+    return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
   const parent = await managedParent(sessionId)
   const inbox = codexInboxDirectory(pluginData, sessionId)
@@ -57,17 +99,19 @@ async function postToolUse(text: string): Promise<void> {
     inbox,
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
-    parent === undefined ? undefined : async (name, item) => {
-      if (!isAcceptedDispatchMessage(item, sessionId)) return
-      if (!turnId) return false
-      const reserved = await prepareCodexHookNews(parent, inbox, name, {
-        messageId: item.dispatchMessageId,
-        turnId,
-        reservation,
-      })
-      if (!reserved) return false
-      return () => releaseCodexHookTake(parent, inbox, name, reservation)
-    },
+    parent === undefined
+      ? undefined
+      : async (name, item) => {
+          if (!isAcceptedDispatchMessage(item, sessionId)) return
+          if (!turnId) return false
+          const reserved = await prepareCodexHookNews(parent, inbox, name, {
+            messageId: item.dispatchMessageId,
+            turnId,
+            reservation,
+          })
+          if (!reserved) return false
+          return () => releaseCodexHookTake(parent, inbox, name, reservation)
+        },
   )
   if (taken.length === 0) return
   const requeue = async (): Promise<void> => {
@@ -94,7 +138,7 @@ async function postToolUse(text: string): Promise<void> {
   let updateMark: string | undefined
   try {
     if (parent !== undefined) updateMark = readUpdateAnsweredMark(parent.updateDirectory)
-    if (await Bun.write(Bun.stdout, context) !== Buffer.byteLength(context)) {
+    if ((await Bun.write(Bun.stdout, context)) !== Buffer.byteLength(context)) {
       throw new Error("The Codex hook context was not written in full")
     }
   } catch (error) {

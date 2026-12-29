@@ -43,9 +43,10 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   const child = Bun.spawn([...argv], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
   await child.exited;
-  const status =
-    child.exitCode ??
-    128 + (child.signalCode === null ? 0 : (constants.signals[child.signalCode] ?? 0));
+  const signal = child.signalCode;
+  const killedBy =
+    typeof signal === "number" ? signal : signal === null ? 0 : (constants.signals[signal] ?? 0);
+  const status = child.exitCode ?? 128 + killedBy;
   writeWhole(join(gates, `${n}.exit`), `${status}\n`);
   return status;
 }

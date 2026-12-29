@@ -4,16 +4,14 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"strconv"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -81,14 +79,7 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 		t.Fatalf("subsequent old-build write: event %d after publication %d: %v", after, publication.ID, err)
 	}
 	testwait.Until(t, "the previous keyword fill to pass the publication and process the next known event", func() (int64, bool) {
-		var cursor int64
-		err := builds.database.Pool.QueryRow(t.Context(), `select event_id from search_text_versions_fill`).Scan(&cursor)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, false
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		cursor := textversionstest.Cursor(t, builds.database)
 		return cursor, cursor >= after
 	})
 	t.Logf("previous build %s read references.published %d and its keyword fill reached the next known event %d", builds.build.commit, publication.ID, after)

@@ -14,8 +14,8 @@ body: |-
   project other than the one its name gives (`PRIV.legion-zz-controller`, `PRIV.lead-reviewer`)
   is refused with 400, as every dotted role was before. Dispatch's subscriber list and its removal count a session that follows
   an issue in either form, and an unsubscribe answers every form it took out of the record.
-  **The listener now needs nats-server v2.11.12, v2.12.4, or v2.14.0 and later**, and refuses to
-  start against any other, naming its version and those releases: from v2.10.26, and in 2.11
+  **The listener now checks its nats-server's version** and refuses to start against one whose scan
+  can skip a filter, naming its version and the releases it takes: from v2.10.26, and in 2.11
   before 2.11.12 and 2.12 before 2.12.4, nats-server can skip a message on a consumer that filters
   on a wildcard and a literal at the same token, which a session's consumer does, and would lose
   the session's messages with no error. No 2.10 release has the fix, so the floor refuses every

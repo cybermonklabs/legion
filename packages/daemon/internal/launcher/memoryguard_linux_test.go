@@ -181,7 +181,7 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	writeTestFile(t, filepath.Join(cgroup, "memory.limit_in_bytes"), strconv.Itoa(limit)+"\n")
 	writeTestFile(t, filepath.Join(cgroup, "memory.usage_in_bytes"), strconv.Itoa(limit/2)+"\n")
 
-	classifier := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: &child{pid: roleInitPID}}}, &pidGuard{})
+	classifier := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: &child{pid: roleInitPID}}}, &pidGuard{}, os.Getpid())
 	var mu sync.Mutex
 	var read, launcherRead, strayRead *memoryguard.Process
 	var classes map[int]memoryguard.Class
@@ -293,6 +293,10 @@ func memoryGuardRoleInit(t *testing.T, ownProc bool) {
 	hold.Env = append(os.Environ(), memoryGuardRoleEnv+"=hold")
 	hold.ExtraFiles = []*os.File{ready}
 	hold.Stdout, hold.Stderr = os.Stdout, os.Stderr
+	if _, err := hold.StdinPipe(); err != nil {
+		fmt.Fprintln(os.Stderr, "role-init: the holder's pipe:", err)
+		os.Exit(1)
+	}
 	hold.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid:                    true,
 		Cloneflags:                 syscall.CLONE_NEWUSER,
@@ -319,7 +323,7 @@ func memoryGuardHold(t *testing.T) {
 	ready := os.NewFile(3, "ready")
 	fmt.Fprintln(ready, "ready")
 	_ = ready.Close()
-	time.Sleep(2 * time.Minute)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 	runtime.KeepAlive(held)
 	exitHelper(t)
 }
@@ -734,7 +738,7 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 
 	pod := newGuardPod(t)
 	pod.setKernelKills(0, guardGiB, 32*guardMiB)
-	classifier := newPodClassifier(t.TempDir(), []*manager{g.m}, &pidGuard{})
+	classifier := newPodClassifier(t.TempDir(), []*manager{g.m}, &pidGuard{}, os.Getpid())
 	classifier.exe = g.exe
 	clock := newGuardClock()
 	lines := &lockedBuffer{}

@@ -304,8 +304,8 @@ func TestDispatchBootstrapNamesEachConnectRoleByItsIndex(t *testing.T) {
 	require.Contains(t, script, `--set=connect_role_0=dispatch_password`)
 	require.Contains(t, script, `--set=connect_role_1=reader`)
 	require.Contains(t, script, `:'connect_role_0', :'connect_role_1'`)
-	require.Equal(t, 1, strings.Count(script, "--set=dispatch_password="), "the login's password keeps its own variable")
-	require.NotContains(t, script, `--set=dispatch_password=dispatch_password`)
+	require.Equal(t, 1, strings.Count(script, "getenv dispatch_password DISPATCH_DB_PASSWORD"), "the login's password keeps its own variable")
+	require.NotContains(t, script, "--set=dispatch_password")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -346,8 +346,9 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 		"dispatch-broker-caller-token-stale", "dispatch-broker-caller-token-written-filter",
 		"dispatch-execution-policy", "dispatch-execution-secrets-read", "dispatch-listener-rule",
 		"dispatch-log-group", "dispatch-nested-pool-acquire", "dispatch-nested-pool-acquire-filter",
-		"dispatch-no-healthy-targets", "dispatch-roll-on-new-login", "dispatch-service", "dispatch-start-if-stopped",
-		"dispatch-stream-subject-dropped", "dispatch-stream-subject-dropped-filter",
+		"dispatch-nested-pool-acquire-json-filter", "dispatch-no-healthy-targets", "dispatch-roll-on-new-login",
+		"dispatch-service", "dispatch-start-if-stopped", "dispatch-stream-subject-dropped",
+		"dispatch-stream-subject-dropped-filter", "dispatch-stream-subject-dropped-json-filter",
 		"dispatch-target-group", "dispatch-task", "dispatch-task-asset-read", "dispatch-task-bedrock-embed-access",
 		"dispatch-task-ecs-exec-session", "dispatch-task-files-access", "dispatch-task-role", "dispatch-unhealthy-targets",
 	}, missing)

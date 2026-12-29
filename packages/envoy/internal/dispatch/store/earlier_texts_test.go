@@ -153,7 +153,7 @@ func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 		directory[entry.Name()] = &fstest.MapFile{Data: data}
 	}
 
-	plan := pgmigrate.PlanRun(set, nil, func(int) bool { return true }, pgmigrate.NormalRun)
+	plan := pgmigrate.PlanRun(set, nil, func(int) bool { return true })
 	var edited pgmigrate.Migration
 	for _, m := range plan.Steps {
 		if m.Baseline == nil && !m.NonTransactional && len(m.Replaces) == 0 {
@@ -196,51 +196,44 @@ func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 			if err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
-			recorded := map[int]pgmigrate.Recorded{}
-			rows, err := store.Pool.Query(ctx, "select version, name, checksum, applied_checksum from schema_migrations")
+			applied := map[int]string{}
+			rows, err := store.Pool.Query(ctx, "select version, applied_checksum from schema_migrations")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var row pgmigrate.Recorded
-				if err := rows.Scan(&row.Version, &row.Identity.Name, &row.Identity.Checksum, &row.Applied); err != nil {
+				var version int
+				var checksum string
+				if err := rows.Scan(&version, &checksum); err != nil {
 					t.Fatal(err)
 				}
-				recorded[row.Version] = row
+				applied[version] = checksum
 			}
 			if err := rows.Err(); err != nil {
 				t.Fatal(err)
 			}
 			earlier := 0
 			for _, m := range set {
-				row := recorded[m.Version]
-				if want := m.RecordedIdentity(); row.Identity != want {
-					t.Errorf("version %d records identity %s, want %s", m.Version, row.Identity, want)
-				}
-				want := m.AppliedChecksum()
-				if superseder, ok := pgmigrate.SupersededBy(set, m); ok && tc.files == nil {
-					want = superseder.AppliedChecksum()
-				}
-				if row.Applied != want {
-					t.Errorf("version %d records the applied text %q, want %s", m.Version, row.Applied, want)
+				if got, want := applied[m.Version], m.AppliedChecksum(); got != want {
+					t.Errorf("version %d records the applied text %q, want %s", m.Version, got, want)
 				}
 				own := m.Checksum
 				if tc.files != nil && m.Version == edited.Version {
 					own = editedChecksum
 				}
-				if row.Applied != own {
+				if applied[m.Version] != own {
 					earlier++
 				}
 			}
-			if recorded[9].Applied != releasedArtifacts {
-				t.Errorf("version 9 records the applied text %q, want the released %s", recorded[9].Applied, releasedArtifacts)
+			if applied[9] != releasedArtifacts {
+				t.Errorf("version 9 records the applied text %q, want the released %s", applied[9], releasedArtifacts)
 			}
 			if earlier == 0 {
 				t.Error("no version records a text other than its file's own")
 			}
 			if tc.files != nil {
-				if got := recorded[edited.Version].Applied; got != edited.Checksum {
+				if got := applied[edited.Version]; got != edited.Checksum {
 					t.Errorf("directory version %d records the applied text %q, want the original %s", edited.Version, got, edited.Checksum)
 				}
 				if err := store.MigrateForServing(ctx); err != nil {

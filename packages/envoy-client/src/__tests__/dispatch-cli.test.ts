@@ -979,9 +979,12 @@ const RESULT_ARGV = [
 ];
 
 describe("the dispatch CLI", () => {
-  test.each([false, true])(
+  test.each([
+    ["no", false],
+    ["yes", true],
+  ] as const)(
     "stderr reports the run wait once, after silence alone: %s",
-    async (silent) => {
+    async (_alone, silent) => {
       jest.useFakeTimers();
       try {
         const keys: string[] = [];
@@ -1115,11 +1118,11 @@ describe("the dispatch CLI", () => {
   );
 
   test("refuses without DISPATCH_HOST, naming it, and sends nothing", async () => {
-    const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], {
+    const { code, stdout, stderr } = await run(["message", "--issue", "DSP-1", "--body", "x"], {
       DISPATCH_SESSION_ID: "ses-1",
     });
-    expect(code).toBe(2);
-    expect(stdout).toContain("DISPATCH_HOST");
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toContain("DISPATCH_HOST");
     expect(requests).toEqual([]);
   });
 
@@ -1150,8 +1153,8 @@ describe("the dispatch CLI", () => {
     const unset = await run(["message", "--issue", "DSP-1", "--body", "x"], {
       DISPATCH_HOST: "claude",
     });
-    expect(unset.code).toBe(2);
-    expect(unset.stdout).toContain("ENVOY_SESSION_ID or CLAUDE_CODE_SESSION_ID is not set");
+    expect({ code: unset.code, stdout: unset.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(unset.stderr).toContain("ENVOY_SESSION_ID or CLAUDE_CODE_SESSION_ID is not set");
     expect(requests).toEqual([]);
   });
 
@@ -1320,12 +1323,12 @@ describe("the dispatch CLI", () => {
   });
 
   test("an empty session id counts as unset", async () => {
-    const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], {
+    const { code, stdout, stderr } = await run(["message", "--issue", "DSP-1", "--body", "x"], {
       DISPATCH_HOST: "omp",
       DISPATCH_SESSION_ID: "",
     });
-    expect(code).toBe(2);
-    expect(stdout).toContain("DISPATCH_SESSION_ID");
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toContain("DISPATCH_SESSION_ID");
     expect(requests).toEqual([]);
   });
 
@@ -1549,8 +1552,8 @@ describe("the dispatch CLI", () => {
     const off = { ...omp, DISPATCH_URL: undefined, DISPATCH_TOKEN: undefined };
     const record = await run(RESULT_ARGV, off);
     const dry = await run([...RESULT_ARGV, "--dry-run"], off);
-    expect(record.code).toBe(2);
-    expect(record.stdout).toStartWith("dispatch: ");
+    expect({ code: record.code, stdout: record.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(record.stderr).toStartWith("dispatch: ");
     expect(dry).toEqual(record);
     expect(requests).toEqual([]);
   });
@@ -1621,7 +1624,7 @@ describe("the dispatch CLI", () => {
     );
     expect(emptyText.code, emptyText.stdout).toBe(0);
     expect(emptyText.stdout).toBe(
-      `No read of a CI-results run of ACME at ${SPEC_COMMIT} is recorded.\n`
+      `Dispatch shows you no read of a CI-results run of ACME at ${SPEC_COMMIT}.\n`
     );
     const emptyJson = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
@@ -3309,10 +3312,11 @@ describe("the dispatch CLI", () => {
     const dir = join(stateDir, "sessions", "ses-1");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "state.json"), "{not json");
-    const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], omp);
+    const { code, stdout, stderr } = await run(["message", "--issue", "DSP-1", "--body", "x"], omp);
     expect(code).toBe(2);
-    expect(stdout).toStartWith("dispatch: ");
-    expect(stdout).toContain(join(dir, "state.json"));
+    expect(stdout).toBe("");
+    expect(stderr).toStartWith("dispatch: ");
+    expect(stderr).toContain(join(dir, "state.json"));
     expect(requests).toEqual([]);
   });
 
@@ -4141,12 +4145,13 @@ describe("the dispatch CLI's envoy.json", () => {
   });
 
   test("DISPATCH_HOST=codex with no CODEX_THREAD_ID refuses naming it, sending nothing", async () => {
-    const { code, stdout } = await run(["projects"], {
+    const { code, stdout, stderr } = await run(["projects"], {
       ...fromFile,
       DISPATCH_HOST: "codex",
       DISPATCH_SESSION_ID: "ses-1",
     });
-    expect(stdout).toStartWith("dispatch: CODEX_THREAD_ID is not set");
+    expect(stdout).toBe("");
+    expect(stderr).toStartWith("dispatch: CODEX_THREAD_ID is not set");
     expect(code).toBe(2);
     expect(requests).toEqual([]);
   });
@@ -4155,17 +4160,36 @@ describe("the dispatch CLI's envoy.json", () => {
     const claude = join(stateDir, "claude");
     serverConfig(claude);
     for (const child of [{}, { CLAUDE_CODE_CHILD_SESSION: "0" }]) {
-      const { code, stdout } = await run(["projects"], {
+      const { code, stdout, stderr } = await run(["projects"], {
         DISPATCH_URL: undefined,
         DISPATCH_TOKEN: undefined,
         CLAUDE_CODE_SESSION_ID: "subagent-1",
         CLAUDE_CONFIG_DIR: claude,
         ...child,
       });
-      expect(stdout).toStartWith("dispatch: DISPATCH_HOST is not set.");
-      expect(stdout).toContain("From an agent's session, send the command as a bash call.");
-      expect(stdout).toContain("set DISPATCH_SESSION_ID to the id of your own session");
+      expect(stdout).toBe("");
+      expect(stderr).toStartWith("dispatch: DISPATCH_HOST is not set.");
+      expect(stderr).toContain("From an agent's session, send the command as a bash call.");
+      expect(stderr).toContain("set DISPATCH_SESSION_ID to the id of your own session");
       expect(code).toBe(2);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  test("a read refused for no host and no Dispatch leaves standard output empty, so a script takes no refusal for a document", async () => {
+    for (const [argv, refusal] of [
+      [["doc-read", "--issue", "DSP-1"], "dispatch: DISPATCH_HOST is not set."],
+      [["results", "--issue", "DSP-1"], "dispatch: DISPATCH_HOST is not set."],
+      [["read", "--issue", "DSP-1"], "dispatch read was not called: no Dispatch is set;"],
+      [["search", "--query", "x"], "dispatch search was not called: no Dispatch is set;"],
+      [["api", "--path", "/api/v1/projects"], "dispatch api was not called: no Dispatch is set;"],
+    ] as const) {
+      const { code, stdout, stderr } = await run(argv, {
+        DISPATCH_URL: undefined,
+        DISPATCH_TOKEN: undefined,
+      });
+      expect({ code, stdout }, argv[0]).toEqual({ code: 2, stdout: "" });
+      expect(stderr, argv[0]).toStartWith(refusal);
     }
     expect(requests).toEqual([]);
   });
@@ -4176,8 +4200,9 @@ describe("the dispatch CLI's envoy.json", () => {
       [{ XDG_CONFIG_HOME: "rel" }, "XDG_CONFIG_HOME is rel"],
       [{ ENVOY_CONFIG_FILE: "envoy.json" }, "ENVOY_CONFIG_FILE is envoy.json"],
     ] as const) {
-      const { code, stdout } = await run(["projects"], { ...fromFile, ...variables });
-      expect(stdout).toBe(`dispatch: ${refusal}, which is not an absolute path\n`);
+      const { code, stdout, stderr } = await run(["projects"], { ...fromFile, ...variables });
+      expect(stdout).toBe("");
+      expect(stderr).toBe(`dispatch: ${refusal}, which is not an absolute path\n`);
       expect(code).toBe(2);
     }
     expect(requests).toEqual([]);
@@ -4185,8 +4210,9 @@ describe("the dispatch CLI's envoy.json", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a missing file prints the notice and exits 2, sending nothing", async () => {
-    const { code, stdout } = await run(["projects"], fromFile);
-    expect(stdout).toBe(
+    const { code, stdout, stderr } = await run(["projects"], fromFile);
+    expect(stdout).toBe("");
+    expect(stderr).toBe(
       `dispatch: no envoy.json at ${join(stateDir, ".config", "legion", "envoy.json")}: Dispatch is off\n`
     );
     expect(code).toBe(2);
@@ -4209,9 +4235,10 @@ describe("the dispatch CLI's envoy.json", () => {
       })
     );
 
-    const { code, stdout } = await run(["projects"], fromFile);
+    const { code, stdout, stderr } = await run(["projects"], fromFile);
 
-    expect(stdout).toBe(
+    expect(stdout).toBe("");
+    expect(stderr).toBe(
       `dispatch: no envoy.json at ${join(stateDir, ".config", "legion", "envoy.json")}: Dispatch is off; ${old} is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/\n`
     );
     expect(code).toBe(2);
@@ -4257,14 +4284,15 @@ describe("the dispatch CLI's envoy.json", () => {
       })
     );
 
-    const { code, stdout } = await run(["projects"], {
+    const { code, stdout, stderr } = await run(["projects"], {
       ...fromFile,
       OMP_PROFILE: "work",
       PI_CODING_AGENT_DIR: profile,
     });
 
     const chosen = join(profile, "envoy.json");
-    expect(stdout).toBe(
+    expect(stdout).toBe("");
+    expect(stderr).toBe(
       `dispatch: no envoy.json at ${chosen}: Dispatch is off; ${old} is not read for this profile; copy or link it to ${chosen}, or write that file\n`
     );
     expect(code).toBe(2);
@@ -4277,8 +4305,12 @@ describe("the dispatch CLI's envoy.json", () => {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, "envoy.json");
     writeFileSync(file, JSON.stringify({ dispatch: { enabled: false } }));
-    const { code, stdout } = await run(["projects"], { ...fromFile, ENVOY_CONFIG_FILE: file });
-    expect(stdout).toBe(`dispatch: ${file} sets dispatch.enabled to false: Dispatch is off\n`);
+    const { code, stdout, stderr } = await run(["projects"], {
+      ...fromFile,
+      ENVOY_CONFIG_FILE: file,
+    });
+    expect(stdout).toBe("");
+    expect(stderr).toBe(`dispatch: ${file} sets dispatch.enabled to false: Dispatch is off\n`);
     expect(code).toBe(2);
     expect(requests).toEqual([]);
   });
@@ -4293,8 +4325,12 @@ describe("the dispatch CLI's envoy.json", () => {
       { dispatch: { token: fixtureSecret("file") } },
     ]) {
       writeFileSync(file, JSON.stringify(contents));
-      const { code, stdout } = await run(["projects"], { ...fromFile, ENVOY_CONFIG_FILE: file });
-      expect(stdout).toBe(
+      const { code, stdout, stderr } = await run(["projects"], {
+        ...fromFile,
+        ENVOY_CONFIG_FILE: file,
+      });
+      expect(stdout).toBe("");
+      expect(stderr).toBe(
         `dispatch: ${file} names no Dispatch server, and DISPATCH_URL is not set: Dispatch is off\n`
       );
       expect(code).toBe(2);
@@ -4310,12 +4346,13 @@ describe("the dispatch CLI's envoy.json", () => {
       { DISPATCH_TOKEN_FILE: tokenFile },
       { DISPATCH_TOKEN_FILE: tokenFile, DISPATCH_URL: "" },
     ]) {
-      const { code, stdout } = await run(["whoami"], {
+      const { code, stdout, stderr } = await run(["whoami"], {
         ...fromFile,
         ENVOY_CONFIG_FILE: chosen,
         ...variables,
       });
-      expect(stdout).toBe(
+      expect(stdout).toBe("");
+      expect(stderr).toBe(
         "dispatch: DISPATCH_TOKEN_FILE is set and DISPATCH_URL is not, so Dispatch is off: this shell lost the DISPATCH_URL it started with. Export DISPATCH_URL again, set to the Dispatch server that token is for\n"
       );
       expect(code).toBe(2);
@@ -4581,8 +4618,11 @@ describe("cliRefusals", () => {
   test("each usage refusal is a refusal of no command (exit 2)", async () => {
     const off = join(stateDir, "off.json");
     writeFileSync(off, JSON.stringify({ dispatch: { enabled: false } }));
+    const unknown = await run(["frobnicate"], omp);
+    expect(unknown.code).toBe(2);
+    expect(unknown.stdout).toStartWith("dispatch: ");
+    expect(cliRefusals(unknown.stdout)).toEqual(refusal(unknown.stdout, null));
     const cases: [string, readonly string[], Record<string, string | undefined>][] = [
-      ["unknown command", ["frobnicate"], omp],
       ["no host", ["projects"], { DISPATCH_SESSION_ID: "ses-1" }],
       ["another host", ["projects"], { DISPATCH_HOST: "vim", DISPATCH_SESSION_ID: "ses-1" }],
       ["no omp session", ["projects"], { DISPATCH_HOST: "omp" }],
@@ -4595,10 +4635,11 @@ describe("cliRefusals", () => {
       ["DISPATCH_URL with no token", ["projects"], { ...omp, DISPATCH_TOKEN: undefined }],
     ];
     for (const [name, argv, env] of cases) {
-      const { code, stdout } = await run(argv, env);
+      const { code, stdout, stderr } = await run(argv, env);
       expect(code, name).toBe(2);
-      expect(stdout, name).toStartWith("dispatch: ");
-      expect(cliRefusals(stdout), name).toEqual(refusal(stdout, null));
+      expect(stdout, name).toBe("");
+      expect(stderr, name).toStartWith("dispatch: ");
+      expect(cliRefusals(stderr), name).toEqual(refusal(stderr, null));
     }
     expect(requests).toEqual([]);
   });
@@ -4614,21 +4655,23 @@ describe("cliRefusals", () => {
       ["DISPATCH_TOKEN_FILE with no DISPATCH_URL", { ...fromFile, DISPATCH_TOKEN_FILE: tokenFile }],
     ];
     for (const [name, env] of cases) {
-      const { code, stdout } = await run(["projects"], env);
+      const { code, stdout, stderr } = await run(["projects"], env);
       expect(code, name).toBe(2);
-      expect(stdout, name).toContain(`; ${old} is not read: mkdir -p `);
-      expect(cliRefusals(stdout), name).toEqual(refusal(stdout, null));
+      expect(stdout, name).toBe("");
+      expect(stderr, name).toContain(`; ${old} is not read: mkdir -p `);
+      expect(cliRefusals(stderr), name).toEqual(refusal(stderr, null));
     }
     expect(requests).toEqual([]);
   });
 
   test("a host the command does not accept is refused by name, with the three it accepts", async () => {
-    const { code, stdout } = await run(["projects"], {
+    const { code, stdout, stderr } = await run(["projects"], {
       DISPATCH_HOST: "opencode",
       DISPATCH_SESSION_ID: "ses-1",
     });
     expect(code).toBe(2);
-    expect(stdout).toBe('dispatch: DISPATCH_HOST is "opencode", not omp, claude or codex.\n');
+    expect(stdout).toBe("");
+    expect(stderr).toBe('dispatch: DISPATCH_HOST is "opencode", not omp, claude or codex.\n');
     expect(requests).toEqual([]);
   });
 
@@ -4637,16 +4680,18 @@ describe("cliRefusals", () => {
     const corrupt = join(stateDir, "sessions", "ses-1");
     mkdirSync(corrupt, { recursive: true });
     writeFileSync(join(corrupt, "state.json"), "{not json");
-    const unreadable = await run(["projects"], omp);
+    const unreadable = await run(["doc-read", "--issue", "DSP-1"], omp);
     expect(unreadable.code).toBe(2);
-    expect(cliRefusals(unreadable.stdout)).toEqual(refusal(unreadable.stdout, null));
+    expect(unreadable.stdout).toBe("");
+    expect(cliRefusals(unreadable.stderr)).toEqual(refusal(unreadable.stderr, null));
 
     stateDir = makeDirectory();
     writeFileSync(join(stateDir, "sessions"), "a file where the directory goes");
-    const unlisted = await run(["projects"], omp);
+    const unlisted = await run(["doc-read", "--issue", "DSP-1"], omp);
     expect(unlisted.code).toBe(2);
-    expect(unlisted.stdout).toStartWith("dispatch: ENOTDIR: ");
-    expect(cliRefusals(unlisted.stdout)).toEqual(refusal(unlisted.stdout, null));
+    expect(unlisted.stdout).toBe("");
+    expect(unlisted.stderr).toStartWith("dispatch: ENOTDIR: ");
+    expect(cliRefusals(unlisted.stderr)).toEqual(refusal(unlisted.stderr, null));
     expect(requests).toEqual([]);
   });
 
@@ -4742,14 +4787,14 @@ describe("cliRefusals", () => {
         ENVOY_CONFIG_FILE: missing,
       });
       expect(refused.code, name).toBe(2);
-      expect(refused.stderr, name).toBe("");
-      expect(refused.stdout, name).toStartWith(warning);
-      const genuine = refused.stdout.slice(warning.length);
+      expect(refused.stdout, name).toBe("");
+      expect(refused.stderr, name).toStartWith(warning);
+      const genuine = refused.stderr.slice(warning.length);
       expect(genuine, name).toBe(`dispatch: no envoy.json at ${missing}: Dispatch is off\n`);
       for (const line of genuine.split(lineBoundary)) {
         expect(line, name).not.toStartWith("dispatch: warning: ");
       }
-      expect(cliRefusals(refused.stdout), name).toEqual(refusal(genuine, null));
+      expect(cliRefusals(refused.stderr), name).toEqual(refusal(genuine, null));
       expect(cliRefusals(`${genuine}${warning}`), name).toEqual(refusal(genuine, null));
       expect(requests, name).toEqual([
         { method: "GET", path: "/api/v1/projects", body: undefined },
@@ -4853,15 +4898,15 @@ describe("cliRefusals", () => {
           ENVOY_CONFIG_FILE: chosen,
         });
         expect(code, name).toBe(2);
-        expect(stderr, name).toBe("");
-        expect(stdout, name).toStartWith("dispatch: /");
-        expect(stdout, name).toContain(phrase);
-        expect(stdout, name).toEndWith(
+        expect(stdout, name).toBe("");
+        expect(stderr, name).toStartWith("dispatch: /");
+        expect(stderr, name).toContain(phrase);
+        expect(stderr, name).toEndWith(
           kind === "chosen-file missing-server"
             ? "names no Dispatch server, and DISPATCH_URL is not set: Dispatch is off\n"
             : "sets dispatch.enabled to false: Dispatch is off\n"
         );
-        expect(cliRefusals(stdout), name).toEqual(refusal(stdout, null));
+        expect(cliRefusals(stderr), name).toEqual(refusal(stderr, null));
       }
     }
     expect(requests).toEqual([]);
@@ -5017,14 +5062,14 @@ describe("cliRefusals", () => {
     ];
     for (const [name, argv, env, tool] of cases) {
       stateDir = makeDirectory();
-      const { code, stdout } = await run(argv, env);
+      const { code, stdout, stderr } = await run(argv, env);
       expect(code, name).toBeGreaterThan(0);
       const logged = ledger("ses-1");
       expect(
         logged.map((line) => line.tool),
         name
       ).toEqual([tool]);
-      expect(logged[0]?.error, name).toBe(stdout.trimEnd());
+      expect(logged[0]?.error, name).toBe(`${stdout}${stderr}`.trimEnd());
       expect(cliRefusals(`${logged[0]?.error}\n`), name).toHaveLength(1);
     }
     expect(requests).toEqual([]);

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -49,7 +48,7 @@ func readyzHandler(database *store.Store, release *readiness.Build) http.Handler
 			cancel()
 			switch {
 			case err != nil:
-				writeReadyz(w, readinessFailure(err))
+				writeReadyz(w, []string{"database"})
 			case !report.Ready():
 				writeReadyz(w, report.Missing)
 			default:
@@ -64,13 +63,6 @@ func readyzHandler(database *store.Store, release *readiness.Build) http.Handler
 		}
 		writeReadyz(w, nil)
 	}
-}
-
-func readinessFailure(err error) []string {
-	if pgmigrate.IsRefusal(err) {
-		return []string{err.Error()}
-	}
-	return []string{"database"}
 }
 
 type readinessPhase uint8
@@ -88,7 +80,6 @@ type readinessGate struct {
 	mu            sync.Mutex
 	report        readiness.Report
 	readFailed    bool
-	readError     error
 	phase         readinessPhase
 	assetsMissing bool
 	assetsEpoch   uint64
@@ -144,11 +135,7 @@ func (g *readinessGate) startingReadyz(w http.ResponseWriter, r *http.Request) {
 		missing = append(missing, "assets")
 	}
 	if g.readFailed {
-		if g.readError != nil {
-			missing = append(missing, readinessFailure(g.readError)...)
-		} else {
-			missing = append(missing, "database")
-		}
+		missing = append(missing, "database")
 	}
 	g.mu.Unlock()
 	writeReadyz(w, missing)
@@ -206,7 +193,6 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 
 		g.mu.Lock()
 		g.readFailed = err != nil
-		g.readError = err
 		if err == nil {
 			if g.phase != readinessWaitingForPrerequisites {
 				if assetsEpoch == g.assetsEpoch {
@@ -239,11 +225,11 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	}
 }
 
-func openStepDatabase(ctx context.Context, boot bootConfig) *store.Store {
+func openStepDatabase(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) *store.Store {
 	opened := make(chan *store.Store)
 	go func() {
 		for ctx.Err() == nil {
-			database, err := openServerStore(ctx, boot)
+			database, err := openServerStore(ctx, boot, leaseCallers, idleSessionEnded)
 			if err == nil {
 				select {
 				case opened <- database:

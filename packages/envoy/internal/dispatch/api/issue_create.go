@@ -13,17 +13,14 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -77,9 +74,6 @@ type createIssueInput struct {
 }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createIssueInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -101,233 +95,39 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
-	r = s.withDocumentWriter(r)
+	r, ok := s.withDocumentWriter(w, r)
+	if !ok {
+		return
+	}
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
 	caller, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage != nil && !caller.provesProjectDaemon(input.Project) {
-		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
-		return
-	}
 	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
-		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor := caller.actor
-	waits, err := resolveIssueWaits(input.waits)
+	create, err := s.readIssueCreate(r, caller, input, outage != nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	blockers := waits.targets
-	advances, err := normalizeIssueAdvances(input.Advances)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	if create.existing != "" {
+		s.respondWithExistingExternalIssue(w, r, create.existing, input.Project, actor)
 		return
 	}
-	var assignee *string
-	if input.Unassigned {
-		// Validate before an existing external reference can return its issue.
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if assignee != nil {
-			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
-			return
-		}
-	}
-	// The title is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
-	// is, read so before it is trimmed, so the duplicate check and the near-copy row read the title
-	// the issue stores.
-	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
-	parentKey := ""
-	if input.Parent != nil {
-		parentKey = strings.TrimSpace(*input.Parent)
-	}
-
-	var externalRepo, externalNumber string
-	if input.External != "" {
-		// An import names its project in the body, as every other create does: Dispatch finds
-		// no project from a repository. The refusal comes before the scope check and before the
-		// ref is resolved, so a create that names no project reads nothing and writes nothing.
-		if input.Project == "" {
-			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
-			return
-		}
-		var err error
-		externalRepo, externalNumber, err = externalRef(input.External)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// The one write whose project its address does not name, so withinProjectScope leaves it
-	// here by its class (scopeProjectInBody). It runs once the body's project is read, and so
-	// before the external ref is resolved to an issue already imported. Nothing is written before
-	// this point. A credential that names one project cannot create in a private project it does
-	// not name, whose visibility one statement reads here (projectVisibility), and a restricted
-	// member's cannot create in any project it does not name (access.Credential.Restricted, from
-	// the request's one read of what its caller sees). On the create routes the sight gate refuses
-	// every restricted member before the handler runs (sightOpenOnly), so that hold decides once
-	// restricted members may create. A Legion outage's join creates through here too, on a route
-	// whose path names the project (scopeProject), where the project check took the write by the
-	// token's list (R-35): the viewer this reads is the one the gate made for the request
-	// (viewerFrom), which on that write sees the project the token lists as well, and is the
-	// person's own viewer on the create routes. Such a caller gets here the
-	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
-	// project that no row holds. The checks before this one read no project, so the two get one
-	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
-	// here, so it is never answered with that project's issue, which
-	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
-	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
-	// that names none, which is answered as before. The dependency lock step, the parent's read
-	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
-	// the parent's is part of this address.
+	input.Title = create.title
+	waits, blockers, advances, assignee := create.waits, create.waits.targets, create.advances, create.assignee
+	parentKey, labels, priority := create.parentKey, create.labels, create.priority
+	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
 	callerProject := caller.callerProject
-	if projectKeyPattern.MatchString(input.Project) {
-		viewer, carried := viewerFrom(r.Context())
-		if !carried {
-			var err error
-			if viewer, err = s.callerViewer(r); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		if callerProject != "" {
-			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
-			if !found || !access.CredentialCovers(credential, input.Project, private) {
-				s.writeHandlerError(w, r, pgx.ErrNoRows)
-				return
-			}
-		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
-	}
-	// A scoped caller is asked here too about a parent or a blocked_by target
-	// (foreignDependencyTargets), with no lock held, before the near-copy gate and every other
-	// write before the transaction, so a create it may not make records no near-copy check. A
-	// parent or a target that no issue holds, or of a private project that the credential does
-	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
-	// the reads under the locks ask again, the final check.
-	if (callerProject != "" || viewerHidesRows(r.Context())) && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
-		if err == nil {
-			var existingProject string
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select project_key from issues where key = $1
-			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
-			return
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if input.Title == "" {
-			input.Title = input.External
-		}
-	}
-	if !projectKeyPattern.MatchString(input.Project) {
-		writeError(w, r, apicode.InvalidIssue, projectKeyProblem("project", input.Project))
-		return
-	}
-	if input.Title == "" {
-		writeError(w, r, apicode.InvalidIssue, "title is required")
-		return
-	}
-	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := text.Units16(input.Title); length > contracts.IssueTitleMax {
-		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
-		return
-	}
-	warnOfALoneCR(r, "labels", input.Labels...)
-	labels, err := normalizeIssueLabels(input.Labels)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	priority, _, err := parseIssuePriority(input.Priority)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// A create that names priority 0 makes its new issue's own priority P0. It needs
-	// the p0 scope or the written project's controller authority (p0_scope.go).
-	// Check after answering an external ref Dispatch already imported, which makes
-	// no new issue and changes no priority, and before the near-copy gate, which writes a
-	// near_copy_checks row at its 409, and before everything else the create writes.
-	if outage == nil {
-		if _, err := refuseP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, priority, nil); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// A create that inherits P0 also permits the parent's architect. Ask first on the
-	// pool, before the near-copy gate; only the check in the transaction grants authority.
-	if parentKey != "" && priority == nil {
-		if _, err := refuseNewChildP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, parentKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// A create that did not request unassignment retains the existing assignee parsing order,
-	// including an already-imported external issue's early return.
-	if !input.Unassigned {
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	components, componentsProvided, err := parseIssueComponents(input.Components)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	repo, _, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	dueDate, _, err := parseIssueDueDate(input.DueDate)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -398,6 +198,25 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if input.External != "" {
+		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(create.externalRepo, create.externalNumber)}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, create.externalRepo, create.externalNumber)
+		switch {
+		case err == nil:
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			return
+		case !errors.Is(err, pgx.ErrNoRows):
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
 	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
@@ -642,7 +461,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.External != "" {
 		if _, err := tx.Exec(r.Context(), `
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
-		`, key, externalURL(externalRepo, externalNumber)); err != nil {
+		`, key, externalURL(create.externalRepo, create.externalNumber)); err != nil {
 			if !isUniqueViolation(err) {
 				s.writeHandlerError(w, r, err)
 				return
@@ -651,7 +470,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, create.externalRepo, create.externalNumber)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -713,7 +532,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
+		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, issueOwner(key), actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -913,6 +732,37 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 	check := *outcome.Check
 	check.outcome, check.reason = nearCopyNotMade, nearCopyNotMadeUnrecorded
 	return nearCopyOutcome{NearCopyCheck: nearCopyCheckUnrecorded(outcome.Refuse[0]), Check: &check}
+}
+
+// externalIssueForImport finds an existing import and checks that it belongs to the destination
+// project before its key can be returned to the caller.
+func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, number string) (string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
+	`, externalURLs(repo, number))
+	if err != nil {
+		return "", err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", err
+	}
+	key, err := oneIssueRefKey(ref, keys)
+	if err != nil {
+		return "", err
+	}
+	var ownerProject string
+	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
+		return "", err
+	}
+	if ownerProject == project {
+		return key, nil
+	}
+	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
+	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
+		linked = "an issue of another project"
+	}
+	return "", errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds

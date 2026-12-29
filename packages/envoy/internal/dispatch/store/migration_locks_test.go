@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"regexp"
@@ -18,7 +19,7 @@ import (
 
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	ctx := context.Background()
 
 	older := readOlderMigrations(t, "testdata/older_migrations.txt")
 	olderBodies := readOlderMigrations(t, "testdata/older_migration_bodies.txt")
@@ -62,6 +63,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("%s changed its body since testdata/older_migration_bodies.txt, so the preparation would leave it out under 20261203074731_deploy_fan_out", afterMergeStates.Identity())
 	}
 
+	// allMigrations is in version order, so pending keeps that order. A baseline is never one of
+	// this change's migrations: it runs only on a version table that records nothing, and the older
+	// release's database records every file it covers.
 	var pending []pgmigrate.Migration
 	var pendingStems []string
 	pendingSet := map[string]bool{}
@@ -214,68 +218,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
-	var supersededStems []string
-	var firstSuperseded int
-	for _, migration := range allMigrations {
-		if newer, ok := pgmigrate.SupersededBy(allMigrations, migration); ok && pendingSet[strings.TrimSuffix(newer.Name, ".up.sql")] {
-			supersededStems = append(supersededStems, strings.TrimSuffix(migration.Name, ".up.sql"))
-			if firstSuperseded == 0 {
-				firstSuperseded = migration.Version
-			}
-		}
+	// The database runs every embedded migration except this change's own, as a deployed
+	// database of the older release has run them.
+	db := openEmptyTestStore(t)
+	if err := db.migrate(ctx, migrationsWithout(t, pendingStems...)); err != nil {
+		t.Fatalf("migrate without this change's migrations: %v", err)
 	}
-	fixtureFiles := migrationsWithout(t, pendingStems...)
-	if len(supersededStems) == 0 {
-		db := openEmptyTestStore(t)
-		if err := db.migrate(ctx, fixtureFiles); err != nil {
-			t.Fatalf("migrate without this change's migrations: %v", err)
-		}
-		checkMigrationLockHistory(t, db, allMigrations, pending, false, wantAboveAccessRead)
-		return
-	}
-
-	olderFixture, err := pgmigrate.LoadBuilt(fixtureFiles, "migrations")
-	if err != nil {
-		t.Fatalf("load the older fixture migrations: %v", err)
-	}
-	var predecessor int
-	for _, migration := range olderFixture {
-		if migration.Version >= firstSuperseded {
-			break
-		}
-		predecessor = migration.Version
-	}
-	seed := openEmptyTestStore(t)
-	if predecessor != 0 {
-		if err := seed.migrateThrough(ctx, fixtureFiles, predecessor); err != nil {
-			t.Fatalf("migrate the shared lock fixture through %d: %v", predecessor, err)
-		}
-	}
-	template := seed.Pool.Config().ConnConfig.Database
-	seed.Pool.Close()
-	admin := adminDatabaseURL(t)
-	skippedFixtureFiles := migrationsWithout(t, append(slices.Clone(pendingStems), supersededStems...)...)
-	for _, history := range []struct {
-		name    string
-		files   fstest.MapFS
-		skipped bool
-	}{
-		{name: "after_superseded_migrations", files: fixtureFiles},
-		{name: "without_superseded_migrations", files: skippedFixtureFiles, skipped: true},
-	} {
-		t.Run(history.name, func(t *testing.T) {
-			db := openTemplateCopy(t, admin, template)
-			if err := db.migrate(ctx, history.files); err != nil {
-				t.Fatalf("migrate the older fixture (%s): %v", history.name, err)
-			}
-			checkMigrationLockHistory(t, db, allMigrations, pending, history.skipped, wantAboveAccessRead)
-		})
-	}
-}
-
-func checkMigrationLockHistory(t *testing.T, db *Store, allMigrations, pending []pgmigrate.Migration, skipped bool, wantAboveAccessRead map[string]map[string][]string) {
-	t.Helper()
-	ctx := testwait.Context(t)
 
 	existingRelations := map[string]bool{}
 	relRows, err := db.Pool.Query(ctx, `
@@ -438,12 +386,8 @@ func checkMigrationLockHistory(t *testing.T, db *Store, allMigrations, pending [
 
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
-		_, superseded := pgmigrate.SupersededBy(allMigrations, m)
-		if skipped && superseded {
-			continue
-		}
-		judge := !superseded && (!skipped || m.Supersedes != nil)
 		wantAbove, hasWant := wantAboveAccessRead[stem]
+
 		if !m.NonTransactional {
 			tx, err := runnerConn.Begin(ctx)
 			if err != nil {
@@ -453,23 +397,14 @@ func checkMigrationLockHistory(t *testing.T, db *Store, allMigrations, pending [
 				_ = tx.Rollback(ctx)
 				t.Fatalf("apply %s: %v", m.Name, err)
 			}
-			if judge {
-				locks, err := readRelationLocks(runnerPID)
-				if err != nil {
-					_ = tx.Rollback(ctx)
-					t.Fatalf("read pg_locks during %s: %v", m.Name, err)
-				}
-				checkLocks(m, locks, wantAbove, hasWant)
+			locks, err := readRelationLocks(runnerPID)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("read pg_locks during %s: %v", m.Name, err)
 			}
+			checkLocks(m, locks, wantAbove, hasWant)
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
-			}
-			continue
-		}
-
-		if !judge {
-			if _, err := runnerConn.Exec(ctx, m.SQL); err != nil {
-				t.Fatalf("apply unjudged migration %s: %v", m.Name, err)
 			}
 			continue
 		}
@@ -481,22 +416,11 @@ func checkMigrationLockHistory(t *testing.T, db *Store, allMigrations, pending [
 		// the migration to finish.
 		tables := pgmigrate.TouchedTables(m.SQL)
 		if dropped := droppedConcurrentIndex.FindStringSubmatch(m.SQL); dropped != nil {
-			var table *string
-			if err := db.Pool.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", dropped[1]).Scan(&table); err != nil && err != pgx.ErrNoRows {
+			var table string
+			if err := db.Pool.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", dropped[1]).Scan(&table); err != nil {
 				t.Fatalf("read the table of the index %s drops: %v", m.Name, err)
 			}
-			if table == nil {
-				if _, err := runnerConn.Exec(ctx, m.SQL); err != nil {
-					t.Fatalf("apply %s: %v", m.Name, err)
-				}
-				locks, err := readRelationLocks(runnerPID)
-				if err != nil {
-					t.Fatalf("read pg_locks after %s skipped its absent index: %v", m.Name, err)
-				}
-				checkLocks(m, locks, wantAbove, hasWant)
-				continue
-			}
-			tables = append(tables, *table)
+			tables = append(tables, table)
 		}
 		if len(tables) == 0 {
 			t.Fatalf("non-transactional migration %s names no table to lock", m.Name)
@@ -598,8 +522,6 @@ func readOlderMigrations(t *testing.T, path string) map[string]string {
 	return older
 }
 
-// olderFixtureKeeps requires both an accepted historical name-and-checksum identity and the
-// same body digest. Replaces alone also accepts SQL rewrites, which the lock test must check.
 func olderFixtureKeeps(m pgmigrate.Migration, older, olderBodies map[string]string) bool {
 	oldSum, ok := older[m.Name]
 	oldIdentity := pgmigrate.Identity{Name: m.Name, Checksum: oldSum}
@@ -607,17 +529,11 @@ func olderFixtureKeeps(m pgmigrate.Migration, older, olderBodies map[string]stri
 		migrationBodyChecksum(m.SQL) == olderBodies[m.Name]
 }
 
-// migrationBodyChecksum removes only initial blank lines and ordinary whole-line -- comments.
-// It retains pgmigrate: directives and every byte after the preamble, including internal comments
-// and quoted contents. WithoutComments and Statements treat outer dollar quotes as SQL bodies
-// and can erase literal differences, so neither is suitable here. The companion fixture's header
-// records the same algorithm for regeneration from the verified historical files.
 func migrationBodyChecksum(text string) string {
 	const sqlSpace = " \t\r\v\f"
 	var directives strings.Builder
 	for text != "" {
 		line, rest, newline := strings.Cut(text, "\n")
-		// A CR before the line's final byte can expose SQL after a -- comment.
 		if cr := strings.IndexByte(line, '\r'); cr >= 0 && cr < len(line)-1 {
 			break
 		}
@@ -640,17 +556,12 @@ func migrationBodyChecksum(text string) string {
 	return pgmigrate.Checksum([]byte(directives.String()))
 }
 
-// TestMigrationLockFixtureKeepsSQLChangesPending checks the same predicate the lock test uses,
-// loading edited migration files without a database.
 func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
 		name string
-		// old is the older release's file of the version, "" where it held none.
-		old string
-		// now is this change's file, given the replaces line that declares old's identity.
-		now func(accepting string) string
-		// kept says the fixture keeps the file; the lock test applies it as pending otherwise.
+		old  string
+		now  func(accepting string) string
 		kept bool
 	}{
 		{
@@ -668,7 +579,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			kept: true,
 		},
 		{
-			// Its replaces line names a text the older release did not hold.
 			name: "20260101000003_wrong_identity.up.sql",
 			old:  "-- Creates the table.\ncreate table wrong_identity (id int);\n",
 			now: func(string) string {
@@ -683,7 +593,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			now:  func(accepting string) string { return accepting + "create table rewrite (id bigint);\n" },
 		},
 		{
-			// A comment after the preamble is part of the SQL.
 			name: "20260101000005_inner_comment.up.sql",
 			old:  "create table inner_comment (\n  id int -- the key\n);\n",
 			now: func(accepting string) string {
@@ -713,7 +622,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			},
 		},
 		{
-			// The directive is part of both bodies, and the comments after it are the preamble's.
 			name: "20260101000010_directive_header_edit.up.sql",
 			old:  "-- pgmigrate:non-transactional\n-- Builds the index.\ncreate index concurrently x on y(z);",
 			now: func(accepting string) string {
@@ -727,7 +635,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			now:  func(string) string { return "create table new_version (id int);\n" },
 		},
 		{
-			// A matching checksum under another name is not the manifest's full identity.
 			name: "20260101000012_wrong_name.up.sql",
 			old:  "create table wrong_name (id int);\n",
 			now: func(accepting string) string {
@@ -736,7 +643,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			},
 		},
 		{
-			// The unchanged old SQL follows the extra SQL, so dropping the CR line hides the rewrite.
 			name: "20260101000013_cr_header_sql.up.sql",
 			old:  "select 1;\n",
 			now: func(accepting string) string {
