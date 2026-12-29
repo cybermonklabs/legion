@@ -224,11 +224,33 @@ function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
   return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
 }
 
-function pullDatabaseIdOf(baseName: string, number: number, pull: FakePull | undefined): number {
+function pullDatabaseIdOf(
+  baseName: string,
+  number: number,
+  pull: FakePull | undefined,
+  known: ReadonlyMap<string, FakeRepo> = repos
+): number {
   if (pull?.id !== undefined) return pull.id;
-  const repository = databaseIdOf(baseName, repos.get(baseName));
+  const repository = databaseIdOf(baseName, known.get(baseName));
   const digest = createHash("sha256").update(`${repository}#${number}`).digest();
   return 1_000_000_000 + (digest.readUInt32BE(0) % 1_000_000_000);
+}
+
+function duplicatePullId(known: ReadonlyMap<string, FakeRepo>): string | undefined {
+  const holders = new Map<number, string>();
+  for (const [fullName, repo] of known) {
+    for (const [number, pull] of Object.entries(repo.pulls ?? {})) {
+      const baseName = pull.base_repo ?? fullName;
+      const holder = `${baseName}#${number}`;
+      const id = pullDatabaseIdOf(baseName, Number(number), pull, known);
+      const held = holders.get(id);
+      if (held !== undefined && held !== holder) {
+        return `pulls ${held} and ${holder} would both answer the GitHub id ${id}`;
+      }
+      holders.set(id, holder);
+    }
+  }
+  return undefined;
 }
 
 function nodeIdOf(fullName: string, repo: FakeRepo): string {
@@ -830,8 +852,10 @@ const fake = {
   ): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "PUT" && url.pathname === "/__fixture/repos") {
-      const seeded = (await request.json()) as Record<string, FakeRepo>;
-      repos = new Map(Object.entries(seeded));
+      const seeded = new Map(Object.entries((await request.json()) as Record<string, FakeRepo>));
+      const duplicate = duplicatePullId(seeded);
+      if (duplicate !== undefined) return Response.json({ error: duplicate }, { status: 409 });
+      repos = seeded;
       forgetRequests();
       return Response.json({ ok: true });
     }
@@ -844,7 +868,15 @@ const fake = {
         return Response.json({ error: `no seeded repository ${fullName}` }, { status: 404 });
       }
       if (request.method === "DELETE") repos.delete(fullName);
-      else repos.set(fullName, { ...repo, ...((await request.json()) as Partial<FakeRepo>) });
+      else {
+        const next = new Map(repos).set(fullName, {
+          ...repo,
+          ...((await request.json()) as Partial<FakeRepo>),
+        });
+        const duplicate = duplicatePullId(next);
+        if (duplicate !== undefined) return Response.json({ error: duplicate }, { status: 409 });
+        repos = next;
+      }
       return Response.json({ ok: true });
     }
 
