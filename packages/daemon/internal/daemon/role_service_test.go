@@ -173,15 +173,22 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 					runner.notices = plan{roleService: r.service.Client()}.roles(listener.url, runner.pool, quietLogger())
 				}
 				r.run(t, 0)
+				r.runner = restarted(runner)
 				if toService {
-					runner.notices = plan{roleService: r.service.Client()}.roles(listener.url, runner.pool, quietLogger())
+					r.runner.notices = plan{roleService: r.service.Client()}.roles(listener.url, runner.pool, quietLogger())
 				} else {
-					runner.notices = listener.publisher
+					r.runner.notices = listener.publisher
 				}
 				r.service.Answers(rolestandin.Example("delivered to a holder that the listener hides from the caller"))
 				onListener.holderTakes()
 				r.run(t, 5*time.Minute)
 				onTheListener, onTheService := listener.publishes(), r.service.Sends()
+				if runner.release != nil {
+					if len(onTheListener)+len(onTheService) != 1 || r.waits(t) {
+						t.Fatalf("the listener got %d sends and the role service %d, and the row waits: %t; want no second ask of a release that the restart ended", len(onTheListener), len(onTheService), r.waits(t))
+					}
+					return
+				}
 				if len(onTheListener) != 1 || len(onTheService) != 1 || r.waits(t) {
 					t.Fatalf("the listener got %d sends and the role service %d, and the row waits: %t; want one each and the row finished", len(onTheListener), len(onTheService), r.waits(t))
 				}
