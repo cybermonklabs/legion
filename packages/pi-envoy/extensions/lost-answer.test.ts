@@ -473,6 +473,33 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
   );
 
   test(
+    "a notice that two kills in a row kept out of the conversation is shown by the third process",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "refused");
+      const losesRow = ({ content }: { readonly content: string }) =>
+        content.includes("did not store");
+      const first = await boot("notice-lost-first", standIn, { losesRow });
+      await onPassClock(async (clock) => {
+        const inbox = first.relay(9, SIDE_QUESTION);
+        await clock.wait("the relay's done", () => first.replies(inbox).includes("done"));
+      });
+      await first.stop();
+
+      const second = await boot("notice-lost-second", standIn, {
+        entries: first.entries(),
+        losesRow,
+      });
+      await second.input("Go on.");
+      await second.stop();
+      expect(notices(second)).toHaveLength(1);
+
+      const third = await boot("notice-lost-third", standIn, { entries: second.entries() });
+      await third.input("And then?");
+      expect(notices(third)).toHaveLength(1);
+    })
+  );
+
+  test(
     "a notice whose row stands is not shown again after a kill before the answer's record",
     inRow(async () => {
       const standIn = directReplyStandIn(() => "refused", COMMAND);

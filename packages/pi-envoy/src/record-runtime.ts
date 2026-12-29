@@ -36,7 +36,7 @@ import {
   hostRecord,
   type RecordHost,
 } from "./host-records";
-import { ENVOY_MESSAGE, hasLastingId } from "./missed-messages";
+import { ENVOY_MESSAGE, type HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
 const STORE_RETRY_MS = 250;
@@ -71,12 +71,9 @@ export const noticeIdentity = (
   eventId,
 });
 
-export const noticeDetails = (sessionId: string, eventId: string, content: string) =>
-  hasLastingId(eventId)
-    ? {
-        ...LOCAL_ENVOY_NOTICE,
-        envoyIdentity: noticeIdentity(sessionId, eventId, content),
-      }
+export const noticeDetails = (sessionId: string, { id, content, once }: HeldReplayNotice) =>
+  once
+    ? { ...LOCAL_ENVOY_NOTICE, envoyIdentity: noticeIdentity(sessionId, id, content) }
     : LOCAL_ENVOY_NOTICE;
 
 class RecordsClosedError extends Error {
@@ -416,7 +413,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
               customType: ENVOY_MESSAGE,
               content,
               display: true,
-              details: noticeDetails(binding.sessionId, eventId, content),
+              details: noticeDetails(binding.sessionId, { id: eventId, content, once: true }),
             },
             { deliverAs: "nextTurn", triggerTurn: false }
           ),

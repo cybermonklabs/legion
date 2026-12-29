@@ -150,6 +150,7 @@ import {
   NATS_DEFAULT_PORT,
   onPassClock,
   onTestClock,
+  type PassClock,
   type PiFixture,
   rowSessionShutdown,
   rowShutdown,
@@ -524,6 +525,25 @@ function storedMessage(
       target: `session:${sessionID}`,
     },
     replies: [],
+  };
+}
+
+function replyOutage() {
+  let isAway = true;
+  return {
+    refusal: () =>
+      isAway
+        ? Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
+        : undefined,
+    async pass<Reply>(clock: PassClock, replies: readonly Reply[]): Promise<readonly Reply[]> {
+      const minute = 60_000;
+      await clock.steppingUntil("the first try", () => replies.length > 0, minute, 250);
+      await clock.steps(3 * minute, 1_000);
+      isAway = false;
+      const refused = replies.length;
+      await clock.steps(3 * minute, 1_000);
+      return replies.slice(refused);
+    },
   };
 }
 
@@ -3858,6 +3878,55 @@ describe("envoy OMP extension", () => {
       }
     });
   }
+
+  test("refuses a live BTW whose relay closed after a long outage of Dispatch, also where its frame does not return", async () => {
+    const slug = "btw-return-outage";
+    const body = `Can this ship? (${slug})`;
+    const reading = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const outage = replyOutage();
+    let host = "ses_delivery";
+    const { agent, context, fixture, replies } = await bootDirectSession(slug, {
+      dispatch: async (url) => {
+        if (url.pathname === "/api/v1/asks/open") return noOpenAsks(host);
+        if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}`) return undefined;
+        reading.resolve();
+        await releaseRead.promise;
+        return response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] });
+      },
+      hostSessionID: () => host,
+      idle: () => true,
+      replyRefusal: outage.refusal,
+      sideTurn: () => "This session's answer.",
+    });
+    try {
+      agent.push(
+        directDispatchEnvelope("btw", slug, { body, bodyTruncated: true }),
+        `_INBOX.${slug}`
+      );
+      await settled("the live BTW's full-body read", reading.promise);
+      host = "ses_elsewhere";
+      await onPassClock(async (clock) => {
+        const left = Promise.resolve(
+          fixture.handlers.get("session_switch")?.({ reason: "new" }, context)
+        );
+        await clock.stepping("the host to leave", left, 60_000);
+        expect(await outage.pass(clock, replies)).toEqual([
+          {
+            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            body: {
+              actor: { id: "ses_delivery", kind: "session" },
+              attempt: 1,
+              error: MOVED_BTW_REFUSAL,
+            },
+          },
+        ]);
+      });
+    } finally {
+      releaseRead.resolve();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
 
   test("answers an accepted Send and Aside when the relay closes, then shows them as cards on return", async () => {
     const readingAsks = Promise.withResolvers<void>();
@@ -8953,14 +9022,17 @@ describe("envoy OMP extension", () => {
     await injected.promise;
     const content = fixture.messages[0];
     if (content === undefined) throw new Error("peer delivery was not injected");
-    expect(decode(content)).toMatchObject({
+    expect(decode(content)).toEqual({
       envoy: {
+        to: "you (ses_omp)",
         from: "ses_peer",
+        at: "1970-01-01T00:00:00Z",
         id: "evt-peer-message",
         reply_with: {
           tool: "envoy_send",
-          args: { session_id: "ses_peer", in_reply_to: "evt-peer-message" },
+          args: { session_id: "ses_peer", in_reply_to: "evt-peer-message", message: "..." },
         },
+        summary: "hello from a peer",
       },
     });
   });
@@ -19607,6 +19679,31 @@ describe("envoy OMP extension", () => {
         expect(sends.filter((send) => String(send.content).includes(DIRECT_MESSAGE_BODY))).toEqual(
           []
         );
+      });
+
+      test("answers a typed Send whose session the host left inside the accept after a long outage of Dispatch", async () => {
+        const move: { fire?: () => Promise<void> } = {};
+        const outage = replyOutage();
+        const { agent, fixture, replies } = await bootDirectSession("typed-send-left-in-outage", {
+          accept: async () => {
+            await move.fire?.();
+            return { accepted: true };
+          },
+          replyRefusal: outage.refusal,
+          sendUserInput: async () => ({ handled: "terminal-only" }),
+        });
+        move.fire = () => moveHost(fixture, "ses_after_send");
+
+        await onPassClock(async (clock) => {
+          agent.push(
+            directDispatchEnvelope("steer", "typed-send-left-in-outage"),
+            "",
+            DIRECT_SEND_RELAY_HEADERS
+          );
+          expect(await outage.pass(clock, replies)).toEqual([
+            { path: replyPath, body: { actor, attempt: 1, body: MOVED_ACCEPTED_SEND_REPLY } },
+          ]);
+        });
       });
 
       test("signs a typed Send's accept and reply as the addressed session when the host leaves inside the accept", async () => {

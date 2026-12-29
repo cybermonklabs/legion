@@ -9,12 +9,7 @@ import {
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import type { HandledOutcome } from "./host-records";
-import {
-  type HeldReplayNotice,
-  hasLastingId,
-  type ReplayNotices,
-  writtenNoticeId,
-} from "./missed-messages";
+import { type HeldReplayNotice, type ReplayNotices, writtenNoticeId } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
@@ -77,7 +72,7 @@ export interface UnwrittenFramesHost {
     dispatchMessageId: string | undefined
   ): Promise<HandledOutcome> | undefined;
   cardNotShown(sessionID: string, identity: HandledIdentity): void;
-  handNotice(id: string, content: string): void;
+  handNotice(notice: HeldReplayNotice): void;
   cardOf(message: unknown): HandledIdentity | undefined;
   matchTurn(message: unknown): string | undefined;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
@@ -86,7 +81,7 @@ export interface UnwrittenFramesHost {
   handBackFailed(identity: HandledIdentity, error: unknown): void;
   tellStoppedFailed(messageID: string, error: unknown): void;
   handNoticeFailed(error: unknown): void;
-  recordNotice(id: string, content: string): void;
+  recordNotice(notice: HeldReplayNotice): void;
   noticeHanded(id: string): void;
   recordNoticeFailed(error: unknown): void;
 }
@@ -155,7 +150,7 @@ export class UnwrittenFrames {
     if (this.#handedNotices.has(noticeKey(sessionID, id))) return true;
     let notice = this.#heldNotice(sessionID, id);
     if (notice === undefined) {
-      notice = { id, sessionID, content, recorded: false };
+      notice = { id, sessionID, content, once: onceAs !== undefined, recorded: false };
       this.#notices.push(notice);
     }
     if (onceAs !== undefined) this.#saveNotice(notice);
@@ -168,10 +163,10 @@ export class UnwrittenFrames {
   restoreNotices({ held, handed }: ReplayNotices): void {
     const sessionID = this.#host.sessionID();
     for (const id of handed) this.#handedNotices.add(noticeKey(sessionID, id));
-    for (const { id, content } of held) {
+    for (const { id, content, once } of held) {
       if (this.#handedNotices.has(noticeKey(sessionID, id))) continue;
       if (this.#heldNotice(sessionID, id) !== undefined) continue;
-      this.#notices.push({ id, sessionID, content, recorded: true });
+      this.#notices.push({ id, sessionID, content, once, recorded: true });
     }
   }
 
@@ -182,7 +177,7 @@ export class UnwrittenFrames {
   #saveNotice(notice: HeldNotice): void {
     if (notice.recorded) return;
     try {
-      this.#host.recordNotice(notice.id, notice.content);
+      this.#host.recordNotice(notice);
       notice.recorded = true;
     } catch (error) {
       this.#host.recordNoticeFailed(error);
@@ -342,20 +337,19 @@ export class UnwrittenFrames {
         index += 1;
         continue;
       }
-      const isLasting = hasLastingId(notice.id);
       const key = noticeKey(notice.sessionID, notice.id);
-      if (isLasting) this.#unwrittenNotices.add(key);
+      if (notice.once) this.#unwrittenNotices.add(key);
       try {
-        this.#host.handNotice(notice.id, notice.content);
+        this.#host.handNotice(notice);
       } catch (error) {
         this.#unwrittenNotices.delete(key);
         this.#host.handNoticeFailed(error);
         return;
       }
       this.#notices.splice(index, 1);
-      if (!notice.recorded && !isLasting) continue;
+      if (!notice.recorded && !notice.once) continue;
       this.#handedNotices.add(key);
-      if (!isLasting) this.#recordHanded(notice.id);
+      if (!notice.once) this.#recordHanded(notice.id);
     }
   }
 

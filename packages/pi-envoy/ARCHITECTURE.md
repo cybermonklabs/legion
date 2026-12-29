@@ -68,6 +68,7 @@ claude-envoy is the same design for Claude Code.
   Only the row of a turn that Oh My Pi was given and no longer queues can show what became of it at a Stop, so the person is told that its outcome is not known only where the journal holds no such row.
   That Stop is saved on the attempt before it is answered, since the session can be left before the row could come, and the message would then show on its return.
   It names at most `AGENT_STREAM_LIMITS.withdrawnMessages` messages, since Dispatch refuses the whole answer where the list is longer.
+  Each one past that number is saved as withdrawn too, so it does not run, and the next start of the session tells its person that the outcome is not known, as after a Stop whose answer was lost.
 
 - A person's command goes through the shared records like every other message: it is saved as started before it runs, and one whose session leaves before that save is answered as not run.
   A started command that comes back never runs again: Dispatch is asked first whether its person has an answer, and is told that the result is not known only where there is none.
@@ -76,7 +77,7 @@ claude-envoy is the same design for Claude Code.
   This build decides nothing by its own mark.
 
 - A Stop's notice that Dispatch did not take and did not refuse for good stays owed, and is sent again at a later heartbeat.
-  The answer to a side question, a refusal of a message and a command's outcome are sent again by `sendDispatchAnswer` (`packages/envoy-client/ARCHITECTURE.md`) for as long as the process runs.
+  The answer to a side question, a refusal of a message, a command's outcome and the reply to a message whose session closed before the agent saw it are sent again by `sendDispatchAnswer` (`packages/envoy-client/ARCHITECTURE.md`) for as long as the process runs.
   Such an answer belongs to its session, not to the time that the session is open: it is still sent while the process has another session open, and the message, which comes back once its own session is open again, joins that answer and is neither asked nor run again.
   Where Dispatch refuses it for good meanwhile, the notice waits for its session, and the message is recorded only after the notice.
 
