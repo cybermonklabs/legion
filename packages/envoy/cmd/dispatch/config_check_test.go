@@ -401,7 +401,7 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
 	"ENVOY_MACHINE_ID": {[]string{"DISPATCH_ROLE_DELIVERY"}, map[string]string{"DISPATCH_ROLE_DELIVERY": "listener"},
-		"read at DISPATCH_ROLE_DELIVERY=service alone, which that setting's own case replaces in the run, and taken as any id at listener"},
+		"refused at DISPATCH_ROLE_DELIVERY=service alone, which that setting's own case replaces in the run, and taken as any id at listener"},
 }
 
 var configCheckSignInGoverning = []string{

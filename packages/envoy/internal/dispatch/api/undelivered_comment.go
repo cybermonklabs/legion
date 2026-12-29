@@ -55,11 +55,11 @@ func (s *server) queueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 		return untold("what was sent is of neither an issue nor a document")
 	}
 	told := rolesend.UndeliveredSend{
-		What: sent.what, Role: end.Role, Arrival: end.Known.Arrival,
+		What: sent.what, Role: end.Role, SentTo: end.SentTo, Arrival: end.Known.Arrival,
 		Began: sent.began, Stopped: sent.stopped, Reason: end.Known.Why,
 	}
 	if roleOfAnotherProject(end.Role, sent.project) {
-		told.Role = ""
+		told.Role, told.SentTo = "", ""
 		if !end.Known.Own {
 			told.Reason = ""
 		}
