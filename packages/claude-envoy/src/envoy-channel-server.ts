@@ -138,8 +138,8 @@ import {
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
-import { bypassesSubscriber, parseDisposition } from "@legion/pi-shared/person-turn-event"
 import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops"
+import { bypassesSubscriber, parseDisposition } from "@legion/pi-shared/person-turn-event"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
