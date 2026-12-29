@@ -35,7 +35,8 @@ import {
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 
 export const stopped = {
@@ -205,6 +206,9 @@ async function openSession<H>(
   const sentAt = new Map<string, number>();
   const accepted = new Map<string, number>();
   const pluginAccept = new Map<string, number>();
+  let heldAccept:
+    | { asked: PromiseWithResolvers<string>; released: PromiseWithResolvers<void> }
+    | undefined;
   const { requests, base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
@@ -240,6 +244,10 @@ async function openSession<H>(
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
+      const held = heldAccept;
+      heldAccept = undefined;
+      held?.asked.resolve(accept[1]);
+      await held?.released.promise;
       if (!accepted.has(accept[1])) {
         accepted.set(accept[1], performance.now());
         const receiptToAccept = Number(body.plugin_receipt_to_accept_ms);
@@ -312,7 +320,7 @@ async function openSession<H>(
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const control = agentStreamControlSubject(sid);
   const subject = legacyAgentSubject(sid);
   const frames: AgentStreamTurnFrame[] = [];
@@ -323,7 +331,7 @@ async function openSession<H>(
         invalidFrame = error;
         return;
       }
-      const frame: unknown = JSON.parse(codec.decode(message.data));
+      const frame: unknown = message.json();
       if (
         typeof frame !== "object" ||
         frame === null ||
@@ -337,16 +345,11 @@ async function openSession<H>(
     },
   });
   await connection.flush();
-  await connection.request(
-    control,
-    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL })),
-    { timeout: Math.floor(timeLeft()) }
-  );
+  await connection.request(control, JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }), {
+    timeout: Math.floor(timeLeft()),
+  });
   const ping = setInterval(() => {
-    connection.publish(
-      control,
-      codec.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
-    );
+    connection.publish(control, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
   }, 5_000);
   cleanup.push(async () => {
     clearInterval(ping);
@@ -361,7 +364,7 @@ async function openSession<H>(
       newHeaders: headers,
       sessionID: sid,
       subject,
-      payload: codec.encode(payload),
+      payload: encoder.encode(payload),
       seq,
       stopped: closed,
     });
@@ -380,6 +383,15 @@ async function openSession<H>(
     sid,
     answerModels(answer: (request: Request) => ModelAnswer) {
       answerModel = answer;
+    },
+    holdNextAccept() {
+      const held = {
+        asked: Promise.withResolvers<string>(),
+        released: Promise.withResolvers<void>(),
+      };
+      heldAccept = held;
+      cleanup.push(async () => held.released.resolve());
+      return { asked: held.asked.promise, release: () => held.released.resolve() };
     },
     async card(text: string) {
       await relay(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
@@ -506,12 +518,10 @@ async function openSession<H>(
       });
     },
     async interrupt(turnId: string, limitMs = Math.floor(timeLeft())) {
-      const data = codec.encode(
-        JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
-      );
+      const data = JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL });
       const answer = await connection.request(control, data, { timeout: limitMs });
-      const parsed = parseAgentStreamInterruptAnswer(JSON.parse(codec.decode(answer.data)));
-      if (parsed === null) throw new Error(`Invalid stop answer: ${codec.decode(answer.data)}`);
+      const parsed = parseAgentStreamInterruptAnswer(answer.json());
+      if (parsed === null) throw new Error(`Invalid stop answer: ${answer.string()}`);
       return parsed;
     },
   };

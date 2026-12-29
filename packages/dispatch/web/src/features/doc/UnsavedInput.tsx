@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   onUnsavedInput,
   type UnsavedEntry,
@@ -7,11 +8,7 @@ import { type ReactNode, useCallback, useSyncExternalStore } from "react";
 import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  dangerText,
-  secondaryButtonCompact,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 
 function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNode {
   const { text } = entry;
@@ -43,9 +40,9 @@ function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNo
           >
             {said}
           </p>
-          <button className={secondaryButtonCompact} onClick={() => copy(text)} type="button">
+          <Button onClick={() => copy(text)} variant="secondary-compact">
             Copy text
-          </button>
+          </Button>
         </div>
       )}
     </li>

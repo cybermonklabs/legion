@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "natsconn",
-    srcs = ["connection.go"],
+    srcs = [
+        "connect.go",
+        "connection.go",
+        "redial.go",
+    ],
     importpath = "github.com/sjawhar/envoy/natsconn",
     visibility = ["//visibility:public"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
@@ -11,7 +15,16 @@ go_library(
 go_test(
     name = "natsconn_test",
     size = "small",
-    srcs = ["connection_test.go"],
+    srcs = [
+        "connect_test.go",
+        "connection_test.go",
+        "redial_test.go",
+    ],
     embed = [":natsconn"],
-    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+    deps = [
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )

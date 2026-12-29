@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -137,8 +138,13 @@ func TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed(t *te
 func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
-	service, original := newTestServiceTo(t, logger)
-	service.settle = time.Hour
+	database := storetest.Open(t)
+	original := createDocument(t, database, "# First")
+	deps := testServiceDeps(database)
+	deps.Logger, deps.Settle = logger, time.Hour
+	deps.RoomIdleTimeout = stagedAhead
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
 	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 	long := randomHexID(t, 3200)
 	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
