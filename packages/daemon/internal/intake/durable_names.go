@@ -222,9 +222,7 @@ func (d *durableNames) opened(logical string) (done func()) {
 	return func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.opening[logical]--; d.opening[logical] == 0 {
-			delete(d.opening, logical)
-		}
+		return
 	}
 }
 
