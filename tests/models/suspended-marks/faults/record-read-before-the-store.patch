@@ -1,0 +1,12 @@
+The owner reads its record first, and the identity of the store of marks and `complete` after it.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -273,7 +273,7 @@
+   pure def completeStep(x: World, p: str, op: Op): World = {
+     val store = x.knows.get(p)
+     if (op.at == 1) (if (allowsComplete(x.records.get(op.s), store)) go(x, p, op) else drop(x, p))
+-    else drop(if (op.n == x.ids.get("marks") and op.n == store) writeComplete(x, op) else x, p)
++    else drop(writeComplete(x, { ...op, n: x.ids.get("marks"), complete: x.complete.get(op.s) }), p)
+   }
+   pure def writeComplete(x: World, op: Op): World = {
+     val rev = x.seqs.get("marks") + 1
