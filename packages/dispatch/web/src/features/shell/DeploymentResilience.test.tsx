@@ -472,10 +472,20 @@ test("shows a reloadable update notice when one build other than the tab's is li
 });
 
 test("focusing a retired tab offers Reload after Dispatch refuses the build check", async () => {
-  const currentScript = runningPage("/assets/index-current.js");
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(
-    serverAnswering({ status: 410, body: { code: "BUILD_RETIRED", error: "Reload this page" } })
-  );
+  const entry = "/assets/index-current.js";
+  const currentScript = runningPage(entry);
+  const live = serverAnswering({ status: 200, body: { serving: entry, live: [entry] } }, entry);
+  const retired = serverAnswering({
+    status: 410,
+    body: { code: "BUILD_RETIRED", error: "Reload this page" },
+  });
+  function respond(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    return new Headers(init?.headers).get("Dispatch-Web-Build") === entry
+      ? retired(input)
+      : live(input);
+  }
+  respond.preconnect = live.preconnect;
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(respond);
   const view = render(<DeploymentResilience />);
   try {
     await act(async () => {

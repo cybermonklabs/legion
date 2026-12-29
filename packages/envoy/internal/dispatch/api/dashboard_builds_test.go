@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -148,5 +149,138 @@ func TestRetiredPageRefusesBeforeClaimingAWriteKey(t *testing.T) {
 	registerProcess(t, database, "build-old", 0)
 	if response := write(oldEntry, "ROLL", "rolling-write"); response.Code != http.StatusCreated {
 		t.Fatalf("old page during roll: got %d %s, want 201", response.Code, response.Body.String())
+	}
+}
+
+func TestPublishingAssetsDoesNotReopenWritesFromARetiredPage(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{dashboardEntry: "/assets/index-new.js"})
+	oneSettledBuild(t, database)
+	const key = "publish-does-not-reopen"
+	write := func() *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": "PUB", "name": "Published assets",
+		}, "alice")
+		request.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-old.js")
+		request.Header.Set(contracts.IdempotencyKeyHeader, `"`+key+`"`)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if response := write(); response.Code != http.StatusGone {
+		t.Fatalf("old page before asset publication: got %d %s, want 410", response.Code, response.Body.String())
+	}
+	// The registry write in dashboard.Publish has this effect, independently of storing its asset files.
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)
+		on conflict (build) do update set last_started_at = now()`,
+		"build-old", "/assets/index-old.js", store.OwnerLockProtocol,
+	); err != nil {
+		t.Fatalf("republish old assets: %v", err)
+	}
+	if response := write(); response.Code != http.StatusGone || refusalCode(response.Body.Bytes()) != "BUILD_RETIRED" {
+		t.Fatalf("old page after asset publication: got %d %s, want 410 BUILD_RETIRED", response.Code, response.Body.String())
+	}
+	if rows := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
+		t.Fatalf("asset publication let the retired page claim %d keys, want 0", rows)
+	}
+}
+
+func TestAWriteFromAnotherPageBuildWaitsWhenItsRegistryVerdictIsUnavailable(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{dashboardEntry: "/assets/index-new.js"})
+	oneSettledBuild(t, database)
+	const key = "unknown-page-build"
+	write := func(build string) *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": "MISS", "name": "Missing registry verdict",
+		}, "alice")
+		if build != "" {
+			request.Header.Set(contracts.DispatchWebBuildHeader, build)
+		}
+		request.Header.Set(contracts.IdempotencyKeyHeader, `"`+key+`"`)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update server_processes set heartbeat_at = now() - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	const oldEntry = "/assets/index-old.js"
+	expectUnavailable := func(state string) {
+		t.Helper()
+		response := write(oldEntry)
+		if response.Code != http.StatusServiceUnavailable || refusalCode(response.Body.Bytes()) != "DATABASE_UNAVAILABLE" ||
+			response.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("old page with %s: got %d %s, want an uncacheable 503 DATABASE_UNAVAILABLE", state, response.Code, response.Body.String())
+		}
+	}
+	expectUnavailable("no live registration")
+	registerProcess(t, database, "build-new", 0)
+	if _, err := database.Pool.Exec(t.Context(), `update dashboard_builds set entry = '' where build = 'build-new'`); err != nil {
+		t.Fatal(err)
+	}
+	expectUnavailable("a live registration without an entry")
+	if _, err := database.Pool.Exec(t.Context(), `alter table dashboard_builds rename to disconnected_dashboard_builds`); err != nil {
+		t.Fatal(err)
+	}
+	expectUnavailable("a failed registry query")
+	if rows := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
+		t.Errorf("missing verdict claimed %d keys, want 0", rows)
+	}
+	if response := write(""); response.Code != http.StatusCreated {
+		t.Fatalf("headerless client while only the registry query is broken: got %d %s, want 201", response.Code, response.Body.String())
+	}
+}
+
+func TestOnlyAnIssueComposerWriteCanPassFromARetiredPage(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{dashboardEntry: "/assets/index-new.js"})
+	issue := createInteractionIssue(t, handler, "TEST", "Composer intent", "before")
+	oneSettledBuild(t, database)
+	const key = "retired-page-message"
+	write := func(path string, input any, source ...string) *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodPost, path, input, "alice")
+		request.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-old.js")
+		request.Header.Set(contracts.IdempotencyKeyHeader, `"`+key+`"`)
+		for _, value := range source {
+			request.Header.Add(contracts.DispatchMessageSourceHeader, value)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	message := "/api/v1/issues/" + issue.Key + "/messages"
+	intake := "/api/v2/issues/" + issue.Key + "/search-intake"
+	messageBody := map[string]string{"body": "Please review the result."}
+	intakeBody := searchIntakeMessageInput{Body: "Please review the result.", Session: "controller"}
+	const composer = "issue-composer"
+	for _, row := range []struct {
+		name     string
+		response *httptest.ResponseRecorder
+	}{
+		{"unmarked", write(message, messageBody)},
+		{"conflicting sources", write(message, messageBody, composer, "live-view")},
+		{"search intake with composer source", write(intake, intakeBody, composer)},
+	} {
+		if row.response.Code != http.StatusGone || refusalCode(row.response.Body.Bytes()) != "BUILD_RETIRED" {
+			t.Fatalf("%s: got %d %s, want 410 BUILD_RETIRED", row.name, row.response.Code, row.response.Body.String())
+		}
+	}
+	if rows := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
+		t.Fatalf("retired requests claimed %d keys, want 0", rows)
+	}
+	first := write(message, messageBody, composer)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("marked issue message on the same retired page: got %d %s, want 201", first.Code, first.Body.String())
+	}
+	repeat := write(message, messageBody, composer)
+	if repeat.Code != http.StatusCreated || !replayed(repeat) {
+		t.Fatalf("marked issue message repeated under its original key: got %d %s, want a replayed 201", repeat.Code, repeat.Body.String())
+	}
+	created := decodeBody[model.Message](t, first)
+	recovered := decodeBody[model.Message](t, repeat)
+	if created.ID == "" || recovered.ID != created.ID || recovered.Body != created.Body {
+		t.Fatalf("replayed message = %q %q, want %q %q", recovered.ID, recovered.Body, created.ID, created.Body)
 	}
 }

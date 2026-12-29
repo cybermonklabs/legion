@@ -1,4 +1,5 @@
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
@@ -1280,7 +1281,12 @@ export class Writes {
       return;
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
-    const stays = inline !== true && entry.write.presentation !== "quiet";
+    const reloadWillRetry =
+      entry.request?.messageSource === DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE &&
+      refusal instanceof ApiError &&
+      refusal.status === 410 &&
+      refusal.code === "BUILD_RETIRED";
+    const stays = (inline !== true || reloadWillRetry) && entry.write.presentation !== "quiet";
     const unseen = endedWithoutVerdict(refusal) ? entry.write.unseen : undefined;
     entry.write = { ...entry.write, unseen };
     const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };

@@ -33,6 +33,7 @@ import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+  DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_TIMING_GET_ROUTES,
@@ -295,7 +296,7 @@ export interface WriteRequest<T = unknown> {
   readonly path: string;
   readonly body?: unknown;
   readonly ifMatch?: string;
-  readonly messageSource?: AgentMessageSource;
+  readonly messageSource?: AgentMessageSource | typeof DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE;
   readonly underKey?: true;
   readonly [answeredWith]?: T;
 }
@@ -1926,7 +1927,13 @@ export class DispatchApiClient {
     input: Body<"/api/v1/issues/{key}/messages", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/issues/{key}/messages", { key }, input, bounds);
+    return this.send(
+      {
+        ...writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input),
+        messageSource: DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE,
+      },
+      bounds
+    );
   }
 
   createSearchIntakeMessage(

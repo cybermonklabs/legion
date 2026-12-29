@@ -908,10 +908,10 @@ func AllowsDispatchTiming(method, route string) bool {
 	return false
 }
 
-// The direct session message header and the v1 session upload field are optional source
-// markers. These are generated from packages/contracts so the dashboard and server use
-// the same field names and values in requests and the server's access log.
+// Dispatch's message header and session upload field carry optional source markers.
+// The dashboard and server share their names and values through packages/contracts.
 const DispatchMessageSourceHeader = "Dispatch-Message-Source"
+const DispatchIssueComposerMessageSource = "issue-composer"
 const DispatchLiveViewMessageSource = "live-view"
 const DispatchUploadSourceField = "upload_source"
 const DispatchFilePickerUploadSource = "file-picker"

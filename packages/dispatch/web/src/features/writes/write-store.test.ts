@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_MESSAGE_SOURCE_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -23,6 +24,7 @@ import {
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
+import { threadMessageWrite } from "../threads/thread-message-write";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -215,7 +217,15 @@ function resuming(
   return writes;
 }
 
-test("recovery drops the legacy Search offer and resends an identical deliberate message", async () => {
+const buildRetired: KeptState = {
+  status: "refused",
+  refusal: { code: "BUILD_RETIRED", kind: "api", message: "Reload this page", status: 410 },
+};
+
+test.each([
+  { title: "an interrupted legacy Send", state: { status: "sending" } as const },
+  { title: "a marked Send that read 410", source: "issue-composer" as const, state: buildRetired },
+])("recovery drops the legacy Search offer and resends $title", async ({ source, state }) => {
   const tab = keptTab();
   const kept = tab.page();
   const key = keyMinted(Date.now());
@@ -243,15 +253,66 @@ test("recovery drops the legacy Search offer and resends an identical deliberate
     target: null,
   };
   kept.keep(saved);
-  kept.keep({ ...saved, key: deliberateKey, label: "New thread" });
+  kept.keep({
+    ...saved,
+    detail: { body: "Same message", issueKey: "CORE-1" },
+    key: deliberateKey,
+    kind: "threads-message",
+    label: "New thread",
+    request: source === undefined ? message : { ...message, messageSource: source },
+    state,
+  });
   const sent = recordedKeys(posted);
   try {
     const reloaded = new Writes(signedIn(), tab.page(), memoryFiles());
     reloaded.resume("alice");
     await settle();
     expect(sent.keys).toEqual([deliberateKey]);
+    expect(sent.sources).toEqual([source ?? null]);
     expect(tab.kept(key)).toBeUndefined();
     expect(reloaded.rows()).toEqual([]);
+  } finally {
+    sent.restore();
+    tab.close();
+  }
+});
+
+test("a composer Send that reads the retirement refusal stays saved for reload under its own key", async () => {
+  const tab = keptTab();
+  const key = keyMinted(Date.now());
+  let retired = true;
+  const sent = recordedKeys(() =>
+    retired
+      ? Promise.resolve(
+          Response.json({ code: "BUILD_RETIRED", error: "Reload this page" }, { status: 410 })
+        )
+      : posted()
+  );
+  try {
+    const before = new Writes(signedIn(), tab.page(), memoryFiles());
+    await expect(
+      before.run({
+        detail: { body: "Keep my Send", issueKey: "CORE-1" },
+        inline: true,
+        key,
+        kind: threadMessageWrite,
+        label: "New thread",
+        method: "POST",
+        presentation: "indicator",
+        write: (bounds) => api.createMessage("CORE-1", { body: "Keep my Send" }, bounds),
+      })
+    ).rejects.toMatchObject({ code: "BUILD_RETIRED", status: 410 });
+    expect(tab.kept(key)).toMatchObject({
+      request: { messageSource: "issue-composer" },
+      state: buildRetired,
+    });
+    retired = false;
+    const after = new Writes(signedIn(), tab.page(), memoryFiles());
+    after.resume("alice");
+    await settle();
+    expect(sent.keys).toEqual([key, key]);
+    expect(sent.sources).toEqual(["issue-composer", "issue-composer"]);
+    expect(tab.kept(key)).toBeUndefined();
   } finally {
     sent.restore();
     tab.close();
@@ -581,17 +642,21 @@ async function sentUnanswered(writes: Writes, label: string, made: string): Prom
 
 function recordedKeys(answer: () => Promise<Response>): {
   readonly keys: (string | null)[];
+  readonly sources: (string | null)[];
   readonly restore: () => void;
 } {
   const keys: (string | null)[] = [];
+  const sources: (string | null)[] = [];
   const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
     _input: RequestInfo | URL,
     init?: RequestInit
   ) => {
-    keys.push(new Headers(init?.headers).get("Idempotency-Key"));
+    const headers = new Headers(init?.headers);
+    keys.push(headers.get("Idempotency-Key"));
+    sources.push(headers.get(DISPATCH_MESSAGE_SOURCE_HEADER));
     return answer();
   }) as typeof fetch);
-  return { keys, restore: () => fetched.mockRestore() };
+  return { keys, sources, restore: () => fetched.mockRestore() };
 }
 
 const posted = () =>

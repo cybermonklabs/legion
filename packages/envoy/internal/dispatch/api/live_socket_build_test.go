@@ -117,11 +117,6 @@ func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 			firstStartedAgo(t, database, "build-new", 72*time.Hour)
 			served(t, database, "build-old", 2*time.Hour, 9*time.Minute)
 		}},
-		{"another build started nine minutes ago and not yet registered", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
-			oneSettledBuild(t, database)
-			publishBuild(t, database, "build-next", "/assets/index-next.js")
-			served(t, database, "build-next", 9*time.Minute, 72*time.Hour)
-		}},
 		{"a rollout stopped halfway, its process deregistered just now", "/assets/index-next.js", asUser("alice"),
 			stoppedHalfway(func(t *testing.T, database *store.Store, instance string) {
 				if _, err := database.Pool.Exec(context.Background(),

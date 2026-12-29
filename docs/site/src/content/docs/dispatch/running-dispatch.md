@@ -1267,9 +1267,12 @@ What a reader sees while two servers are serving:
   minutes.
 - Once the fleet has served one version alone for ten minutes, Dispatch retires pages that name a different version.
   The ten minutes start at the later of the current version's first serving registration and the last time a server served a different version.
+  Publishing assets does not restart that clock.
   An attempt to open a live connection from a retired page closes with code `4002`.
-  A retired page's HTTP requests receive `410 BUILD_RETIRED` before Dispatch claims an idempotency key.
-  The page offers **Reload** and retains saved drafts and deliberate pending writes.
+  An explicitly marked Send from the issue composer can still go through its usual write checks.
+  Other HTTP requests from a retired page receive `410 BUILD_RETIRED` before Dispatch claims an idempotency key.
+  When Dispatch cannot verify the serving build for a request subject to retirement, it returns a retryable `503 DATABASE_UNAVAILABLE`.
+  The page offers **Reload** and preserves drafts. If an older tab reads the refusal before reloading, send the restored draft again.
   A page in a background tab can reload itself within the budget of three reloads in five minutes when it has no change still being sent, open dialog, or unsaved text.
   While two versions are serving, each version's pages can keep using the API.
   A request that carries no browser version, such as a command-line request, continues on its usual path.

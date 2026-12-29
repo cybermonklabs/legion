@@ -2,9 +2,9 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,48 +50,70 @@ func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (s *server) retiredBuild(ctx context.Context, build string) (live string, retired bool, err error) {
-	if len(build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(build) {
-		return "", false, nil
+type buildRetirement struct {
+	entry     string
+	retired   bool
+	available bool
+}
+
+func isDashboardEntry(build string) bool {
+	return len(build) <= pageBuildMaxBytes && dashboardEntryChunk.MatchString(build)
+}
+
+func (s *server) retiredBuild(ctx context.Context, build string) (buildRetirement, error) {
+	if !isDashboardEntry(build) {
+		return buildRetirement{available: true}, nil
 	}
-	err = s.deps.Store.Pool.QueryRow(ctx, `
-		select b.entry,
-			b.entry <> '' and b.entry <> $1
-			and greatest(
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return buildRetirement{}, nil
+	}
+	var verdict buildRetirement
+	// Publishing assets renews last_started_at for retention. Only serving evidence can
+	// extend the retirement window.
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		with live as (
+			select count(distinct dashboard_build) as builds, min(dashboard_build) as build
+			from server_processes
+			where heartbeat_at > now() - make_interval(secs => $3) and dashboard_build <> ''
+		)
+		select coalesce(b.entry, ''),
+			coalesce(b.entry <> '' and b.entry <> $1 and greatest(
 				b.first_started_at,
-				(select max(greatest(o.last_started_at, o.last_live_at))
-				 from dashboard_builds o where o.build <> b.build),
+				(select max(o.last_live_at) from dashboard_builds o where o.build <> b.build),
 				(select max(p.heartbeat_at) from server_processes p
 				 where p.dashboard_build <> b.build and p.dashboard_build <> '')
-			) <= now() - make_interval(secs => $2)
-		from dashboard_builds b
-		where b.build = (
-			select min(p.dashboard_build) from server_processes p
-			where p.heartbeat_at > now() - make_interval(secs => $3) and p.dashboard_build <> ''
-			having count(distinct p.dashboard_build) = 1
-		)`, build, buildRetiredAfter.Seconds(), processes.LiveWindow.Seconds()).Scan(&live, &retired)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	return live, retired, err
+			) <= now() - make_interval(secs => $2), false),
+			live.builds > 1 or coalesce(b.entry <> '', false)
+		from live
+		left join dashboard_builds b on live.builds = 1 and live.build = b.build`,
+		build, buildRetiredAfter.Seconds(), processes.LiveWindow.Seconds(),
+	).Scan(&verdict.entry, &verdict.retired, &verdict.available)
+	return verdict, err
 }
 
 type retiredPageVerdictKey struct{}
 
-func (s *server) refuseRetiredPage(next http.HandlerFunc) http.HandlerFunc {
+func (s *server) refuseRetiredPage(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		build := r.Header.Get(contracts.DispatchWebBuildHeader)
-		if build == "" || build == s.deps.DashboardEntry || s.deps.Store == nil {
+		composer := route.ref == routePostV1IssuesKeyMessages &&
+			slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchIssueComposerMessageSource})
+		if !isDashboardEntry(build) || build == s.deps.DashboardEntry || composer {
 			next(w, r)
 			return
 		}
 		retired, checked := r.Context().Value(retiredPageVerdictKey{}).(bool)
 		if !checked {
-			_, judged, err := s.retiredBuild(r.Context(), build)
+			verdict, err := s.retiredBuild(r.Context(), build)
 			if err != nil {
 				s.log().Warn("dispatch: could not read whether a request's page build is retired", "error", err)
 			}
-			retired = err == nil && judged
+			if err != nil || !verdict.available {
+				w.Header().Set("Cache-Control", "no-store")
+				writeError(w, r, apicode.DatabaseUnavailable, "the serving dashboard build could not be verified: retry this request")
+				return
+			}
+			retired = verdict.retired
 			r = r.WithContext(context.WithValue(r.Context(), retiredPageVerdictKey{}, retired))
 		}
 		if retired {
