@@ -68,7 +68,7 @@ var bookkeepingTables = [...]string{"request_keys", "request_key_steps", "doc_co
 // of Dispatch sees.
 func BookkeepingTables() [len(bookkeepingTables)]string { return bookkeepingTables }
 
-// IsBookkeepingTable reports whether name is one of BookkeepingTables.
+// IsBookkeepingTable reports whether name, a table of the schema public, is one of BookkeepingTables.
 func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTables[:], name) }
 
 // Result is what Inspect reads from a text. SelectInto is a SELECT ... INTO, which creates a table
@@ -125,7 +125,7 @@ type reader struct {
 func (r *reader) text(t pgmigrate.Token) string { return r.sql[t.Start:t.End] }
 
 func (r *reader) word(t pgmigrate.Token, word string) bool {
-	return t.Kind == pgmigrate.TokenWord && strings.EqualFold(r.text(t), word)
+	return t.Kind == pgmigrate.TokenWord && t.End-t.Start == len(word) && strings.EqualFold(r.text(t), word)
 }
 
 func (r *reader) advance() {
@@ -325,14 +325,16 @@ func (r *reader) writeTarget(hasTarget bool) {
 		r.wrote = true
 		return
 	}
-	last := r.t
+	first, last, parts := r.t, r.t, 1
 	r.advance()
 	for r.text(r.t) == "." && identifier(r.next) {
 		last = r.next
+		parts++
 		r.advance()
 		r.advance()
 	}
-	if IsBookkeepingTable(r.name(last)) {
+	inPublic := parts == 1 || parts == 2 && r.name(first) == "public"
+	if inPublic && IsBookkeepingTable(r.name(last)) {
 		r.bookkeeping = true
 	} else {
 		r.wrote = true
@@ -366,7 +368,8 @@ func (r *reader) rest(depth int) {
 			continue
 		case r.word(r.t, "into") && !afterAs && r.text(previous) != ".":
 			r.result.SelectInto = true
-		case r.next.Kind == pgmigrate.TokenOpen && identifier(r.t) && !afterAs && r.text(previous) != "::":
+		case identifier(r.t) && !afterAs &&
+			(r.text(previous) == "." || r.next.Kind == pgmigrate.TokenOpen && r.text(previous) != "::"):
 			switch Call(r.name(r.t), r.function) {
 			case Write:
 				r.wrote = true

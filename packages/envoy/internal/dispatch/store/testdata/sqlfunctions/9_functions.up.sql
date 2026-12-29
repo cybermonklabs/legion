@@ -51,6 +51,14 @@ begin
 end;
 $$;
 
+create function quoted_cursor_writer() returns void language plpgsql as $$
+declare
+  "C" refcursor;
+begin
+  open "C" for execute 'delete from things returning id';
+end;
+$$;
+
 create function cursor_insert_writer() returns void language plpgsql as $$
 declare
   c refcursor;

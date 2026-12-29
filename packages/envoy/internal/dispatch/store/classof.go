@@ -27,8 +27,8 @@ func ClassOf(sql string) Class {
 }
 
 // MigrationFunctionClass is what a call of the SQL function name does to rows, for a function that
-// a migration defines: a Write where one of the functions of that name writes. Any other name is
-// a Read.
+// a migration defines: a Write where one of the functions of that name writes, and a Lock where one
+// locks and none writes. Any other name is a Read.
 func MigrationFunctionClass(name string) Class {
 	if _, ok := writingSQLFunctions[name]; ok {
 		return Write

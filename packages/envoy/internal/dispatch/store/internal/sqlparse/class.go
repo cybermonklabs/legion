@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 )
 
-// Normalize is sql with each constant replaced by a parameter.
-func Normalize(sql string) (string, error) {
-	return pgquery.Normalize(sql)
-}
-
 // Utility reports whether sql holds a statement other than a select, an insert, an update, a delete
 // or a merge.
 func Utility(sql string) (bool, error) {
@@ -90,8 +85,16 @@ type treeReader struct {
 }
 
 type relation struct {
-	Name string `json:"relname"`
+	Catalog string `json:"catalogname"`
+	Schema  string `json:"schemaname"`
+	Name    string `json:"relname"`
 }
+
+type stringNode struct {
+	Value string `json:"sval"`
+}
+
+type nameNode struct{ String stringNode }
 
 func readEffects(tree []byte, function sqlclass.Function) (parsedEffects, error) {
 	r := treeReader{function: function, Decoder: jsontext.NewDecoder(bytes.NewBuffer(tree),
@@ -171,23 +174,38 @@ func (r *treeReader) member(name string) error {
 			return r.statement()
 		})
 	case "FuncCall":
-		var function []struct {
-			String struct {
-				Name string `json:"sval"`
-			}
-		}
+		var function []nameNode
 		err := r.node("funcname", &function)
 		if len(function) == 0 {
 			r.write = true
 			return err
 		}
-		switch sqlclass.Call(function[len(function)-1].String.Name, r.function) {
-		case sqlclass.Write:
-			r.write = true
-		case sqlclass.Lock:
-			r.lock = true
+		r.call(function[len(function)-1].String)
+		return err
+	case "ColumnRef":
+		var fields []nameNode
+		err := r.node("fields", &fields)
+		for _, field := range fields[min(1, len(fields)):] {
+			r.call(field.String)
 		}
 		return err
+	case "A_Indirection":
+		return r.members(func(name string) error {
+			if name != "indirection" {
+				return r.member(name)
+			}
+			return r.elements(func() error {
+				return r.members(func(kind string) error {
+					if kind != "String" {
+						return r.member(kind)
+					}
+					var field stringNode
+					err := jsonv2.UnmarshalDecode(r.Decoder, &field)
+					r.call(field)
+					return err
+				})
+			})
+		})
 	case "LockingClause":
 		r.lock = true
 	case "intoClause":
@@ -237,8 +255,18 @@ func (r *treeReader) statement() error {
 	})
 }
 
+func (r *treeReader) call(function stringNode) {
+	switch sqlclass.Call(function.Value, r.function) {
+	case sqlclass.Write:
+		r.write = true
+	case sqlclass.Lock:
+		r.lock = true
+	}
+}
+
 func (r *treeReader) target(target relation) {
-	if sqlclass.IsBookkeepingTable(target.Name) {
+	inPublic := target.Catalog == "" && (target.Schema == "" || target.Schema == "public")
+	if inPublic && sqlclass.IsBookkeepingTable(target.Name) {
 		r.bookkeeping = true
 	} else {
 		r.write = true

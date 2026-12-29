@@ -537,5 +537,5 @@ func (t tokens) cursorFor(j int) bool {
 			k--
 		}
 	}
-	return t.is(k, pgmigrate.TokenWord) && t.word(k-1, "open")
+	return (t.is(k, pgmigrate.TokenWord) || t.is(k, pgmigrate.TokenQuoted)) && t.word(k-1, "open")
 }
