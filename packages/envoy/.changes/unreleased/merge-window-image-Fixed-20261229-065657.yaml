@@ -1,0 +1,5 @@
+kind: Fixed
+body: Fixed the merge-window image build by copying commitid and its dependencies into the build stage.
+time: 2026-12-29T06:56:57Z
+custom:
+  Issue: merge-window-image
