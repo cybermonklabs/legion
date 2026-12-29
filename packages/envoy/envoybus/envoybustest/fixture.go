@@ -11,7 +11,6 @@ import (
 )
 
 type (
-	NoBatches       = bustest.NoBatches
 	UnreadableReads = bustest.UnreadableReads
 	StoredRead      = bustest.StoredRead
 )
@@ -44,6 +43,8 @@ func AnsweredOnTheWallClock(t testing.TB, options ...ConnectOption) []ConnectOpt
 	t.Helper()
 	return bustest.AnsweredOnTheWallClock(t, options...)
 }
+
+type NoBatches = bustest.NoBatches
 
 func Close(t testing.TB, client *Client) {
 	t.Helper()
