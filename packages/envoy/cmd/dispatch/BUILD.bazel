@@ -1065,7 +1065,7 @@ go_test_part(
         of = "dispatch_memory_test",
         args = [
             "-test.run",
-            anchored([case]),
+            anchored([case + "Planted" if name == "dispatch_memory_cold_edit_headings_test" else case]),
         ],
         deadline = 60,
         services = [service],
