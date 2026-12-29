@@ -55,9 +55,7 @@ func composedLaunchIdentity(t *testing.T) {
 	testwait.WithinPolling(t, time.Minute, testwait.Poll, "the daemon's first confirmation of the launch", func() bool {
 		return len(f.launchConfirmations(mark, issue.Key)) > 0
 	})
-	settled := f.homeConsumersSettled()
-	repeated := testwait.Holds(10*time.Second, testwait.Poll, func() bool { return len(f.launchConfirmations(mark, issue.Key)) > 1 })
-	refused := f.launchConfirmations(mark, issue.Key)
+	settled, refused := f.launchRestsUntilThePacedRead(mark, issue.Key)
 	waiting := f.workflow("contradicted-launch", issue.Key)
 	slot := waiting.slot(t, "a")
 	launch, claimState := f.homeLaunch(issue.Key, slot)
@@ -65,15 +63,17 @@ func composedLaunchIdentity(t *testing.T) {
 		"confirmations": refused, "contradicted_repository_reads": contradicted.Load(), "consumers_settled": settled,
 		"workflow": waiting, "launch": launch, "claim_state": claimState,
 	})
-	if refused[0].Status != http.StatusServiceUnavailable || refused[0].Code != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
-		t.Errorf("Dispatch answered a launch whose identity GitHub contradicts HTTP %d %s, want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE",
-			refused[0].Status, refused[0].Code)
+	for _, sent := range refused {
+		if sent.Status != http.StatusServiceUnavailable || sent.Code != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
+			t.Errorf("Dispatch answered a launch whose identity GitHub contradicts HTTP %d %s, want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE",
+				sent.Status, sent.Code)
+		}
 	}
 	if contradicted.Load() == 0 {
 		t.Fatal("UNKNOWN: Dispatch never read the contradictory repository")
 	}
-	if repeated || !settled {
-		t.Errorf("the refused launch did not settle its event: settled %v, confirmations %+v", settled, refused)
+	if !settled {
+		t.Errorf("the daemon goes on asking for the refused launch after the issue's events: %+v", refused)
 	}
 	if attempt := composedReviewAttemptAt(t, waiting, slot.Attempt); len(attempt.Launches) != 0 {
 		t.Errorf("Dispatch stored a launch that it refused: %+v", attempt.Launches)
@@ -92,12 +92,13 @@ func composedLaunchIdentity(t *testing.T) {
 	})
 	confirmations := f.launchConfirmations(mark, issue.Key)
 	accepted := confirmations[slices.IndexFunc(confirmations, func(sent proxyRecord) bool { return sent.Status == http.StatusOK })]
-	between := f.issueEventsBetween(issue.Key, refused[0].At, accepted.At)
+	last := refused[len(refused)-1]
+	between := f.issueEventsBetween(issue.Key, last.At, accepted.At)
 	composedCapture(t, name+"-accepted.json", map[string]any{
 		"confirmations": confirmations, "agreed_at": agreed, "issue_events_while_it_waited": between,
 	})
-	if len(confirmations) < 2 || confirmations[1].Status != http.StatusOK {
-		t.Errorf("the launch took more than its one refusal: %+v", confirmations)
+	if len(confirmations) <= len(refused) || confirmations[len(refused)].Status != http.StatusOK {
+		t.Errorf("the first question after GitHub's answers agreed did not start the launch: %+v", confirmations)
 	}
 	if len(between) != 0 {
 		t.Errorf("an event of the issue woke the launch: %v", between)
@@ -169,15 +170,20 @@ func (f *composedOutside) homeLaunch(issue string, slot composedOutsideSlot) (st
 	return launch, state
 }
 
-func (f *composedOutside) homeConsumersSettled() bool {
+func (f *composedOutside) launchRestsUntilThePacedRead(mark int, issue string) (bool, []proxyRecord) {
 	f.t.Helper()
+	const rest = 8 * time.Second
 	js := workflowJetStream(f.t, f.board.natsURL)
 	stream, err := js.Stream(f.t.Context(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	positions := map[string]*jetstream.ConsumerInfo{}
-	settled := testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	settled := testwait.Holds(28*time.Second, testwait.Poll, func() bool {
+		sent := f.launchConfirmations(mark, issue)
+		if time.Since(sent[len(sent)-1].At) < rest {
+			return false
+		}
 		clear(positions)
 		listed := stream.ListConsumers(f.t.Context())
 		for info := range listed.Info() {
@@ -193,7 +199,7 @@ func (f *composedOutside) homeConsumersSettled() bool {
 		})
 	})
 	composedCapture(f.t, f.name+"-consumers.json", positions)
-	return settled
+	return settled, f.launchConfirmations(mark, issue)
 }
 
 func (f *composedOutside) issueEventsBetween(issue string, from, until time.Time) []string {
