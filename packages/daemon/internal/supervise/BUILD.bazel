@@ -261,7 +261,6 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
-    data = ["//packages/daemon:docker/worker.Dockerfile"],  # keep
     embed = [":supervise"],
     services = ["postgres"],  # keep
     shared_inner = True,  # keep

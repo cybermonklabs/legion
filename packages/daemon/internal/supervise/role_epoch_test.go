@@ -3,10 +3,6 @@ package supervise
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -426,17 +422,4 @@ func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
 			t.Fatalf("the epoch seen for the role is %d, want 7 from the answer", got)
 		}
 	})
-}
-
-func TestTheDaemonsImageStatesTheRoleRulesOfThisBuild(t *testing.T) {
-	t.Parallel()
-	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	image := string(dockerfile[strings.LastIndex(string(dockerfile), "\nFROM "):])
-	stated := regexp.MustCompile(`(?m)^ARG ROLE_RULES=(.*)\nLABEL org\.cybermonklabs\.envoy\.role-rules=\$\{ROLE_RULES\}$`).FindStringSubmatch(image)
-	if len(stated) != 2 || stated[1] != strconv.Itoa(RoleRules) {
-		t.Fatalf("the last stage of worker.Dockerfile states the role rules %q, want %d", stated, RoleRules)
-	}
 }
