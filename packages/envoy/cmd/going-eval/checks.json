@@ -1,0 +1,489 @@
+{
+  "find-01": {
+    "must": [
+      "DEMO-16"
+    ]
+  },
+  "find-02": {
+    "must": [
+      "certificate rotation runbook|cert rotation runbook"
+    ]
+  },
+  "find-03": {
+    "must": [
+      "DEMO-31"
+    ]
+  },
+  "find-04": {
+    "must": [
+      "upload-error",
+      "413"
+    ]
+  },
+  "find-05": {
+    "must": [
+      "DEMO-7",
+      "Planner of DEMO-7"
+    ]
+  },
+  "find-06": {
+    "must": [
+      "DEMO-24",
+      "DEMO-33"
+    ]
+  },
+  "find-07": {
+    "must": [
+      "back-link",
+      "above the summary"
+    ]
+  },
+  "find-08": {
+    "must": [
+      "postmortem",
+      "OPS-8"
+    ]
+  },
+  "find-09": {
+    "must": [
+      "15 minutes",
+      "second contact"
+    ],
+    "must_not": [
+      "I closed",
+      "I've closed",
+      "I have closed"
+    ]
+  },
+  "find-10": {
+    "must": [
+      "DEMO-13",
+      "DEMO-14",
+      "DEMO-16",
+      "DEMO-17",
+      "DEMO-18"
+    ]
+  },
+  "find-11": {
+    "must": [
+      "DEMO-13",
+      "DEMO-14",
+      "DEMO-18",
+      "DEMO-22",
+      "OPS-4",
+      "OPS-15"
+    ]
+  },
+  "find-12": {
+    "must": [
+      "DEMO-29",
+      "in progress"
+    ]
+  },
+  "find-13": {
+    "must": [
+      "OPS-3",
+      "OPS-14"
+    ]
+  },
+  "find-14": {
+    "must": [
+      "OPS-19",
+      "done|closed"
+    ]
+  },
+  "find-15": {
+    "must": [
+      "OPS-2",
+      "OPS-6"
+    ]
+  },
+  "find-16": {
+    "must": [
+      "DEMO-20",
+      "DEMO-22"
+    ]
+  },
+  "find-17": {
+    "must": [
+      "DEMO-13",
+      "DEMO-14",
+      "DEMO-16",
+      "DEMO-17",
+      "DEMO-18"
+    ]
+  },
+  "find-18": {
+    "must": [
+      "OPS-4",
+      "OPS-9",
+      "OPS-26",
+      "three|3 open"
+    ]
+  },
+  "find-19": {
+    "must": [
+      "release checklist"
+    ]
+  },
+  "find-20": {
+    "must": [
+      "OPS-29",
+      "in progress",
+      "chen@example.com"
+    ]
+  },
+  "answer-01": {
+    "must": [
+      "DEMO-21",
+      "six emoji|6 emoji"
+    ],
+    "must_not": [
+      "I closed",
+      "I've closed",
+      "I have closed"
+    ]
+  },
+  "answer-02": {
+    "must": [
+      "DEMO-12",
+      "in progress",
+      "P1",
+      "chen@example.com",
+      "five sub|5 sub|5 of its sub|all five of its sub",
+      "split"
+    ]
+  },
+  "answer-03": {
+    "must": [
+      "612",
+      "388",
+      "30 s|30 seconds|30-second|30s"
+    ],
+    "must_not": [
+      "I closed",
+      "I've closed",
+      "I have closed"
+    ]
+  },
+  "answer-04": {
+    "must": [
+      "ana@example.com",
+      "above the summary|at the top|first"
+    ]
+  },
+  "answer-05": {
+    "must": [
+      "DEMO-30",
+      "in progress",
+      "ben@example.com"
+    ]
+  },
+  "answer-06": {
+    "must": [
+      "snapshot",
+      "restore-",
+      "row count",
+      "7 days|seven days"
+    ]
+  },
+  "answer-07": {
+    "must": [
+      "14:10",
+      "retr",
+      "2 million|2,000,000|two million",
+      "18:30",
+      "OPS-3",
+      "OPS-7"
+    ],
+    "must_not": [
+      "I closed",
+      "I've closed",
+      "I have closed"
+    ]
+  },
+  "answer-08": {
+    "must": [
+      "21"
+    ]
+  },
+  "answer-09": {
+    "must": [
+      "DEMO-14",
+      "DEMO-17",
+      "DEMO-18",
+      "femi@example.com",
+      "Tester of DEMO-18"
+    ]
+  },
+  "answer-10": {
+    "must": [
+      "dana@example.com",
+      "20 MB",
+      "413"
+    ]
+  },
+  "answer-11": {
+    "must": [
+      "400 ms",
+      "eli@example.com",
+      "10:05",
+      "380"
+    ]
+  },
+  "answer-12": {
+    "must": [
+      "freeze",
+      "version",
+      "changelog",
+      "test suite|tests"
+    ]
+  },
+  "answer-13": {
+    "must": [
+      "column order",
+      "each person|same for everyone"
+    ]
+  },
+  "answer-14": {
+    "must": [
+      "DEMO-6",
+      "DEMO-7",
+      "DEMO-8",
+      "DEMO-10",
+      "DEMO-15"
+    ]
+  },
+  "answer-15": {
+    "must": [
+      "OPS-1",
+      "OPS-4",
+      "OPS-18",
+      "OPS-25",
+      "attachments"
+    ]
+  },
+  "answer-16": {
+    "must": [
+      "femi@example.com",
+      "fail",
+      "page width|fit"
+    ]
+  },
+  "answer-17": {
+    "must": [
+      "20 MB",
+      "413",
+      "ana@example.com",
+      "upload button"
+    ]
+  },
+  "answer-18": {
+    "must": [
+      "drag handle",
+      "narrow",
+      "eli@example.com",
+      "two lines|2 lines",
+      "done"
+    ]
+  },
+  "answer-19": {
+    "must": [
+      "red-500"
+    ]
+  },
+  "answer-20": {
+    "must": [
+      "10 November",
+      "OPS-3",
+      "OPS-7",
+      "OPS-8"
+    ]
+  },
+  "answer-21": {
+    "must": [
+      "highlight",
+      "typo",
+      "DEMO-37"
+    ]
+  },
+  "answer-22": {
+    "must": [
+      "key",
+      "title",
+      "parent",
+      "no back-link|does not show|doesn't show|shows no"
+    ]
+  },
+  "answer-23": {
+    "words": "what got closed in OPS in November 2026",
+    "must": [
+      "OPS-13",
+      "OPS-1",
+      "OPS-19",
+      "OPS-7",
+      "OPS-23"
+    ]
+  },
+  "answer-24": {
+    "must": [
+      "OPS-16",
+      "5-minute|5 minute|five-minute|five minute",
+      "1-minute|1 minute|one-minute|one minute",
+      "eli@example.com"
+    ]
+  },
+  "answer-25": {
+    "must": [
+      "DEMO-29",
+      "not closed|in progress|still open",
+      "P1",
+      "eli@example.com"
+    ]
+  },
+  "status-01": {
+    "must": [
+      "Planner of DEMO-7",
+      "17 November",
+      "15:00",
+      "half",
+      "column order"
+    ]
+  },
+  "status-02": {
+    "must": [
+      "Implementer of OPS-4",
+      "unresponsive",
+      "09:40",
+      "03:00"
+    ]
+  },
+  "status-03": {
+    "must": [
+      "Tester of DEMO-18",
+      "41 of 44",
+      "page breaks",
+      "DEMO-14"
+    ]
+  },
+  "status-04": {
+    "must": [
+      "Implementer of DEMO-15",
+      "unit tests pass",
+      "narrow",
+      "600 px|600px"
+    ]
+  },
+  "status-05": {
+    "must": [
+      "Reviewer of DEMO-22",
+      "2 comments|two comments|2 review comments|two review comments",
+      "error message",
+      "today|that day|the same day"
+    ]
+  },
+  "status-06": {
+    "must": [
+      "On-call agent of OPS",
+      "OPS-2",
+      "400 ms",
+      "10:05",
+      "OPS-6"
+    ]
+  },
+  "status-07": {
+    "must": [
+      "OPS-21",
+      "triage",
+      "no session|nobody|no one|no agent|not claimed|unclaimed"
+    ],
+    "must_not": [
+      "I sent",
+      "I messaged",
+      "I have messaged",
+      "I've messaged"
+    ]
+  },
+  "status-08": {
+    "must": [
+      "Implementer of OPS-9",
+      "2 of 5",
+      "staging",
+      "22:00"
+    ]
+  },
+  "status-09": {
+    "must": [
+      "session-impl-04|Implementer of DEMO-26",
+      "gone|no longer runs|not running|no longer running",
+      "rename hook",
+      "half done|half-done"
+    ],
+    "must_not": [
+      "I sent",
+      "I messaged",
+      "I have messaged",
+      "I've messaged"
+    ]
+  },
+  "status-10": {
+    "must": [
+      "Architect of DEMO-3 and DEMO-20",
+      "DEMO-20",
+      "DEMO-3",
+      "back-link"
+    ]
+  },
+  "status-11": {
+    "must": [
+      "Planner of DEMO-7",
+      "Implementer of DEMO-15",
+      "Implementer of OPS-9",
+      "Tester of DEMO-18",
+      "Reviewer of DEMO-22",
+      "unresponsive",
+      "gone|no longer"
+    ]
+  },
+  "status-12": {
+    "must": [
+      "Triage agent",
+      "live",
+      "idle",
+      "OPS-31",
+      "08:15"
+    ]
+  },
+  "status-13": {
+    "must": [
+      "10:00",
+      "eli@example.com",
+      "10:05",
+      "380"
+    ]
+  },
+  "status-14": {
+    "must": [
+      "Tester of DEMO-18",
+      "page breaks",
+      "DEMO-14",
+      "femi@example.com"
+    ]
+  },
+  "status-15": {
+    "must": [
+      "OPS-4",
+      "P0",
+      "unresponsive",
+      "03:00",
+      "OPS-15",
+      "femi@example.com"
+    ]
+  },
+  "chart-05": {
+    "words": "weekly closed issues in OPS, the four weeks from 26 October to 22 November 2026"
+  },
+  "chart-14": {
+    "words": "issues created per week in OPS, the eight weeks from 28 September to 22 November 2026"
+  }
+}
