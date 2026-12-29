@@ -405,8 +405,6 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	commands := newCommandQueue()
 	go func() {
 		commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
-		// The calls of the runner end with the connection that carries them, and not with the command
-		// loop, which a start or a stop can hold.
 		m.agentCallsEnded(calls)
 	}()
 	defer func() {
@@ -431,6 +429,10 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.stop(command)
 		case shimwire.LauncherRefreshGitHub:
 			answer = m.refreshGitHub(command)
+		case shimwire.AgentSecretsEnrollment:
+			answer = m.agentSecretsEnrollment(command)
+		case shimwire.AgentSecretsToken:
+			answer = m.agentSecretsToken(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:
@@ -703,7 +705,6 @@ type child struct {
 	agentRun     *shimwire.LauncherAgent
 	agentSecrets *shimwire.AgentSecretsHello
 	login        *AgentLogin
-	agentStarted chan struct{}
 	agentSpawned chan struct{}
 	agentOpened  bool
 	runEnded     chan struct{}
@@ -854,12 +855,17 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 func (m *manager) state() error {
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
+	var login *AgentLogin
 	if m.child != nil {
 		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid,
 			Agent: m.child.agentRun, AgentSecrets: m.child.agentSecrets}
+		login = m.child.login
 	}
 	writer := m.writer
 	m.mu.Unlock()
+	if login != nil {
+		state.Child.AgentSecrets = login.Identity()
+	}
 	if writer == nil {
 		return nil
 	}
@@ -932,7 +938,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
+	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
+		login.Close()
 		keeper.close()
 		endSession(proxy, dir)
 		return refuse(cause)
@@ -996,8 +1004,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	if command.Agent != nil {
+		login = NewAgentLogin(m, command)
 		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
-			unproven: make(chan struct{}), done: make(chan struct{}), agentStarted: make(chan struct{}),
+			login:    login,
+			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()
 		stopped := ctx.Err() != nil || command.Generation <= m.lastStop
@@ -1304,9 +1314,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.sweepUntilEnded(active)
 	}
 	active.release()
-	// The commands that ran beside this generation end before anything says that the generation is
-	// over. A stop that reads no child, or a next start that the end lets through, would otherwise
-	// run while they still do.
+	active.login.Close()
 	m.endRoleCommands(active.generation)
 	m.mu.Lock()
 	if m.child == active {

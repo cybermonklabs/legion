@@ -825,7 +825,7 @@ func (r *runKeeperRig) keeper(conversation string) *claudeKeeper {
 
 func (r *runKeeperRig) opens(k *claudeKeeper) func(conversation string) {
 	daemon := &agentDaemon{m: &manager{role: "tester"}, generation: 1,
-		active: &child{generation: 1, keeper: k, agentStarted: make(chan struct{}), runEnded: make(chan struct{})}}
+		active: &child{generation: 1, keeper: k, runEnded: make(chan struct{})}}
 	return func(conversation string) { daemon.Changed(agentrun.State{Conversation: conversation}) }
 }
 
@@ -1111,6 +1111,86 @@ func (r *runKeeperRig) takeClaim(k *claudeKeeper, claim string, generation uint6
 	}
 }
 
+func (r *runKeeperRig) wantNoRow(path, when string) {
+	r.t.Helper()
+	got, ok, err := ompsessions.Read(context.Background(), r.conn, path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if ok {
+		r.t.Fatalf("%s the table holds %q at %s, want no row of it; the keeper logged %q", when, got, path, r.log.String())
+	}
+}
+
+func TestAClaimTakenBeforeTheFirstConversationPreventsEverySave(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-before-first", 1)
+	r.takeClaim(k, "role-before-first", 2)
+	first := r.file(claudeSession)
+	write(t, first, "{\"n\":1}\n", time.Now())
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantNoRow(first, "after the claim was taken before the first conversation opened")
+	appendTo(t, first, "{\"n\":2}\n")
+	r.save(k)
+	r.wantNoRow(first, "after a later save of the same conversation")
+	if !k.stale {
+		t.Error("the keeper did not stop saving for the rest of the generation")
+	}
+}
+
+func TestALauncherWhoseClaimWasTakenKeepsNoConversationTheAdapterOpensAfterwards(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-c", 1)
+	opens := r.opens(k)
+	first, second := r.file(claudeSession), r.file(nextClaudeSession)
+	write(t, first, "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	r.save(k)
+	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
+
+	r.takeClaim(k, "role-c", 2)
+	held := r.row(first)
+	appendTo(t, first, "{\"n\":2}\n")
+	write(t, second, "{\"m\":1}\n", time.Now())
+	opens(nextClaudeSession)
+	for _, when := range []string{"at the first save after a later generation took the claim", "at the save after that"} {
+		r.save(k)
+		r.wantNoRow(second, when)
+		r.wantRow(first, held, when)
+	}
+	if log := r.log.String(); !strings.Contains(log, "stops saving") {
+		t.Errorf("the keeper logged %q, want that it stops saving for the rest of the generation", log)
+	}
+}
+
+func TestALauncherWhoseClaimWasTakenReturnsToNoConversationItLeft(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-d", 1)
+	opens := r.opens(k)
+	first, second := r.file(claudeSession), r.file(nextClaudeSession)
+	write(t, first, "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	r.save(k)
+	write(t, second, "{\"m\":1}\n", time.Now())
+	opens(nextClaudeSession)
+	r.save(k)
+	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
+	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
+
+	r.takeClaim(k, "role-d", 2)
+	held := map[string]string{first: r.row(first), second: r.row(second)}
+	appendTo(t, first, "{\"n\":2}\n")
+	opens(claudeSession)
+	r.save(k)
+	for path, row := range held {
+		r.wantRow(path, row, "after a later generation took the claim")
+	}
+}
+
 func TestUnderAClaimTheConversationTheAdapterOpensAndTheNextOneAreBothSaved(t *testing.T) {
 	t.Parallel()
 	r := newRunKeeperRig(t)
@@ -1140,13 +1220,9 @@ func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing
 	write(t, second, "{\"m\":1}\n", time.Now())
 	opens(nextClaudeSession)
 	r.save(k)
-	// The control: while it holds the claim, the launcher writes both the conversation it is on and
-	// the one it left.
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
 
-	// The opening of the later generation leaves a line of its own in the row of the conversation it
-	// took, so what the old launcher must not change is what stands once that opening is done.
 	r.takeClaim(k, "role-b", 2)
 	held := map[string]string{first: r.row(first), second: r.row(second)}
 	appendTo(t, first, "{\"n\":2}\n")

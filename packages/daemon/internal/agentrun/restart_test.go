@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
@@ -458,6 +460,408 @@ func TestPromptThatTheProgramTookAndNeverShowedIsNotLost(t *testing.T) {
 			})
 		})
 	}
+}
+
+func tookM1(t *testing.T, r *rig, outcome agentruntest.Outcome) (show func(), m1 *stream[launcherwire.TurnAnswer]) {
+	t.Helper()
+	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		if show != nil || turn.Text() != "Do it." {
+			return turn.Reply("OK")
+		}
+		show = turn.Show
+		return outcome
+	}
+	r.launch()
+	m1 = r.turn("m1", "Do it.")
+	if ends, shown := r.daemon.ends(), r.agent.Shown(r.opened); show == nil || len(ends) != 1 || len(shown) != 0 {
+		t.Fatalf("the program took the prompt: %t, the daemon got the ends %+v, and the conversation shows %q, so this test shows nothing", show != nil, ends, shown)
+	}
+	return show, m1
+}
+
+func TestPromptThatLandsAfterItsTurnIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		tries int
+		late  time.Duration
+		want  []string
+	}{
+		"while a request waits":       {late: 300 * time.Millisecond, want: []string{"Do it."}},
+		"before the new try":          {tries: 3, late: 300 * time.Millisecond, want: []string{"Do it.", "API Error: 529 Overloaded"}},
+		"after the new try has begun": {tries: 3, late: 20 * time.Second, want: []string{"Do it.", "API Error: 529 Overloaded"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.settings.NewTries = tc.tries
+				show, m1 := tookM1(t, r, agentruntest.Overloaded())
+				turn := r.daemon.ends()[0].Turn
+				var repeat *stream[launcherwire.TurnAnswer]
+				if tc.tries == 0 {
+					repeat = r.turn("m1", "Do it.")
+				}
+				pass(tc.late)
+				show()
+				pass(time.Minute)
+				wantOnce(t, r, "Do it.")
+				wantPrompts(t, r, tc.want...)
+				if repeat != nil {
+					wantStarted(t, repeat.next(), turn)
+				}
+				wantStarted(t, m1.next(), turn)
+			})
+		})
+	}
+}
+
+func TestPromptThatTheProgramTookIsWrittenAgainOnlyAfterItsEnd(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range map[string]func(path string, before, whole []byte) error{
+		"when its row never came": func(path string, before, _ []byte) error { return os.WriteFile(path, before, 0o600) },
+		"when its row is cut off": func(path string, _, whole []byte) error { return os.WriteFile(path, whole[:len(whole)-20], 0o600) },
+		"when other rows follow its cut row": func(path string, _, whole []byte) error {
+			return os.WriteFile(path, append(slices.Clone(whole[:len(whole)-20]), "\n{\"type\":\"mode\"}\n"...), 0o600)
+		},
+		"when the conversation has no file": func(path string, _, _ []byte) error { return os.Remove(path) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var log logged
+				r.settings.Log = slog.New(slog.NewTextHandler(&log, nil))
+				show, m1 := tookM1(t, r, agentruntest.Outcome{})
+				turn := r.daemon.ends()[0].Turn
+				path := filepath.Join(r.agent.ConfigDir, "projects", "-scripted", r.opened+".jsonl")
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				show()
+				whole, err := os.ReadFile(path)
+				if err := errors.Join(err, spoil(path, before, whole)); err != nil {
+					t.Fatal(err)
+				}
+				if answer := m1.within(launcherwire.RepeatAfter + time.Second); answer != nil {
+					t.Fatalf("the program holds m1 in its memory, the conversation does not show it, and m1 got the answer %+v", answer)
+				}
+				for range 5 {
+					if answer := r.turn("m1", "Do it.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
+						t.Fatalf("the program holds m1 in its memory, the conversation does not show it, and a repeat of m1 got the answer %+v", answer)
+					}
+				}
+				wantPrompts(t, r, "Do it.")
+				lines := slices.DeleteFunc(strings.Split(log.String(), "\n"), func(line string) bool { return !strings.Contains(line, "level=ERROR") })
+				if len(lines) != 1 || !strings.Contains(lines[0], "turn="+turn) || !strings.Contains(lines[0], "message=m1") ||
+					!strings.Contains(lines[0], "conversation="+r.opened) || strings.Contains(lines[0], "Do it.") {
+					t.Fatalf("m1 waits, and the log has the errors %q, want one with the turn %s, the message and the conversation, and without the text", lines, turn)
+				}
+
+				r.crash()
+				if _, err := os.Stat(path); err != nil {
+					r.opened = ""
+				}
+				r.launch()
+				answer := r.turn("m1", "Do it.").next()
+				if started, ok := answer.(launcherwire.TurnStarted); !ok || started.Turn == turn {
+					t.Fatalf("the program that held m1 is gone, and m1 got the answer %+v, want a new turn", answer)
+				}
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.", "Do it.")
+				wantOnce(t, r, "Do it.")
+			})
+		})
+	}
+}
+
+func TestRowThatIsStillBeingWrittenIsWaitedFor(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var log logged
+		r.settings.Log = slog.New(slog.NewTextHandler(&log, nil))
+		show, m1 := tookM1(t, r, agentruntest.Outcome{})
+		path := filepath.Join(r.agent.ConfigDir, "projects", "-scripted", r.opened+".jsonl")
+		show()
+		whole, err := os.ReadFile(path)
+		if err := errors.Join(err, os.WriteFile(path, whole[:len(whole)-20], 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		pass(300 * time.Millisecond)
+		repeat := r.turn("m1", "Do it.")
+		repeat.silent()
+		if err := os.WriteFile(path, whole, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pass(time.Minute)
+		wantPrompts(t, r, "Do it.")
+		wantStarted(t, repeat.next(), r.daemon.ends()[0].Turn)
+		wantStarted(t, m1.next(), r.daemon.ends()[0].Turn)
+		if strings.Contains(log.String(), "level=ERROR") {
+			t.Fatalf("the row came before the runner had looked often, and the log has an error:\n%s", log.String())
+		}
+	})
+}
+
+func TestStoppedMessageThatTheProgramTookIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				return turn.Hold()
+			}
+			turn.Show()
+			turn.Until(finish)
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").silent()
+		wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+		wantRefused(t, r.turn("m1", "Do it.").within(time.Second), launcherwire.RefusalStopped)
+		r.turn("m2", "Something else.").next()
+		if answer := r.turn("m1", "Do it.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
+			t.Fatalf("the program holds m1 in its memory, the next turn has ended the stop, and m1 got the answer %+v", answer)
+		}
+		close(finish)
+		pass(time.Second)
+		if answer := r.turn("m1", "Do it.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
+			t.Fatalf("the program holds m1 in its memory, no turn runs, and m1 got the answer %+v", answer)
+		}
+		wantPrompts(t, r, "Do it.", "Something else.")
+	})
+}
+
+func TestNewMessageDoesNotWaitForAPromptThatIsNotShown(t *testing.T) {
+	t.Parallel()
+	for name, over := range map[string]bool{"of the running turn": false, "of the turn before": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				finish, work := make(chan struct{}), make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Until(finish)
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").silent()
+				first := r.running()
+				if over {
+					close(finish)
+					go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+						turn.Until(work)
+						return agentruntest.Outcome{}
+					})
+					synctest.Wait()
+				}
+				if running, shown := r.running(), r.agent.Shown(r.opened); running == "" || (running != first) != over || len(shown) != 0 {
+					t.Fatalf("the turn %q runs after the turn %q, and the conversation shows %q, so this test shows nothing", running, first, shown)
+				}
+				answer := r.turn("m2", "And this.").within(time.Second)
+				if busy, ok := answer.(launcherwire.TurnBusy); !ok || busy.Turn != r.running() {
+					t.Fatalf("the new message m2 got the answer %+v, want busy at once with the turn %s", answer, r.running())
+				}
+				close(work)
+				if !over {
+					close(finish)
+				}
+				pass(time.Second)
+			})
+		})
+	}
+}
+
+func TestNewTryLooksForAPromptThatTheProgramDidNotReport(t *testing.T) {
+	t.Parallel()
+	for name, wrote := range map[string]bool{"and finds it": true, "and does not find it": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Refuse = refusesOnce()
+				r.launch()
+				r.turn("m0", "Earlier work.").next()
+				pass(time.Second)
+				m1 := r.turn("m1", "Do it.")
+				failed := r.daemon.ends()[1]
+				if failed.Reason != launcherwire.EndReasonFailed || failed.NextTry.IsZero() {
+					t.Fatalf("the turn of m1 ended as %+v, want a failure with a new try", failed)
+				}
+				want := []string{"Earlier work.", "Do it.", "Do it."}
+				if wrote {
+					wrotePrompt(t, r, "Do it.")
+					want[2] = "API Error: 529 Overloaded"
+				}
+				pass(time.Minute)
+				wantOnce(t, r, "Do it.")
+				wantPrompts(t, r, want...)
+				answer := m1.next()
+				if started, ok := answer.(launcherwire.TurnStarted); !ok || (started.Turn == failed.Turn) != wrote {
+					t.Fatalf("m1 got the answer %+v, want that the turn %s started it: %t", answer, failed.Turn, wrote)
+				}
+			})
+		})
+	}
+}
+
+type meddles struct {
+	agentrun.Program
+	placed, looked func()
+	ending         func(*journal.Ending)
+}
+
+func (p meddles) Place(conversation string, sought agentrun.Sought) (agentrun.Place, error) {
+	place, err := p.Program.Place(conversation, sought)
+	p.placed()
+	return place, err
+}
+
+func (p meddles) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+	shown, err := p.Program.Shows(conversation, sought)
+	if sought.ID == "" {
+		p.looked()
+	}
+	return shown, err
+}
+
+func (p meddles) Ending(response acp.PromptResponse, err error) journal.Ending {
+	ending := p.Program.Ending(response, err)
+	p.ending(&ending)
+	return ending
+}
+
+func TestPromptThatLandsWhileItsTextIsPreparedIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	for name, during := range map[string]bool{"before the runner looks": false, "after it looked": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.settings.NewTries = 0
+				r.agent.Refuse = refusesOnce()
+				var lands atomic.Bool
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return meddles{program, func() {
+						if lands.CompareAndSwap(true, false) {
+							wrotePrompt(t, r, "Do it.")
+						}
+					}, func() {}, func(*journal.Ending) {}}
+				}
+				r.launch()
+				r.turn("m0", "Earlier work.").next()
+				pass(time.Second)
+				if answer := r.turn("m1", "Do it.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
+					t.Fatalf("the program refused m1, and m1 got the answer %+v", answer)
+				}
+				refused := r.daemon.ends()[1].Turn
+				if during {
+					lands.Store(true)
+				} else {
+					wrotePrompt(t, r, "Do it.")
+				}
+				wantStarted(t, r.turn("m1", "Do it.").next(), refused)
+				if lands.Load() {
+					t.Fatal("the row did not come while the runner prepared the text, so this test shows nothing")
+				}
+				pass(time.Minute)
+				wantOnce(t, r, "Do it.")
+				wantPrompts(t, r, "Earlier work.", "Do it.")
+			})
+		})
+	}
+}
+
+func TestNewTryWaitsForATimeThatMovedWhileItLooked(t *testing.T) {
+	t.Parallel()
+	for name, moved := range map[string]bool{"when the time stays": false, "when a turn of the program moves it": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Refuse = refusesOnce()
+				var holds, limited atomic.Bool
+				looks, goes := make(chan struct{}), make(chan struct{})
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return meddles{program, func() {}, func() {
+						if holds.CompareAndSwap(true, false) {
+							close(looks)
+							<-goes
+						}
+					}, func(ending *journal.Ending) {
+						if limited.CompareAndSwap(true, false) {
+							ending.Error.RetryAt = time.Now().Add(time.Hour)
+						}
+					}}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").within(time.Second)
+				holds.Store(true)
+				<-looks
+				due := time.Now()
+				if moved {
+					limited.Store(true)
+					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+					synctest.Wait()
+					ends := r.daemon.ends()
+					if due = ends[len(ends)-1].NextTry; len(ends) != 2 || due.Before(time.Now().Add(time.Hour-time.Minute)) {
+						t.Fatalf("the daemon got the ends %+v, want a second one with a new try in an hour", ends)
+					}
+				}
+				close(goes)
+				pass(time.Until(due) - time.Minute)
+				if prompts := r.prompts(); moved && len(prompts) != 1 {
+					t.Fatalf("the model takes no request before %s, and the program got the prompts %q", due, prompts)
+				}
+				pass(2 * time.Minute)
+				wantPrompts(t, r, "Do it.", "Do it.")
+			})
+		})
+	}
+}
+
+func TestRowOfThePluginProvesNoOtherMessage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		finish := make(chan struct{})
+		runs := 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			switch runs++; runs {
+			case 1:
+				return turn.Reply("OK")
+			case 2:
+				return turn.Hold()
+			}
+			turn.Show()
+			turn.Until(finish)
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m0", "Earlier work.").next()
+		pass(time.Second)
+		r.turn("m1", "Do it.").silent()
+		first := r.running()
+		if answer, busy := r.turn("m2", "Do it.").next().(launcherwire.TurnBusy); !busy {
+			t.Fatalf("m2 has the text of m1 and got the answer %+v, want busy", answer)
+		}
+		pass(time.Second)
+		r.crash()
+		r.agent.Put(r.opened, "Do it.")
+		pass(time.Second)
+		r.launch()
+		answer := r.turn("m1", "Do it.").next()
+		if busy, ok := answer.(launcherwire.TurnBusy); !ok || busy.Turn == first {
+			t.Fatalf("the plugin wrote m2, nobody wrote m1, and m1 has the same text and got the answer %+v: m1 is lost, want busy", answer)
+		}
+		close(finish)
+		pass(time.Second)
+		if answer, started := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted); !started || answer.Turn == first {
+			t.Fatalf("m1 got the answer %+v, want a turn of its own", answer)
+		}
+	})
 }
 
 type unreadable struct {

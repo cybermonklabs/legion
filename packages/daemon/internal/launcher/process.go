@@ -400,6 +400,7 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if endRun != nil {
 		endRun()
 	}
+	active.login.Close()
 	m.endRoleCommands(active.generation)
 	if err := m.signalChild(active, syscall.SIGTERM); err != nil {
 		return err

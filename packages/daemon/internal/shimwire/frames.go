@@ -126,20 +126,19 @@ type AgentSecretsTokenResult struct {
 }
 
 type LauncherHello struct {
-	Token              string `json:"token"`
-	Sandbox            string `json:"sandbox"`
-	Role               string `json:"role"`
-	PodUID             string `json:"podUid"`
-	LauncherID         string `json:"launcherId"`
-	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	CredentialWait     bool   `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool   `json:"pool,omitempty"`
-	// AgentPrograms are the programs that this launcher can run by a start with an Agent.
-	AgentPrograms []string `json:"agentPrograms,omitempty"`
+	Token              string   `json:"token"`
+	Sandbox            string   `json:"sandbox"`
+	Role               string   `json:"role"`
+	PodUID             string   `json:"podUid"`
+	LauncherID         string   `json:"launcherId"`
+	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
+	CredentialWait     bool     `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
+	Pool               bool     `json:"pool,omitempty"`
+	AgentPrograms      []string `json:"agentPrograms,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -328,13 +327,9 @@ const (
 )
 
 type LauncherChild struct {
-	Generation uint64 `json:"generation"`
-	PID        int    `json:"pid"`
-	// Agent is nil until the conversation of a run that a start with an Agent began is open.
-	Agent *LauncherAgent `json:"agent,omitempty"`
-	// AgentSecrets is the key and the pod's token of a run whose login the launcher gives, which a
-	// shim gives in its own hello2. It comes with the child, before a conversation is open, and
-	// again at each connection with the token read anew.
+	Generation   uint64             `json:"generation"`
+	PID          int                `json:"pid"`
+	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 }
 

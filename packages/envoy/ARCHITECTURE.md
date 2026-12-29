@@ -368,6 +368,9 @@ The three share one module, which pins their dependency versions, and one image;
   Only it deletes the issue's marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
+  The listener client asks each relay whether its send limit has passed after authorization before every HTTP try; the relay judges the limit on the clock that set it.
+  A try stopped there follows the unsent-delivery cleanup; a request already started keeps its answer window, since ending it early would leave delivery uncertain.
+  Calls that carry no send limit keep the client's ordinary request window.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
@@ -439,6 +442,10 @@ The three share one module, which pins their dependency versions, and one image;
   At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
+
+- `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: a list of subjects, with the grants that are exempt from each.
+  No client that signs in at that level can publish on a subject of the list, except one with an exempt grant.
+  The hub's render, the auth service and `natsgrant` take a level's names from it, and it imports the standard library alone, because a record that stood in the package that it judges could change with it.
 
 - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
 
@@ -553,6 +560,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each claim carries a holder epoch that a change of holder raises, as the raise after a restore does, and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
+- A role claim closes publication admission at the bus update boundary before returning from its bounded write.
+  If the close precedes admission, no later callback can publish; if admission precedes the close, an unanswered write may still take effect.
+  A known nonwrite stays a failed attempt even while a guard reread is unfinished and cannot adopt another attempt's grant.
+  Recovery outside genuine compare-and-swap conflicts requires this attempt's own grant; conflicts keep their separate retry and revision rules.
+  Primary permanent refusals keep their status and no retry advice; recovery and cleanup errors remain diagnostic and do not choose the status or machine-readable code.
+  An uncertain role-topic removal fences a current topic-present interest row even when a successful role reread finds no holder or another session.
+  The fence rewrites the row unchanged at a newer revision and adds no absent topic.
+  If compensation instead observes absence, one counter-silent ownership recheck within the remaining cleanup budget permits restoration only for a clean same-session holder.
+  This is bounded compensation, not an atomic rollback across the role and interest buckets.
+
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
 
@@ -635,12 +652,26 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers and whatever its builder holds.
   Some of these denies are in a builder too: `Host` holds both project wake lanes, and `listenerGrant` both stream barriers.
+  `Host`, `ListenerHost` and `WebhookListenerHost`, whose plain `notifications.>` subscribe would hear it, also refuse the subscribe of a session's list (`notifications.envoy.list.>`), the one family whose content a reader may not see.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
   `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.
   In each block it reads, it refuses a key or a form that `infra/core` does not write, since nats-server reads more forms than the census does and one passed over could hide a publisher.
   A key the render gains there is added to the census too.
   `natsgrant.DeniedFamilies` computes from the two which families every grant but a writer's refuses, for a check outside this repository.
   An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
+
+- A clustered hub with a login level takes a sign-in answer only from an auth service that offers this level, because nats-server lets the login user subscribe with that level's queue alone.
+  A level changes only when a server starts, never by a reload: a reload that takes a queue away does not tell the other servers, and two of them can then pass a sign-in request back and forth without end.
+  So the level also stands in the hub's `auth_callout` block, a change of which nats-server refuses to reload.
+
+- The auth service asks a hub for the queue of each level that it offers, right after each connection and in one round trip, because a sign-in fails that no auth service takes in time.
+  It asks for a queue that no level uses too: only a hub without a level accepts that one, and there the service answers at level 0.
+  Such a hub gives a sign-in request to each queue that stands, so the service leaves every other queue before it says that it is ready.
+  Silence is no refusal, so a hub that is down stops no rollout for longer than 10 seconds.
+
+- A level's record on `main` never changes, because a hub that runs the level relies on what the record says.
+  A test compares each record with the pull request's base (`natslevel/records_base_test.go`).
+  A new deny or a new exemption is a new level, and an auth service offers a level only while its code still holds each deny of that level's record.
 
 - The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
   For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.

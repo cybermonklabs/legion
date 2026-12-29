@@ -157,9 +157,6 @@ type claudeKeeper struct {
 	opened                []string
 }
 
-// keptConversation holds what belongs to one conversation of a run. A claim in the table names the
-// files of one session, so a keeper that takes the conversation the adapter opened next takes a
-// fence of its own with it, and keeps the one it left to save what the program still writes there.
 type keptConversation struct {
 	session                         string
 	transcript, record, hostRecords *keptFile
@@ -246,8 +243,6 @@ func projectOf(directory string) string {
 	return regexp.MustCompile("[^a-zA-Z0-9]").ReplaceAllString(directory, "-")
 }
 
-// keep makes the files of one conversation the ones this keeper saves. The files of the conversation
-// it kept before stay in earlier, so that what the program wrote there still reaches its row.
 func (k *claudeKeeper) keep(session string) {
 	k.session = session
 	k.transcript = &keptFile{lines: true, marker: true, keptState: keptState{saved: ompsessions.Absent}}
@@ -256,9 +251,6 @@ func (k *claudeKeeper) keep(session string) {
 		keptState: keptState{saved: ompsessions.Absent}}
 }
 
-// current holds what the keeper saves for the conversation it is on, and take puts one back. The
-// writes of a fenced conversation belong to its own fence; an unfenced one writes by the keeper's
-// own, which a caller may replace between two saves.
 func (k *claudeKeeper) current() keptConversation {
 	return keptConversation{session: k.session, transcript: k.transcript, record: k.record, hostRecords: k.hostRecords,
 		fence: k.fence, unfenced: k.unfenced, claimed: k.claimed, locals: k.locals, appendRow: k.appendRow,
@@ -274,10 +266,6 @@ func (k *claudeKeeper) take(c keptConversation) {
 	}
 }
 
-// rotate takes the keeper to each conversation that the adapter has opened since the last save, and
-// keeps the one it leaves, so that what the program still writes there reaches its row. A claim
-// names the files of one session, so a fenced keeper takes a fence of the new session with it. A
-// conversation it could not take stays open, and the next save tries it again.
 func (k *claudeKeeper) rotate(ctx context.Context) {
 	k.mu.Lock()
 	opened := k.opened
@@ -297,7 +285,12 @@ func (k *claudeKeeper) rotate(ctx context.Context) {
 			k.mu.Lock()
 			k.opened = append(slices.Clone(opened[i:]), k.opened...)
 			k.mu.Unlock()
-			k.logf("could not keep the conversation %s: %v; it is tried again at the next save", session, err)
+			if errors.Is(err, ompsessions.ErrStaleKeeper) {
+				k.stale = true
+				k.logf("stops saving for the rest of the generation: %v; the conversation %s that the adapter opened gets no claim and no row of this launcher", err, session)
+			} else {
+				k.logf("could not keep the conversation %s: %v; it is tried again at the next save", session, err)
+			}
 			return
 		}
 		if !left.placeholder {
@@ -306,10 +299,12 @@ func (k *claudeKeeper) rotate(ctx context.Context) {
 	}
 }
 
-// turnTo makes one conversation the one the keeper saves. A conversation the keeper kept before is
-// taken back as it was left; a new one gets its own files, and under a claim its own fence, whose
-// rows the opening leaves blank for the program to fill.
 func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
+	if k.fence != nil {
+		if err := k.holdsClaim(ctx); err != nil {
+			return err
+		}
+	}
 	for i, held := range k.earlier {
 		if held.session == session {
 			k.earlier = slices.Delete(k.earlier, i, i+1)
@@ -686,11 +681,10 @@ func (k *claudeKeeper) close() {
 	closeSessions(k.conn)
 }
 
-// save writes what the program added to the files of the conversation the keeper is on, and then to
-// the files of each conversation it left. Under a claim the keeper reads the claim of this
-// generation before it writes anything of an earlier conversation: a launcher of an earlier
-// generation writes nothing, not for the conversation it is on and not for one it left.
 func (k *claudeKeeper) save(ctx context.Context) {
+	if k.stale {
+		return
+	}
 	k.rotate(ctx)
 	k.saveKept(ctx)
 	if len(k.earlier) == 0 || k.stale {

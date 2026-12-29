@@ -63,7 +63,7 @@ func TestAgentHoldHelper(t *testing.T) {
 		return os.Open(os.DevNull)
 	}
 	active := &child{generation: 3, unproven: make(chan struct{}), done: make(chan struct{}),
-		agentStarted: make(chan struct{}), agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
+		agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 	host := &agentHost{m: m, generation: 3, active: active}
 	ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 	defer cancel()
@@ -86,7 +86,10 @@ func TestAgentHoldHelper(t *testing.T) {
 		defer done()
 		_, _ = process.End(end), process.Close()
 	}()
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return awaitPath(started, nil, time.Now().Add(time.Second)) }) {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	}) {
 		t.Fatal("role-init's stand-in never said which process it is")
 	}
 	raw, err := os.ReadFile(started)
@@ -146,8 +149,6 @@ func TestTheGuardKnowsTheAdapterBeforeTheFirstConversationOpens(t *testing.T) {
 	}
 }
 
-// startSleepBeside starts a process that belongs to no run of the launcher, as the control of a
-// classification.
 func startSleepBeside(t *testing.T) int {
 	t.Helper()
 	m := agentManager(t)

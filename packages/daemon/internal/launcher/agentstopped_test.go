@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// unshownAgentArgument makes the agent program of a run the one of unshownAgentProgram.
 const unshownAgentArgument = "--unshown"
 
 const (
@@ -26,18 +25,15 @@ const (
 	waitingPrompt = "the message after the stop"
 )
 
-// unshownAgentProgram is the scripted agent whose first turn for unshownPrompt writes nothing into
-// the conversation and runs until it is cancelled, as Claude Code does when a person stops it very
-// early. A later turn for it is an ordinary one. The turn for waitingPrompt shows its prompt and
-// then runs until the file release stands in CLAUDE_CONFIG_DIR.
 func unshownAgentProgram() {
 	config := os.Getenv("CLAUDE_CONFIG_DIR")
-	var held atomic.Bool
+	var held atomic.Pointer[agentruntest.Turn]
 	agent := &agentruntest.Agent{ConfigDir: config, Play: func(turn *agentruntest.Turn) agentruntest.Outcome {
 		switch {
-		case strings.Contains(turn.Text(), unshownPrompt) && !held.Swap(true):
+		case strings.Contains(turn.Text(), unshownPrompt) && held.CompareAndSwap(nil, turn):
 			return turn.Hold()
 		case strings.Contains(turn.Text(), waitingPrompt):
+			held.Load().Show()
 			turn.Show()
 			for turnRuns(turn) {
 				if _, err := os.Stat(filepath.Join(config, "release")); err == nil {
@@ -175,12 +171,13 @@ func (a *agentLive) shows(t *testing.T, conversation, text string) int {
 	return count
 }
 
-// TestAStoppedMessageIsKeptAndArrivesOnceAfterTheNextMessagesTurn holds the launcher's side of the
+// TestAStoppedMessageIsKeptAndArrivesOnceWithTheNextMessage holds the launcher's side of the
 // contract for a message whose turn a person stops before the conversation shows it. The message is
 // refused as stopped, and so is its repeat while no turn has started since. The next message gets a
-// turn at once. From then on a repeat of the first one is not stopped: it is busy while that turn
-// runs, gets a turn with its proof afterwards, and stands in the conversation once.
-func TestAStoppedMessageIsKeptAndArrivesOnceAfterTheNextMessagesTurn(t *testing.T) {
+// turn at once, and the program writes the first one with it, as Claude Code 2.1.355 does. From then
+// on a repeat of the first one gets the turn it already had, starts no other, and the message stands
+// in the conversation once.
+func TestAStoppedMessageIsKeptAndArrivesOnceWithTheNextMessage(t *testing.T) {
 	t.Parallel()
 	a := newAgentLive(t)
 	const generation = 11
@@ -221,22 +218,20 @@ func TestAStoppedMessageIsKeptAndArrivesOnceAfterTheNextMessagesTurn(t *testing.
 	if !ok || after.Turn == stopped {
 		t.Fatalf("the message after the stop got %#v, want a turn of its own", after)
 	}
-	if busy, ok := first.turn(conversation, m, unshownPrompt).(launcherwire.TurnBusy); !ok || busy.Turn != after.Turn {
-		t.Fatalf("the repeat of the stopped message while the next turn runs got %#v, want busy with the turn %s", busy, after.Turn)
+	wantItsTurn := func(when string) {
+		t.Helper()
+		answer := first.turn(conversation, m, unshownPrompt)
+		if kept, ok := answer.(launcherwire.TurnStarted); !ok || kept.Turn != stopped || kept.Proof != launcherwire.ProofTurn {
+			t.Fatalf("the repeat of the stopped message %s got %#v, want its own turn %s with its proof", when, answer, stopped)
+		}
 	}
+	wantItsTurn("while the next turn runs")
 	if err := os.WriteFile(filepath.Join(a.configDir(), "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	wantEnd(after.Turn, launcherwire.EndReasonCompleted)
 
-	kept, ok := first.turn(conversation, m, unshownPrompt).(launcherwire.TurnStarted)
-	if !ok || kept.Turn == after.Turn || kept.Proof != launcherwire.ProofTurn {
-		t.Fatalf("the repeat of the stopped message after the next turn got %#v, want a turn of its own with its proof", kept)
-	}
-	wantEnd(kept.Turn, launcherwire.EndReasonCompleted)
-	if again, ok := first.turn(conversation, m, unshownPrompt).(launcherwire.TurnStarted); !ok || again.Turn != kept.Turn {
-		t.Errorf("one more repeat got %#v, want the turn %s that the message already had", again, kept.Turn)
-	}
+	wantItsTurn("after the next turn")
 	for _, text := range []string{unshownPrompt, waitingPrompt} {
 		if count := a.shows(t, conversation, text); count != 1 {
 			t.Errorf("the conversation shows %q %d times, want once", text, count)

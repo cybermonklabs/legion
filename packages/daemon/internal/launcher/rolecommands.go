@@ -15,14 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
-	"golang.org/x/sys/unix"
 )
 
 type roleCommand struct {
-	Argv []string
-	Env  []string
-	// Generation is the generation of the role this command belongs to. It is 0 for a command that
-	// the daemon asks for, which belongs to the generation that runs when it starts.
+	Argv       []string
+	Env        []string
 	Generation uint64
 	Directory  string
 	Stdout     io.Writer
@@ -41,14 +38,8 @@ var (
 
 const roleCommandsDir = "commands"
 
-// roleCommandHomeEnv names the directory one command of the role builds its own home and stage in.
-// The launcher makes it, so it can remove that one directory when that command ends, also while
-// other commands of the role still run. role-init takes it out of the environment before it starts
-// the command, so the command itself never reads it.
 const roleCommandHomeEnv = "LEGION_ROLE_COMMAND_HOME"
 
-// commandHome makes the directory this command of the role runs under, inside the directory that
-// holds the homes of the role's commands.
 func (m *manager) commandHome() (string, error) {
 	if m.cfg.RolesDir == "" {
 		return "", nil
@@ -64,7 +55,6 @@ func (m *manager) commandHome() (string, error) {
 	return own, nil
 }
 
-// clearCommandHome removes what one command of the role left in its own home.
 func (m *manager) clearCommandHome(home string) {
 	if home == "" {
 		return
@@ -84,11 +74,6 @@ func commandEnvironment(env []string) []string {
 	return kept
 }
 
-// clearCommandHomes removes the directory the homes of the role's commands stand in. It runs after
-// its own command has let its hold go, so the last command out takes the directory with it; a
-// command that still runs holds it. It reads the holds and removes the directory under the one
-// lock, and a command takes its hold before it makes its home under that directory, so the home of
-// a command that is starting cannot go with a command that is ending.
 func (m *manager) clearCommandHomes() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -127,14 +112,10 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// The hold comes before this command's own home: a command that holds its generation holds the
-	// directory the homes stand in as well, and the end of another command cannot take it away.
 	hold, err := m.holdRoleCommand(generation, cancel)
 	if err != nil {
 		return err
 	}
-	// The directory that holds the homes of the role's commands goes last, when no command holds it
-	// any longer, and this command's own directory goes before this command lets its hold go.
 	defer m.clearCommandHomes()
 	defer m.releaseRoleCommand(hold)
 	home, err := m.commandHome()
@@ -144,7 +125,10 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	defer m.clearCommandHome(home)
 	stdout, stderr := command.Stdout, command.Stderr
 	if stdout == nil || stderr == nil {
-		toLog, toLogErr := m.log.writers(m.role)
+		toLog, toLogErr := m.cfg.Stdout, m.stderr
+		if m.log != nil {
+			toLog, toLogErr = m.log.writers(m.role)
+		}
 		if stdout == nil {
 			stdout = toLog
 		}
@@ -173,14 +157,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		defer started()
 		group := cmd.Process.Pid
 		return awaitRoleCommand(ctx, command, func() error {
-			// A command that ended may have started processes of its own, and without namespaces
-			// nothing else ends them: the launcher holds no handle on them after its hold goes, and
-			// a later stop finds no command to cancel. They end with their group, here. The group
-			// is ended while the command itself is not reaped, so the group is still the command's
-			// own; a reaped leader's ID is free, and the kill could reach another process group.
-			awaitLeader(group)
-			_ = syscall.Kill(-group, syscall.SIGKILL)
-			waitErr := cmd.Wait()
+			waitErr := waitForGroup(cmd)
 			if waitErr == nil {
 				return nil
 			}
@@ -247,9 +224,6 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	})
 }
 
-// roleCommandEnded says how a command of the role ended, when it did not end well. Exit is the end
-// of the command itself, and is the same in a pod with namespaces and in one without. A caller that
-// acts on one exit code reads it with commandEnded, and asks in no other way.
 type roleCommandEnded struct {
 	Exit shimwire.LauncherExit
 	text string
@@ -257,7 +231,6 @@ type roleCommandEnded struct {
 
 func (e *roleCommandEnded) Error() string { return e.text }
 
-// commandEnded gives the end a command of the role came to, and says whether the error carries one.
 func commandEnded(err error) (shimwire.LauncherExit, bool) {
 	var ended *roleCommandEnded
 	if !errors.As(err, &ended) {
@@ -313,21 +286,6 @@ type roleCommandHold struct {
 	done       chan struct{}
 }
 
-// awaitLeader waits for the leader of a process group to end without reaping it, so that the group
-// still belongs to it. It returns at once once the leader is reaped.
-func awaitLeader(pid int) {
-	for {
-		var info unix.Siginfo
-		if err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil); !errors.Is(err, unix.EINTR) {
-			return
-		}
-	}
-}
-
-// holdRoleCommand holds the generation this command of the role belongs to, so that nothing says
-// the generation is over while the command runs. It refuses a command of a generation whose
-// commands have ended, and every command once the container's own stop has ended them all: such a
-// generation waits for no command any longer.
 func (m *manager) holdRoleCommand(generation uint64, cancel context.CancelFunc) (*roleCommandHold, error) {
 	hold := &roleCommandHold{generation: generation, cancel: cancel, done: make(chan struct{})}
 	m.mu.Lock()
@@ -342,7 +300,6 @@ func (m *manager) holdRoleCommand(generation uint64, cancel context.CancelFunc) 
 	return hold, nil
 }
 
-// holdsCommands says how many commands of the role hold a generation of it.
 func (m *manager) holdsCommands() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -356,10 +313,6 @@ func (m *manager) releaseRoleCommand(hold *roleCommandHold) {
 	close(hold.done)
 }
 
-// endRoleCommands ends the commands of one generation of the role and returns when nothing of them
-// runs. The generation 0 means every command of the role, which is what the container's own stop
-// ends. A command of a later generation is left alone: its own generation ends it. No command of an
-// ended generation starts afterwards, so nothing of it runs once this returns.
 func (m *manager) endRoleCommands(generation uint64) {
 	m.mu.Lock()
 	if m.commandsEnded == nil {

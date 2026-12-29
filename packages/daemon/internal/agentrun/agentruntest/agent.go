@@ -22,11 +22,13 @@ const Model = "claude-scripted-1"
 
 // Agent is the scripted agent. ConfigDir is the directory that Claude Code keeps its conversations
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
+// Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
 	ConfigDir string
 	Play      func(*Turn) Outcome
+	Refuse    func(prompt string) *acp.RequestError
 
 	mu       sync.Mutex
 	requests []Request
@@ -228,6 +230,12 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodSessionSetConfigOption:
 		l.reply(id, map[string]any{"configOptions": []any{}})
 	case acp.AgentMethodSessionPrompt:
+		if refuse := l.agent.Refuse; refuse != nil {
+			if refusal := refuse(textOf(asked.Prompt)); refusal != nil {
+				l.refuse(id, refusal)
+				return
+			}
+		}
 		l.turns.Go(func() {
 			turn := l.take("human", asked.Prompt)
 			if turn == nil {
@@ -440,6 +448,13 @@ func (t *Turn) Until(ready <-chan struct{}) {
 func (t *Turn) Hold() Outcome {
 	<-t.ctx.Done()
 	return Outcome{Stop: acp.StopReasonCancelled}
+}
+
+// Dismiss answers the prompt as cancelled while the turn still works. So does the adapter when a stop
+// comes before Claude Code has shown the prompt. The result of the turn follows with its outcome.
+func (t *Turn) Dismiss() {
+	t.live.reply(t.answer, map[string]any{"stopReason": acp.StopReasonCancelled})
+	t.answer = nil
 }
 
 func (t *Turn) end(outcome Outcome) {

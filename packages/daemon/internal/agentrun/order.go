@@ -29,6 +29,10 @@ func (r *runner) heard(signal Signal) {
 	if r.deaf {
 		return
 	}
+	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {
+		r.program.Ending(acp.PromptResponse{}, nil)
+		return
+	}
 	switch {
 	case signal.Idle:
 		r.leave()

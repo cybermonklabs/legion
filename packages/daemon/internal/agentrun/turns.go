@@ -18,6 +18,7 @@ const (
 	firstLook   = 100 * time.Millisecond
 	slowestLook = 2 * time.Second
 	cancelAgain = time.Second
+	missedLooks = 5
 )
 
 var errClosing = errors.New("the agent is being ended")
@@ -99,17 +100,23 @@ func (r *runner) tryAgain(ctx context.Context) {
 		}
 		changed := r.changed
 		retry, last := r.pending()
+		failed := r.failed
+		r.mu.Unlock()
 		if !retry.Due.IsZero() {
 			wait := time.Until(retry.Due)
 			if wait <= 0 {
-				if err := r.begin(r.another(last)); err != nil {
-					r.log.Error("the new try did not start", "error", err)
+				message, blocks := r.another(last, failed)
+				r.mu.Lock()
+				if now, end := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && end.Turn == last.Turn {
+					if err := r.begin(message, blocks); err != nil {
+						r.log.Error("the new try did not start", "error", err)
+					}
 				}
+				r.mu.Unlock()
 				wait = retryDelay
 			}
 			due = time.After(wait)
 		}
-		r.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return
@@ -128,12 +135,17 @@ func (r *runner) pending() (journal.Retry, journal.End) {
 	return retry, debt.End
 }
 
-func (r *runner) another(last journal.End) (message string, blocks []acp.ContentBlock) {
-	here := r.failed != nil && r.failed.id == last.Turn
-	if here && r.failed.message != "" && !r.failed.shown {
-		return r.failed.message, r.failed.blocks
+func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock) {
+	here := failed != nil && failed.id == last.Turn
+	if here && failed.message != "" && r.unsent(failed) {
+		return failed.message, failed.blocks
 	}
 	return "", failedPrompt(last.Error, !here && r.hasTask())
+}
+
+func (r *runner) unsent(t *turn) bool {
+	q := launcherwire.TurnRequest{Message: t.message, Blocks: t.blocks}
+	return r.absent(q, r.journal.Message(t.message))
 }
 
 func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcherwire.TurnAnswer, bool) {
@@ -155,7 +167,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 		if answer == nil && !had && known && r.free() && !r.owes() {
 			if blocks == nil {
 				r.mu.Unlock()
-				blocks = r.promptFor(q)
+				blocks, absent = r.promptFor(q), false
 				continue
 			}
 			switch err := r.begin(q.Message, blocks); {
@@ -181,6 +193,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 		case <-ctx.Done():
 			return nil, false
 		case <-changed:
+			blocks = nil
 		}
 	}
 }
@@ -202,10 +215,10 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 		return refused(launcherwire.RefusalOtherConversation)
 	case r.turn != nil && r.turn.message == q.Message:
 		return nil, true
-	case !known:
-		return nil, false
 	case message.State == journal.MessageStopped:
 		return refused(launcherwire.RefusalStopped)
+	case !known:
+		return nil, false
 	case r.turn == nil || r.turn.stopped:
 		return nil, false
 	}
@@ -220,13 +233,14 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) bool {
 	window := message.Window
 	if window.Conversation == "" {
-		return true
+		return message.State != journal.MessageStarted
 	}
 	r.mu.Lock()
 	t := r.unshown[q.Message]
 	runs := r.turn != nil && r.turn.id == message.Turn
+	took := t != nil && len(t.took) > 0
 	r.mu.Unlock()
-	if runs || t != nil && r.lookForPrompt(t) {
+	if runs || t != nil && r.lookForPrompt(t) || took {
 		return false
 	}
 	for _, sought := range []Sought{
@@ -370,8 +384,18 @@ func (r *runner) prove(id, message string) bool {
 }
 
 func (r *runner) watchPrompt(t *turn) {
+	missed := 0
 	for wait := firstLook; !r.lookForPrompt(t); wait = min(2*wait, slowestLook) {
-		if !t.lasts(r.life, wait) {
+		r.mu.Lock()
+		over := r.unshown[t.message] == t
+		r.mu.Unlock()
+		if over {
+			if missed++; missed == missedLooks {
+				r.log.Error("the program took the prompt of a message, and the conversation does not show it",
+					"turn", t.id, "message", t.message, "conversation", t.conversation)
+			}
+		}
+		if backoff.Sleep(r.life, wait) != nil {
 			return
 		}
 	}

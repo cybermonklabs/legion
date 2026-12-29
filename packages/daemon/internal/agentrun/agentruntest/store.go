@@ -73,6 +73,11 @@ func (s store) write(row map[string]any) {
 		panic(err)
 	}
 	defer func() { _ = file.Close() }()
+	if held, err := os.ReadFile(s.path()); err != nil {
+		panic(err)
+	} else if len(held) > 0 && held[len(held)-1] != '\n' {
+		line = append([]byte("\n"), line...)
+	}
 	if _, err := file.Write(append(line, '\n')); err != nil {
 		panic(err)
 	}
@@ -86,8 +91,8 @@ func (s store) rows() ([]row, error) {
 	var rows []row
 	for line := range bytes.Lines(data) {
 		var read row
-		if err := json.Unmarshal(line, &read); err != nil {
-			return nil, err
+		if json.Unmarshal(line, &read) != nil {
+			continue
 		}
 		rows = append(rows, read)
 	}
@@ -109,14 +114,19 @@ func (a *Agent) Shown(conversation string) []string {
 	return texts
 }
 
-// Put writes a message into the conversation, as an Envoy plugin does that gives a message to a
-// running turn, and gives the ID of its row.
+// Put writes a message into the conversation, as the Envoy plugin does that gives a message to a
+// running turn, and gives the ID of its row. Claude Code 2.1.355 wrote this row for a message that
+// the plugin sent with prompt.submit during a turn, and it names the plugin, not a person.
 func (a *Agent) Put(conversation, text string) string {
 	id := uuid.NewString()
 	store{directory: a.ConfigDir, conversation: conversation}.write(map[string]any{
-		"type":       "attachment",
-		"uuid":       id,
-		"attachment": map[string]any{"type": "queued_command", "prompt": written([]acp.ContentBlock{acp.TextBlock(text)}), "source_uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"}},
+		"type": "attachment",
+		"uuid": id,
+		"attachment": map[string]any{
+			"type": "queued_command", "prompt": text, "source_uuid": uuid.NewString(),
+			"delivery_id": uuid.NewString(), "commandMode": "prompt", "sentAs": "system",
+			"origin": map[string]any{"kind": "plugin", "name": "claude-envoy", "asUser": true},
+		},
 	})
 	return id
 }

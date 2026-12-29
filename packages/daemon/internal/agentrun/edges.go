@@ -187,9 +187,12 @@ type Program interface {
 //
 // Running says that the program began to work, and Idle that it stopped. Working says that the
 // message is a piece of work, which no idle program sends. Took is the ID that the program gave to a
-// prompt: when it takes that prompt, and again with the result that answers it. Result says that the
+// prompt: when it takes that prompt, and again with the result that answers it. From then on the
+// program has the prompt in its memory for as long as it lives, also when the conversation on the disk
+// does not show it, so the runner never gives it the same prompt again. Result says that the
 // program gave the result of the turn that runs. What follows before Idle is a late message of that
-// turn, unless it begins another turn.
+// turn, unless it begins another turn. A stop can end a turn before its result comes: when Took named
+// the prompt before that end, the result belongs to that turn, and changes and begins nothing.
 type Signal struct {
 	Running bool
 	Idle    bool
