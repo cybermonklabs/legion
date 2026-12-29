@@ -177,7 +177,6 @@ The three share one module, which pins their dependency versions, and one image;
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
-  `internal/dispatch/app` composes the API from its module list.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
 - A write that changes a comment, a message, an ask or a check result answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
@@ -655,6 +654,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
+  Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
 - Migration runners, and the auto-deployer's `schema_applied`, poll their session advisory key rather than waiting in a blocking statement: a waiting statement keeps a snapshot that a concurrent index build under the key may need to outlive.
   The broker uses a separate session key for non-transactional builds so an older broker can finish its transaction-key wait without holding that build behind its snapshot.
@@ -742,6 +743,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Dispatch's existing actor record keeps the subject session as author and the acting daemon in `act`.
   Ownership and reviewer readers credit the subject, not the daemon.
+
+- The secrets broker alone knows by which path a session takes its mail, `legacy` or `native` (`internal/cipher/sessionpath`): it stores the path, tells it to the session's program in the token answer, and gives the session's login at the hub the rights of the stored one.
+  Where it cannot read the path, or a later release stored a word that it does not know, it refuses the login and tells the program to try again, and never takes the session for one on `legacy`.
+  No setting changes a stored path; only the operator's or the move tool's request does, and each change is recorded.
+  A session's login ends at most ten minutes after the hub's own time of its request, and the hub asks before the path is read, so a change can say from when on no login judged by the path before it is left.
+  The end of every login, a service's too, is the hub's time plus the span that the auth service counts, never a time of the auth service's own clock, since the hub's clock ends the login.
+
+- The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
+  They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
+  The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
 
 ## Decisions
 

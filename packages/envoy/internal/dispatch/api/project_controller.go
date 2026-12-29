@@ -177,7 +177,7 @@ func refuseControllerWriter(_ *server, w http.ResponseWriter, r *http.Request, r
 				model.ScopePerson + " scope, can clear its controller"
 		}
 	}
-	writeError(w, r, rule.refusalCode(), message)
+	writeError(w, r, callerRuleRefusalCode(rule), message)
 }
 
 func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) (*string, bool) {
