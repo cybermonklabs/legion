@@ -9,8 +9,10 @@ from unittest import TestCase, main
 from bazel_patterns import RuleGraph
 
 from casecap.bun_timeouts import (
+    RuntimeModules,
     apply_bootstrap_bounds,
     command_timeout,
+    compare_imported_rows,
     compare_sources,
     config_values,
     graph_commands,
@@ -60,13 +62,13 @@ def _process_fixture_wrapper(source, *, name="processRowWithSetup"):
 
 
 class BunTimeoutTest(TestCase):
-    def parse(self, sources):
+    def parse(self, sources, *, module_facts=False):
         compiler = (
             Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
             if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
             else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         )
-        return parse_sources(sources, compiler)
+        return parse_sources(sources, compiler, module_facts=module_facts)
 
     def compare(self, base, head, measured=None, table_bounds=None):
         file = "test/control.test.ts"
@@ -453,6 +455,207 @@ class BunTimeoutTest(TestCase):
                     self.assertEqual(len(problems), 1, problems)
                     self.assertIn("rose from 5000 to 20000 ms", problems[0])
                     self.assertIn('"second"', problems[0])
+
+    def test_fixed_call_cannot_switch_to_a_higher_budget(self):
+        path = "test/callbacks.test.ts"
+        setup = dedent("""\
+            import { describe, test } from "bun:test";
+            function fast() { test("case", () => {}, 5_000); }
+            function slow() { test("case", () => {}, 20_000); }
+            const obj: any = {};
+            const key: string = "install";
+        """)
+        cases = (
+            ("plain member", "obj.install = {}", "obj.install()", True),
+            ("computed member", "obj.install = {}", "obj[key]()", True),
+            ("dynamic write", "obj[key] = {}", "obj.install()", True),
+            ("receiver assertion", "obj.install = {}", "obj!.install()", True),
+            ("callee assertion", "obj.install = {}", "obj.install!()", True),
+            ("optional receiver", "obj.install = {}", "obj?.install()", True),
+            ("optional call", "obj.install = {}", "obj.install?.()", True),
+            ("optional literal element", "obj.install = {}", 'obj?.["install"]()', True),
+            ("optional computed element", "obj.install = {}", "obj?.[key]?.()", True),
+            ("immutable member alias", "obj.install = {}; const run = obj.install", "run()", True),
+            ("receiver alias write", "const alias = obj; alias.install = {}", "obj.install()", True),
+            ("receiver alias read", "const alias = obj; obj.install = {}", "alias.install()", True),
+            ("mutable callable alias", "let run = fast; run = {}", "run()", True),
+            ("dynamic plus static write", "obj.install = fast; obj[key] = {}", "obj.install()", True),
+            ("runtime key plus static write",
+             'obj.install = fast; const selected = Bun.env.MEMBER ?? "install"; obj[selected] = {}',
+             "obj.install()", True),
+            ("disjoint sibling write", "obj.install = fast; obj.spare = {}", "obj.install()", False),
+        )
+        sources = {}
+        for label, preparation, call, _ in cases:
+            for selected in ("fast", "slow"):
+                body = f'{preparation.format(selected)};\ndescribe("same suite", () => {{ {call}; }});\n'
+                sources[label, selected] = [path, setup + body]
+        selector = setup + dedent("""\
+            obj.install = fast;
+            const selected = Bun.env.MEMBER ?? "spare";
+            obj[selected] = slow;
+            describe("same suite", () => { obj.install(); });
+        """)
+        sources["selector dependency", "fast"] = [path, selector]
+        sources["selector dependency", "slow"] = [path, selector.replace('"spare"', '"install"')]
+        writes = setup + dedent("""\
+            let run = fast;
+            run = slow;
+            run = fast;
+            describe("same suite", () => { run(); });
+        """)
+        sources["write order", "fast"] = [path, writes]
+        sources["write order", "slow"] = [path, writes.replace("run = slow;\nrun = fast;", "run = fast;\nrun = slow;")]
+        guard = setup + dedent("""\
+            obj.install = fast;
+            if (Bun.env.INSTALL) { obj.install = slow; } else {}
+            describe("same suite", () => { obj.install(); });
+        """)
+        sources["write branch", "fast"] = [path, guard]
+        sources["write branch", "slow"] = [
+            path, guard.replace("{ obj.install = slow; } else {}", "{} else { obj.install = slow; }"),
+        ]
+        for selected in ("fast", "slow"):
+            source = sources["runtime key plus static write", selected][1]
+            sources["within cap", selected] = [path, source.replace("20_000", "5_000")]
+        parsed = self.parse({f"{label} {arm}": value for (label, arm), value in sources.items()})
+        outcomes = [(label, refused) for label, _, _, refused in cases]
+        outcomes.extend((
+            ("selector dependency", True), ("write order", True),
+            ("write branch", True), ("within cap", False),
+        ))
+        for label, refused in outcomes:
+            before, after = (parsed[f"{label} {selected}"] for selected in ("fast", "slow"))
+            with self.subTest(call=label):
+                problems = list(after["problems"])
+                compare_sources(
+                    path, before["calls"], after["calls"], [], {}, problems,
+                    unresolved_sites=(before["unresolvedSites"], after["unresolvedSites"]),
+                )
+                if refused:
+                    self.assertTrue(problems)
+                    self.assertRegex(problems[0], r"UNKNOWN|5000 to 20000 ms")
+                    self.assertIn("same suite", problems[0])
+                else:
+                    self.assertEqual(problems, [])
+
+    def test_imported_callback_uses_the_prior_direct_row_budget(self):
+        path = "test/importer.test.ts"
+        gate = "test/gate.ts"
+        provider = "test/provider.ts"
+        target = "//test:importer"
+        imports = 'import { describe, test } from "bun:test";\n'
+        prior = imports + 'describe("same suite", () => { test("case", () => {}, 1_000); });'
+        importer = imports + 'import { run } from "./gate";\ndescribe("same suite", () => { run(); });'
+        declarations = dedent("""\
+            import { test } from "bun:test";
+            export function slow() { test("case", () => {}, 20_000); }
+            export function fast() { test("case", () => {}, 1_000); }
+            export function other() { test("another case", () => {}); }
+        """)
+        revisions = {
+            "prior": {path: prior},
+            "increase": {path: importer, gate: 'export { slow as run } from "./provider";', provider: declarations},
+            "equal": {path: importer, gate: 'export { fast as run } from "./provider";', provider: declarations},
+            "different row": {path: importer, gate: 'export { other as run } from "./provider";', provider: declarations},
+            "unbounded": {
+                path: importer,
+                gate: 'import { slow, fast } from "./provider"; export const run = Bun.env.SLOW ? slow : fast;',
+                provider: declarations,
+            },
+            "literal dynamic": {
+                path: imports + 'const helpers = await import("./provider");\ndescribe("same suite", () => { helpers.slow(); });',
+                provider: declarations,
+            },
+            "computed dynamic": {
+                path: imports + dedent("""\
+                    const modulePath = Bun.env.PROVIDER ?? "./provider";
+                    const helpers = await import(modulePath);
+                    describe("same suite", () => { helpers.slow(); });
+                """),
+                provider: declarations,
+            },
+        }
+        ids = {
+            (file, text): str(index)
+            for index, (file, text) in enumerate(dict.fromkeys(
+                entry for files in revisions.values() for entry in files.items()
+            ))
+        }
+        sources = {key: [file, text] for (file, text), key in ids.items()}
+        facts = self.parse(sources, module_facts=True)
+        parsed = self.parse(sources)
+
+        def revision(files):
+            entries = {file: ids[file, text] for file, text in files.items()}
+            graph = RuntimeModules(
+                {target: {path}}, files.keys(), {},
+                lambda paths: {file: files[file] for file in paths},
+                lambda texts: {file: facts[entries[file]] for file in texts},
+            )
+            return graph, {file: parsed[key] for file, key in entries.items()}, 5_000
+
+        before = revision(revisions["prior"])
+        for label, pattern in (
+            ("increase", "1000 to 20000 ms"),
+            ("equal", None),
+            ("different row", None),
+            ("unbounded", "UNKNOWN"),
+            ("literal dynamic", "1000 to 20000 ms"),
+            ("computed dynamic", "UNKNOWN"),
+        ):
+            with self.subTest(revision=label):
+                findings = []
+                compare_imported_rows(path, target, (before, revision(revisions[label])), findings)
+                if pattern:
+                    self.assertEqual(len(findings), 1)
+                    self.assertIn(pattern, findings[0])
+                else:
+                    self.assertEqual(findings, [])
+
+    def test_changed_opaque_binding_requires_a_budget_proof(self):
+        path = "test/opaque.test.ts"
+        source = dedent("""\
+            import { describe, test } from "bun:test";
+            function fast() { test("case", () => {}, 5_000); }
+            function slow() { test("case", () => {}, 20_000); }
+            function choose() { return Bun.env.OTHER ? fast : fast; }
+            const methods = Object.assign({}, { install: choose() });
+            describe("same suite", () => { methods.install(); });
+        """)
+        parsed = self.parse({
+            "base": [path, source],
+            "head": [path, source.replace("? fast :", "? slow :")],
+            "unrelated": [path, source + 'describe("another suite", () => {});'],
+        })
+        before = parsed["base"]
+        for label in ("head", "unrelated"):
+            with self.subTest(label=label):
+                after = parsed[label]
+                problems = list(after["problems"])
+                compare_sources(
+                    path, before["calls"], after["calls"], [], {}, problems,
+                    unresolved_sites=(before["unresolvedSites"], after["unresolvedSites"]),
+                )
+                if label == "head":
+                    self.assertEqual(len(problems), 1)
+                    self.assertIn("UNKNOWN", problems[0])
+                    self.assertIn("methods.install", problems[0])
+                else:
+                    self.assertEqual(problems, [])
+
+    def test_same_title_suite_deletion_reports_ambiguity(self):
+        imports = 'import { describe, test } from "bun:test";\n'
+        retired = 'describe("a", () => { test("low", () => {}, 1_000); });\n'
+        surviving = dedent("""\
+            function install(name: string) { test(name, () => {}, 20_000); }
+            describe("a", () => { install("kept"); });
+        """)
+        problems = self.compare(imports + retired + surviving, imports + surviving)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("1000 to 20000 ms", problems[0])
+        self.assertRegex(problems[0], r"ambiguous.*suite|suite.*ambiguous")
+        self.assertEqual(self.compare(imports + retired.replace('"a"', '"b"') + surviving, imports + surviving), [])
 
     def test_unresolved_helper_cannot_replace_a_lower_bound_row(self):
         path = "test/control.test.ts"

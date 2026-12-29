@@ -7,6 +7,92 @@ const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
 const retry = new Set(["retry", "repeat", "repeats"]);
 
+function moduleFacts(file, text) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const edges = new Set();
+  const dynamic = [];
+  const exported = [];
+  const imported = Object.create(null);
+  const localAliases = Object.create(null);
+  const opaque = new Set();
+  const moduleName = (node) => node && ts.isStringLiteralLike(node) ? node.text : null;
+  function visit(node) {
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) {
+      const clause = node.importClause;
+      const from = moduleName(node.moduleSpecifier);
+      if (clause?.name) imported[clause.name.text] = [from, "default"];
+      const binding = clause?.namedBindings;
+      if (binding && ts.isNamespaceImport(binding)) imported[binding.name.text] = [from, "*"];
+      let runtime = !clause || Boolean(clause.name);
+      if (binding && ts.isNamespaceImport(binding)) runtime = true;
+      if (binding && ts.isNamedImports(binding)) {
+        runtime ||= !binding.elements.length;
+        for (const item of binding.elements) {
+          if (item.isTypeOnly) continue;
+          imported[item.name.text] = [from, (item.propertyName ?? item.name).text];
+          runtime = true;
+        }
+      }
+      if (runtime && from !== null) edges.add(from);
+    } else if (ts.isExportDeclaration(node) && !node.isTypeOnly) {
+      const from = moduleName(node.moduleSpecifier);
+      const clause = node.exportClause;
+      let runtime = !clause || ts.isNamespaceExport(clause);
+      if (!clause) exported.push(["*", "*", from]);
+      else if (ts.isNamespaceExport(clause)) exported.push([clause.name.text, "*", from]);
+      else {
+        runtime = !clause.elements.length;
+        for (const item of clause.elements) {
+          if (item.isTypeOnly) continue;
+          exported.push([item.name.text, (item.propertyName ?? item.name).text, from]);
+          runtime = true;
+        }
+      }
+      if (runtime && from !== null) edges.add(from);
+    } else if (ts.isExportAssignment(node)) {
+      const name = ts.isIdentifier(node.expression) ? node.expression.text : "default";
+      exported.push(["default", name, null]);
+      if (name === "default" && !ts.isFunctionExpression(node.expression) && !ts.isArrowFunction(node.expression)) {
+        opaque.add(name);
+      }
+    } else if (ts.isCallExpression(node) && (
+      node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === "require")
+    )) {
+      const from = moduleName(node.arguments[0]);
+      if (from === null) dynamic.push(node.getText(source));
+      else edges.add(from);
+    }
+    ts.forEachChild(node, visit);
+  }
+  for (const statement of source.statements) {
+    const modifiers = ts.getCombinedModifierFlags(statement);
+    const isExported = modifiers & ts.ModifierFlags.Export;
+    const isDefault = modifiers & ts.ModifierFlags.Default;
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) {
+      if (isExported) {
+        const name = statement.name?.text ?? "default";
+        exported.push([isDefault ? "default" : name, name, null]);
+      }
+    } else if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name)) continue;
+        const name = declaration.name.text;
+        if (isExported) exported.push([name, name, null]);
+        const value = declaration.initializer;
+        const constant = statement.declarationList.flags & ts.NodeFlags.Const;
+        if (constant && value && ts.isIdentifier(value)) {
+          localAliases[name] = value.text;
+        } else if (!constant || !value || (!ts.isFunctionExpression(value) && !ts.isArrowFunction(value))) {
+          opaque.add(name);
+        }
+      }
+    }
+  }
+  visit(source);
+  return { edges: [...edges], dynamic, exported, imported, localAliases, opaque: [...opaque] };
+}
+
 function scan(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const program = ts.createProgram(
@@ -169,52 +255,104 @@ function scan(file, text) {
             .length > 0));
     return isFunction(title) ? 0 : !isFunction(body) && isFunction(third) ? 2 : 1;
   }
-  const assignedMembers = new Map();
+  function runtimeTarget(node) {
+    while (node && (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node))) {
+      node = node.expression;
+    }
+    return node;
+  }
   function memberName(node) {
     if (ts.isPropertyAccessExpression(node)) return node.name.text;
-    return ts.isElementAccessExpression(node) ? literalTitle(node.argumentExpression) : null;
+    if (!ts.isElementAccessExpression(node)) return null;
+    let key = runtimeTarget(node.argumentExpression);
+    const seen = new Set();
+    while (key && !seen.has(key)) {
+      seen.add(key);
+      const name = literalTitle(key);
+      if (name !== null) return name;
+      if (ts.isNumericLiteral(key)) return String(Number(key.text));
+      key = runtimeTarget(initializer(key));
+    }
+    return null;
   }
-  function memberBindings(node, assigning = false) {
-    const property = ts.isPropertyAccessExpression(node);
-    if (!property && !ts.isElementAccessExpression(node)) return [];
-    const member = property ? node.name : node.argumentExpression;
-    const name = memberName(node);
-    if (name === null) return types.getPropertiesOfType(types.getTypeAtLocation(node.expression));
-    const binding = symbol(member);
-    if (binding) return [binding];
-    const path = [name];
-    let base = node.expression;
-    while (!ts.isIdentifier(base)) {
-      if (ts.isParenthesizedExpression(base)) {
-        base = base.expression;
-        continue;
+  function memberPath(node, seen = new Set()) {
+    node = runtimeTarget(node);
+    if (!node) return;
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const receiver = memberPath(node.expression, seen);
+      if (receiver) return [receiver[0], [...receiver[1], memberName(node)]];
+    } else if (ts.isIdentifier(node)) {
+      const binding = symbol(node);
+      if (!binding || seen.has(binding)) return;
+      seen.add(binding);
+      const value = runtimeTarget(initializer(node));
+      if (value && (ts.isIdentifier(value) || ts.isPropertyAccessExpression(value) ||
+          ts.isElementAccessExpression(value))) {
+        return memberPath(value, seen);
       }
-      const part = memberName(base);
-      if (part === null) return [];
-      path.unshift(part);
-      base = base.expression;
+      return [binding, []];
     }
-    const receiver = symbol(base);
-    if (!receiver) return [];
-    const key = JSON.stringify(path);
-    let properties = assignedMembers.get(receiver);
-    if (assigning) {
-      properties ??= new Map();
-      if (!properties.has(key)) properties.set(key, {});
-      assignedMembers.set(receiver, properties);
-    }
-    const assigned = properties?.get(key);
-    return assigned ? [assigned] : [];
   }
   const memberWrites = new Map();
-  for (const { left, right } of writes) {
-    for (const binding of memberBindings(left, true)) {
-      const values = memberWrites.get(binding) ?? [];
-      values.push(right);
-      memberWrites.set(binding, values);
+  const identifierWrites = new Map();
+  for (const write of writes) {
+    const left = runtimeTarget(write.left);
+    if (ts.isIdentifier(left)) {
+      const binding = symbol(left);
+      if (binding) {
+        const values = identifierWrites.get(binding) ?? [];
+        values.push(write);
+        identifierWrites.set(binding, values);
+      }
+    } else if (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) {
+      const receiver = memberPath(left);
+      if (!receiver) continue;
+      const [binding, path] = receiver;
+      const properties = memberWrites.get(binding) ?? [];
+      properties.push({ path, write });
+      memberWrites.set(binding, properties);
     }
   }
-  function* resolveCallbacks(node, references = new Set(), escaped = false) {
+  function scopedWrites(node, evidence) {
+    const receiver = memberPath(node);
+    if (!receiver) return [];
+    const [binding, path] = receiver;
+    const candidates = [];
+    for (const { path: written, write } of memberWrites.get(binding) ?? []) {
+      const overlap = path.slice(0, written.length).every(
+        (part, index) => part === null || written[index] === null || part === written[index],
+      );
+      if (!overlap || written.length > path.length) continue;
+      evidence.writes.add(write);
+      evidence.possible ||= path.includes(null) || written.includes(null) || written.length < path.length;
+      if (written.length === path.length) candidates.push(write.right);
+      else evidence.unbounded = true;
+    }
+    evidence.possible ||= candidates.length > 1;
+    return candidates;
+  }
+  function literalMembers(node) {
+    const receiver = memberPath(node);
+    if (!receiver) return [];
+    const [binding, path] = receiver;
+    const declaration = binding.valueDeclaration;
+    let values = [declaration?.initializer];
+    for (let index = 0; index < path.length; index++) {
+      const members = [];
+      for (const value of values) {
+        const object = runtimeTarget(value);
+        if (!object || !ts.isObjectLiteralExpression(object)) continue;
+        for (const property of object.properties) {
+          if (path[index] === null || simple(property.name) === path[index]) members.push(property);
+        }
+      }
+      if (index === path.length - 1) return members;
+      values = members.map((member) => member.initializer);
+    }
+    return [];
+  }
+  function* resolveCallbacks(node, evidence, references = new Set(), escaped = false) {
+    if (evidence.runtime) node = runtimeTarget(node);
     while (node) {
       if (ts.isParenthesizedExpression(node)) {
         node = node.expression;
@@ -227,20 +365,29 @@ function scan(file, text) {
       if (references.has(node)) return;
       references.add(node);
       if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-        for (const binding of memberBindings(node)) {
-          const declaration = binding.valueDeclaration;
-          if (declaration && ts.isObjectLiteralExpression(declaration.parent)) {
-            const memberReferences = new Set(references);
-            memberReferences.add(declaration.name);
-            if (ts.isMethodDeclaration(declaration) && declaration.body)
-              yield { callback: declaration, references: memberReferences, escaped: true };
-            else if (ts.isPropertyAssignment(declaration))
-              yield* resolveCallbacks(declaration.initializer, memberReferences, true);
-            else if (ts.isShorthandPropertyAssignment(declaration))
-              yield* resolveCallbacks(declaration.name, new Set(references), true);
-          }
-          for (const value of memberWrites.get(binding) ?? [])
-            yield* resolveCallbacks(value, new Set(references), true);
+        const name = memberName(node);
+        const receiver = types.getTypeAtLocation(node.expression);
+        const properties = name === null
+          ? types.getPropertiesOfType(receiver)
+          : [types.getPropertyOfType(receiver, name)];
+        const declarations = new Set([
+          ...literalMembers(node),
+          ...properties.map((binding) => binding?.valueDeclaration),
+        ]);
+        evidence.possible ||= name === null;
+        for (const declaration of declarations) {
+          if (!declaration || !ts.isObjectLiteralExpression(declaration.parent)) continue;
+          const memberReferences = new Set(references);
+          memberReferences.add(declaration.name);
+          if (ts.isMethodDeclaration(declaration) && declaration.body)
+            yield { callback: declaration, references: memberReferences, escaped: true };
+          else if (ts.isPropertyAssignment(declaration))
+            yield* resolveCallbacks(declaration.initializer, evidence, memberReferences, true);
+          else if (ts.isShorthandPropertyAssignment(declaration))
+            yield* resolveCallbacks(declaration.name, evidence, new Set(references), true);
+        }
+        for (const value of scopedWrites(node, evidence)) {
+          yield* resolveCallbacks(value, evidence, new Set(references), true);
         }
         return;
       }
@@ -254,6 +401,18 @@ function scan(file, text) {
       escaped ||= Boolean(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export);
       if (ts.isFunctionDeclaration(declaration) && declaration.body) {
         yield { callback: declaration, references, escaped };
+      }
+      const assignments = identifierWrites.get(binding);
+      if (assignments) {
+        evidence.possible = true;
+        for (const write of assignments) references.add(write.left);
+        for (const write of assignments) {
+          evidence.writes.add(write);
+          yield* resolveCallbacks(write.right, evidence, new Set(references), true);
+        }
+        if (ts.isVariableDeclaration(declaration) && declaration.initializer) {
+          yield* resolveCallbacks(declaration.initializer, evidence, references, true);
+        }
         return;
       }
       node = initializer(node);
@@ -297,11 +456,11 @@ function scan(file, text) {
     if (api && !described) continue;
     const expression = described ? node.arguments[callbackIndex(node.arguments)] : node.expression;
     const counted = new Set();
-    let resolved = false;
-    for (const { callback, references, escaped } of resolveCallbacks(expression)) {
-      resolved = true;
+    const evidence = { runtime: !described, writes: new Set(), possible: false, unbounded: false };
+    const targets = [...resolveCallbacks(expression, evidence)];
+    for (const { callback, references, escaped } of targets) {
       if (described && references.size === 0) inlineSuites.set(callback, api === "describe");
-      if (escaped || (described && suite === null)) escapedCallbacks.add(callback);
+      if (escaped || evidence.possible || (described && suite === null)) escapedCallbacks.add(callback);
       if ((!described || suite !== null) && !counted.has(callback)) {
         const uses = callers.get(callback) ?? [];
         uses.push({ node, suite });
@@ -318,7 +477,9 @@ function scan(file, text) {
         }
       }
     }
-    if (!resolved) unresolvedCalls.push({ node, suite });
+    if (!targets.length || evidence.possible || evidence.unbounded) {
+      unresolvedCalls.push({ node, suite, expression, evidence, unbounded: !targets.length || evidence.unbounded });
+    }
   }
   function findOtherUses(node) {
     if (ts.isExportSpecifier(node)) {
@@ -343,6 +504,56 @@ function scan(file, text) {
     ts.forEachChild(node, findOtherUses);
   }
   if (callbackBindings.size) findOtherUses(source);
+  const registrationOwners = new Set();
+  function selectionEvidence(expression, reachingWrites) {
+    const nodes = new Set();
+    const branches = new Map();
+    function include(node) {
+      if (!node || nodes.has(node)) return;
+      nodes.add(node);
+      visit(node);
+    }
+    function visit(node) {
+      if (ts.isTypeNode(node)) return;
+      if (ts.isIdentifier(node)) {
+        const binding = symbol(node);
+        const declaration = binding?.valueDeclaration;
+        if (declaration && ts.isVariableDeclaration(declaration)) include(declaration.initializer);
+        if (declaration && ts.isFunctionDeclaration(declaration) && !registrationOwners.has(declaration)) {
+          include(declaration);
+        }
+        for (const write of identifierWrites.get(binding) ?? []) include(write);
+      }
+      ts.forEachChild(node, visit);
+    }
+    for (const write of reachingWrites) {
+      include(write);
+      const arms = [];
+      for (let child = write, parent = write.parent; parent; child = parent, parent = parent.parent) {
+        if (ts.isIfStatement(parent)) {
+          include(parent.expression);
+          arms.push(child === parent.elseStatement ? "else" : "then");
+        } else if (ts.isConditionalExpression(parent)) {
+          include(parent.condition);
+          arms.push(child === parent.whenFalse ? "false" : "true");
+        } else if (ts.isIterationStatement(parent, false) || ts.isSwitchStatement(parent)) {
+          include(parent.condition ?? parent.expression);
+        } else if (ts.isCaseClause(parent)) {
+          include(parent.expression);
+        } else if (ts.isFunctionLike(parent) || parent === source) {
+          break;
+        } else if (ts.isBinaryExpression(parent) && child === parent.right &&
+            [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken]
+              .includes(parent.operatorToken.kind)) {
+          include(parent.left);
+        }
+      }
+      if (arms.length) branches.set(write, arms);
+    }
+    if (expression) visit(expression);
+    return JSON.stringify([...nodes].sort((left, right) => left.pos - right.pos)
+      .map((node) => branches.has(node) ? [node.getText(source), branches.get(node)] : node.getText(source)));
+  }
   const unresolved = { scopes: [], unknown: true };
   const knownRoot = { scopes: [[]], unknown: false };
   const noCallers = { scopes: [], unknown: false };
@@ -368,6 +579,59 @@ function scan(file, text) {
     const result = { scopes, unknown };
     if (!unknown) callerScopes.set(owner, result);
     return result;
+  }
+  function routeOwners(node, seen = new Set()) {
+    const owner = enclosingFunction(node);
+    if (!owner || seen.has(owner)) return [];
+    seen.add(owner);
+    const names = new Set();
+    if (ts.isFunctionDeclaration(owner) && owner.parent === source) {
+      names.add(owner.name?.text ?? "default");
+    } else if (ts.isVariableDeclaration(owner.parent) && owner.parent.parent.parent.parent === source) {
+      const name = simple(owner.parent.name);
+      if (name !== null) names.add(name);
+    }
+    for (const { node: caller } of callers.get(owner) ?? []) {
+      for (const name of routeOwners(caller, seen)) names.add(name);
+    }
+    return [...names];
+  }
+  function* importedTargets(expression, seen = new Set()) {
+    const node = runtimeTarget(expression);
+    if (!node || seen.has(node)) return;
+    seen.add(node);
+    const module = ts.isAwaitExpression(node) ? node.expression : node;
+    if (ts.isCallExpression(module) && (
+      module.expression.kind === ts.SyntaxKind.ImportKeyword || simple(module.expression) === "require"
+    )) {
+      yield [literalTitle(module.arguments[0]) ?? "", "*"];
+    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      for (const receiver of importedTargets(node.expression, seen)) {
+        if (receiver[1] === "*") yield [receiver[0], memberName(node) ?? "*"];
+      }
+    } else if (ts.isConditionalExpression(node)) {
+      yield* importedTargets(node.whenTrue, seen);
+      yield* importedTargets(node.whenFalse, seen);
+    } else if (ts.isIdentifier(node)) {
+      const binding = symbol(node);
+      const declaration = binding?.declarations?.[0];
+      if (!declaration) return;
+      if (ts.isImportSpecifier(declaration)) {
+        const clause = declaration.parent.parent;
+        if (!declaration.isTypeOnly && !clause.isTypeOnly) {
+          yield [simple(clause.parent.moduleSpecifier), (declaration.propertyName ?? declaration.name).text];
+        }
+      } else if (ts.isNamespaceImport(declaration)) {
+        if (!declaration.parent.isTypeOnly) yield [simple(declaration.parent.parent.moduleSpecifier), "*"];
+      } else if (ts.isImportClause(declaration)) {
+        if (!declaration.isTypeOnly) yield [simple(declaration.parent.moduleSpecifier), "default"];
+      } else if (ts.isVariableDeclaration(declaration)) {
+        yield* importedTargets(declaration.initializer, seen);
+        for (const write of identifierWrites.get(binding) ?? []) {
+          yield* importedTargets(write.right, seen);
+        }
+      }
+    }
   }
   const functionOccurrences = new Map();
   function opaqueFunctionPath(context) {
@@ -549,6 +813,7 @@ function scan(file, text) {
     const literal = spreadRaw === undefined ? literalOf(operand) : null;
     const resolved = spreadRaw === undefined ? resolvedOf(operand) : null;
     const scope = kind === "row" || kind === "hook" ? scopesAt(node) : noCallers;
+    if (kind === "row" || kind === "hook") registrationOwners.add(enclosingFunction(node));
     calls.push({
       kind,
       table,
@@ -557,6 +822,7 @@ function scan(file, text) {
       registrationName: kind === "hook" ? root : kind === "row" && !table ? titleText : null,
       callerScopes: scope.scopes.map((suite) => suite.map(([title]) => title)),
       callerSites: scope.scopes,
+      routeOwners: kind === "row" ? routeOwners(node) : [],
       suitePlacement: JSON.stringify(placement),
       unknownCaller: scope.unknown,
       registrationContext,
@@ -573,16 +839,42 @@ function scan(file, text) {
   inspect(source);
   const unresolvedSites = [];
   if (calls.some((call) => call.kind === "row" && call.unknownCaller)) {
-    for (const { node, suite } of unresolvedCalls) {
-      for (const scope of scopesAt(node).scopes) {
-        unresolvedSites.push([suite === null ? scope : [...scope, suite], node.getText(source)]);
+    for (const { node, suite, expression, evidence, unbounded } of unresolvedCalls) {
+      const scopes = scopesAt(node).scopes;
+      if (!scopes.length) continue;
+      const selection = selectionEvidence(expression, evidence.writes);
+      for (const scope of scopes) {
+        unresolvedSites.push([
+          suite === null ? scope : [...scope, suite], node.getText(source), selection, unbounded,
+        ]);
       }
     }
+  }
+  const importedCalls = [];
+  for (const { node, suite, expression, evidence } of unresolvedCalls) {
+    const scopes = scopesAt(node).scopes;
+    const owners = routeOwners(node);
+    if (!scopes.length && !owners.length) continue;
+    const targets = [...new Map(
+      [...importedTargets(expression)].filter(([from]) => from !== "bun:test")
+        .map((target) => [JSON.stringify(target), target]),
+    ).values()];
+    if (!targets.length) continue;
+    importedCalls.push({
+      targets,
+      owners,
+      scopes: scopes.map((scope) => suite === null ? scope : [...scope, suite]),
+      expression: expression.getText(source),
+      evidence: selectionEvidence(expression, evidence.writes),
+      name: literalTitle(node.arguments[0]),
+      line: lineOf(node),
+    });
   }
   return {
     calls,
     problems,
     unresolvedSites,
+    importedCalls,
     staticRows: computedNames
       ? null
       : calls.filter((call) => call.kind === "row").map((call) => call.id),
@@ -591,6 +883,8 @@ function scan(file, text) {
 
 process.stdout.write(
   JSON.stringify(
-    Object.fromEntries(Object.entries(input).map(([key, [file, text]]) => [key, scan(file, text)]))
+    Object.fromEntries(Object.entries(input).map(([key, [file, text]]) => [
+      key, (process.argv[3] === "module-facts" ? moduleFacts : scan)(file, text),
+    ]))
   )
 );

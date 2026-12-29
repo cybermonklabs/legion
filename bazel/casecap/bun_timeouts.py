@@ -148,11 +148,14 @@ def inherited_default(words, limit, preloads, ids, scanned, *, historical=False)
     return limit
 
 
-def parse_sources(sources, compiler):
+def parse_sources(sources, compiler, *, module_facts=False):
     if not sources:
         return {}
+    command = ["node", str(CHECKER / "bun-timeout-ast.cjs"), str(compiler)]
+    if module_facts:
+        command.append("module-facts")
     raw = subprocess.check_output(
-        ["node", str(CHECKER / "bun-timeout-ast.cjs"), str(compiler)],
+        command,
         input=json.dumps(sources), text=True,
     )
     return json.loads(raw)
@@ -201,7 +204,7 @@ def source_candidates():
     return set(result.stdout.rstrip("\0").split("\0")) - {""}
 
 
-def syntax_inputs(old_files, old, head):
+def syntax_inputs(old_files, old, head, *, module_sources=()):
     paths = old.keys() | head.keys()
     result, before, after = {}, {}, {}
     for path in paths:
@@ -210,11 +213,286 @@ def syntax_inputs(old_files, old, head):
         current = head.get(path)
         prior = old.get(path, current if path in old_files else None)
         for rev, text, ids in (("base", prior, before), ("head", current, after)):
-            if text is not None and ("bun:test" in text or "setDefaultTimeout" in text or "jest.setTimeout" in text):
+            if text is not None and (path in module_sources or "bun:test" in text or "setDefaultTimeout" in text or "jest.setTimeout" in text):
                 unique = path if prior == current else f"{rev}:{path}"
                 result[unique] = [path, text]
                 ids[path] = unique
     return result, before, after
+
+
+_MODULE_SUFFIXES = (".tsx", ".ts", ".jsx", ".js", ".mts", ".cts", ".mjs", ".cjs")
+
+
+def module_path(importer, specifier, tracked, exports):
+    if specifier.startswith(("./", "../")):
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(importer), specifier))
+    elif specifier in exports:
+        path = exports[specifier]
+    else:
+        return None
+    stem, suffix = posixpath.splitext(path)
+    candidates = [path]
+    if suffix in (".js", ".jsx", ".mjs", ".cjs"):
+        candidates.append(stem + {".js": ".ts", ".jsx": ".tsx", ".mjs": ".mts", ".cjs": ".cts"}[suffix])
+    if not SOURCE.search(path):
+        candidates.extend(path + extension for extension in _MODULE_SUFFIXES)
+        candidates.extend(f"{path}/index{extension}" for extension in _MODULE_SUFFIXES)
+    return next((candidate for candidate in candidates if candidate in tracked), None)
+
+
+def graph_closure(roots, edges):
+    seen = set()
+    queue = list(roots)
+    while queue:
+        path = queue.pop()
+        if path not in seen:
+            seen.add(path)
+            queue.extend(edges.get(path, ()))
+    return seen
+
+
+class RuntimeModules:
+    def __init__(self, roots, tracked, exports, read, parse_facts):
+        self.roots = roots
+        self.packages = {self.package_name(name) for name in exports}
+        self.facts = {}
+        self.edges = {}
+        self.stamps = {}
+        self.parents = defaultdict(set)
+        self.bindings = {}
+        pending = set().union(*roots.values())
+        while pending:
+            text = read(pending)
+            facts = parse_facts(text)
+            if set(facts) != pending:
+                raise ValueError(f"UNKNOWN: cannot read tracked Bun module {min(pending - facts.keys())}")
+            self.facts.update(facts)
+            self.stamps.update({path: hashlib.sha256(source.encode()).digest() for path, source in text.items()})
+            for path, info in facts.items():
+                self.edges[path] = {
+                    name: module_path(path, name, tracked, exports) for name in info["edges"]
+                }
+            pending = set()
+            for path in facts:
+                for provider in self.edges[path].values():
+                    if provider is not None:
+                        self.parents[provider].add(path)
+                        if provider not in self.facts:
+                            pending.add(provider)
+
+        self.dependencies = {
+            path: tuple(provider for provider in imports.values() if provider is not None)
+            for path, imports in self.edges.items()
+        }
+        self.registration_paths = graph_closure(
+            (path for path, imports in self.edges.items() if "bun:test" in imports or self.facts[path]["dynamic"]),
+            self.parents,
+        )
+
+    @staticmethod
+    def package_name(specifier):
+        return "/".join(specifier.split("/")[:2]) if specifier.startswith("@") else specifier.partition("/")[0]
+
+    def reachable(self, target):
+        return graph_closure(self.roots.get(target, ()), self.dependencies)
+
+    def local_specifier(self, specifier):
+        return not specifier or specifier.startswith(("./", "../")) or self.package_name(specifier) in self.packages
+
+    def unresolved_evidence(self, path):
+        return tuple((source, self.stamps[source]) for source in sorted(graph_closure((path,), self.dependencies)))
+
+    def terminal(self, path, name, visiting=frozenset()):
+        key = path, name
+        if key in self.bindings:
+            return self.bindings[key]
+        if key in visiting or path not in self.facts or name == "*":
+            return None
+        info = self.facts[path]
+        explicit = [(local, specifier) for exported, local, specifier in info["exported"] if exported == name]
+        if len(explicit) == 1:
+            local, specifier = explicit[0]
+            if specifier is None:
+                aliases = set()
+                while local in info["localAliases"] and local not in aliases:
+                    aliases.add(local)
+                    local = info["localAliases"][local]
+                if local in info["imported"]:
+                    specifier, local = info["imported"][local]
+            if specifier is None:
+                result = None if local in info["opaque"] else (path, local)
+            else:
+                result = self.terminal(self.edges[path].get(specifier), local, visiting | {key})
+        elif not explicit and name != "default":
+            candidates = {
+                self.terminal(self.edges[path].get(specifier), name, visiting | {key})
+                for exported, _, specifier in info["exported"] if exported == "*"
+            } - {()}
+            result = next(iter(candidates)) if len(candidates) == 1 else (None if candidates else ())
+        else:
+            result = None if explicit else ()
+        if result is not None:
+            self.bindings[key] = result
+        return result
+
+
+def compare_imported_rows(path, target, revisions, problems):
+    def collect(source, targets, revision, seen=frozenset()):
+        modules, parsed, default, previous = revision
+        rows = defaultdict(list)
+        evidence = []
+        for specifier, name in targets:
+            provider = modules.edges.get(source, {}).get(specifier)
+            if provider is None and not modules.local_specifier(specifier):
+                continue
+            terminal = modules.terminal(provider, name)
+            if terminal:
+                evidence.append(terminal)
+                if terminal not in seen:
+                    for identity, values in envelope(terminal, revision, seen | {terminal}, evidence).items():
+                        rows[identity].extend(values)
+                else:
+                    evidence.append(None)
+            elif provider in modules.registration_paths or provider is None:
+                evidence.append(None)
+                if provider is not None:
+                    evidence.append(modules.unresolved_evidence(provider))
+        return rows, evidence
+
+    def envelope(binding, revision, seen, evidence):
+        _, parsed, default, previous = revision
+        source, owner = binding
+        data = parsed.get(source, {})
+        rows = defaultdict(list)
+        for call, value in effective(data.get("calls", ()), default, target, previous=previous):
+            if call["kind"] == "row" and owner in call["routeOwners"]:
+                identity = tuple(json.loads(call["key"])[:-1])
+                rows[identity].append(value if call["resolved"] is None else call["resolved"])
+        for call in data.get("importedCalls", ()):
+            if owner in call["owners"]:
+                nested, route = collect(source, call["targets"], revision, seen)
+                evidence.extend(route)
+                for identity, values in nested.items():
+                    rows[identity].extend(values)
+        return rows
+
+    def sites(revision):
+        _, parsed, _, _ = revision
+        for call in parsed.get(path, {}).get("importedCalls", ()):
+            rows, evidence = collect(path, call["targets"], revision)
+            if not rows and None not in evidence:
+                continue
+            scopes = [suite_keys(tuple(map(tuple, scope)))[1] for scope in call["scopes"]]
+            locator = tuple(scopes) or tuple(call["owners"])
+            yield (locator, call["name"] or call["expression"]), ({
+                identity: sorted(values) for identity, values in rows.items()
+            }, evidence, call)
+
+    def direct_rows(revision, previous):
+        _, parsed, default = revision
+        direct = defaultdict(list)
+        for row, value in effective(parsed.get(path, {}).get("calls", ()), default, target, previous=previous):
+            if row["kind"] != "row" or row["table"] or row["registrationContext"] is not None:
+                continue
+            for scope in caller_occurrences(row):
+                direct[suite_keys(scope)[1], row["registrationName"]].append(value)
+        return direct
+
+    def limits_at(direct, scopes, names):
+        return [value for scope in scopes for name in names for value in direct.get((scope, name), ())]
+
+    before, after = revisions
+    prior = defaultdict(list)
+    prior_direct, current_direct = direct_rows(before, True), direct_rows(after, False)
+    for key, entry in sites((*before, True)):
+        prior[key].append(entry)
+    for key, (rows, evidence, call) in sites((*after, False)):
+        possibilities = prior.get(key, ())
+        scopes = tuple(suite_keys(tuple(map(tuple, scope)))[1] for scope in call["scopes"])
+        direct_limits = {
+            identity: limits_at(prior_direct, scopes, {None, identity[-1], call["name"]})
+            for identity in rows
+        }
+        displaced_row = any(
+            scope in scopes and (call["name"] is None or name in (None, call["name"]))
+            and len(limits) > len(current_direct.get((scope, name), ()))
+            for (scope, name), limits in prior_direct.items()
+        )
+        if not possibilities and not any(direct_limits.values()) and not (None in evidence and displaced_row):
+            continue
+        if possibilities and all(
+            (old_rows, old_route, old_call["evidence"], old_call["targets"]) ==
+            (rows, evidence, call["evidence"], call["targets"])
+            for old_rows, old_route, old_call in possibilities
+        ):
+            continue
+        bindings = ", ".join(
+            f"{name} from {specifier or '<computed module>'!r}" for specifier, name in call["targets"]
+        )
+        where = f"{path}:{call['line']}: Bun callback {call['expression']} ({bindings})"
+        if None in evidence or any(None in old_route for _, old_route, _ in possibilities):
+            problems.append(f"{where}: UNKNOWN: cannot bound the changed imported callback")
+            continue
+        for identity, limits in rows.items():
+            allowed = direct_limits[identity] + [
+                min(old_rows.get(identity, [before[2]])) for old_rows, _, _ in possibilities
+            ]
+            if not allowed:
+                continue
+            ceiling = min(allowed)
+            if max(limits) > ceiling:
+                problems.append(f"{where}: row {json.dumps(identity, ensure_ascii=False)} timeout rose from {ceiling} to {max(limits)} ms")
+
+
+def prepare_runtime_modules(base, compiler, file_commands, before, after, changed):
+    old_files, old_text, old_exports = before
+    head_files, head_text, head_exports = after
+    observed = {}
+
+    def parse_facts(texts):
+        missing = {path: [path, text] for path, text in texts.items() if (path, text) not in observed}
+        for path, info in parse_sources(missing, compiler, module_facts=True).items():
+            observed[path, texts[path]] = info
+        return {path: observed[path, text] for path, text in texts.items()}
+
+    def read_head(paths):
+        head_text.update({path: Path(path).read_text() for path in paths - head_text.keys() if Path(path).is_file()})
+        return {path: head_text[path] for path in paths if path in head_text}
+
+    def read_old(paths):
+        missing = paths - old_text.keys()
+        old_text.update(read_head((missing & head_files) - changed))
+        old_text.update(git_files(base, missing - old_text.keys()))
+        return {path: old_text[path] for path in paths}
+
+    old_roots, head_roots = {}, {}
+    old_sources = {path for path in old_files if SOURCE.search(path)}
+    head_sources = {path for path in head_files if SOURCE.search(path)}
+    for target, directory, words, old_dir, old_words, _, _, members, old_preloads, head_preloads in file_commands:
+        old_roots[target] = (old_sources & set(old_preloads)) | {
+            path for path in members & old_sources if applies(path, old_dir, old_words)
+        }
+        head_roots[target] = (head_sources & set(head_preloads)) | {
+            path for path in members & head_sources if applies(path, directory, words)
+        }
+    old_modules = RuntimeModules(old_roots, old_sources, old_exports, read_old, parse_facts)
+    head_modules = RuntimeModules(head_roots, head_sources, head_exports, read_head, parse_facts)
+    graph_paths = old_modules.facts.keys() | head_modules.facts.keys()
+    modified = graph_paths & changed
+    modified.update(path for path in graph_paths if old_modules.edges.get(path) != head_modules.edges.get(path))
+    impacted = graph_closure(modified, old_modules.parents) | graph_closure(modified, head_modules.parents)
+    affected = {}
+    selected = set()
+    for target in head_roots:
+        reachable = old_modules.reachable(target) | head_modules.reachable(target)
+        if not reachable & impacted:
+            continue
+        affected[target] = reachable & impacted
+        selected.update(reachable)
+    if selected:
+        read_old(selected & old_sources)
+        read_head(selected & head_sources)
+    return old_modules, head_modules, affected, selected
 
 
 def build_calls(source):
@@ -393,23 +671,54 @@ def title_occurrences(scopes):
 
 
 def new_unresolved_suites(before, after):
-    old_sites, new_sites = (
-        Counter((tuple(map(tuple, scope)), expression) for scope, expression in sites)
-        for sites in (before, after)
-    )
+    def occurrences(sites):
+        return Counter(
+            (tuple(map(tuple, scope)), expression, evidence, unbounded)
+            for scope, expression, evidence, unbounded in sites
+        )
+
+    old_sites, new_sites = map(occurrences, (before, after))
     old_titles, new_titles = (
-        Counter((suite_keys(scope)[1], expression) for scope, expression in sites)
-        for sites in (before, after)
+        Counter((suite_keys(scope)[1], expression, evidence, unbounded)
+                for scope, expression, evidence, unbounded in sites.elements())
+        for sites in (old_sites, new_sites)
     )
+    old_expressions = {(suite_keys(scope)[1], expression) for scope, expression, _, _ in old_sites}
     added_titles = new_titles - old_titles
-    suites = set()
-    for scope, expression in new_sites - old_sites:
+    suites = defaultdict(list)
+    for scope, expression, evidence, unbounded in new_sites - old_sites:
         position, title, titled_position = suite_keys(scope)
-        if (title, expression) in added_titles:
-            suites.update((position, title))
-        else:
-            suites.add(titled_position)
+        changed_selection = (
+            (title, expression) in old_expressions
+            and (title, expression, evidence, unbounded) not in old_titles
+        )
+        keys = (position, title) if (title, expression, evidence, unbounded) in added_titles else (titled_position,)
+        for key in keys:
+            suites[key].append((scope, expression, unbounded, changed_selection, evidence))
     return suites
+
+
+def unresolved_ceiling(call, scopes, selections, unlocated, prior, before_map, previous):
+    name = call.get("registrationName")
+    ceiling = previous
+    cause = None
+    for item, selection in selections:
+        if name is not None and item.get("registrationName") not in (name, None):
+            continue
+        value = before_map[site(item)]
+        if value < ceiling:
+            ceiling, cause = value, selection
+    if unlocated is not None and not scopes:
+        # A changed opaque selector can have no proven edge to any of the rows it
+        # could register. Use the lower compatible prior limit in that case.
+        values = [
+            before_map[site(item)]
+            for item in prior
+            if item["kind"] == "row" and (name is None or item.get("registrationName") in (name, None))
+        ]
+        if values and min(values) < ceiling:
+            ceiling, cause = min(values), unlocated
+    return ceiling, cause
 
 
 def fixture_family(path, call):
@@ -445,8 +754,17 @@ def compare_sources(
                 prior_suites[item["kind"], position].append(item)
                 prior_suites[item["kind"], titled_position].append(item)
     prior_rows_at_unresolved_sites = [
-        item for suite in suites_with_new_unresolved_calls for item in prior_suites.get(("row", suite), ())
+        (item, selection)
+        for suite, selections in suites_with_new_unresolved_calls.items()
+        for item in prior_suites.get(("row", suite), ())
+        for selection in selections
     ]
+    unlocated = next((
+        selection
+        for selections in suites_with_new_unresolved_calls.values()
+        for selection in selections
+        if selection[2] and selection[3] and selection[4] != "[]"
+    ), None)
     families = [fixture_family(path, call) for call in current]
     family_counts = Counter(families)
     for call, family in zip(current, families, strict=True):
@@ -504,6 +822,7 @@ def compare_sources(
             value = after_map[key]
             previous = before_map[key] if old else after
             scope_detail = ""
+            unknown_detail = ""
             if fixture_bound is not None:
                 previous = min(previous, fixture_bound) if old else fixture_bound
             elif certified_table is not None:
@@ -512,11 +831,16 @@ def compare_sources(
                 if new_unknown or fixture_limit is not None:
                     previous = min(previous, after, DEFAULT_MS)
                 if call["kind"] == "row" and call.get("unknownCaller"):
-                    prior_bounds = (
-                        before_map[site(item)] for item in prior_rows_at_unresolved_sites
-                        if name is None or item.get("registrationName") in (name, None)
+                    ceiling, selection = unresolved_ceiling(
+                        call, scopes, prior_rows_at_unresolved_sites, unlocated, prior, before_map, previous,
                     )
-                    previous = min([previous, *prior_bounds])
+                    if value > ceiling and selection is not None:
+                        previous = ceiling
+                        scope, expression, unbounded, changed_selection, _ = selection
+                        titles = [title for title, _, _ in scope]
+                        scope_detail = f" in suite {json.dumps(titles, ensure_ascii=False)}"
+                        if unbounded and changed_selection:
+                            unknown_detail = f"UNKNOWN: cannot bound callback {expression}; "
                 for scope in sorted(added_scopes):
                     position, title, titled_position = suite_keys(scope)
                     new_title = title in added_titles
@@ -532,6 +856,12 @@ def compare_sources(
                         previous = ceiling
                         titles = [title for title, _, _ in scope]
                         scope_detail = f" in suite {json.dumps(titles, ensure_ascii=False)}"
+                        if any(
+                            [title for title, _, _ in earlier] == titles
+                            and suite_keys(earlier)[1] != title
+                            for earlier in prior_scopes
+                        ):
+                            scope_detail += " with ambiguous suite identity"
             allowed = (
                 max(caps.get((target, *call["id"]), [0]))
                 if call["kind"] == "row" and call.get("registrationContext") is None and not call.get("unknownCaller")
@@ -543,7 +873,7 @@ def compare_sources(
             old_table = old and old["table"] and call["table"]
             unlisted = call["kind"] == "row" and value > allowed and not (legacy or old_table or certified_table is not None)
             if value > previous or (bound is not None and value > MAX_MS and (call["kind"] == "default" or unlisted)):
-                problems.append(f"{where}: timeout rose from {previous} to {value} ms or is not listed{scope_detail}")
+                problems.append(f"{where}: {unknown_detail}timeout rose from {previous} to {value} ms or is not listed{scope_detail}")
                 break
 
 
@@ -811,7 +1141,21 @@ def check(graph, scratch, base):
         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head)
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
-        scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
+        runtime = any(SOURCE.search(path) for path in changed) or old_exports != head_exports
+        compiler = timeout_compiler() if inputs or runtime else None
+        if runtime:
+            old_runtime, head_runtime = old.copy(), head.copy()
+            old_modules, head_modules, affected, selected = prepare_runtime_modules(
+                base, compiler, file_commands, (old_files, old_runtime, old_exports),
+                (head_files, head_runtime, head_exports), changed,
+            )
+            old_runtime = {path: old_runtime[path] for path in selected & old_runtime.keys()}
+            head_runtime = {path: head_runtime[path] for path in selected & head_runtime.keys()}
+            module_inputs, module_before, module_after = syntax_inputs(
+                old_files, old_runtime, head_runtime, module_sources=selected,
+            )
+            inputs.update(module_inputs)
+        scanned = parse_sources(inputs, compiler)
         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
         by_file = defaultdict(list)
         if introduced:
@@ -821,6 +1165,11 @@ def check(graph, scratch, base):
         old_tables = bootstrap_table_bounds(base, old, graph, head, adopted=str(EXCEPTIONS) in old_files)
         for path, source in before_ids.items():
             apply_bootstrap_bounds(path, scanned[source]["calls"], old_bounds)
+        if runtime:
+            for path, source in module_before.items():
+                apply_bootstrap_bounds(path, scanned[source]["calls"], old_bounds)
+            old_runtime_data = {path: scanned[key] for path, key in module_before.items()}
+            head_runtime_data = {path: scanned[key] for path, key in module_after.items()}
         effective = []
         for target, directory, words, old_dir, old_words, before, after, members, old_preloads, new_preloads in file_commands:
             old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, historical=True)
@@ -828,6 +1177,12 @@ def check(graph, scratch, base):
             if new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
+            if runtime:
+                for path in affected.get(target, ()):
+                    compare_imported_rows(path, target, (
+                        (old_modules, old_runtime_data, old_limit),
+                        (head_modules, head_runtime_data, new_limit),
+                    ), problems)
         checked = after_ids if scope is None else {
             path: key for path, key in after_ids.items() if path in scope
         }
