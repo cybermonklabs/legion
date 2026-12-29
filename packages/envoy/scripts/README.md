@@ -37,14 +37,15 @@ While the pass is paused, or a rollback holds its advisory lock, it checks again
 One server process at a time runs two kinds of pass:
 
 - A short pass reads only the documents with a version created after the last short pass began, less 12 hours, and those with a block text written since then, less one hour (`document_block_versions.texts_written_at`).
-  The next one is due six hours after the last one began, and a restart starts an unfinished one again.
+  The next one is due six hours after the last one began, or went on after a restart.
 
 - A pass over the whole table is due about seven days after the last one.
   It finds the past texts that no short pass is told of, such as those that an earlier release wrote, tries skipped versions again, and lets a due short pass go first between two batches.
 
 The same row of `document_block_text_compaction` says when each kind is due (`changed_due_at`, `whole_due_at`).
-It also names the last text that an unfinished pass over the whole table read (`whole_artifact`, `whole_block`, `whole_version`).
-After a restart, a pause or a move to another process, that pass goes on from there.
+It also names the last text that an unfinished pass over the whole table read (`whole_artifact`, `whole_block`, `whole_version`), and the last document that an unfinished short pass finished (`changed_artifact`), with the time when that pass began (`changed_began`).
+After a restart, a pause or a move to another process, each pass goes on from there.
+A document before the place of a short pass that changes in the meantime belongs to the next one.
 
 The pass shares `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152`) with the existing fill workers.
 Dispatch reads these settings at startup.

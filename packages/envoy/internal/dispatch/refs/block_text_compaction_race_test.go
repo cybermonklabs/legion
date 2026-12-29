@@ -225,6 +225,10 @@ func TestBlockTextCompactionGivesOneVersionLongerForItsRebuild(t *testing.T) {
 		done <- answer{batch, err}
 	}()
 	testwait.Until(t, "the rebuild to outlast the limit of a batch of many versions", func() (bool, bool) {
+		if len(done) > 0 {
+			early := <-done
+			t.Fatalf("the batch ended before its rebuild could: %+v, %v", early.batch, early.err)
+		}
 		var outlasts bool
 		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
 			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'

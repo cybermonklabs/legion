@@ -17,7 +17,7 @@ const BlockTextCompactionLease = "block-text-compaction"
 // RunBlockTextCompaction shortens past block texts at pacing's time and WAL bounds, in two kinds of
 // pass. One reads only the documents that changed, and one reads the whole table and gives way to
 // the first between two of its batches. The database holds the operator's pause, when each kind is
-// due and the place of the whole-table pass, so another process goes on where this one stops. The
+// due and the place of an unfinished pass, so another process goes on where this one stops. The
 // lease records no served period, since a period would hold the next process off work that is due.
 func (s *Service) RunBlockTextCompaction(ctx context.Context, leases duty.Leases, pacing duty.Pacing, retry time.Duration) {
 	s.runBlockTextCompaction(ctx, clock.Real(), leases, pacing, retry)

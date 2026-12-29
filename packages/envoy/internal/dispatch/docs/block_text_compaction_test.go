@@ -130,7 +130,7 @@ func TestBlockTextCompactionLoopPacesAndChecksPauseBetweenBatches(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.runBlockTextCompaction(ctx, c, leases, duty.Pacing{Duty: 1, WALBytesPerSecond: 1}, time.Minute)
+		service.runBlockTextCompaction(ctx, c, leases, steppedPacing, time.Minute)
 	}()
 	defer func() { cancel(); testwait.Receive(t, "the paced block-text loop to stop", done) }()
 	armed := c.AwaitArmed(t, "the wait between batches", 1)
@@ -392,6 +392,50 @@ func TestAShortPassReadsOnlyChangedDocumentsAndTheNextWholeOneReadsTheRest(t *te
 	took := loop.until("the next whole-table pass", func() bool { return isShortened(t, database, unchanged, "block-0001") })
 	if took < 7*24*time.Hour || took > 8*24*time.Hour {
 		t.Errorf("the whole-table pass read the unchanged document %s after the first one, want seven days", took)
+	}
+}
+
+func TestAShortPassGoesOnAfterItsLastFinishedDocumentAndTheNextOneFindsWhatChangedBefore(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	documents, value := compactionDocuments(t, database, 2)
+	finished, large := documents[0], documents[1]
+	fillCompactionBatches(t, database, large, value)
+	unpauseCompaction(t, database)
+	loop := startCompactionLoop(t, database)
+	loop.untilFinished(1)
+	makeWholeAgain(t, database, finished, value)
+	makeWholeAgain(t, database, large, value)
+	compactionExec(t, database, `update document_block_text_store set kept_text = $2
+		where artifact_id = $1 and block_id = 'block-0300' and version = 1`, large, value)
+	compactionExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select unnest($1::uuid[]), 3, 'A third text.', '[]'`, documents)
+	loop.until("the first batch of the short pass", func() bool { return isShortened(t, database, large, "block-0001") })
+	if !isShortened(t, database, finished, "block-0001") || isShortened(t, database, large, "block-0300") {
+		t.Fatal("the first batch did not end inside the second document")
+	}
+	loop.stop()
+
+	compactionExec(t, database, `update document_block_text_compaction set changed_since = changed_since - interval '21 hours',
+		changed_began = changed_began - interval '20 hours'`)
+	makeWholeAgain(t, database, finished, value)
+	makeWholeAgain(t, database, large, value)
+	compactionExec(t, database, `update artifact_versions set created_at = now() - interval '15 hours' where artifact_id = $1`, finished)
+	compactionExec(t, database, `update document_block_versions set texts_written_at = now() - interval '15 hours' where artifact_id = $1`, finished)
+
+	next := startCompactionLoop(t, storetest.SecondProcess(t, database))
+	resumed := next.untilFinished(1)
+	if !isShortened(t, database, large, "block-0001") || !isShortened(t, database, large, "block-0300") {
+		t.Error("the resumed pass left a text of the document that it had not finished whole")
+	}
+	if isShortened(t, database, finished, "block-0001") {
+		t.Error("the resumed pass started again at its first document")
+	}
+	if took := next.untilFinished(2) - resumed; took > 7*time.Hour {
+		t.Errorf("the next pass finished %s after the resumed one, want about six hours", took)
+	}
+	if !isShortened(t, database, finished, "block-0001") {
+		t.Error("the next pass left a text whole that was written behind the place of the pass before it")
 	}
 }
 

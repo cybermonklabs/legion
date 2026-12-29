@@ -92,10 +92,14 @@ create table public.document_block_text_compaction (
   paused boolean not null default true,
   changed_since timestamptz,
   changed_due_at timestamptz,
+  changed_began timestamptz,
+  changed_artifact uuid,
   whole_due_at timestamptz,
   whole_artifact uuid,
   whole_block text,
   whole_version integer,
+  constraint document_block_text_compaction_changed_place
+    check (num_nulls(changed_began, changed_artifact) in (0, 2)),
   constraint document_block_text_compaction_whole_place
     check (num_nulls(whole_artifact, whole_block, whole_version) in (0, 3))
 );
@@ -106,14 +110,14 @@ comment on table public.document_block_texts is
 comment on view public.document_block_text_store is
   'Write block texts through kept_text. kept_text omits shortened past texts. Read document_block_history for whole text and removals. Qualify columns by their relation alias.';
 comment on table public.document_block_text_compaction is
-  'The server migration role owns this table and may update paused. dispatch_reader can only read it. Start: UPDATE public.document_block_text_compaction SET paused = false WHERE singleton. Stop: UPDATE public.document_block_text_compaction SET paused = true WHERE singleton. The update waits for a running batch, at most about six seconds. The server keeps the other columns. changed_due_at and whole_due_at: when the next pass over the changed documents and over the whole table starts. changed_since: that pass reads each document with a version created after this time less 12 hours, or with a block text written after this time less one hour. whole_artifact, whole_block and whole_version: the last row that the unfinished pass over the whole table judged.';
+  'The server migration role owns this table and may update paused. dispatch_reader can only read it. Start: UPDATE public.document_block_text_compaction SET paused = false WHERE singleton. Stop: UPDATE public.document_block_text_compaction SET paused = true WHERE singleton. The update waits for a running batch, at most about six seconds. The server keeps the other columns. changed_due_at and whole_due_at: when the next pass over the changed documents and over the whole table starts. changed_since: that pass reads each document with a version created after this time less 12 hours, or with a block text written after this time less one hour. changed_began and changed_artifact: when the unfinished pass over the changed documents began, and the last document that it finished. whole_artifact, whole_block and whole_version: the last row that the unfinished pass over the whole table judged.';
 
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (shortened_offset, shortened_length, shortened_sha256, shortened_opening, shortened_version)
       on public.document_block_texts to dispatch_reader;
-    grant select (singleton, paused, changed_since, changed_due_at, whole_due_at, whole_artifact, whole_block, whole_version)
+    grant select (singleton, paused, changed_since, changed_due_at, changed_began, changed_artifact, whole_due_at, whole_artifact, whole_block, whole_version)
       on public.document_block_text_compaction to dispatch_reader;
   end if;
 end $$;

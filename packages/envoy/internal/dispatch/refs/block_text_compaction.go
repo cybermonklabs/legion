@@ -45,7 +45,9 @@ var blockTextCompactionDefaults = blockTextCompactionLimits{
 // pass judged, and when it Began on the caller's clock, from which the time of the next pass of its
 // kind counts. ChangedBlockTexts starts a pass over the changed documents. Every other cursor, the
 // zero value included, is a pass over the whole table, whose batches go on after the row that
-// document_block_text_compaction names and not after this one. The cursor also holds the versions of
+// document_block_text_compaction names and not after this one. A pass over the changed documents goes
+// on after this cursor in its process, and in another one after the last document that it finished,
+// since a document's rows are few beside those of all documents. The cursor also holds the versions of
 // Artifact that ran out of time: a version's rows lie apart in the table's key order, so each of its
 // blocks would run out of time again.
 type BlockTextCompactionCursor struct {
@@ -57,6 +59,7 @@ type BlockTextCompactionCursor struct {
 
 	since     time.Time
 	documents []string
+	finished  string
 }
 
 func (c BlockTextCompactionCursor) whole() bool { return c.since.IsZero() }
@@ -64,6 +67,9 @@ func (c BlockTextCompactionCursor) whole() bool { return c.since.IsZero() }
 func (c BlockTextCompactionCursor) at(artifact, block string, version int) BlockTextCompactionCursor {
 	if artifact != c.Artifact {
 		first, _ := slices.BinarySearch(c.documents, artifact)
+		if first > 0 {
+			c.finished = c.documents[first-1]
+		}
 		c.slow, c.documents = nil, c.documents[first:]
 	}
 	c.Artifact, c.Block, c.Version = artifact, block, version
@@ -97,7 +103,9 @@ func ReadBlockTextCompactionState(ctx context.Context, q store.Queryer) (BlockTe
 }
 
 // ChangedBlockTexts starts a pass over the documents that can hold a text that became past since the
-// last such pass began. A text becomes one when a later version arrives or when its own version turns
+// last such pass began, or goes on with the unfinished one after the last document that it finished.
+// A document before that place that changes again belongs to the next pass, which counts from the
+// beginning of this one. A text becomes one when a later version arrives or when its own version turns
 // old enough, so its document has a version created after that time less blockTextCompactionVersionAge.
 // It also becomes one when an indexing writes it, or a later text of its block, at a version that is
 // old already, which document_block_versions.texts_written_at records. That is the time at which the
@@ -110,14 +118,16 @@ func ChangedBlockTexts(ctx context.Context, pool blockTextCompactionPool, began 
 			return err
 		}
 		var last time.Time
-		if err := tx.QueryRow(ctx, `select statement_timestamp(), coalesce(changed_since, statement_timestamp())
-			from document_block_text_compaction where singleton`).Scan(&cursor.since, &last); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(changed_began, statement_timestamp()), coalesce(changed_since, statement_timestamp()),
+				coalesce(changed_artifact::text, '')
+			from document_block_text_compaction where singleton`).Scan(&cursor.since, &last, &cursor.finished); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `select changed.artifact_id::text from (
 				select artifact_id from artifact_versions where created_at > $1::timestamptz - $2::interval
 				union select artifact_id from document_block_versions where texts_written_at > $1::timestamptz - $3::interval
-			) changed order by changed.artifact_id`, last, blockTextCompactionVersionAge, blockTextWriteLag)
+			) changed where $4 = '' or changed.artifact_id > nullif($4, '')::uuid
+			order by changed.artifact_id`, last, blockTextCompactionVersionAge, blockTextWriteLag, cursor.finished)
 		if err != nil {
 			return err
 		}
@@ -287,11 +297,15 @@ func (batch *BlockTextCompactionBatch) keepPlace(ctx context.Context, tx pgx.Tx)
 	next := batch.Next
 	var err error
 	switch {
-	case !next.whole() && !batch.Done:
+	case !next.whole() && batch.Done:
+		_, err = tx.Exec(ctx, `update document_block_text_compaction set changed_since = $1, changed_due_at = $2,
+			changed_began = null, changed_artifact = null where singleton`,
+			next.since, next.Began.Add(changedBlockTextsPeriod))
+	case !next.whole() && next.finished == "":
 		return nil
 	case !next.whole():
-		_, err = tx.Exec(ctx, `update document_block_text_compaction set changed_since = $1, changed_due_at = $2 where singleton`,
-			next.since, next.Began.Add(changedBlockTextsPeriod))
+		_, err = tx.Exec(ctx, `update document_block_text_compaction set changed_began = $1, changed_artifact = $2::uuid
+			where singleton and changed_artifact is distinct from $2::uuid`, next.since, next.finished)
 	default:
 		var artifact, block *string
 		var version *int
@@ -393,6 +407,9 @@ func (batch *BlockTextCompactionBatch) plan(ctx context.Context, tx pgx.Tx, limi
 	if len(scanned) < limits.rows {
 		batch.Next.documents = after.documents[len(window):]
 		batch.Done = len(batch.Next.documents) == 0
+		if len(window) > 0 {
+			batch.Next.finished = window[len(window)-1]
+		}
 	}
 	return chosen, nil
 }
