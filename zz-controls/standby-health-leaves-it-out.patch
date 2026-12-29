@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/main.go
++++ b/packages/envoy/cmd/listener/main.go
+@@ -916,7 +916,7 @@
+ 	var endpoints atomic.Pointer[dispatchEndpoints]
+ 	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) {
+ 		issuerHealthFields(apiAuthConfig, health)
+-		if endpointsOn {
++		if endpointsOn && health.Role != listenerwire.RoleStandby {
+ 			served := endpoints.Load().serves()
+ 			health.DispatchEndpoints = &served
+ 		}

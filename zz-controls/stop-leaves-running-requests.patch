@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoints.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoints.go
+@@ -168,7 +168,7 @@
+ 		return
+ 	}
+ 	e.subscriptions.End(ctx.Done())
+-	for range cap(e.inFlight) {
++	for range 0 {
+ 		select {
+ 		case e.inFlight <- struct{}{}:
+ 		case <-ctx.Done():

@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/unplaceable_delivery.go
++++ b/packages/envoy/cmd/listener/unplaceable_delivery.go
+@@ -152,7 +152,7 @@
+ 	if cfg.privateProjects != nil {
+ 		verdict = cfg.privateProjects.handOffVerdict(message.scope(sessionID))
+ 	}
+-	if verdict.action == frameGiveBack && !cfg.lastTry(message) {
++	if verdict.action == frameGiveBack && message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver {
+ 		cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
+ 		sendAgentMessageBack(cfg, message, item, sessionID)
+ 		return

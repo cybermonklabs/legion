@@ -1,0 +1,24 @@
+--- a/packages/envoy/cmd/listener/main.go
++++ b/packages/envoy/cmd/listener/main.go
+@@ -1472,7 +1472,6 @@
+ 			logger.Error("the endpoints for Dispatch cannot be served", slog.String("error", err.Error()))
+ 			shutdownListener(logger, parts, listenerLoops{receiver: receiver, kvLoopsDone: kvLoopsDone})
+ 		}
+-		served.start()
+ 		endpoints.Store(served)
+ 		parts.endpoints = served
+ 	}
+@@ -1481,7 +1480,12 @@
+ 		deliveryLease.Start(context.Background(), receiver.receiveUp)
+ 	}
+ 	receiver.observeSessionConsumerEnds = loops.observeSessionConsumerEnds
+-	receiver.Start(loops.start)
++	receiver.Start(func(ctx context.Context) []<-chan struct{} {
++		if served := endpoints.Load(); served != nil {
++			served.start()
++		}
++		return loops.start(ctx)
++	})
+ 	deps.Store(ready)
+ 	logger.Info("envoy-listener ready (NATS connected)")
+ 
