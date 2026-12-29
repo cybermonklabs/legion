@@ -12,6 +12,7 @@ interface ActiveWake {
 }
 
 interface WakeHooks {
+  onPeriodicWake?(input: ActiveWake): Promise<void>;
   beforeModes?(input: ActiveWake): Promise<void>;
   beforeWork?(input: ActiveWake): Promise<void>;
   scheduledWork?(input: {

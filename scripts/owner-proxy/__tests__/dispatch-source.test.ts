@@ -6,6 +6,7 @@ import {
 } from "../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
 import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
+import { graphClaims } from "../../../skills/owner-proxy/scripts/lib/wake-graph-claims.ts";
 
 const createdAt = "2026-12-29T09:58:00Z";
 const askId = "843b4aec-2804-42a5-9459-c60603000001";
@@ -147,7 +148,7 @@ const question = {
   revision: 2,
 };
 const questionScope =
-  "assignee=me&kind=ask&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&exclude_question_prefix=Owner+proxy+graph+item%3A+";
+  "assignee=me&kind=ask&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN";
 const questionItem = {
   item: `dispatch://LIVE/artifact/${spec}/ask/${askId}`,
   project: "LIVE",
@@ -156,7 +157,7 @@ const questionItem = {
   keys: ["LIVE", spec, "export-md"],
 };
 
-test("questions exclude graph asks on the server and preserve the document reference in event replay", async () => {
+test("question reads preserve the document reference and replaced answer in event replay", async () => {
   const requests: string[] = [];
   const answer = { user: "ada@example.org", selected: ["Yes"], text: null, at: eventAt };
   const previousAnswer = {
@@ -170,7 +171,7 @@ test("questions exclude graph asks on the server and preserve the document refer
   const [, source] = createDispatchKindSources(async (_config, path) => {
     requests.push(path);
     switch (path) {
-      case "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&exclude_question_prefix=Owner+proxy+graph+item%3A+&view=keys&confirm_empty=true":
+      case "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&view=keys&confirm_empty=true":
         return [question];
       case `/api/v2/events/42?${questionScope}`:
         return {
@@ -220,6 +221,43 @@ test("questions exclude graph asks on the server and preserve the document refer
     source.fromEvents?.({ id: 45, project: "LIVE", kind: "question", type: "ask.opened" }, scope)
   ).rejects.toThrow("invalid detail");
   expect(requests).toHaveLength(4);
+});
+
+test("a graph marker never excludes an ordinary ask or an ask whose graph consumer is down", async () => {
+  const graphId = "843b4aec-2804-42a5-9459-c60603000009";
+  const marker = "Owner proxy graph item: notes/item.md";
+  const ordinary = { ...question, question: `${marker}\n\nCan you check the next item?` };
+  const graph = { ...question, id: graphId, question: marker };
+  const config = {
+    ...scope.config,
+    projects: {},
+    graph: { mode: "shadow" },
+  } as SourceScope["config"];
+  const [, source] = createDispatchKindSources(async (_, path) => {
+    expect(
+      new URL(path, "https://dispatch.example").searchParams.has("exclude_question_prefix")
+    ).toBe(false);
+    return [ordinary, graph];
+  });
+  const checked = await source.readWaiting({
+    ...scope,
+    claimedGraphAsks: graphClaims(config, {
+      claimDispatchQuestions: async () => new Set([graphId]),
+    }),
+  });
+  const down = await source.readWaiting({
+    ...scope,
+    claimedGraphAsks: graphClaims(config, {
+      async claimDispatchQuestions() {
+        throw new Error("The graph consumer is down");
+      },
+    }),
+  });
+  expect(checked).toMatchObject({ ok: true, items: [{ item: questionItem.item }] });
+  expect(down).toMatchObject({
+    ok: true,
+    items: [{ item: questionItem.item }, { item: questionItem.item.replace(askId, graphId) }],
+  });
 });
 
 test("an answer with an agent act closes the item without teaching from it", async () => {

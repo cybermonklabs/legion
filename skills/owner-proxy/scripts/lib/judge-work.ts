@@ -15,7 +15,9 @@ export interface JudgeWork {
   item: string;
   entry_id: string | null;
   revision: Revision;
-  arrived: string;
+  arrived: string | null;
+  observed_at?: string;
+  observation_source?: string;
   free_at: string | null;
   project: string;
   mode: Exclude<Mode, "off">;
@@ -70,6 +72,18 @@ export function readWork(value: unknown): JudgeWork {
       throw new Error("A GitHub judge needs a source URL");
     }
   }
+  const observed =
+    arrived === null
+      ? {
+          observed_at: utcTime(raw.observed_at, "observed_at"),
+          observation_source: raw.observation_source,
+        }
+      : undefined;
+  if (
+    observed &&
+    (typeof observed.observation_source !== "string" || !observed.observation_source.trim())
+  )
+    throw new Error("The judge work item needs an observation source");
   return {
     kind,
     item,
@@ -77,7 +91,11 @@ export function readWork(value: unknown): JudgeWork {
     revision: revision as Revision,
     project,
     mode,
-    arrived: utcTime(arrived, "arrived"),
+    arrived: arrived === null ? null : utcTime(arrived, "arrived"),
+    ...(observed && {
+      observed_at: observed.observed_at,
+      observation_source: observed.observation_source as string,
+    }),
     free_at: free_at === null ? null : utcTime(free_at, "free_at"),
     ...(slot === undefined ? {} : { slot }),
     ...(typeof packetDir === "string" ? { packetDir } : {}),
@@ -93,7 +111,18 @@ export function matchesWork(entry: ProxyEntry, work: JudgeWork) {
 }
 
 export function judgeFields(job: JudgeJob): Record<string, unknown> {
-  const { kind, item, revision, project, mode, arrived, free_at, slot } = job.work;
+  const {
+    kind,
+    item,
+    revision,
+    project,
+    mode,
+    arrived,
+    observed_at,
+    observation_source,
+    free_at,
+    slot,
+  } = job.work;
   return {
     kind,
     item,
@@ -101,6 +130,8 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
     project,
     mode,
     arrived,
+    observed_at,
+    observation_source,
     free_at,
     slot,
     session: job.session,
@@ -111,7 +142,8 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
 }
 
 export function judgeDue(work: JudgeWork): string {
-  const arrivalDue = Date.parse(work.arrived) + 60 * 60_000;
+  const arrival = work.arrived ?? utcTime(work.observed_at, "observed_at");
+  const arrivalDue = Date.parse(arrival) + 60 * 60_000;
   const slotDue = work.free_at === null ? arrivalDue : Date.parse(work.free_at) + 30 * 60_000;
   return new Date(Math.min(arrivalDue, slotDue)).toISOString();
 }

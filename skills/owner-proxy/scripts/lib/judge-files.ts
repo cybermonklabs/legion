@@ -27,7 +27,9 @@ export type JudgedItem =
       issue?: string;
       repository: string;
       revision: DispatchItem["revision"];
-      arrived: string;
+      arrived: string | null;
+      observed_at?: string;
+      observation_source?: string;
       evidence_at?: string;
     };
 interface FactsFile {

@@ -193,9 +193,14 @@ export class WakeState {
       stableRevision(existing.revision as JsonValue) === stableRevision(item.revision);
     if (alreadyFound && existing.type !== "found") return;
     const reason = existing ? "changed" : "new";
-    const arrived = item.arrived;
-    if (!Number.isFinite(Date.parse(arrived)))
-      throw new Error(`Invalid arrival time for ${item.item}`);
+    const { arrived, observed_at, observation_source } = item;
+    const timestamp = arrived ?? observed_at;
+    if (
+      !timestamp ||
+      !Number.isFinite(Date.parse(timestamp)) ||
+      (arrived === null && !observation_source)
+    )
+      throw new Error(`Invalid arrival or observation time for ${item.item}`);
     const noticeKey = JSON.stringify([key, stableRevision(item.revision)]);
     if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
       await this.report({
@@ -209,6 +214,7 @@ export class WakeState {
     if (
       !alreadyFound &&
       foundBy === "reconcile" &&
+      arrived !== null &&
       this.runtime.now.getTime() - Date.parse(arrived) >= (scope.verdictDueMs ?? 60 * 60_000)
     ) {
       await this.report({
@@ -226,6 +232,8 @@ export class WakeState {
       revision: item.revision,
       mode,
       arrived,
+      observed_at,
+      observation_source,
       free_at: null,
       found_at: this.at,
       found_by: foundBy,

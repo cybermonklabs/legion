@@ -1,7 +1,9 @@
 import type { SourceScope } from "../kinds/registry.ts";
+import type { Mode } from "./config.ts";
 
 export type ProjectIndex = ReadonlyMap<string, string | readonly string[]>;
 export type ProjectAmbiguities = Record<string, readonly string[]>;
+export type ProjectBinding = { project: string; mode: Exclude<Mode, "off"> };
 
 export function indexProjectRepositories(
   repositories: Readonly<Record<string, string>>
@@ -21,20 +23,22 @@ export function projectInScope(
   projects: ProjectIndex,
   repository: string,
   ambiguities?: ProjectAmbiguities
-): string | undefined {
+): ProjectBinding | undefined {
   const repo = repository.toLowerCase();
   const matched = projects.get(repo);
-  const aliases = typeof matched === "string" ? [matched] : (matched ?? []);
-  if (
-    scope.projects &&
-    (!aliases.length || aliases.some((project) => !scope.projects?.includes(project)))
-  ) {
-    return undefined;
+  const aliases = typeof matched === "string" ? [matched] : [...(matched ?? [])].sort();
+  if (!scope.mode) throw new Error("GitHub project scope requires effective modes");
+  if (scope.projects && !aliases.length) return undefined;
+  let selected: ProjectBinding | undefined;
+  for (const project of aliases.length ? aliases : [`github:${repo}`]) {
+    if (scope.projects && !scope.projects.includes(project)) return undefined;
+    if (scope.excludeProjects?.includes(project)) return undefined;
+    const mode = scope.mode(project);
+    if (mode === "off") return undefined;
+    if (!selected || (selected.mode === "decide" && mode === "shadow")) {
+      selected = { project, mode };
+    }
   }
-  if (aliases.some((project) => scope.excludeProjects?.includes(project))) return undefined;
-  if (aliases.length === 1) return aliases[0];
-  const explicit = aliases.filter((project) => Object.hasOwn(scope.config.projects ?? {}, project));
-  if (explicit.length === 1) return explicit[0];
-  if (aliases.length > 1 && ambiguities) ambiguities[repo] = [...aliases].sort();
-  return scope.projects ? undefined : `github:${repo}`;
+  if (aliases.length > 1 && ambiguities) ambiguities[repo] = aliases;
+  return selected;
 }

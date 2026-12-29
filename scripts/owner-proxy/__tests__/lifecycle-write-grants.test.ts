@@ -1,0 +1,168 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+
+const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
+const session = "00000000-0000-0000-0000-000000000001";
+const ask = "11111111-1111-4111-8111-111111111111";
+
+const broker = `#!/bin/sh
+printf '%s\\n' "$*" >> "$FIXTURE_COMMANDS"
+case "$1 $2" in
+  'request READER') printf '%s\\n' '{"state":"granted","request_id":"read-1","grant_id":"read-grant"}' ;;
+  'request WRITER')
+    if [ "$FIXTURE_PHASE" = start ]; then
+      printf '%s\\n' '{"state":"granted","request_id":"write-1","grant_id":"write-grant"}'
+    else
+      printf '%s\\n' '{"state":"pending","request_id":"write-2"}'
+      exit 75
+    fi ;;
+  'self --json') cat "$FIXTURE_SELF" ;;
+  '--grant write-grant'|'--grant next-grant')
+    if [ "$FIXTURE_PHASE" = lost-release ]; then exit 78; fi
+    if [ "$FIXTURE_PHASE" = unavailable ]; then exit 1; fi ;;
+  'READER=DISPATCH_TOKEN --reason')
+    case "$*" in
+      */auth/whoami) printf '%s\\n' '{"event_head":"42"}' ;;
+      */api/v1/events/log*) printf '%s\\n' '[]' ;;
+      *kind=approval*) printf '%s\\n' '{"status":"none_waiting"}' ;;
+      *kind=ask*)
+        if [ "$FIXTURE_PHASE" = lost-release ] || [ "$FIXTURE_PHASE" = lost-list ]; then
+          grep -q 'No usable write grant for WRITER' "$FIXTURE_LEDGER" || exit 93
+        fi
+        cat "$FIXTURE_ITEM" ;;
+      *) exit 92 ;;
+    esac ;;
+  *) exit 91 ;;
+esac
+`;
+
+for (const loss of ["lost-list", "lost-release"] as const) {
+  test(`wake reports ${loss} once and gates writes before reading work`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-grants-"));
+    try {
+      const config = join(dir, "config.yaml");
+      const ledgerPath = join(dir, "ledger.md");
+      const self = join(dir, "self.json");
+      const commands = join(dir, "commands.log");
+      const clock = Date.now();
+      const at = (offset: number) => new Date(clock + offset).toISOString();
+      const initial = {
+        grant_id: "write-grant",
+        request_id: "write-1",
+        expires_at: at(48 * 60 * 60_000),
+        session_id: session,
+      };
+      const writeSelf = (grants: object[], pending_requests: object[] = []) =>
+        writeFileSync(self, JSON.stringify({ grants, pending_requests }));
+      const ledger = openLedger(ledgerPath);
+      const round = await ledger.append(
+        newEntry({
+          type: "round",
+          kind: "questions",
+          actor: session,
+          session,
+          at: at(-3000),
+          state: "met",
+          owner_answers: 20,
+        })
+      );
+      await ledger.append(
+        newEntry({
+          type: "shadow_report",
+          kind: "questions",
+          actor: session,
+          session,
+          at: at(-2000),
+          round_id: round.id,
+          answered_at: at(-1000),
+        })
+      );
+      writeFileSync(
+        config,
+        JSON.stringify({
+          owner: { email: "owner@example.com", github: "example-owner" },
+          model: "fixture",
+          ledger: ledgerPath,
+          report_to: "dispatch://EXAMPLE-1",
+          kinds: {
+            approvals: "off",
+            questions: "decide",
+            code_owner_reviews: "off",
+            deployments: "off",
+          },
+          credentials: { dispatch: { read: "READER", write: "WRITER" } },
+        })
+      );
+      const item = join(dir, "item.json");
+      writeFileSync(
+        item,
+        JSON.stringify([
+          {
+            id: ask,
+            project: "EXAMPLE",
+            issue_key: "EXAMPLE-1",
+            kind: "question",
+            created_at: at(-2000),
+            revision: 1,
+          },
+        ])
+      );
+      writeFileSync(join(dir, "agent-secrets"), broker, { mode: 0o700 });
+      for (const tool of ["dispatch", "envoy"]) {
+        writeFileSync(join(dir, tool), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o700 });
+      }
+      async function invoke(action: string, phase: string) {
+        const child = Bun.spawn([process.execPath, cli, action, "--config", config], {
+          env: {
+            ...process.env,
+            OMP_SESSION_ID: session,
+            XDG_STATE_HOME: join(dir, "state"),
+            DISPATCH_URL: "http://127.0.0.1:1",
+            PATH: `${dir}:${process.env.PATH}`,
+            FIXTURE_SELF: self,
+            FIXTURE_PHASE: phase,
+            FIXTURE_COMMANDS: commands,
+            FIXTURE_ITEM: item,
+            FIXTURE_LEDGER: ledgerPath,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [code, out, err] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+        if (code !== 0) throw new Error(err || out);
+        return JSON.parse(out);
+      }
+      expect((await invoke("start", "start")).grants).toMatchObject([
+        { secret: "READER", permission: "read" },
+        { secret: "WRITER", permission: "write" },
+      ]);
+      writeSelf([initial]);
+      expect((await invoke("wake", "usable")).work).toMatchObject([{ mode: "decide" }]);
+      expect((await invoke("wake", "unavailable")).work).toMatchObject([{ mode: "shadow" }]);
+      expect(readFileSync(commands, "utf8").match(/^request WRITER\b/gm)).toHaveLength(1);
+      if (loss === "lost-list") writeSelf([]);
+      expect((await invoke("wake", loss)).work).toMatchObject([{ mode: "shadow" }]);
+      expect((await invoke("wake", loss)).work).toMatchObject([{ mode: "shadow" }]);
+      const records = await ledger.readDays();
+      const lost = records.filter((entry) => entry.failure_type === "grant_lost");
+      expect(lost).toHaveLength(1);
+      expect(lost[0]?.message).toContain("Broker request write-2 is pending");
+      expect(readFileSync(commands, "utf8").match(/^request WRITER\b/gm)).toHaveLength(2);
+      writeSelf([
+        { ...initial, grant_id: "next-grant", request_id: "write-2", expires_at: at(60 * 60_000) },
+      ]);
+      expect((await invoke("wake", "usable")).work).toMatchObject([{ mode: "decide" }]);
+      expect(readFileSync(commands, "utf8")).toMatch(/^request WRITER .* --replaces next-grant$/m);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

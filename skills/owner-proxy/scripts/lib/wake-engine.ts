@@ -41,6 +41,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     };
   }
   await retryWakeReports(state);
+  await runtime.reportActiveGrants?.(state);
   const delivery = runtime.githubDelivery;
   const source = delivery && runtime.sources.find((scope) => scope.kind === "code_owner_reviews");
   let cursor: number | null;
@@ -69,7 +70,6 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     ({ sources, fullSources } = await readSources(state, replay.gap));
     await runtime.beforeWork?.(state);
     await reportJudgmentFailures(state);
-    await runtime.reportActiveGrants?.(state);
   }
   const remainsWithOwner = administrativeAskFilter(state.records);
   await applyOwnerHolds(state, remainsWithOwner);

@@ -16,49 +16,90 @@ const WAITING = [
   "follow_claim",
 ];
 
-export async function liveGrants(start: ProxyEntry | undefined) {
+export interface GrantReceipt {
+  secret: string;
+  permissions: string[];
+  grant_id: string;
+  request_id: string;
+  expires_at: string | null;
+}
+
+interface GrantStatus {
+  grants: GrantReceipt[] | null;
+  pending?: string[];
+  grants_error?: string;
+}
+
+export function grantRequestsFor(
+  start: ProxyEntry | undefined,
+  records: readonly ProxyEntry[]
+): Record<string, unknown>[] {
+  return [
+    ...(Array.isArray(start?.grants) ? start.grants : []),
+    ...records.filter((entry) => entry.type === "grant_request" && entry.start_id === start?.id),
+  ].flatMap((row: unknown) => {
+    const fields = asObject(row);
+    return fields ? [fields] : [];
+  });
+}
+
+export async function liveGrants(
+  start: ProxyEntry | undefined,
+  records: readonly ProxyEntry[] = [],
+  requireBrokerRead = false,
+  session?: string
+): Promise<GrantStatus> {
   const requests = new Map<string, { secret: string; permissions: string[] }>();
-  if (Array.isArray(start?.grants)) {
-    for (const row of start.grants) {
-      const request = asObject(row);
-      const id = request?.request_id;
-      const secret = request?.secret;
-      const permission = request?.permission;
-      if (
-        typeof id !== "string" ||
-        typeof secret !== "string" ||
-        (permission !== "read" && permission !== "write")
-      )
-        continue;
-      const group = requests.get(id) ?? { secret, permissions: [] };
-      if (!group.permissions.includes(permission)) group.permissions.push(permission);
-      requests.set(id, group);
-    }
+  for (const row of grantRequestsFor(start, records)) {
+    const { request_id: id, secret, permission } = row;
+    if (
+      typeof id !== "string" ||
+      typeof secret !== "string" ||
+      (permission !== "read" && permission !== "write")
+    )
+      continue;
+    const group = requests.get(id) ?? { secret, permissions: [] };
+    if (!group.permissions.includes(permission)) group.permissions.push(permission);
+    requests.set(id, group);
   }
-  if (requests.size === 0) return { grants: [] };
+  if (!requireBrokerRead && requests.size === 0) return { grants: [], pending: [] };
   const result = await captureCommand(["agent-secrets", "self", "--json"], { timeoutMs: 30_000 });
   if (result.code !== 0)
     return { grants: null, grants_error: `Broker grant list unavailable (exit ${result.code})` };
-  let grants: unknown;
+  let resultBody: unknown;
   try {
-    grants = field(JSON.parse(result.stdout), "grants");
+    resultBody = JSON.parse(result.stdout);
   } catch {
     return { grants: null, grants_error: "Broker grant list was not valid JSON" };
   }
+  const grants = field(resultBody, "grants");
+  const pending = field(resultBody, "pending_requests");
   if (!Array.isArray(grants))
     return { grants: null, grants_error: "Broker reply had no grant list" };
   return {
+    pending: Array.isArray(pending)
+      ? pending.flatMap((row: unknown) => {
+          const holder = field(row, "session_id");
+          if (session && typeof holder === "string" && holder !== session) return [];
+          const id = field(row, "request_id");
+          return typeof id === "string" ? [id] : [];
+        })
+      : undefined,
     grants: grants.flatMap((row: unknown) => {
       const grant = asObject(row);
-      const requestId = grant?.request_id;
-      const request = typeof requestId === "string" ? requests.get(requestId) : undefined;
-      if (!grant || !request || typeof grant.grant_id !== "string") return [];
+      if (!grant || typeof grant.request_id !== "string" || typeof grant.grant_id !== "string")
+        return [];
+      if (session && typeof grant.session_id === "string" && grant.session_id !== session)
+        return [];
+      const request = requests.get(grant.request_id);
+      const expires = grant.expires_at;
+      if (!request || (expires !== null && typeof expires !== "string")) return [];
       return [
         {
           ...request,
           grant_id: grant.grant_id,
-          request_id: requestId,
-          expires_at: grant.expires_at ?? null,
+          request_id: grant.request_id,
+          expires_at: expires,
         },
       ];
     }),
@@ -91,6 +132,7 @@ export async function statusOf(records: readonly ProxyEntry[]) {
       phase: entry.type,
     }));
   const pending = stopWork(records);
+  const { pending: _requests, ...grants } = await liveGrants(state.start, records);
   return {
     active: state.active,
     stopped: Boolean(state.stop && !state.active),
@@ -99,6 +141,6 @@ export async function statusOf(records: readonly ProxyEntry[]) {
     last_wake: wake ? { id: wake.id, at: wake.at } : null,
     sources,
     waiting,
-    ...(await liveGrants(state.start)),
+    ...grants,
   };
 }

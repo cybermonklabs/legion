@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captureCommand } from "./commands.ts";
+import { utcTime } from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
@@ -112,8 +113,10 @@ export async function decisionContext(
   const session = randomUUID();
   const directory = join(options.directory, "decision-support", session);
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  const evidenceAt =
+    work.arrived ?? utcTime("observed_at" in work ? work.observed_at : undefined, "observed_at");
   const cut = new Date(
-    Math.min(Date.parse(work.arrived) - 1, Date.parse(work.evidence_at ?? work.arrived))
+    Math.min(Date.parse(evidenceAt) - 1, Date.parse(work.evidence_at ?? evidenceAt))
   ).toISOString();
   const reader = judgeModel({
     ...options,

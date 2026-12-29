@@ -1,4 +1,3 @@
-import { GRAPH_ASK_PREFIX } from "../../lib/ask-marker.ts";
 import type { ProxyConfig } from "../../lib/config.ts";
 import type { EventIndexRow, Source, SourceEvent, SourceResult, SourceScope } from "../registry.ts";
 import { askItem, object, text, timestamp, type WireKind } from "./shape.ts";
@@ -55,7 +54,6 @@ function queryOf(scope: SourceScope, kind: WireKind, inbox: boolean): URLSearchP
   if (inbox) query.set("waiting_on", "human");
   for (const project of scope.projects ?? []) query.append("project", project);
   for (const project of scope.excludeProjects ?? []) query.append("exclude_project", project);
-  if (kind === "question") query.set("exclude_question_prefix", GRAPH_ASK_PREFIX);
   return query;
 }
 
@@ -78,13 +76,16 @@ async function readInbox(
     if (object(rows)?.status === "none_waiting")
       return { ok: true, count: 0, items: [], emptyConfirmed: true };
     if (!Array.isArray(rows)) throw new Error("Dispatch Inbox did not return a list");
-    const items = rows.map((row) => {
+    const claims = kind === "question" ? await scope.claimedGraphAsks?.() : undefined;
+    const items = rows.flatMap((row) => {
       const item = askItem(row, kind);
       if (!inScope(scope, item.project)) {
         throw new Error("Dispatch Inbox returned an item outside the project scope");
       }
-      return item;
+      return claims?.has(text(object(row)?.id) ?? "") ? [] : [item];
     });
+    if (rows.length > 0 && items.length === 0)
+      return { ok: true, count: 0, items, emptyConfirmed: true };
     return { ok: true, count: items.length, items };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -143,6 +144,8 @@ async function readEvent(
     },
     kind
   );
+  if (kind === "question" && (await scope.claimedGraphAsks?.())?.has(text(ask.id) ?? ""))
+    return null;
   const result: SourceEvent = {
     id: event.id,
     at: timestamp(detail.created_at, "event time"),
