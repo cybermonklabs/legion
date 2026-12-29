@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -17,8 +19,8 @@ import (
 func TestCheckViewsRetryTypedSelectionWithoutPublishingAnOvertakenAnswer(t *testing.T) {
 	for _, moves := range []int{0, 1, 2} {
 		t.Run(string(rune('0'+moves))+"-moves", func(t *testing.T) {
-			withoutSubject := checkViewSubjectSchema(t, nil)
-			withSubject := checkViewSubjectSchema(t, "code")
+			withoutSubject := checkViewAttributeSchema(t, "subject", nil)
+			withSubject := checkViewAttributeSchema(t, "subject", "code")
 			pmdoctest.UseBlockSchema(t, withoutSubject)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 			issue := createInteractionIssue(t, handler, "CHECKSCM", "Check selection under one schema", "Spec.\n")
@@ -82,7 +84,7 @@ func TestCheckViewsRetryTypedSelectionWithoutPublishingAnOvertakenAnswer(t *test
 	}
 }
 
-func checkViewSubjectSchema(t *testing.T, subject any) pmdoc.BlockSchema {
+func checkViewAttributeSchema(t *testing.T, name string, value any) pmdoc.BlockSchema {
 	t.Helper()
 	var schema pmdoc.BlockSchema
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
@@ -94,13 +96,13 @@ func checkViewSubjectSchema(t *testing.T, subject any) pmdoc.BlockSchema {
 		}
 		for attr := range schema.Types[index].Attributes {
 			attribute := &schema.Types[index].Attributes[attr]
-			if attribute.Name == "subject" {
-				attribute.Default = subject
+			if attribute.Name == name {
+				attribute.Default = value
 				return schema
 			}
 		}
 	}
-	t.Fatal("the check fixture's schema declares no subject attribute")
+	t.Fatalf("the check fixture's schema declares no %s attribute", name)
 	return schema
 }
 
@@ -171,6 +173,86 @@ func TestCheckViewSchemaRetryReusesItsCIObservation(t *testing.T) {
 			body := decodeBody[issueCheckResults](t, answer)
 			if len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.State != model.CIStatePass {
 				t.Fatalf("the accepted projection lost the observed pass: %+v", body.Checks)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it installs the process-wide block schema during historical result preparation.
+func TestPastCheckViewSchemaRetriesKeepOnlyAcceptedOmissions(t *testing.T) {
+	withoutRun := checkViewAttributeSchema(t, "run", nil)
+	withRun := checkViewAttributeSchema(t, "run", "go test ./...")
+	pmdoctest.UseBlockSchema(t, withoutRun)
+	installs := &commentSchemaInstalls{match: "check_result_supersessions"}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: installs})
+	issue := createInteractionIssue(t, handler, "CUTSCM", "Historical check omissions under one schema", "Spec.\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("k", ciCheckKept))
+	cut := settledResultsCut(t, database, served)
+	target := withAsOf(t, "/api/v1/issues/"+issue.Key+"/results", cut)
+	for _, moves := range []int{0, 1, 2} {
+		t.Run(string(rune('0'+moves))+"-moves", func(t *testing.T) {
+			if err := pmdoc.Install(withoutRun); err != nil {
+				t.Fatal(err)
+			}
+			before := schemaPageRequest(t, handler, target)
+			if before.Code != http.StatusOK {
+				t.Fatalf("historical fixture: %d %s", before.Code, before.Body.Bytes())
+			}
+			reads := 0
+			installs.install = func() {
+				reads++
+				if reads > moves {
+					return
+				}
+				next := withRun
+				if reads == 2 {
+					next = withoutRun
+				}
+				if err := pmdoc.Install(next); err != nil {
+					t.Error(err)
+				}
+			}
+			response := schemaPageRequest(t, handler, target)
+			installs.install = nil
+			wantReads := 1
+			if moves != 0 {
+				wantReads = 2
+			}
+			if reads != wantReads {
+				t.Fatalf("historical selection ran %d times, want %d", reads, wantReads)
+			}
+			if moves == 2 {
+				if response.Code != http.StatusServiceUnavailable ||
+					response.Header().Get(contracts.DispatchAsOfHeader) != "" ||
+					response.Header().Get(contracts.DispatchAsOfAbsentHeader) != "" ||
+					bytes.Contains(response.Body.Bytes(), []byte(`"checks"`)) {
+					t.Fatalf("two moves: %d %v %s, want refusal without a historical answer", response.Code, response.Header(), response.Body.Bytes())
+				}
+				return
+			}
+			stable := schemaPageRequest(t, handler, target)
+			if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() ||
+				!bytes.Equal(response.Body.Bytes(), stable.Body.Bytes()) ||
+				response.Header().Get(contracts.DispatchAsOfAbsentHeader) != stable.Header().Get(contracts.DispatchAsOfAbsentHeader) {
+				t.Fatalf("historical preparation mixed attempts: %d %v %s; stable %d %v %s",
+					response.Code, response.Header(), response.Body.Bytes(), stable.Code, stable.Header(), stable.Body.Bytes())
+			}
+			absent := absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
+			for _, field := range []string{"ci", "ci_unread"} {
+				_, held := valueAt(t, response, "checks.0."+field)
+				omitted := slices.Contains(absent, "/checks/*/"+field)
+				if held || omitted != (moves == 0) {
+					t.Errorf("%s: present=%t omitted=%t after %d moves, want only the accepted schema's CI omission",
+						field, held, omitted, moves)
+				}
+			}
+			checks := decodeBody[issueCheckResults](t, response).Checks
+			wantRun := ""
+			if moves == 1 {
+				wantRun = "go test ./..."
+			}
+			if len(checks) != 1 || checks[0].BlockID != "k" || checks[0].Run != wantRun {
+				t.Fatalf("historical checks=%+v, want k with run %q", checks, wantRun)
 			}
 		})
 	}
