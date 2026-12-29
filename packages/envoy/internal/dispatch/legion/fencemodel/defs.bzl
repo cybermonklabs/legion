@@ -5,7 +5,6 @@ runs the replay and maps each fault to its own executable."""
 load("@rules_go//go:def.bzl", _go_test = "go_test", _go_test_binary = "go_test_binary")
 load("//bazel:go_patch.bzl", "go_patched_library")
 load("//bazel/go:defs.bzl", "all_files")
-load("//bazel/sh:defs.bzl", "step_args")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 def _fault_executable(inner, fault):
@@ -20,8 +19,8 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
     so only the model's target runs it, and that target carries every attribute of the run
     (bazel/test-inventory.sh names one left on the inner alone). The test is not go_tagged_inner,
     which needs an ordinary go_test as `of`, a second test in the population, nor the inner of
-    bazel/go/defs.bzl's go_test, which always passes -test.paniconexit0, which a step_test cannot
-    carry. It declares the package's all_files as bazel/go/defs.bzl's rules do, and holds
+    bazel/go/defs.bzl's go_test, which always passes -test.paniconexit0, which the model's target
+    cannot carry. It declares the package's all_files as bazel/go/defs.bzl's rules do, and holds
     //:bazel_pins in its data as every test target does, which the model's target holds too.
 
     A fault's executable is a go_test_binary, testonly, with its library
@@ -58,19 +57,19 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
 
 def go_model_test(name, inner, faults, command, declaration, data, size, deadline, services, tags, tools, env_inherit):
     """The model's target: with_tools_test of bazel/sh:checkout.sh, which runs `command` from the
-    checkout (step_args). Its MODELS_GO_TEST_BINARY (tools/models/internal/runner/go.go) is
+    checkout. Its MODELS_GO_TEST_BINARY (tools/models/internal/runner/go.go) is
     `declaration` with the go_inner_test `inner` as its binary and each of `faults` mapped to that
     fault's own executable, so no fault runs the unpatched replay or another fault's.
 
-    It is with_tools_test, not tool_step_test: tool_step_test adds the job's server URLs to an
-    external step's env_inherit, and Bazel gives an inherited variable the client's value over env,
-    so an exported DISPATCH_TEST_DATABASE_URL would replace the URL of the server `services` starts.
+    env_inherit names none of the job's server URLs: Bazel gives an inherited variable the client's
+    value over env, so an exported DISPATCH_TEST_DATABASE_URL would replace the URL of the server
+    `services` starts.
 
     Args:
       name: the target's name.
       inner: the name of the go_inner_test it runs.
       faults: the faults dict that go_inner_test took; its keys name the executables.
-      command: the words checkout.sh runs.
+      command: the words checkout.sh runs, none with a space or a quote in it: Bazel splits args as a shell does.
       declaration: MODELS_GO_TEST_BINARY, less binary and faults.
       data: the target's data; it gains the inner test, each fault's executable and //:bazel_pins.
       size: with_tools_test's size.
@@ -85,7 +84,7 @@ def go_model_test(name, inner, faults, command, declaration, data, size, deadlin
         name = name,
         size = size,
         test = "//bazel/sh:checkout.sh",
-        args = step_args(command),
+        args = ["--"] + command,
         data = data + [":" + inner] + executables.values() + ["//:bazel_pins"],
         deadline = deadline,
         env = {"MODELS_GO_TEST_BINARY": json.encode(declaration | {
