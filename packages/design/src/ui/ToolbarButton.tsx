@@ -1,5 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
-import { BAR_FACE, type BarSize, CONTROL_TARGET } from "./control-size";
+import { type BarSize, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
@@ -38,13 +38,19 @@ const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
   tint: "font-medium bg-badge-info-raised text-filter-active-ink",
 };
 
-const GLYPH_ONLY: Readonly<Record<BarSize, string>> = {
-  comfortable: "min-h-11 min-w-11 p-2",
-  compact: "min-h-11 min-w-11 p-1 md:min-h-8 md:min-w-8",
-  toolbar: "min-h-11 min-w-11 p-1 xl:h-8.5 xl:min-h-0 xl:min-w-8.5",
+const WORDS: Readonly<Record<BarSize, string>> = {
+  comfortable: `${CONTROL_FACE} px-3`,
+  compact: `${CONTROL_FACE} px-2`,
+  toolbar: `${CONTROL_FACE} px-2`,
 };
 
-const CORNERS = { left: "rounded-l-lg", none: "rounded-lg", right: "rounded-r-lg" } as const;
+const GLYPH_ONLY: Readonly<Record<BarSize, string>> = {
+  comfortable: `${CONTROL_FACE} min-w-9 px-2 md:min-w-7`,
+  compact: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
+  toolbar: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
+};
+
+const CORNERS = { left: "rounded-l-md", none: "rounded-md", right: "rounded-r-md" } as const;
 
 export type ToolbarButtonProps = Omit<
   ComponentPropsWithRef<"button">,
@@ -78,7 +84,7 @@ export function ToolbarButton({
     <button
       {...props}
       aria-label={name}
-      className={`${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : BAR_FACE[size]} ${alone && joined !== undefined ? "any-pointer-coarse:min-w-11" : ""}`}
+      className={`${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${alone && joined !== undefined ? "any-pointer-coarse:min-w-11" : ""}`}
       data-design-focus=""
       title={title ?? name}
       type="button"

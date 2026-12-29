@@ -275,11 +275,11 @@ func deliveryRefusal(text string, in checkInputs) error {
 	if err != nil {
 		return fmt.Errorf("nats-server's parser refuses the text: %w", err)
 	}
-	users, err := confUsers(parsed, strings.Split(text, "\n"))
+	read, err := parsedConf(parsed, strings.Split(text, "\n"))
 	if err != nil {
 		return err
 	}
-	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
+	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: read.users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
 	if c.placeholders(parsed); len(c.faults) > 0 {
 		return errors.Join(c.faults...)
 	}
@@ -307,20 +307,20 @@ type textStream struct {
 }
 
 func textAccounts(parsed map[string]any) []textAccount {
-	accounts, _ := plain(confValue(parsed, "accounts")).(map[string]any)
+	accounts, _ := plain(parsed["accounts"]).(map[string]any)
 	out := make([]textAccount, 0, len(accounts))
 	for _, name := range slices.Sorted(maps.Keys(accounts)) {
 		fields, _ := plain(accounts[name]).(map[string]any)
-		a := textAccount{name: name, jetStream: jetStreamEnabled(plain(confValue(fields, "jetstream")))}
-		entries, _ := plain(confValue(fields, "imports")).([]any)
+		a := textAccount{name: name, jetStream: jetStreamEnabled(plain(fields["jetstream"]))}
+		entries, _ := plain(fields["imports"]).([]any)
 		for _, entry := range entries {
 			e, _ := plain(entry).(map[string]any)
 			to := confString(e, "to")
-			if ref, ok := plain(confValue(e, "service")).(map[string]any); ok {
+			if ref, ok := plain(e["service"]).(map[string]any); ok {
 				a.services = append(a.services, natslayout.ServiceImport{Subject: confString(ref, "subject"), From: confString(ref, "account"), Alias: to})
 				continue
 			}
-			ref, ok := plain(confValue(e, "stream")).(map[string]any)
+			ref, ok := plain(e["stream"]).(map[string]any)
 			if !ok {
 				continue
 			}
@@ -341,7 +341,7 @@ func textAccounts(parsed map[string]any) []textAccount {
 }
 
 func confString(fields map[string]any, key string) string {
-	s, _ := plain(confValue(fields, key)).(string)
+	s, _ := plain(fields[key]).(string)
 	return s
 }
 
@@ -379,7 +379,7 @@ func (c *deliveryCheck) account(name string) (textAccount, bool) {
 }
 
 func (c *deliveryCheck) placeholders(parsed map[string]any) {
-	accounts, _ := plain(confValue(parsed, "accounts")).(map[string]any)
+	accounts, _ := plain(parsed["accounts"]).(map[string]any)
 	for _, account := range slices.Sorted(maps.Keys(accounts)) {
 		var walk func(field string, value any)
 		walk = func(field string, value any) {
@@ -404,7 +404,7 @@ func (c *deliveryCheck) placeholders(parsed map[string]any) {
 		walk("name", account)
 		fields, _ := plain(accounts[account]).(map[string]any)
 		for _, key := range []string{"exports", "imports"} {
-			walk(key, confValue(fields, key))
+			walk(key, fields[key])
 		}
 	}
 }
