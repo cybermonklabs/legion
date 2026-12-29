@@ -1,0 +1,41 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -6,16 +6,26 @@ go_library(
+     name = "pg_query_go",
+     srcs = [
+         "makefuncs.go",
+-        "pg_query.go",
+         "pg_query.pb.go",
+     ],
+     importpath = "github.com/pganalyze/pg_query_go/v6",
+     importpath_aliases = ["github.com/pganalyze/pg_query_go"],
+     visibility = ["//visibility:public"],
+     deps = [
+-        "@com_github_pganalyze_pg_query_go_v6//parser",
+-        "@org_golang_google_protobuf//proto",
+         "@org_golang_google_protobuf//reflect/protoreflect",
+         "@org_golang_google_protobuf//runtime/protoimpl",
+     ],
+ )
++
++go_library(
++    name = "pg_query_native",
++    srcs = ["pg_query.go"],
++    embed = [":pg_query_go"],
++    importpath = "github.com/pganalyze/pg_query_go/v6",
++    importpath_aliases = ["github.com/pganalyze/pg_query_go"],
++    visibility = ["//visibility:public"],
++    deps = [
++        "//parser",
++        "@org_golang_google_protobuf//proto",
++    ],
++)
+@@ -39,6 +49,6 @@ go_test(
+     ],
+     data = glob(["testdata/**"]),
+     deps = [
+-        ":pg_query_go",
++        ":pg_query_native",
+         "@com_github_google_go_cmp//cmp",
+         "@com_github_pganalyze_pg_query_go_v6//parser",

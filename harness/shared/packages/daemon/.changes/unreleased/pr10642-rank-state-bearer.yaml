@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The delivery-rank test now uses each daemon's read-only state bearer for Dispatch's whole-state
+  reads. The test fails if the daemon stops accepting that bearer, even if it still accepts the
+  operator bearer. This changes the test, not the daemon's authentication rules.
+time: 2026-12-22T09:08:00Z
+custom:
+    Issue: pr10642

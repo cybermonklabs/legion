@@ -1,0 +1,86 @@
+package paneuser
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
+)
+
+func modeOn(t *testing.T, path string) uint32 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return uint32(info.Sys().(*syscall.Stat_t).Mode) & 0o7777
+}
+
+func gidOn(t *testing.T, path string) int {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return int(info.Sys().(*syscall.Stat_t).Gid)
+}
+
+func TestTheModesAPaneUserWritesUnderAreWhatTheDiskShows(t *testing.T) {
+	t.Parallel()
+	account := Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
+
+	for _, tc := range []struct {
+		name              string
+		modes             Modes
+		file, dir, shared uint32
+		group             int
+	}{
+		{name: "no pane user", modes: ModesFor(Account{}), file: 0o600, dir: 0o700, shared: 0o700, group: -1},
+		{name: "a pane user", modes: ModesFor(account), file: 0o640, dir: 0o2750, shared: 0o2770, group: account.GID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			under := t.TempDir()
+			if group := tc.modes.Group(); group != tc.group {
+				t.Errorf("the group is %d, want %d", group, tc.group)
+			}
+
+			file := filepath.Join(under, "a-launch-secret")
+			if err := testexec.WriteFile(file, []byte("what a pane reads"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(file, tc.modes.File()); err != nil {
+				t.Fatal(err)
+			}
+			if on := modeOn(t, file); on != tc.file {
+				t.Errorf("the file's mode is %04o, want %04o", on, tc.file)
+			}
+			if err := os.Chown(file, -1, tc.modes.Group()); err != nil {
+				t.Fatalf("chown %s to the group %d: %v", file, tc.modes.Group(), err)
+			}
+			if gid := gidOn(t, file); gid != os.Getgid() {
+				t.Errorf("the file's group is %d, want %d", gid, os.Getgid())
+			}
+
+			for name, asked := range map[string]fs.FileMode{"read": tc.modes.Dir(), "written-in": tc.modes.SharedDir()} {
+				want := tc.dir
+				if name == "written-in" {
+					want = tc.shared
+				}
+				path := filepath.Join(under, "a-directory-the-pane-has-"+name)
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, asked); err != nil {
+					t.Fatal(err)
+				}
+				if on := modeOn(t, path); on != want {
+					t.Errorf("the mode of the directory the pane has %s is %04o, want %04o", name, on, want)
+				}
+			}
+		})
+	}
+}

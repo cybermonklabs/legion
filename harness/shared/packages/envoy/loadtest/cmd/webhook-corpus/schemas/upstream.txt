@@ -1,0 +1,67 @@
+branch_protection_configuration disabled enabled
+branch_protection_rule created deleted edited
+check_run completed created requested_action rerequested
+check_suite completed requested rerequested
+code_scanning_alert appeared_in_branch closed_by_user created fixed reopened reopened_by_user
+commit_comment created
+common alert-instance app author_association auto-merge branch-protection-rule branch-protection-rule-array branch-protection-rule-boolean branch-protection-rule-enforcement-level branch-protection-rule-number check-run-deployment check-run-pull-request commit commit-simple committer custom-property-value dependabot-alert dependabot-alert-package deployment deployment-workflow-run discussion discussion-category github-org installation installation-lite issue issue-comment label license link marketplace-purchase membership milestone org-custom-property organization package-npm-metadata package-nuget-metadata project project-card project-column projects_v2_item pull-request pull-request-review pull-request-review-comment reactions referenced-workflow release release-asset repo-ref repository repository-lite repository-vulnerability-alert-alert secret-scanning-alert secret-scanning-location security-advisory-cvss security-advisory-cwes simple-pull-request sponsorship-tier team user webhook-events workflow workflow-job workflow-run workflow-step workflow-step-completed workflow-step-in_progress workflow-step-queued
+create event
+custom_property created deleted
+custom_property_values updated
+delete event
+dependabot_alert created dismissed fixed reintroduced reopened
+deploy_key created deleted
+deployment created
+deployment_protection_rule requested
+deployment_review approved rejected requested
+deployment_status created
+discussion answered category_changed created deleted edited labeled locked pinned transferred unanswered unlabeled unlocked unpinned
+discussion_comment created deleted edited
+fork event
+github_app_authorization revoked
+gollum event
+installation created deleted new_permissions_accepted suspend unsuspend
+installation_repositories added removed
+installation_target renamed
+issue_comment created deleted edited
+issues assigned closed deleted demilestoned edited labeled locked milestoned opened pinned reopened transferred unassigned unlabeled unlocked unpinned
+label created deleted edited
+marketplace_purchase cancelled changed pending_change pending_change_cancelled purchased
+member added edited removed
+membership added removed
+merge_group checks_requested destroyed
+meta deleted
+milestone closed created deleted edited opened
+org_block blocked unblocked
+organization deleted member_added member_invited member_removed renamed
+package published updated
+page_build event
+ping event
+project closed created deleted edited reopened
+project_card converted created deleted edited moved
+project_column created deleted edited moved
+projects_v2_item archived converted created deleted edited reordered restored
+public event
+pull_request assigned auto_merge_disabled auto_merge_enabled closed converted_to_draft demilestoned dequeued edited enqueued labeled locked milestoned opened ready_for_review reopened review_request_removed review_requested synchronize unassigned unlabeled unlocked
+pull_request_review dismissed edited submitted
+pull_request_review_comment created deleted edited
+pull_request_review_thread resolved unresolved
+push event
+registry_package published updated
+release created deleted edited prereleased published released unpublished
+repository archived created deleted edited privatized publicized renamed transferred unarchived
+repository_dispatch event
+repository_import event
+repository_vulnerability_alert create dismiss reopen resolve
+secret_scanning_alert created reopened resolved revoked
+secret_scanning_alert_location created
+security_advisory performed published updated withdrawn
+sponsorship cancelled created edited pending_cancellation pending_tier_change tier_changed
+star created deleted
+status event
+team added_to_repository created deleted edited removed_from_repository
+team_add event
+watch started
+workflow_dispatch event
+workflow_job completed in_progress queued waiting
+workflow_run completed in_progress requested

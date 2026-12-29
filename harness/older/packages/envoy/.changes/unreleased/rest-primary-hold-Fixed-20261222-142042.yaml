@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A REST call's primary rate limit no longer stops the installation's GraphQL queries: GitHub counts
+  an installation's REST requests and its GraphQL points against separate primary limits. The limit
+  still holds the installation's REST calls on every Dispatch process. A secondary limit, which
+  GitHub shares between REST and GraphQL, holds queries for its own wait, and a limit recorded by an
+  earlier release holds them for the whole hold. Migration `20261222194400` adds the columns and the
+  trigger that keep the two ends. The GitHub rate reading still reads past a REST call's primary
+  limit, and now sends an installation nothing while the shared ledger holds every transport of it:
+  a secondary limit another process met, or a limit an earlier release recorded.
+time: 2026-12-22T14:20:42Z
+custom:
+    Issue: rest-primary-hold

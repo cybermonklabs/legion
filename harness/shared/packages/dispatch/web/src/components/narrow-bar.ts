@@ -1,0 +1,65 @@
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+
+import { CONTROL, NARROW_BELOW } from "./control-names";
+import { armHandOff, pressMadeIn } from "./focus-place";
+
+export function useNarrowBar(
+  ref: RefObject<HTMLElement | null>
+): readonly [boolean, RefObject<boolean>] {
+  const [narrow, setNarrow] = useState(false);
+  const narrowedByReader = useRef(false);
+  useLayoutEffect(() => {
+    const bar = ref.current;
+    if (bar === null) return;
+    let wasNarrow = false;
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let resizing: ResizeObserver | null = null;
+    const read = () => {
+      const drawn = bar.getBoundingClientRect().width;
+      const next = drawn > 0 && drawn < NARROW_BELOW;
+      if (next === wasNarrow) return;
+      wasNarrow = next;
+      if (next) {
+        narrowedByReader.current =
+          pressMadeIn(bar) ||
+          resizing !== null ||
+          window.innerWidth !== width ||
+          window.innerHeight !== height;
+      }
+      setNarrow(next);
+    };
+    const finishResize = () => {
+      resizing?.disconnect();
+      resizing = null;
+    };
+    const onResize = () => {
+      if (window.innerWidth === width && window.innerHeight === height) return;
+      width = window.innerWidth;
+      height = window.innerHeight;
+      finishResize();
+      if (typeof ResizeObserver === "undefined") return;
+      const watch = new ResizeObserver(() => {
+        read();
+        if (resizing === watch) finishResize();
+      });
+      resizing = watch;
+      watch.observe(bar);
+    };
+    read();
+    window.addEventListener("resize", onResize);
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(read);
+    sizes?.observe(bar);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      finishResize();
+      sizes?.disconnect();
+    };
+  }, [ref]);
+  return [narrow, narrowedByReader];
+}
+
+export function armBarFor(focused: Element | null): void {
+  const bar = focused?.closest(`[data-control="${CONTROL.controlRow}"]`) ?? null;
+  if (focused !== null && bar !== null) armHandOff(focused, bar);
+}

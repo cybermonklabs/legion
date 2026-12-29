@@ -51,6 +51,21 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		if stays.Step != "" && !stays.Step.Valid() {
 			stays.KeptApproval = record.KeptApproval{}
 		}
+		if stays.Approved > 0 {
+			tree, err := w.records.Issue(ctx, tx, c.Tree)
+			if err != nil {
+				return err
+			}
+			if tree != nil {
+				spent, err := record.ApprovalDecidedSince(ctx, tx, w.records, *tree, stays.Step.OrSpec(), d.Generation)
+				if err != nil {
+					return err
+				}
+				if spent {
+					stays.KeptApproval = record.KeptApproval{}
+				}
+			}
+		}
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
 				continue

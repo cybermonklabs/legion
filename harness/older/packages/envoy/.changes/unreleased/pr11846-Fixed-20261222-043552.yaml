@@ -1,0 +1,5 @@
+kind: Fixed
+body: The `merge-bot-check required-set` command fails when ruleset 12331919 disables code-owner review and reports UNKNOWN when the setting is missing, even if the ruleset requires zero approving reviews.
+time: 2026-12-22T04:35:52Z
+custom:
+    Issue: pr11846

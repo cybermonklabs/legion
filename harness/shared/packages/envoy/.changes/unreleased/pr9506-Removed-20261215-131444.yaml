@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The `gcp:Dispatch` component no longer takes the input `mergeBotCI` and no
+  longer renders `DISPATCH_MERGE_BOT_CI`: the merge bot's CI is ci.yaml's run on
+  a push of its staging branches, so Dispatch reads no CI mode. A stack whose
+  program sets `mergeBotCI` removes it with the update that moves `envoyImage` to
+  this release.
+time: 2026-12-15T13:14:44Z
+custom:
+  Issue: pr9506

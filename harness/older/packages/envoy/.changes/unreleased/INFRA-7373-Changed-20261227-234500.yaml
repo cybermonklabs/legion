@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The load test, `dispatch-seed` and the corpus copy no longer read or mark the ten one-time fills
+  that Dispatch retired. `loadgen seed-finish` no longer takes `-boot-fills`, and
+  `bin/envoy-dispatch.json` no longer has `boot_fills`. The commands still refuse a seed or an
+  export from before one of the fills' migrations. A build that still runs one of the fills needs
+  a seed of its own. The replay commands no longer check that a newer dump's fills finished: read
+  that with the query in Running Dispatch ("Migrations") before you take the dump.
+time: 2026-12-27T23:45:00Z
+custom:
+    Issue: INFRA-7373
