@@ -105,6 +105,7 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 	rig.drain()
 	rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
+	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 	rig.dispatch.issue = childAt("backlog", 3)
 	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
 		Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, ActorSession: "ses-root-architect", StatusChanged: true, ManagingParentPark: true})
@@ -129,10 +130,15 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 	}
 	// Dispatch wrote its notice of the root's stop on the child's own log at the child's revision 4.
 	wantTheChildsHoldAtTheNotice(rig, 4)
+	called := len(rig.rt.Calls())
 	rig.apply("person-resumes-root", root("todo", 5))
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorRoot); got.StoppedBy != "" {
 		t.Fatalf("premise: %s after its person's todo is stopped by %q, want its own stop ended", doorRoot, got.StoppedBy)
+	}
+	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done || len(launchesSince(rig.rt, token, called)) != 0 {
+		t.Fatalf("the child after its parent's resume = %s stopped by %q with launches %+v; want it still held by %s with nothing launched",
+			got.Phase, got.StoppedBy, launchesSince(rig.rt, token, called), doorRoot)
 	}
 
 	// Dispatch refuses the architect's rerun of the child while the notice of a person's stop stands

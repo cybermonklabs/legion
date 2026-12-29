@@ -11,8 +11,8 @@ import (
 //
 // This test fails on main and is kept failing on purpose.
 // It fails at "the lingering tree's child got an architect claim". Its helpers parkTheRoot and
-// reopenTheRoot send root status moves with no actor, at a revision past the root's next one; the
-// daemon applies no such move, so the root is never parked and the child's architect starts at once.
+// reopenTheRoot send root status moves with no actor, and the daemon applies neither: the root stays
+// in_progress at its first revision, is never parked, and the child's architect starts at once.
 // With both made a person's moves, the moves apply, and the test still fails later: after the root's
 // reopen the test expects the child at planning, and since dispatch://INFRA-3570 admission leaves a
 // first-phase child in the admitted phase. dispatch://INFRA-10356 and INFRA-9179 hold the details.
