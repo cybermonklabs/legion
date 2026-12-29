@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type rankedIssue struct {
@@ -174,19 +175,20 @@ func TestPatchIssueRankSerializesConcurrentMovesIntoSameGap(t *testing.T) {
 	ctx := context.Background()
 	lock, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin rank allocation lock: %v", err)
+		t.Fatalf("begin the neighbours' holder: %v", err)
 	}
 	defer func() { _ = lock.Rollback(ctx) }()
-	if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "TEST"); err != nil {
-		t.Fatalf("lock project rank allocation: %v", err)
+	if err := store.LockOwners(ctx, lock, store.IssueOwner(first.Key), store.IssueOwner(second.Key)); err != nil {
+		t.Fatalf("hold the neighbours' owner locks: %v", err)
 	}
 
 	start := make(chan struct{})
 	responses := make(chan *httptest.ResponseRecorder, 2)
+	servers := map[string]http.Handler{third.Key: handler, fourth.Key: anotherProcess(t, database)}
 	for _, issue := range []rankedIssue{third, fourth} {
 		go func(issue rankedIssue) {
 			<-start
-			responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
+			responses <- dispatchRequest(t, servers[issue.Key], http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 				"rank": map[string]string{"after": first.Key, "before": second.Key},
 			}, "alice")
 		}(issue)
@@ -194,7 +196,7 @@ func TestPatchIssueRankSerializesConcurrentMovesIntoSameGap(t *testing.T) {
 	close(start)
 	waitForDatabaseLocks(t, lock, 2)
 	if err := lock.Commit(ctx); err != nil {
-		t.Fatalf("release rank allocation lock: %v", err)
+		t.Fatalf("release the neighbours' owner locks: %v", err)
 	}
 
 	moved := make([]rankedIssue, 0, 2)

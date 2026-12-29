@@ -393,17 +393,16 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 }
 
 func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRouteMutation) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+			return err
+		}
+		return lockPatchOwners(ctx, tx, mutation.item)
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
-		return err
-	}
-	if err := lockPatchOwners(ctx, tx, mutation.item); err != nil {
-		return err
-	}
 	issue, err := s.loadIssue(ctx, tx, mutation.item)
 	if err != nil {
 		return err
