@@ -219,9 +219,6 @@ func (k taskRunStartsKey) previous() taskRunStartsKey {
 	return taskRunStartsKey{k.artifactID, k.number - 1}
 }
 
-// after reports whether k comes after other in the order of document and number. It compares the
-// document ids as text, which orders them as the selection orders uuids, because the text form of a
-// uuid is lowercase and of one width.
 func (k taskRunStartsKey) after(other taskRunStartsKey) bool {
 	return k.artifactID > other.artifactID || k.artifactID == other.artifactID && k.number > other.number
 }

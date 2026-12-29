@@ -1591,10 +1591,6 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // (WriteItemWindows, LockItemOwner), and the reads come in the statements after it, so each
 // sees what the lock's previous holder committed.
 //
-// What holds a serving writer of that row to taking the owner's lock is api's lock table, which
-// queues each of them behind a held owner lock (LockItemOwner,
-// TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites). A new writer of the row
-// takes that lock, or the text read here can move under the windows written from it.
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
 		read, found, err := askForParts(ctx, tx, itemID)
