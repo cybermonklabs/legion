@@ -141,8 +141,7 @@ type mergeBotCheckAnswer struct {
 }
 
 // mergeBotCheckOf is the conclusion of the newest merge-bot run of App app at head as answer gives
-// it, "" where none counts, and whether answer is a read of it, by the rule of the window's
-// approval check (delivery's windowApprovalCheckOf). A filter is a request, not proof: a run counts
+// it, "" where none counts, and whether answer is a read of it. A filter is a request, not proof: a run counts
 // only where the answer itself names app as its suite's App, head as its suite's commit and
 // merge-bot as its own name, and of those the newest is the one with the greatest id, as
 // MergeBotCheck takes it. The conclusion is GitHub's word in lower case, as REST spells it. An

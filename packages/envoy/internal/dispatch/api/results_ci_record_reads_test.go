@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -255,24 +254,27 @@ func TestAGapReadsUnreadAtTheNamesItTouchesAlone(t *testing.T) {
 	requireNoCIReadOfGitHub(t, github, "the reads of a head with a gap")
 }
 
-var ciApprovalCheck = mergewindow.ApprovalCheck{Name: "Legion verification", AppID: 5341240}
+var ciVerdictRun = struct {
+	Name  string
+	AppID int64
+}{Name: "legion-verdict", AppID: 5341241}
 
-// TestTheApprovalChecksOwnRunIsNoCIEvidence: c1's ci_check is Legion verification, and the CI
-// checks map of acme/widgets gives that name App 5341240 (apps), so a run of that App is the one
-// the selection reads for it. At #7's head Dispatch's record holds a Legion verification success of
-// App 5341240, whole. On a server whose Dispatch checks name that App's run as the approval check
-// (testServerOptions.dispatchChecks), both routes read c1 absent, no result and no pass, its detail
-// ending "a run Dispatch writes proves no check."; on a server that names none, the same record
-// passes c1 from that run, so the absence is the list's alone. Mutant: SelectionInput keeping the
-// runs Dispatch writes (c1 passes on the first server; fails).
-func TestTheApprovalChecksOwnRunIsNoCIEvidence(t *testing.T) {
+// TestTheVerdictAppsOwnRunIsNoCIEvidence: c1's ci_check is legion-verdict, and the CI checks map of
+// acme/widgets gives that name App 5341241 (apps), so a run of that App is the one the selection
+// reads for it. At #7's head Dispatch's record holds a legion-verdict success of App 5341241, whole.
+// On a server whose Dispatch checks name that App as the verdict App (testServerOptions.dispatchChecks),
+// both routes read c1 absent, no result and no pass, its detail ending "a run Dispatch writes proves
+// no check."; on a server that names none, the same record passes c1 from that run, so the absence
+// is the list's alone. Mutant: SelectionInput keeping the runs Dispatch writes (c1 passes on the
+// first server; fails).
+func TestTheVerdictAppsOwnRunIsNoCIEvidence(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		dispatch cievents.DispatchChecks
 		written  bool
 	}{
-		{"the approval check named as Dispatch's", cievents.DispatchChecks{Approval: ciApprovalCheck}, true},
+		{"the verdict App named as Dispatch's", cievents.DispatchChecks{VerdictAppID: "5341241"}, true},
 		{"no check named as Dispatch's", cievents.DispatchChecks{}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -282,24 +284,24 @@ func TestTheApprovalChecksOwnRunIsNoCIEvidence(t *testing.T) {
 			options.ciRecord, options.dispatchChecks = newCIRecordRig(t), row.dispatch
 			handler, database, _, served := newRegisteredTestServer(t, options)
 			probeGitHubOf(t, served, "acme/widgets")
-			issue := issueInRepository(t, handler, "RESAP", "acme/widgets", "The approval check's own run")
+			issue := issueInRepository(t, handler, "RESAP", "acme/widgets", "The verdict App's own run")
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-				ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+ciApprovalCheck.Name+`"`))
-			storeCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
+				ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+ciVerdictRun.Name+`"`))
+			storeCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, map[string]int64{ciVerdictRun.Name: ciVerdictRun.AppID}, nil)
 			writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-			run := completedRun(81, ciApprovalCheck.Name, "success")
-			run["app"] = map[string]any{"id": ciApprovalCheck.AppID, "slug": "legion-verification"}
+			run := completedRun(81, ciVerdictRun.Name, "success")
+			run["app"] = map[string]any{"id": ciVerdictRun.AppID, "slug": "legion-verdict"}
 			deliverCIRuns(t, options.ciRecord, "acme/widgets", headCommit, []map[string]any{run})
 			for _, route := range ciReadsRoutes {
 				c1 := route.checks(t, handler, issue.Key)["c1"]
 				if !row.written {
 					if c1.CI == nil || c1.CI.State != model.CIStatePass || len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:81" {
 						t.Fatalf("%s: c1 reads ci %+v with results %+v, want the pass of App %d's run 81",
-							route.name, c1.CI, c1.Results, ciApprovalCheck.AppID)
+							route.name, c1.CI, c1.Results, ciVerdictRun.AppID)
 					}
 					continue
 				}
-				assertCI(t, c1, ciApprovalCheck.Name, model.CIStateNoResult, ciCaseAbsent, ciUnconcludedLineOf("c1", ciApprovalCheck.Name, ciCaseAbsent))
+				assertCI(t, c1, ciVerdictRun.Name, model.CIStateNoResult, ciCaseAbsent, ciUnconcludedLineOf("c1", ciVerdictRun.Name, ciCaseAbsent))
 				if !strings.HasSuffix(c1.CI.Detail, "a run Dispatch writes proves no check.") {
 					t.Fatalf("%s: c1's detail %q does not end saying a run Dispatch writes proves no check", route.name, c1.CI.Detail)
 				}
@@ -307,7 +309,7 @@ func TestTheApprovalChecksOwnRunIsNoCIEvidence(t *testing.T) {
 					t.Fatalf("%s: c1 holds %+v and pass_stands %+v, want no result and no pass", route.name, c1.Results, c1.PassStands)
 				}
 			}
-			requireNoCIReadOfGitHub(t, github, "the reads of the approval check's own run")
+			requireNoCIReadOfGitHub(t, github, "the reads of the verdict App's own run")
 		})
 	}
 }

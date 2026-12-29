@@ -195,10 +195,7 @@ const (
 	LeftOutLeftStaging LeftOutReason = "left_staging"
 )
 
-// The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
-// window can leave unread (its Unread names), its delivery rank, or its issue's planned owner
-// acceptance and before_merge results. A parameter of the base's pull_request rules that the
-// window's readiness does not enforce is named as the rules name it (mergewindow.Rule*).
+// LeftOut.Fact names the unread pull request input, delivery rank or issue gate.
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews
@@ -206,7 +203,6 @@ const (
 	LeftOutFactStack         = mergewindow.UnreadStack
 	LeftOutFactQueue         = mergewindow.UnreadQueue
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
-	LeftOutFactCodeOwners    = mergewindow.UnreadCodeOwners
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
@@ -423,6 +419,7 @@ type StagingLeft struct {
 // no comment when the pull request has no Dispatch issue.
 type StagingLeftTold struct {
 	StagingLeft
-	Told      bool
-	CommentID string
+	Told         bool
+	CommentID    string
+	IssueProject string
 }

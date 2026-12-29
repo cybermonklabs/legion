@@ -48,7 +48,7 @@ func (w *modeWritePaths) StagingAccess(context.Context, string, bool) (mergebot.
 	w.tokens++
 	return mergebot.StagingAccess{Token: "test-scoped-token"}, nil
 }
-func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPost) (int64, error) {
+func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPost, func(context.Context) error) (int64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.requests = append(w.requests, "check-run post")

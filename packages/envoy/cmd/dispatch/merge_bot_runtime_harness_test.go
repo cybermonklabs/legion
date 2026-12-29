@@ -148,6 +148,7 @@ type runtimeScenario struct {
 	CIRuns                    map[int][]runtimeCIRun
 	Overflowed                []int
 	NoRecordRow               []int
+	CompletedReadAgo          time.Duration
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -175,6 +176,7 @@ type mergeBotRuntime struct {
 	pushRuns                                                         int
 	pushed                                                           map[string]string
 	sequence                                                         int
+	publishMu                                                        sync.Mutex
 	lastPublished                                                    uint64
 	ready                                                            chan struct{}
 	commands                                                         []map[string]any
@@ -398,6 +400,14 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if mode == "off" || mode == "print" {
 		h.seedInactiveIntents()
 	}
+	if scenario.CompletedReadAgo > 0 {
+		if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_window_repositories
+			(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
+			values ($1, 'main', $2, '{}', now() - $3::bigint * interval '1 microsecond', now() - $3::bigint * interval '1 microsecond')`,
+			runtimeRepo, h.base, scenario.CompletedReadAgo.Microseconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_, h.nats = testnats.Start(t)
 	ci := makeCIStateBucket(t, h.nats)
 	h.ci = ci
@@ -519,7 +529,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, h.lastPublished), info.AckFloor.Stream >= h.lastPublished
+		h.publishMu.Lock()
+		last := h.lastPublished
+		h.publishMu.Unlock()
+		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, last), info.AckFloor.Stream >= last
 	})
 	close(h.ready)
 	return h
@@ -612,14 +625,7 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 	repo := map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
-	base := h.base
-	for _, lower := range h.pulls {
-		if p.BaseRef == h.headRef(lower.Number) {
-			base = lower.Head
-			break
-		}
-	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": h.pullBaseSHA(p), "repo": repo}}})
 }
 
 func (h *mergeBotRuntime) headRef(number int) string {
@@ -635,7 +641,7 @@ func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 		"action":       "submitted",
 		"repository":   map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
 		"review":       map[string]any{"id": 700 + p.Number, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
-		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": "main"}},
+		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": p.BaseRef}},
 	})
 }
 
@@ -707,6 +713,8 @@ func (h *mergeBotRuntime) acceptPulls() {
 }
 
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
+	h.publishMu.Lock()
+	defer h.publishMu.Unlock()
 	h.sequence++
 	id := fmt.Sprintf("runtime-%s-%d", event, h.sequence)
 	var decoded map[string]any

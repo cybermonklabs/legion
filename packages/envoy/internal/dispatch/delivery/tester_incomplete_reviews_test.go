@@ -9,23 +9,25 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-func TestTesterIncompleteReviewAnswersKeepNewSubjects(t *testing.T) {
+// A batch can omit or refuse a pull request after the open census identified
+// it. The subject must stay visible without a passing readiness observation.
+func TestReadinessBatchKeepsNewSubjects(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []bool{false, true} {
-		name := "null continuation"
+		name, wantError := "null_alias", "the batch did not answer #7"
 		if refused {
-			name = "refused continuation"
+			name, wantError = "refused_batch", "readiness batch deliberately refused"
 		}
 		t.Run(name, func(t *testing.T) {
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			pull := windowTestPull(7, "main")
-			pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
-			fake.pulls = []map[string]any{pull}
-			continued := 0
+			r, fake := newReadinessTestReconcileWithClock(t, censusPacingClock{clocktest.New(windowTestStart)})
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+			reject := true
+			batches := 0
 			r.github = newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 				if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
 					raw, err := io.ReadAll(req.Body)
@@ -39,32 +41,43 @@ func TestTesterIncompleteReviewAnswersKeepNewSubjects(t *testing.T) {
 						t.Errorf("decode the GraphQL request: %v", err)
 						return
 					}
-					if strings.Contains(body.Query, "pullRequest(number:$number)") {
-						continued++
+					if reject && strings.Contains(body.Query, "p0:pullRequest(number:$n0)") && strings.Contains(body.Query, "statusCheckRollup") {
+						batches++
 						if refused {
-							mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "review continuation deliberately refused"}}})
+							mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": wantError}}})
 						} else {
-							mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}, "rateLimit": map[string]any{"cost": 1}}})
+							mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"nameWithOwner": "acme/widgets", "p0": nil}, "rateLimit": map[string]any{"cost": 1}}})
 						}
 						return
 					}
 				}
 				fake.app.mux.ServeHTTP(w, req)
 			}})
-			err := r.Pass(t.Context())
-			t.Logf("%s: pass error: %v", name, err)
-			if continued != 1 || (err != nil) != refused {
-				t.Fatalf("continuations=%d, pass error=%v, refused=%t", continued, err, refused)
+			ctx := t.Context()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
 			}
-			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+			if err := r.sweepGitHubReadiness(ctx); batches != 1 || err == nil || !strings.Contains(err.Error(), wantError) {
+				t.Fatalf("readiness batches=%d, sweep error=%v; want one batch and %q", batches, err, wantError)
+			}
+			s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", r.clock.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
-			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-			if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
-				t.Fatalf("a newly discovered approved pull request vanished after %s: ReadWindow=%+v facts=%q", name, read.PullRequests, factsRow(t, r, 7))
+			i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
+			if i < 0 || s.PullRequests[i].Head != "head-7" || s.PullRequests[i].GitHubReadiness != nil {
+				t.Fatalf("the refused batch lost the subject or recorded an observation: %+v", s.PullRequests)
 			}
-			t.Logf("%s: the approval's subject remains with unread reviews", name)
+			if s.GitHubReadinessCompleteAt != nil {
+				t.Fatalf("the refused batch renewed coverage: %s", s.GitHubReadinessCompleteAt)
+			}
+			reject = false
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatalf("whole answer after the refused batch: %v", err)
+			}
+			if got := readGitHubReadinessTest(t, r); got["head"] != "head-7" || got["review"] != "APPROVED" {
+				t.Fatalf("the whole answer did not make #7 readable: %v", got)
+			}
 		})
 	}
 }

@@ -16,7 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-var errReadinessIncomplete = errors.New("readiness sweep incomplete")
+var (
+	errReadinessIncomplete = errors.New("readiness sweep incomplete")
+	errReadinessNotRun     = errors.New("the readiness read did not run: its lease is held elsewhere or could not be taken")
+)
 
 const (
 	windowReadinessSweepLease    = "merge-window-github-readiness-sweep"
@@ -25,6 +28,8 @@ const (
 	windowReadinessSweepShare    = 18 * time.Second
 	windowReadinessEventShare    = 6 * time.Second
 	windowReadinessCheckBatch    = 20
+	windowReadinessStartRetry    = time.Second
+	windowReadinessStartRetryMax = 5 * time.Minute
 )
 
 const windowReadinessPullIDs = `fullDatabaseId repository{fullDatabaseId}`
@@ -35,6 +40,28 @@ const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
 const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
+
+func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases duty.Leases) {
+	wait := windowReadinessStartRetry
+	for {
+		err := errReadinessNotRun
+		duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(ctx context.Context) {
+			err = r.sweepGitHubReadiness(ctx)
+		})
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		r.logger.Warn("dispatch: merge window readiness read at start", "error", err, "retry_in", wait)
+		timer := r.clock.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C():
+		}
+		wait = min(2*wait, windowReadinessStartRetryMax)
+	}
+}
 
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, first time.Time) {
 	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowReadinessSweepInterval,

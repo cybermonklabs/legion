@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number),
 		"head_sha": head, "base_ref": base, "draft": "false"})
-	seedWriterApproval(t, ctx, pool, number, "alice", head)
+	seedWindowObservation(t, ctx, pool, number, head)
 	recordGreenChecks(t, ctx, pool, number, head)
 }
 
@@ -61,9 +62,11 @@ func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, h
 	seedWindowSubject(t, ctx, pool, low, "LINK-2", "main", fmt.Sprintf("head-%d", low))
 }
 
+// With no push event, an ordinary pass repairs the stale head row. The
+// repaired row does not inherit the old head's GitHub readiness.
 func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedRankedWindowPair(t, ctx, r.pool, 40, 41, "main")
 	requireVerdicts(t, "before the push", windowVerdicts(t, ctx, r.pool),
@@ -78,6 +81,12 @@ func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
 	if got := readHead(t, ctx, r.pool, "acme/widgets", 40); got.HeadSHA != "head-40b" || got.BaseRef != "main" || headIssue(got) != "LINK-1, read" {
 		t.Fatalf("#40's head row after the pass = %s on %s, %s; want head-40b on main, LINK-1, read", got.HeadSHA, got.BaseRef, headIssue(got))
 	}
+	for _, head := range []string{"head-40b", "head-41"} {
+		if verdict := windowVerdicts(t, ctx, r.pool)[head]; !strings.HasPrefix(verdict, "failure Not judged:") {
+			t.Fatalf("the ordinary pass let %s proceed without a current readiness observation: %q", head, verdict)
+		}
+	}
+	seedWindowObservation(t, ctx, r.pool, 40, "head-40b")
 	requireVerdicts(t, "after the pass", windowVerdicts(t, ctx, r.pool),
 		map[string]string{"head-40b": windowFree(40), "head-41": "failure Held by #40"})
 	if got, want := windowRESTReads(fake), map[string]int{"acme/widgets#40": 1}; !maps.Equal(got, want) {
@@ -87,7 +96,7 @@ func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
 
 func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 2)
@@ -140,6 +149,7 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("complete pass after recovery: %v", err)
 	}
+	seedWindowObservation(t, ctx, r.pool, 40, "head-40")
 	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Held by #40"; got != want {
 		t.Fatalf("#41 after #40's attribution was read: %q, want %q", got, want)
 	}
@@ -150,10 +160,16 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 
 func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{})
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.WithEventFeed(caughtUpFeed())
 	ctx := t.Context()
 	seedRankedWindowPair(t, ctx, r.pool, 40, 41, "main")
-	recordWindowApproval(t, r, "bob", 40, 70)
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set complete_read_at = read_at where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 40, windowRepairMarker); err != nil {
+		t.Fatal(err)
+	}
 	entered, release := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
@@ -167,14 +183,14 @@ func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 	fake.mu.Unlock()
 	conn := listenConn(t, ctx, r.pool, mergewindow.MergeWindowChannel)
 	done := make(chan error, 1)
-	go func() { done <- r.Refresh(ctx) }()
+	go func() { done <- r.Repair(ctx) }()
 	testwait.Receive(t, "GitHub REST repair after the partial window write", entered)
 	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40" {
 		t.Fatalf("the window at its first wake reads head %s, want the old head-40", got.Head.HeadSHA)
 	}
 	notificationsBeforeMarker(t, ctx, r.pool, conn, mergewindow.MergeWindowChannel)
 	resume()
-	if err := testwait.Receive(t, "completed refresh", done); err != nil {
+	if err := testwait.Receive(t, "completed repair", done); err != nil {
 		t.Fatal(err)
 	}
 	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40b" {
@@ -185,7 +201,7 @@ func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 
 func TestARetargetNoEventReachedRepairsTheHeadRow(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedRankedWindowPair(t, ctx, r.pool, 42, 43, "release")
 	fake.mu.Lock()
@@ -249,7 +265,7 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r, fake := newWindowVerdictReconcile(t)
 			ctx := t.Context()
 			seedRankedWindowPair(t, ctx, r.pool, 44, 45, "main")
 			fake.mu.Lock()
@@ -268,8 +284,9 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 			if got := readHead(t, ctx, r.pool, "acme/widgets", 44); got.HeadSHA != row.head {
 				t.Fatalf("#44's head row after the repair = %s, want %s", got.HeadSHA, row.head)
 			}
+			const unread = "failure Not judged: the GitHub facts of #44 at its current head and base"
 			requireVerdicts(t, "after a repair "+row.name, windowVerdicts(t, ctx, r.pool),
-				map[string]string{row.head: "failure Not judged: the state of #44 at " + row.head[:7], "head-45": "failure Not judged: the state of #44 at " + row.head[:7]})
+				map[string]string{row.head: unread, "head-45": unread})
 			if got := windowRESTReads(fake)["acme/widgets#44"]; got != 1 {
 				t.Fatalf("the pass read #44 over REST %d times, want once: a read GitHub did not answer is no busy retry", got)
 			}
@@ -279,7 +296,7 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 
 func TestAStaleHeadAnIssueLinkOwesIsReadOnce(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 2)
@@ -301,6 +318,7 @@ func TestAStaleHeadAnIssueLinkOwesIsReadOnce(t *testing.T) {
 	if linkReadOwed(t, ctx, r.pool, "acme/widgets", 46) {
 		t.Fatal("#46 still owes the window a read after the pass read it")
 	}
+	seedWindowObservation(t, ctx, r.pool, 46, "head-46b")
 	requireVerdicts(t, "after the pass", windowVerdicts(t, ctx, r.pool), map[string]string{"head-46b": windowFree(46)})
 }
 
@@ -355,12 +373,17 @@ func windowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int 
 
 func seedStackedLayers(t *testing.T) (*WindowReconcile, *windowTestGitHub, map[string]any) {
 	t.Helper()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 2)
 	seedWindowSubject(t, ctx, r.pool, 50, "LINK-1", "main", "head-50")
 	seedWindowSubject(t, ctx, r.pool, 51, "LINK-2", "branch-50", "head-51")
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness=github_readiness || '{"base_ref":"branch-50","base":"head-50"}'
+		where repo='acme/widgets' and number=51`); err != nil {
+		t.Fatal(err)
+	}
 	upper := windowTestPull(51, "branch-50")
 	upper["stack"] = map[string]any{"number": 3, "baseRefName": "main", "size": 2}
 	fake.mu.Lock()
@@ -525,7 +548,14 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 			}
 			recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "reopened", "number": "50",
 				"head_sha": "head-50", "base_ref": "main", "state": "open", "draft": "false", "updated_at": "2026-03-02T00:00:00Z"})
-			judge("after an event newer than the read that says #50 is open again", map[string]string{"head-51": windowFree(51)}, []int{50, 51})
+			judge("after a newer event reopens #50 without a new observation", map[string]string{
+				"head-50": "failure Not judged: GitHub's conflict result for #50",
+				"head-51": windowFree(51),
+			}, []int{50, 51})
+			seedWindowObservation(t, ctx, r.pool, 50, "head-50")
+			judge("after GitHub answers #50 at the reopened head", map[string]string{
+				"head-50": windowFree(50), "head-51": windowFree(51),
+			}, []int{50, 51})
 		})
 	}
 }

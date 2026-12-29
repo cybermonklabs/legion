@@ -573,11 +573,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		}
 	}
 	w := newWindow(s)
-	carry, carryRead := e.readApprovalCarry(workerCtx, m.repo, fetch, w)
-	if len(carry) != 0 {
-		s.approvalCarry = carry
-		w = newWindow(s)
-	}
 	resultsUnread := false
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
 		for _, take := range takes {
@@ -620,7 +615,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	if e.ReadOnly {
 		m.cost.heads, m.cost.admissions = len(evaluation.Heads), admissionLog(evaluation.Admissions)
 		m.logPass()
-		done := asked && carryRead && peerErr == nil && decisionErr == nil
+		done := asked && peerErr == nil && decisionErr == nil
 		return nil, e.finishPass(lease, m.repo, m.fingerprint, done, peerWake, m.state.failures, resultsUnread, w.stackLending())
 	}
 	factWake := sooner(peerWake, e.waitForFacts(ctx, lease, m, s, evaluation, decisionAt))
@@ -639,7 +634,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -725,8 +720,11 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
-		s.PullRequests[k].GitHubReadiness = nil
 		s.PullRequests[k].Labels = nil
+		if observation := s.PullRequests[k].GitHubReadiness; observation != nil {
+			observed := observation.withoutReadTimes()
+			s.PullRequests[k].GitHubReadiness = &observed
+		}
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
@@ -754,13 +752,16 @@ func queueStays(s Snapshot) map[string][]int {
 }
 
 func BaseHeads(s Snapshot) map[string]string {
-	layers := layersByHeadRef(s.PullRequests)
+	return indexedBaseHeads(s.PullRequests, layersByHeadRef(s.PullRequests), s.DefaultBranch, s.BaseSHA)
+}
+
+func indexedBaseHeads(prs []PullRequest, layers map[string]int, defaultBranch, base string) map[string]string {
 	heads := make(map[string]string, len(layers)+1)
 	for ref, i := range layers {
-		heads[ref] = s.PullRequests[i].Head
+		heads[ref] = prs[i].Head
 	}
-	if s.DefaultBranch != "" {
-		heads[s.DefaultBranch] = s.BaseSHA
+	if defaultBranch != "" {
+		heads[defaultBranch] = base
 	}
 	return heads
 }
@@ -1364,7 +1365,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	if c.halfBound(j.named()) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
-	reservedAt := e.clock().Now()
+	clk := e.clock()
+	reservedAt := clk.Now()
 	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error(j.logPrefix+" reserve a check-write attempt", "error", err)
@@ -1394,10 +1396,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	if j.named() && c.verdict.Conclusion == "success" {
 		current, err := c.current(ctx, lease)
 		if err != nil || !current {
-			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
-			if restoreErr == nil {
-				_, restoreErr = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
-			}
+			restoreErr := j.cancelUnsent(lease, reservation, invalidate, c.row.confirmed)
 			if err != nil || restoreErr != nil {
 				p.err = errors.Join(err, restoreErr)
 				p.stop(time.Time{})
@@ -1407,7 +1406,7 @@ func (e *Evaluator) post(p *publication, c change) {
 			return
 		}
 	}
-	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
+	send, cancel := clk.WithDeadline(ctx, reservedAt.Add(postSendBy))
 	id := c.row.id
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
@@ -1420,7 +1419,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
 	cancel()
-	at := e.clock().Now()
+	at := clk.Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
 		if _, releaseErr := j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id = $1/*check*/`, reservation); releaseErr != nil {

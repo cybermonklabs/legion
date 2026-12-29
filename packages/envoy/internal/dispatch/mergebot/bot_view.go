@@ -71,10 +71,10 @@ type takeRead struct {
 // takeDigest is the digest of every input of WouldTake's answer of pr in s, apart from the
 // exclusion it checks first: the repository's bot mode, which decides whether the design gate is
 // read, the CI serving mode of the read (Snapshot.EventCIEvidence), the pull request's facts as the
-// snapshot holds them, the head of its base branch, the repository's required checks, default
-// branch and approval check, and its issue's revision (BotFacts.Revisions), which moves with every
+// snapshot holds them, GitHub's readiness facts included, the head of its base branch (base), the
+// repository's default branch, and its issue's revision (BotFacts.Revisions), which moves with every
 // write of what the results read. ok is false where s carries no bot facts.
-func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
+func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
 	}
@@ -83,11 +83,9 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 		EventCI       bool
 		PullRequest   mergewindow.PullRequest
 		Base          string
-		Required      []string
 		DefaultBranch string
-		ApprovalCheck mergewindow.ApprovalCheck
 		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number]})
+	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, base, s.DefaultBranch, s.Bot.Revisions[pr.Number]})
 	if err != nil {
 		return digest, false
 	}
@@ -268,16 +266,16 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // the same head give the same digest, and the fact is read again at each pass. A kept answer given
 // again notes its records as the head's read, since a read between them in the other serving mode may
 // have noted none, and BotFacts.Records versions only the records the last noted read folded.
-func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) mergewindow.BotTake {
+func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return mergewindow.BotTake{}
 	}
-	r := readyAtSnapshot(pr, nil, IssueResults{Read: true}, s)
+	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
 	if !r.Ready {
 		return takeOf(r, pr)
 	}
 	key := takeKey{repo: s.Repo, number: pr.Number}
-	digest, cached := v.takeDigest(s, pr)
+	digest, cached := v.takeDigest(s, pr, base)
 	cached = cached && v.Takes != nil
 	records := v.Records
 	if s.EventCIEvidence {
@@ -292,7 +290,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		}
 		settled, ownCI = fence(records), v.Takes.ownCI(key, digest)
 	}
-	results, err := v.Bot.readIssueResults(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])
+	results, err := v.Bot.readIssueResults(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, base)
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
@@ -302,7 +300,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	if v.Takes != nil {
 		v.Takes.noteRead(key, pr.Head, results.RecordKeys)
 	}
-	take := takeOf(readyAtSnapshot(pr, nil, results, s), pr)
+	take := takeOf(refusedOnMissingCIRecord(readyWithIssue(pr, results)), pr)
 	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 && !restsOnCIStoppedAtLimit(results) {
 		if records == nil && results.DependsOnCI {
 			v.Takes.keep(key, takeAnswer{digest: digest, reread: true, ownCI: cmp.Or(results.CI, ownCI)})
@@ -337,8 +335,6 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) mergewindow.BotTake {
 		return mergewindow.BotTake{Take: true}
 	case r.Reason == LeftOutFactNotRead:
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number), ResultsUnread: r.Fact == LeftOutFactIssueResults}
-	case r.Reason == LeftOutNotMergeable && pr.Mergeable == mergewindow.MergeableUnknown:
-		return mergewindow.BotTake{Unread: mergewindow.PendingMergeability(pr.Number)}
 	}
 	return mergewindow.BotTake{}
 }

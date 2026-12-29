@@ -1,102 +1,89 @@
 package mergewindow
 
-import (
-	"testing"
-	"time"
+import "testing"
 
-	"github.com/sjawhar/envoy/checknames"
-)
+const approvalContext = "dispatch-approval"
 
-// R6, the approval source by repository: until the repository's rules require the deployment's
-// approval check, approval is a standing approving review; from the step at which they require
-// it, approval is only a passing run of that check by the configured App at the current head. In
-// that mode an approving review alone, a run of the same name by another App and a run at an
-// older head supply none, and no approval stands across a merge of the base: the check's writer
-// posts the check at the resulting head. A queued pull request stays ready by its queue place in
-// both modes. One row lists the approval check as passed in the CI view, by another App, and it
-// still supplies no approval: the CI record keys runs by name with no App, so check mode reads the
-// check only from PullRequest.ApprovalCheck.
+func requireApprovalContext(p *PullRequest) {
+	o := p.GitHubReadiness
+	o.Rules.Required = append(o.Rules.Required, approvalContext)
+	o.Rules.Checks.CheckApps[approvalContext] = []int64{7}
+}
+
 func TestReadinessApprovalSource(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
-	approval := ApprovalCheck{Name: "dispatch-approval", AppID: 7}
-	beforeCutover := []string{"ci-ok", checknames.MergeWindowCheck}
-	afterCutover := []string{"ci-ok", checknames.MergeWindowCheck, approval.Name}
-	reviewedAt, completedAt := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	// reviewed is a standing approving review of commit.
-	reviewed := func(commit string) []Approval {
-		return []Approval{{Reviewer: "alice", Commit: commit, At: reviewedAt}}
-	}
-	// passed is a run of the approval check by app at commit that concluded success.
-	passed := func(commit string, app int64) *ApprovalCheckRun {
-		return &ApprovalCheckRun{Head: commit, AppID: app, ID: 41, Conclusion: "success", CompletedAt: completedAt}
-	}
-	noRun := Readiness{Reason: "no run of the approval check dispatch-approval by App 7 at abcdef0"}
+	approved := Readiness{Ready: true, Basis: "GitHub approved"}
+	noRun := Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no run from App 7"}
 	for _, row := range []struct {
 		name     string
-		required []string
+		required bool
 		change   func(*PullRequest)
 		want     Readiness
 	}{
-		{"review mode before cutover", beforeCutover, func(p *PullRequest) { p.Approvals = reviewed(head) },
-			Readiness{Ready: true, Basis: "approved at abcdef0", Since: reviewedAt}},
-		{"review mode before cutover, a review of an earlier head", beforeCutover, func(p *PullRequest) { p.Approvals = reviewed(older) },
-			Readiness{Ready: true, Basis: "approved at fedcba9", Since: reviewedAt}},
-		{"check mode current head check", afterCutover, func(p *PullRequest) { p.ApprovalCheck = passed(head, 7) },
-			Readiness{Ready: true, Basis: "approval check dispatch-approval passed at abcdef0", Since: completedAt}},
-		// The other App's run is in the CI view, which keys it by its name alone.
-		{"check mode check of another app", afterCutover, func(p *PullRequest) {
-			p.ApprovalCheck, p.PassedChecks = passed(head, 99), append(p.PassedChecks, approval.Name)
+		{"GitHub review without an approval check rule", false, func(*PullRequest) {}, approved},
+		{"GitHub still approves after a push", false, func(p *PullRequest) {
+			p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit = "new-head", "new-head", "new-head"
+		}, approved},
+		{"required check passes without a general review", true, func(p *PullRequest) {
+			o := p.GitHubReadiness
+			o.Review, o.Rules.Reviews = "NONE", ReviewRules{}
+			o.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}
+		}, Readiness{Ready: true, Basis: "no general review required"}},
+		{"a passing check from another App", true, func(p *PullRequest) {
+			p.GitHubReadiness.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 99, 41, "SUCCESS")}
+			p.PassedChecks = []string{approvalContext}
 		}, noRun},
-		{"check mode check of an older head", afterCutover, func(p *PullRequest) { p.ApprovalCheck = passed(older, 7) }, noRun},
-		{"check mode review alone", afterCutover, func(p *PullRequest) { p.Approvals = reviewed(head) }, noRun},
-		{"check mode queued", afterCutover, func(p *PullRequest) {
+		{"a passing check observed at an older head", true, func(p *PullRequest) {
+			p.GitHubReadiness.HeadChecks = &GitHubReadinessChecks{Commit: older,
+				Contexts: []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}}
+		}, Readiness{Fact: UnreadChecks, Unread: "the required checks of #7"}},
+		{"a review alone cannot satisfy a required check", true, func(*PullRequest) {}, noRun},
+		{"a confirmed queue entry does not need the check reread", true, func(p *PullRequest) {
 			p.Queued, p.QueueHead = true, head
-			p.PassedChecks, p.FailedChecks = nil, []string{"ci-ok"}
+			p.GitHubReadiness.HeadChecks = nil
 		}, Readiness{Ready: true, Basis: "queued"}},
-		// Head merged the base and resolved a conflict: the review of the earlier head would count
-		// at Head in review mode, and the approval check passed there, but no check ran at Head.
-		{"check mode conflict resolution", afterCutover, func(p *PullRequest) {
-			p.Approvals, p.ApprovalCheck = reviewed(older), passed(older, 7)
+		{"the new head after conflict resolution has no approval check", true, func(p *PullRequest) {
+			p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit = "resolved", "resolved", "resolved"
 		}, noRun},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			p := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head, PassedChecks: []string{"ci-ok"}}
+			p := observedPull(7, head)
+			if row.required {
+				requireApprovalContext(&p)
+			}
 			row.change(&p)
-			got := Ready(p, row.required, approval)
-			if got.Ready != row.want.Ready || got.Basis != row.want.Basis || got.Unread != row.want.Unread || got.Reason != row.want.Reason || !got.Since.Equal(row.want.Since) {
-				t.Fatalf("Ready = %+v, want %+v", got, row.want)
+			if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); got != row.want {
+				t.Fatalf("WindowReadiness = %+v, want %+v", got, row.want)
 			}
 		})
 	}
 }
 
-// In check mode an approval check that was not read answers Unread, naming it, whatever else the
-// pull request holds; a run still in progress and one that concluded otherwise than success are
-// settled refusals that name the check and how it stands at the head.
 func TestReadinessApprovalCheckRun(t *testing.T) {
 	t.Parallel()
-	const head = "abcdef0123456789"
-	approval := ApprovalCheck{Name: "dispatch-approval", AppID: 7}
-	required := []string{"ci-ok", approval.Name}
 	for _, row := range []struct {
 		name   string
-		change func(*PullRequest)
+		change func(*GitHubReadiness)
 		want   Readiness
 	}{
-		{"not read", func(p *PullRequest) { p.Unread = []string{UnreadApprovalCheck} },
-			Readiness{Unread: "the approval check of #7 at abcdef0", Fact: UnreadApprovalCheck}},
-		{"still running", func(p *PullRequest) { p.ApprovalCheck.Conclusion, p.ApprovalCheck.CompletedAt = "", time.Time{} },
-			Readiness{Reason: "the approval check dispatch-approval is still running at abcdef0"}},
-		{"concluded failure", func(p *PullRequest) { p.ApprovalCheck.Conclusion = "failure" },
-			Readiness{Reason: "the approval check dispatch-approval concluded failure at abcdef0"}},
+		{"not read", func(o *GitHubReadiness) { o.HeadChecks = nil },
+			Readiness{Unread: "the required checks of #7", Fact: UnreadChecks}},
+		{"still running", func(o *GitHubReadiness) {
+			o.HeadChecks.Contexts[0].State, o.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+		},
+			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval is still running"}},
+		{"concluded failure", func(o *GitHubReadiness) { o.HeadChecks.Contexts[0].Conclusion = "FAILURE" },
+			Readiness{Failed: approvalContext, Reason: "the required check dispatch-approval has no passing run"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			p := PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, PassedChecks: []string{"ci-ok"},
-				ApprovalCheck: &ApprovalCheckRun{Head: head, AppID: 7, ID: 41, Conclusion: "success", CompletedAt: time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)}}
-			row.change(&p)
-			if got := Ready(p, required, approval); got != row.want {
-				t.Fatalf("Ready = %+v, want %+v", got, row.want)
+			p := observedPull(7, "abcdef0123456789")
+			requireApprovalContext(&p)
+			o := p.GitHubReadiness
+			o.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}
+			row.change(o)
+			if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); got != row.want {
+				t.Fatalf("WindowReadiness = %+v, want %+v", got, row.want)
 			}
 		})
 	}
@@ -104,17 +91,16 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 
 func TestApprovalCheckStillRequiresOtherPinnedApps(t *testing.T) {
 	t.Parallel()
-	const head = "abcdef0123456789"
-	approval := ApprovalCheck{Name: "dispatch-approval", AppID: 7}
-	required := []string{approval.Name}
-	apps := map[string][]int64{approval.Name: {7, 99}}
-	p := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head,
-		ApprovalCheck: &ApprovalCheckRun{Head: head, AppID: 7, ID: 41, Conclusion: "success"}}
-	if got := ReadyWithChecks(p, required, required, apps, approval); got.Ready || got.Failed != approval.Name {
-		t.Errorf("only the configured App passed: got %+v, want the other App required", got)
+	p := observedPull(7, "abcdef0123456789")
+	requireApprovalContext(&p)
+	o := p.GitHubReadiness
+	o.Rules.Checks.CheckApps[approvalContext] = []int64{7, 99}
+	o.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}
+	if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); got.Ready || got.Failed != approvalContext {
+		t.Errorf("only one required App passed: got %+v, want the other App required", got)
 	}
-	p.CheckRuns = []CheckRun{{Name: approval.Name, App: 99, Conclusion: "neutral"}}
-	if got := ReadyWithChecks(p, required, required, apps, approval); !got.Ready {
-		t.Errorf("the configured App passed and the other App was neutral: got %+v, want ready", got)
+	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, observedRun(approvalContext, 99, 42, "NEUTRAL"))
+	if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); !got.Ready {
+		t.Errorf("one required App passed and the other was neutral: got %+v, want ready", got)
 	}
 }

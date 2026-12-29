@@ -369,6 +369,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		r.h.Settle(n, head)
 		r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
 			p.Mergeable = mergewindow.MergeableYes
+			p.ReviewDecision = "APPROVED"
 			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
 		})
 	}

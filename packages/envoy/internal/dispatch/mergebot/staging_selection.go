@@ -26,9 +26,15 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 				continue
 			}
 			m = current
-		} else if !slices.ContainsFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number && l.Reason == LeftOutBeyondSize }) {
-			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: omittedCause(group, m)})
-			continue
+		} else {
+			i := slices.IndexFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number })
+			if i >= 0 && claimMatchesStagedHead(m, group.LeftOut[i].Head, group.LeftOut[i].Rank) {
+				m.Rank = group.LeftOut[i].Rank
+			}
+			if i < 0 || group.LeftOut[i].Reason != LeftOutBeyondSize {
+				out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: omittedCause(group, m)})
+				continue
+			}
 		}
 		out.Matched = true
 		if slices.Contains(excluded[m.Number], m.Head) {
