@@ -425,6 +425,91 @@ test("ArtifactDetails's document compare stops loading at a version kept from a 
   }
 });
 
+test.each([
+  ["stored-after/loaded", "to", false],
+  ["stored-before/other read pending", "from", true],
+  ["stored-after/other read pending", "to", true],
+] as const)(
+  "ArtifactDetails's document compare fails for %s",
+  async (_pairing, storedSide, otherReadPending) => {
+    const user = userEvent.setup();
+    const doc: Artifact = {
+      ...artifact,
+      id: "artifact-doc",
+      kind: "doc",
+      name: "plan.md",
+      slug: "plan-md",
+      versions: [1, 2, 3].map((number) => ({
+        authors: [{ id: "alice", kind: "user" as const }],
+        created_at: `2026-09-09T0${number}:00:00Z`,
+        named: false,
+        number,
+        summary: null,
+      })),
+    };
+    const stored: ArtifactVersionContent = {
+      blob: new Blob(['{"markdown":""}'], { type: "application/json" }),
+      mime: "application/json",
+      version: 1,
+    };
+    const otherVersion = storedSide === "from" ? 3 : 2;
+    const otherContent: ArtifactVersionContent = {
+      authors: [],
+      created_at: "2026-09-14T00:00:00Z",
+      markdown: "Other version\n",
+      named: false,
+      number: otherVersion,
+      summary: null,
+    };
+    const fileRead = Promise.withResolvers<ArtifactVersionContent>();
+    const otherRead = Promise.withResolvers<ArtifactVersionContent>();
+    const getReferences = noReferences(doc);
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+      async (_id, version) => {
+        if (version === 1) return fileRead.promise;
+        if (otherReadPending && version === otherVersion) return otherRead.promise;
+        return {
+          authors: [],
+          created_at: "2026-09-14T00:00:00Z",
+          markdown: version === 2 ? "Before\n" : "After\n",
+          named: false,
+          number: version,
+          summary: null,
+        };
+      }
+    );
+    const view = renderDetails(doc);
+
+    try {
+      await user.click(screen.getByRole("button", { name: "Show comparison" }));
+      if (otherReadPending) {
+        expect(screen.getByText("Loading versions to compare…")).toBeInTheDocument();
+      } else {
+        expect(await screen.findByTestId("change-view")).toHaveTextContent("After");
+      }
+
+      await pickCompared(user, `Compare plan.md ${storedSide}`, "Version 1");
+      expect(screen.getByText("Loading versions to compare…")).toBeInTheDocument();
+      expect(screen.queryByTestId("change-view")).not.toBeInTheDocument();
+
+      await act(async () => {
+        fileRead.resolve(stored);
+      });
+      expect(await screen.findByText("Could not load versions to compare.")).toBeInTheDocument();
+      expect(screen.queryByText("Loading versions to compare…")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("change-view")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      await act(async () => {
+        fileRead.resolve(stored);
+        otherRead.resolve(otherContent);
+      });
+      getReferences.mockRestore();
+      getArtifactVersion.mockRestore();
+    }
+  }
+);
+
 test("a cached stored file remains a comparison failure after the artifact becomes a document", async () => {
   const one = {
     authors: [{ id: "alice", kind: "user" as const }],

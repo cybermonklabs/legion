@@ -242,7 +242,7 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
 
-test("a button says that a key acts at once where it is told whether it is pending, or submits, or its caller says so, and not where the caller takes the mark off", () => {
+test("a button says that a key acts at once where it is told whether it is pending, or its caller says so, and not where the caller takes the mark off", () => {
   const marked = (button: ReactElement) => {
     const { container, unmount } = render(button);
     const mark = container.querySelector("button")?.hasAttribute("data-acts-at-once");
@@ -251,7 +251,7 @@ test("a button says that a key acts at once where it is told whether it is pendi
   };
   expect(marked(<Button>Open</Button>)).toBe(false);
   expect(marked(<Button pending={false}>Save</Button>)).toBe(true);
-  expect(marked(<Button type="submit">Create</Button>)).toBe(true);
+  expect(marked(<Button type="submit">Create</Button>)).toBe(false);
   expect(marked(<Button data-acts-at-once="">Discard</Button>)).toBe(true);
   expect(
     marked(

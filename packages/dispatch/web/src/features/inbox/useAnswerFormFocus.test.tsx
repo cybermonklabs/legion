@@ -49,7 +49,7 @@ test("an answer's Retry outside an Inbox that may have been made hands the focus
     await act(() => queryClient.refetchQueries({ queryKey: ["ask-thread", "ask-1"] }));
     await waitFor(() => expect(view.queryByRole("button", { name: "Answer" })).toBeNull());
     await waitFor(() => expect(view.getByTestId("main-content")).not.toHaveFocus());
-    expect(view.getByTestId("ask-ask-1")).toContainElement(document.activeElement as HTMLElement);
+    expect(view.getByRole("link", { name: "session:session-…" })).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -76,7 +76,7 @@ test("guard: an answer's Retry outside an Inbox that lands with no answer to giv
     await waitFor(() => expect(answers).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(view.queryByRole("button", { name: "Answer" })).toBeNull());
     await waitFor(() => expect(view.getByTestId("main-content")).not.toHaveFocus());
-    expect(view.getByTestId("ask-ask-1")).toContainElement(document.activeElement as HTMLElement);
+    expect(view.getByRole("link", { name: "session:session-…" })).toHaveFocus();
   } finally {
     view.unmount();
   }

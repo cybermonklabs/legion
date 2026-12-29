@@ -73,7 +73,7 @@ export function PressButton({
   return (
     <>
       <button
-        data-acts-at-once={pending === undefined && type !== "submit" ? undefined : ""}
+        data-acts-at-once={pending === undefined ? undefined : ""}
         {...props}
         {...usePaletteMark()}
         aria-busy={pending || undefined}

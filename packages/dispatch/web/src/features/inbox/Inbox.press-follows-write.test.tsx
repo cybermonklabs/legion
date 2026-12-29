@@ -504,19 +504,20 @@ test.each([
           expect(scrolls).toEqual([]);
         },
         async (pressed) => {
-          if (!scrolledAway) return;
-          const pressedBox = spyOn(pressed, "getBoundingClientRect").mockReturnValue(
-            new DOMRect(0, -900, 100, 40)
-          );
-          restorePressedBox = () => pressedBox.mockRestore();
-          Object.defineProperty(window, "scrollY", {
-            configurable: true,
-            value: 900,
-            writable: true,
-          });
-          act(() => void document.dispatchEvent(new Event("scroll")));
-          await afterFrameAndTasks();
-          expect(pressed).toHaveFocus();
+          if (scrolledAway) {
+            const pressedBox = spyOn(pressed, "getBoundingClientRect").mockReturnValue(
+              new DOMRect(0, -900, 100, 40)
+            );
+            restorePressedBox = () => pressedBox.mockRestore();
+            Object.defineProperty(window, "scrollY", {
+              configurable: true,
+              value: 900,
+              writable: true,
+            });
+            act(() => void document.dispatchEvent(new Event("scroll")));
+            await afterFrameAndTasks();
+            expect(pressed).toHaveFocus();
+          }
           stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
         }
       );
