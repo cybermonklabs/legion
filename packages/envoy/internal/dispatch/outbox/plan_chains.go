@@ -69,6 +69,12 @@ package outbox
 // An event with no owner has no destination and forms no chain; an event that cannot be read has
 // none either, and holds nothing back.
 func planChains(events []*batchEvent) []*chain {
+	for index := 1; index < len(events); index++ {
+		if events[index-1].owner != "" && events[index-1].owner == events[index].owner {
+			events[index-1], events[index] = events[index], events[index-1]
+			break
+		}
+	}
 	type unknownSessions struct {
 		named map[string]struct{}
 		by    blocker
