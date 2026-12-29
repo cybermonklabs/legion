@@ -163,6 +163,13 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // the text and compares it with the last one (the architecture importer's one sync_failed event
 // per failure) reads one limit as one failure however much of it has passed, and a new or
 // extended limit as a new failure. Anything that needs the remaining wait reads Wait.
+//
+// Refusal is whether the shared refusal rule (githubrate.ReadBody) reads the REST answer as a
+// refusal for a rate. An answer it reads as no rate refusal (a 404, or a 403 of one of GitHub's
+// non-rate messages) can still carry a hold, a Retry-After or no request remaining and a reset:
+// the Client records that hold for its next calls and hands the call GitHub's own status, and
+// RateRefusal reads no limit in it. A held error never reached GitHub, and a GraphQL limit is read
+// by the rule's hold of a query; both leave Refusal false and are always errors.
 type RateLimitError struct {
 	Status   int
 	Wait     time.Duration
@@ -170,6 +177,7 @@ type RateLimitError struct {
 	Scope    string
 	Held     bool
 	Recorded time.Time
+	Refusal  bool
 	wording  string
 }
 
@@ -204,11 +212,29 @@ func AsRateLimit(err error) (*RateLimitError, bool) {
 	return limited, ok
 }
 
-// RateLimit reads a GitHub REST rate limit and its wait against the wall clock, by the shared
-// hold rule (githubrate.HoldOf): every refusal the rule holds, at any 4xx, is a limit, for the
-// wait the rule holds it. A Client uses its own clock instead.
+// RateLimit reads a GitHub REST answer's hold and its wait against the wall clock, by the shared
+// hold rule (githubrate.HoldOf): every answer the rule holds, at any 4xx, is a limit, for the wait
+// the rule holds it, and its Refusal says whether the shared refusal rule reads the answer as a
+// refusal for a rate. A Client uses its own clock instead.
 func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 	return rateLimitAt(status, header, body, time.Now())
+}
+
+// RateRefusal is the limit of a REST answer that refuses the request for a rate: RateLimit's hold
+// when the shared refusal rule (githubrate.ReadBody) reads the answer as a refusal for a rate, and
+// nil for any other answer, a 404 or a permission 403 that carries a Retry-After among them. A
+// caller that reads a raw answer refuses its own caller with it and hands any other answer on as
+// GitHub gave it; the Client has recorded that answer's hold, so its next call in the scope waits.
+func RateRefusal(status int, header http.Header, body []byte) *RateLimitError {
+	return rateRefusalAt(status, header, body, time.Now())
+}
+
+// rateRefusalAt is RateRefusal with the wait read against now.
+func rateRefusalAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
+	if limited := rateLimitAt(status, header, body, now); limited != nil && limited.Refusal {
+		return limited
+	}
+	return nil
 }
 
 // rateLimitAt reads body as the whole body GitHub answered: every caller holds a body it read to
@@ -220,14 +246,17 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 
 // classifyLimitAt is the hold of an answer by the shared hold rule (githubrate.HoldOf), the rule
 // the rate counter holds by: a limit, or nil for none, and its kind, which says whether the hold
-// ends at the answer's reset (a primary limit). whole is whether body is the whole body GitHub
-// answered.
+// ends at the answer's reset (a primary limit). The limit's Refusal is the shared refusal rule's
+// reading of the same answer (githubrate.ReadBody): whether it refuses for a rate, which decides
+// whether a call is refused with the limit or handed GitHub's status. whole is whether body is
+// the whole body GitHub answered.
 func classifyLimitAt(status int, header http.Header, body []byte, whole bool, now time.Time) (*RateLimitError, githubrate.LimitKind) {
 	kind, wait := githubrate.HoldOf(status, header, body, whole, now)
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
-	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, kind
+	refusal := githubrate.ReadBody(status, header, body, whole).Class != ""
+	return &RateLimitError{Status: status, Wait: wait, Body: string(body), Refusal: refusal}, kind
 }
 
 // GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
@@ -501,10 +530,11 @@ func withBody[Body string | []byte](head string, body Body) string {
 	return head + ": " + ShownBody(body)
 }
 
-// CheckResponse turns a raw response into a *RateLimitError or *StatusError when
-// GitHub returns a status other than 200. It reads rate-limit waits against time.Now.
+// CheckResponse turns a raw response into a *RateLimitError when the shared refusal rule reads it
+// as a refusal for a rate (RateRefusal), else a *StatusError when GitHub returns a status other
+// than 200. It reads rate-limit waits against time.Now.
 func CheckResponse(status int, header http.Header, body []byte) error {
-	if limited := RateLimit(status, header, body); limited != nil {
+	if limited := RateRefusal(status, header, body); limited != nil {
 		return limited
 	}
 	return checkStatus(status, body)

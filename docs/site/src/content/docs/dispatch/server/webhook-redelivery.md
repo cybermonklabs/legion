@@ -30,7 +30,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
 - The sweep stops asking 72 hours after the first failed attempt it saw for the delivery, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
   It logs `level=ERROR msg="webhook delivery expired undelivered"` once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
 
-- A rate-limited answer stops the sweep and does not count against the delivery: an answer the shared hold rule holds (`githubrate.HoldOf`), which Dispatch's GitHub client reads every 4xx by.
+- A rate-limited answer stops the sweep and does not count against the delivery: a refusal the shared refusal rule (`githubrate.ReadBody`) reads as one for a rate, or a request a recorded hold stops, held as the shared hold rule (`githubrate.HoldOf`) holds it, which Dispatch's GitHub client reads every 4xx by.
   The sweep waits at least as long as the rule holds it: until the later of its `Retry-After`, in seconds or as an HTTP date, and its `X-RateLimit-Reset` when no requests remain, else a default of one minute.
   The sweep also waits at least one minute of its own backoff, doubling on consecutive limits up to 64 minutes.
   Both live in `github_rate_limits` (migration `0160`), judged by the database's clock:

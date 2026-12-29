@@ -198,7 +198,7 @@ func (c *Client) buildREST() error {
 			return response, nil
 		}
 		call.terminal = true
-		if answer.limited != nil {
+		if answer.limited != nil && answer.limited.Refusal {
 			return nil, answer.limited
 		}
 		return nil, errRESTStatusHandled
@@ -274,7 +274,10 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	call.answer = answer
 	// Every answer read here is held as the shared hold rule holds it (githubrate.HoldOf), with no
 	// list of statuses of its own: the rule holds nothing of a 2xx, a 3xx or a 5xx, and decides
-	// each 4xx. The body is whole here, since a read cut short returned above.
+	// each 4xx. The hold is recorded for the next calls whatever the answer refused; the call is
+	// refused with it only when the shared refusal rule reads a refusal for a rate (the limit's
+	// Refusal), and is handed GitHub's own status otherwise. The body is whole here, since a read
+	// cut short returned above.
 	var kind githubrate.LimitKind
 	answer.limited, kind = classifyLimitAt(status, response.Header, data, answer.complete, c.limitNow())
 	answer.primary = kind == githubrate.PrimaryLimit
@@ -468,7 +471,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		return nil, 0, nil, refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
-		if answer.limited != nil && !call.raw {
+		if answer.limited != nil && answer.limited.Refusal && !call.raw {
 			return answer.body, answer.status, answer.header, answer.limited
 		}
 		return answer.body, answer.status, answer.header, nil

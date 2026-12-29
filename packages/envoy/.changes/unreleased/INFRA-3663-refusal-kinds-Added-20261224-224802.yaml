@@ -64,7 +64,14 @@ body: |-
   mentions a rate limit. A REST answer with no request remaining, a reset and GitHub's secondary
   or abuse wording now holds the installation's REST calls alone (a primary limit) for the same
   wait, where it held every transport; one with no request remaining and no reset now holds every
-  transport (a secondary limit), where it held REST calls alone. A GraphQL query's answer holds by
+  transport (a secondary limit), where it held REST calls alone. A REST call is refused with its
+  hold (a `RateLimitError`) only where the rule reads the answer as a refusal for a rate: a 404, or
+  a 403 of one of GitHub's non-rate messages, reaches its caller as GitHub's status whatever its
+  `Retry-After`, its `X-RateLimit` headers or its other wording say, where a 403 with any of them
+  was a rate limit, and its hold stops the next calls of its scope; the GitHub proxy passes such an
+  answer on as GitHub gave it, and a read inside its hold is a 503 `GITHUB_RATE_LIMITED`. A 422
+  with rate evidence is now refused as a rate limit, where only a 403 or a 429 was. A GraphQL
+  query's answer holds by
   the rule's hold of a query, with no reading of the client's own: the 4xx hold above, the rule's
   reading of a 200 whose errors name a limit, and, held as before, an envelope naming a limit at
   any status and a 200 with no request remaining or a Retry-After. A 200 whose error of no type
