@@ -51,15 +51,14 @@ func closeDifferentialRun(t *testing.T, graphs int) (seed uint64, count int) {
 
 type diffStored struct {
 	when     string
+	changed  bool
 	decision storedDecision
 }
 
-func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold bool) (map[string]string, []diffStored, error) {
-	pool := s.deps.Store.Pool
-	ctx = store.WithoutBeforeCommit(withCloseRequest(ctx))
+func closeDifferentialLive(ctx context.Context, s *server, key string) (map[string]string, *comparisonReader, error) {
 	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, false, nil, nil, resultsView{closeChecks: true})
 	if reader != nil {
-		if flushErr := reader.live().requestOf(ctx).flushWholeReads(ctx, pool); flushErr != nil {
+		if flushErr := reader.live().requestOf(ctx).flushWholeReads(ctx, s.deps.Store.Pool); flushErr != nil {
 			return nil, nil, flushErr
 		}
 	}
@@ -73,17 +72,28 @@ func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold
 	for _, check := range results.Checks {
 		live[check.BlockID] = check.PassStands.Answer
 	}
+	return live, reader, nil
+}
+
+func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold bool, between func(afterPreRun bool) bool) (map[string]string, []diffStored, error) {
+	pool := s.deps.Store.Pool
+	ctx = store.WithoutBeforeCommit(withCloseRequest(ctx))
+	live, reader, err := closeDifferentialLive(ctx, s, key)
+	if err != nil {
+		return nil, nil, err
+	}
 	read := &closeCheckRead{copies: closeCopiesOf(reader)}
 	if read.run, err = s.closeRunOf(ctx, reader); err != nil {
 		return nil, nil, err
 	}
+	changed := between(false)
 	decide := func(when string) (diffStored, error) {
 		snapshot, err := delivery.ReadCloseFacts(ctx, pool, key, read.run.queries(nil, read.copies))
 		if err != nil {
 			return diffStored{}, err
 		}
 		decision, err := s.decideFromStorage(ctx, pool, key, read, snapshot.Stored, read.run.keys)
-		return diffStored{when: when, decision: decision}, err
+		return diffStored{when: when, changed: changed, decision: decision}, err
 	}
 	var decisions []diffStored
 	if cold {
@@ -100,12 +110,14 @@ func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold
 	if flushErr := read.run.live.requestOf(ctx).flushWholeReads(ctx, pool); flushErr != nil {
 		return nil, nil, flushErr
 	}
+	changed = between(true) || changed
 	final, err := decide("after the pre-run")
 	return live, append(decisions, final), err
 }
 
 type diffTally struct {
 	compared, misses, landingsMissed bool
+	flipped, lateStored, staged      bool
 	live, stored                     map[string]string
 	disagrees                        bool
 }
@@ -116,23 +128,29 @@ func (tally diffTally) gives(answer string) bool {
 
 // TestTheStoredDecisionAgreesWithTheLiveDecision generates storage graphs, one issue and one
 // repository each, and compares the checks' answers of the live read a close makes, whose GitHub
-// answers each repository's default branch and fails every other request, with the stored
-// decision over the close's snapshot after the pre-run, with the same request's raw answers.
-// Where the stored decision holds no miss, every check answers alike; where a miss remains, a
-// check whose answers differ answers unknown on the stored side, never a yes or a no the live read
-// did not give. It counts the answers of each kind, needs a yes in at least a quarter of the
-// graphs and a no in some, and prints the share of graphs that end with a miss.
+// answers each repository's default branch and the check runs it lists at each head and fails
+// every other request, with the stored decision over the close's snapshot after the pre-run, with
+// the same request's raw answers. Where the stored decision holds no miss, every check answers
+// alike; where a miss remains, a check whose answers differ answers unknown on the stored side,
+// never a yes or a no the live read did not give. It counts the answers of each kind, needs a yes
+// in at least a quarter of the graphs and a no in some, and prints the share of graphs that end
+// with a miss.
+//
+// A third of the graphs are read on the listener's path (staged CI, with no event evidence
+// served): each CI check names one of two jobs, GitHub lists a set of jobs at each head that
+// differs from head to head, and the listener holds records beside them. The others are read on
+// event evidence. Some graphs change between the live read and the stored view: an open pull
+// request of the issue is merged, or credited to another issue, before or after the pre-run, and
+// the stored decisions are compared with a live read made after that change. Where two of the
+// issue's merges are followed into one integration branch, some graphs store a landing of that
+// branch when the live read asks the landings of that branch a second time.
 //
 // It runs closeDifferentialGraphs graphs, few enough for a small test on CI's runner;
 // CLOSE_DIFFERENTIAL_SEED and CLOSE_DIFFERENTIAL_GRAPHS replace the seed and the count of graphs,
 // so a by-hand run can widen it.
 //
 // The generator leaves out cases that the close matrix covers:
-//   - GitHub's listed check runs, which the GitHub here fails, so no head's listing depends on
-//     another check's results (G-7 stored_run_passes, O2-a, J-5);
 //   - a repository that only the stored view names, read by the fill (O2-d);
-//   - the same repository, number and SHA with another open membership in the stored view than in
-//     the live read, which needs a change between the two reads (J-1c same_head_merged_on_github);
 //   - deploy checks (G-1, G-2).
 //
 // If this test fails because it is brittle, delete it.
@@ -161,22 +179,25 @@ func compareEachGraph(t *testing.T, cold bool) {
 	for index := range graphs {
 		graphs[index] = newDiffGraph(seed, index, 0)
 	}
-	rig := newDiffRig(t, graphs)
+	rigs := newDiffRigs(t, graphs)
 	if cold {
-		rig.served.closePreRunBound = closeColdPreRunStatements
+		for _, rig := range rigs {
+			rig.served.closePreRunBound = closeColdPreRunStatements
+		}
 	}
 	tallies := make([]diffTally, count)
 	t.Run("graphs", func(t *testing.T) {
 		for index := range graphs {
 			t.Run(fmt.Sprintf("%04d", index), func(t *testing.T) {
 				t.Parallel()
-				tallies[index] = rig.compare(t, graphs[index], count, cold)
+				tallies[index] = rigs[graphs[index].staged].compare(t, graphs[index], count, cold)
 			})
 		}
 	})
 	liveKinds, storedKinds := map[string]int{}, map[string]int{}
-	var compared, yes, no, missed, landingsMissed int
+	var compared, yes, no, missed, staged, flipped, lateStored int
 	var disagreeing []int
+	var landingsMissed []string
 	for index, tally := range tallies {
 		if !tally.compared {
 			continue
@@ -198,14 +219,23 @@ func compareEachGraph(t *testing.T, cold bool) {
 			missed++
 		}
 		if tally.landingsMissed {
-			landingsMissed++
+			landingsMissed = append(landingsMissed, fmt.Sprintf("%d (%d hops)", index, graphs[index].hops))
+		}
+		if tally.staged {
+			staged++
+		}
+		if tally.flipped {
+			flipped++
+		}
+		if tally.lateStored {
+			lateStored++
 		}
 		if tally.disagrees {
 			disagreeing = append(disagreeing, index)
 		}
 	}
-	t.Logf("seed %d, %d graphs, %d compared: live answers %v, stored answers %v; %d graphs give a yes, %d a no; %d graphs (%.1f%%) end with a miss, %d with a landing set missing; disagreeing graphs %v",
-		seed, count, compared, liveKinds, storedKinds, yes, no, missed, 100*float64(missed)/float64(max(compared, 1)), landingsMissed, disagreeing)
+	t.Logf("seed %d, %d graphs, %d compared (%d on the listener's path, %d changed between the views, %d with a landing stored between two queries): live answers %v, stored answers %v; %d graphs give a yes, %d a no; %d graphs (%.1f%%) end with a miss, %d with a landing set missing %v; disagreeing graphs %v",
+		seed, count, compared, staged, flipped, lateStored, liveKinds, storedKinds, yes, no, missed, 100*float64(missed)/float64(max(compared, 1)), len(landingsMissed), landingsMissed, disagreeing)
 	if yes*4 < count || no == 0 {
 		t.Errorf("seed %d, %d graphs: %d give a yes and %d a no; the comparison needs a yes in at least a quarter of the graphs and a no in some",
 			seed, count, yes, no)
@@ -215,32 +245,61 @@ func compareEachGraph(t *testing.T, cold bool) {
 func (rig diffRig) compare(t *testing.T, g diffGraph, count int, cold bool) diffTally {
 	t.Helper()
 	built := rig.build(t, g)
-	live, decisions, err := closeDifferentialDecisions(t.Context(), rig.served, built.issue, cold)
+	var late *diffLate
+	if g.late != nil {
+		late = rig.armLate(t, g)
+		defer rig.disarmLate(g)
+	}
+	changed := false
+	between := func(afterPreRun bool) bool {
+		if !afterPreRun {
+			rig.disarmLate(g)
+		}
+		if g.flip == nil || g.flip.afterPreRun != afterPreRun {
+			return false
+		}
+		rig.flipOpen(t, g, built)
+		changed = true
+		return true
+	}
+	live, decisions, err := closeDifferentialDecisions(t.Context(), rig.served, built.issue, cold, between)
 	if err != nil {
 		t.Fatalf("seed %d, graph %d of %d: the close's decisions failed: %v\n%s", g.seed, g.index, count, err, g)
 	}
+	after := live
+	if changed {
+		after, _, err = closeDifferentialLive(store.WithoutBeforeCommit(withCloseRequest(t.Context())), rig.served, built.issue)
+		if err != nil {
+			t.Fatalf("seed %d, graph %d of %d: the live read after the change between the views failed: %v\n%s", g.seed, g.index, count, err, g)
+		}
+	}
 	final := decisions[len(decisions)-1].decision
-	tally := diffTally{compared: true, misses: final.misses.any(), landingsMissed: len(final.misses.keys.landings) > 0, live: live, stored: final.answers}
+	tally := diffTally{compared: true, misses: final.misses.any(), landingsMissed: len(final.misses.keys.landings) > 0,
+		flipped: changed, lateStored: late != nil && late.stored.Load(), staged: g.staged, live: after, stored: final.answers}
 	var problems, decided []string
 	for _, stored := range decisions {
+		reference, against := live, "the live read"
+		if stored.changed {
+			reference, against = after, "a live read after the change between the views"
+		}
 		misses := stored.decision.misses.any()
 		for _, check := range g.checks {
-			liveAnswer, storedAnswer := live[check.id], stored.decision.answers[check.id]
+			liveAnswer, storedAnswer := reference[check.id], stored.decision.answers[check.id]
 			switch {
 			case liveAnswer == storedAnswer:
 			case !misses:
-				problems = append(problems, fmt.Sprintf("%s, check %s answers %q live and %q stored, with no miss", stored.when, check.id, liveAnswer, storedAnswer))
+				problems = append(problems, fmt.Sprintf("%s, check %s answers %q in %s and %q stored, with no miss", stored.when, check.id, liveAnswer, against, storedAnswer))
 			case storedAnswer != model.PassStandsUnknown:
-				problems = append(problems, fmt.Sprintf("%s, check %s answers %q stored where the live read answers %q: a miss gave an answer that is not unknown",
-					stored.when, check.id, storedAnswer, liveAnswer))
+				problems = append(problems, fmt.Sprintf("%s, check %s answers %q stored where %s answers %q: a miss gave an answer that is not unknown",
+					stored.when, check.id, storedAnswer, against, liveAnswer))
 			}
 		}
 		decided = append(decided, fmt.Sprintf("stored %s %v, misses %+v", stored.when, stored.decision.answers, stored.decision.misses))
 	}
 	if len(problems) > 0 {
 		tally.disagrees = true
-		t.Errorf("seed %d, graph %d of %d (CLOSE_DIFFERENTIAL_SEED=%d CLOSE_DIFFERENTIAL_GRAPHS=%d): %s\nlive %v\n%s\n%s",
-			g.seed, g.index, count, g.seed, count, strings.Join(problems, "; "), live, strings.Join(decided, "\n"), g)
+		t.Errorf("seed %d, graph %d of %d (CLOSE_DIFFERENTIAL_SEED=%d CLOSE_DIFFERENTIAL_GRAPHS=%d): %s\nlive %v, a live read after the change between the views %v, a landing stored between two queries %t\n%s\n%s",
+			g.seed, g.index, count, g.seed, count, strings.Join(problems, "; "), live, after, tally.lateStored, strings.Join(decided, "\n"), g)
 	}
 	return tally
 }
@@ -253,9 +312,16 @@ type diffSchedule struct {
 	group  bool
 }
 
-func newDiffSchedule(seed uint64, index int) diffSchedule {
+func newDiffSchedule(seed uint64, index int, g diffGraph) diffSchedule {
 	r := rand.New(rand.NewPCG(seed, uint64(index)|1<<40))
-	return diffSchedule{change: diffPick(r, diffChanges), at: 1 + r.IntN(2), group: r.IntN(4) == 0}
+	schedule := diffSchedule{change: diffPick(r, diffChanges), at: 1 + r.IntN(2), group: r.IntN(4) == 0}
+	switch {
+	case g.flip != nil && r.IntN(2) == 0:
+		schedule.change = "open"
+	case len(g.events)+len(g.records) > 0 && r.IntN(2) == 0:
+		schedule.change = "ci"
+	}
+	return schedule
 }
 
 type diffClosed struct {
@@ -264,20 +330,19 @@ type diffClosed struct {
 	statuses []string
 }
 
-func (closed diffClosed) changed() bool {
-	return closed.status == http.StatusServiceUnavailable && closed.code == "ISSUE_CHECKS_CHANGED"
-}
-
 // TestThePatchAndTheStatusChangeCloseEachGraphAlike closes the first closeDifferentialPaths
-// generated graphs of TestTheStoredDecisionAgreesWithTheLiveDecision by the PATCH and by the status change, each on a
-// copy of its own, with a schedule of changes: a pass retracted, a landing stored, a pull request
-// credited to another issue, or nothing, stored before a chosen confirmation of the issue, and,
-// for a quarter of the graphs, a child closed with the issue, which the PATCH closes first. Each
-// path's first windows, one fewer than main needs on that path (3 for the PATCH, 4 for the status
-// change), also change the inputs and change them back. Both paths give the same status and code
-// and leave the issue in the same status (a refused group leaves the child closed on the PATCH and
-// open on the status change, which reads every member before it writes one), and neither answers
-// 503 ISSUE_CHECKS_CHANGED unless the close over the changed storage answers it too.
+// generated graphs of TestTheStoredDecisionAgreesWithTheLiveDecision by the PATCH and by the status
+// change, each on a copy of its own, with a schedule of changes: a pass retracted, a landing
+// stored, a pull request credited to another issue, or nothing, and in half of the graphs that
+// hold one, the merge of the issue's open pull request or the CI evidence of each head that passed
+// replaced by a failure, stored before a chosen confirmation of the issue, and, for a quarter of
+// the graphs, a child closed with the issue, which the PATCH closes first. Each path's first
+// windows, one fewer than main needs on that path (3 for the PATCH, 4 for the status change), also
+// change the inputs and change them back, so each path reads again after the change. Each path
+// gives the status and code of a PATCH that closes a third copy whose storage changed before it,
+// and leaves the issue in its status (a refused group leaves the child closed on the PATCH and open
+// on the status change, which reads every member before it writes one). On the listener's path,
+// no close request fetches the check runs of a head from GitHub twice.
 //
 // If this test fails because it is brittle, delete it.
 func TestThePatchAndTheStatusChangeCloseEachGraphAlike(t *testing.T) {
@@ -285,17 +350,18 @@ func TestThePatchAndTheStatusChangeCloseEachGraphAlike(t *testing.T) {
 	graphs := make([]diffGraph, 0, 3*count)
 	schedules := make([]diffSchedule, count)
 	for index := range count {
-		schedules[index] = newDiffSchedule(seed, index)
 		for copy := 1; copy <= 3; copy++ {
 			graphs = append(graphs, newDiffGraph(seed, index, copy))
 		}
+		schedules[index] = newDiffSchedule(seed, index, graphs[3*index])
 	}
-	rig := newDiffRig(t, graphs)
+	rigs := newDiffRigs(t, graphs)
 	t.Run("graphs", func(t *testing.T) {
 		for index := range count {
 			t.Run(fmt.Sprintf("%04d", index), func(t *testing.T) {
 				t.Parallel()
-				rig.closeAlike(t, graphs[3*index:3*index+3], schedules[index], count)
+				copies := graphs[3*index : 3*index+3]
+				rigs[copies[0].staged].closeAlike(t, copies, schedules[index], count)
 			})
 		}
 	})
@@ -303,32 +369,26 @@ func TestThePatchAndTheStatusChangeCloseEachGraphAlike(t *testing.T) {
 
 func (rig diffRig) closeAlike(t *testing.T, copies []diffGraph, schedule diffSchedule, count int) {
 	t.Helper()
-	patch := rig.closeBy(t, closeByPatch, copies[0], schedule, closePatchWindows-1)
-	status := rig.closeBy(t, closeByStatusChange, copies[1], schedule, closeStatusWindows-1)
 	g := copies[0]
 	describe := func() string {
 		return fmt.Sprintf("seed %d, graph %d of %d (CLOSE_DIFFERENTIAL_SEED=%d CLOSE_DIFFERENTIAL_GRAPHS=%d), schedule %+v",
 			g.seed, g.index, count, g.seed, count, schedule)
 	}
-	if patch.status != status.status || patch.code != status.code || patch.statuses[len(patch.statuses)-1] != status.statuses[len(status.statuses)-1] {
-		t.Errorf("%s: the PATCH answers %d %q and leaves %v; the status change answers %d %q and leaves %v\n%s",
-			describe(), patch.status, patch.code, patch.statuses, status.status, status.code, status.statuses, g)
-	}
-	if !patch.changed() && !status.changed() {
-		return
-	}
 	baseline := rig.closeBy(t, closeByPatch, copies[2], diffSchedule{change: schedule.change, group: schedule.group}, 0)
-	if baseline.changed() {
-		return
-	}
-	for _, closed := range []struct {
+	for index, closed := range []struct {
 		path    closePath
 		windows int
-		answer  diffClosed
-	}{{closeByPatch, closePatchWindows - 1, patch}, {closeByStatusChange, closeStatusWindows - 1, status}} {
-		if closed.answer.changed() {
-			t.Errorf("%s: the %s answers 503 ISSUE_CHECKS_CHANGED after %d changed windows, while the close of the changed storage answers %d %q\n%s",
-				describe(), closed.path, closed.windows, baseline.status, baseline.code, g)
+	}{{closeByPatch, closePatchWindows - 1}, {closeByStatusChange, closeStatusWindows - 1}} {
+		answer := rig.closeBy(t, closed.path, copies[index], schedule, closed.windows)
+		if answer.status != baseline.status || answer.code != baseline.code || answer.statuses[len(answer.statuses)-1] != baseline.statuses[len(baseline.statuses)-1] {
+			t.Errorf("%s: the %s answers %d %q and leaves %v after %d changed windows; the PATCH of the storage changed before it answers %d %q and leaves %v\n%s",
+				describe(), closed.path, answer.status, answer.code, answer.statuses, closed.windows, baseline.status, baseline.code, baseline.statuses, copies[index])
+		}
+		for _, head := range slices.Sorted(maps.Keys(copies[index].listings)) {
+			if got := rig.listed.of(head); got > 1 {
+				t.Errorf("%s: the %s fetched the check runs of %s at %s %d times in one request, want at most once",
+					describe(), closed.path, copies[index].repo, head, got)
+			}
 		}
 	}
 }
@@ -423,5 +483,14 @@ func (rig diffRig) change(t *testing.T, g diffGraph, built diffBuilt, change str
 		seedExec(t, rig.database, "another request credits the issue's first merge to another issue", `
 			update pull_request_heads set issue_key = $3 where repo = $1 and number = $2
 		`, g.repo, first.number, built.other)
+	case "open":
+		if g.flip != nil {
+			flip := *g.flip
+			flip.moved = false
+			g.flip = &flip
+			rig.flipOpen(t, g, built)
+		}
+	case "ci":
+		rig.failCI(g)
 	}
 }

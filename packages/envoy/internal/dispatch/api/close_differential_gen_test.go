@@ -2,21 +2,26 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -25,7 +30,12 @@ const (
 	diffOther = "other"
 )
 
-var diffMergedAt = time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
+const diffLandingQuery = "head_ref = $2 and state = 'merged'"
+
+var (
+	diffMergedAt = time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
+	diffJobs     = []string{ciCheckRun, "lint"}
+)
 
 type diffPull struct {
 	repo           string
@@ -49,8 +59,8 @@ type diffBranch struct {
 }
 
 type diffCheck struct {
-	id, when string
-	ci       bool
+	id, when, job string
+	ci            bool
 }
 
 type diffResult struct {
@@ -64,8 +74,20 @@ type diffEvent struct {
 }
 
 type diffRecord struct {
-	repo, sha, conclusion string
-	number                int
+	repo, sha, name, conclusion string
+	number                      int
+}
+
+type diffRun struct {
+	id               int64
+	name, conclusion string
+}
+
+type diffFlip struct {
+	number      int
+	head, merge string
+	moved       bool
+	afterPreRun bool
 }
 
 type diffGraph struct {
@@ -76,6 +98,7 @@ type diffGraph struct {
 	defaults     map[string]string
 	links        []string
 	hops         int
+	staged       bool
 	checks       []diffCheck
 	pulls        []diffPull
 	holds        []diffHold
@@ -83,6 +106,9 @@ type diffGraph struct {
 	results      []diffResult
 	events       []diffEvent
 	records      []diffRecord
+	listings     map[string][]diffRun
+	flip         *diffFlip
+	late         *diffPull
 	commits      int
 }
 
@@ -111,6 +137,10 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 	if r.IntN(4) == 0 {
 		g.trunk = "trunk"
 	}
+	if r.IntN(3) == 0 {
+		g.staged, g.listings = true, map[string][]diffRun{}
+	}
+	flipping := r.IntN(6) == 0
 	g.defaults = map[string]string{g.repo: g.trunk}
 	g.hops = r.IntN(4)
 	if r.IntN(8) == 0 {
@@ -129,12 +159,16 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 		if m > 0 && r.IntN(3) == 0 {
 			pull.baseRef = g.trunk
 		}
-		if r.IntN(5) != 0 {
+		switch {
+		case flipping:
+			pull.merge, pull.mergedAt = g.sha(), g.mergedAt(m+1)
+		case r.IntN(5) != 0:
 			pull.merge = g.sha()
 		}
-		switch r.IntN(6) {
-		case 0:
-		case 1:
+		switch {
+		case flipping:
+		case r.IntN(6) == 0:
+		case r.IntN(5) == 0:
 			pull.rule = delivery.AttributionRuleVersion - 1
 		default:
 			pull.mergedAt = g.mergedAt(m + 1)
@@ -143,9 +177,13 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 	}
 	g.pulls = append(g.pulls, own...)
 	follow := ""
+	var intoFirst []string
 	for _, pull := range own {
 		if pull.baseRef == first {
 			follow = pull.merge
+			if g.hops > 0 && pull.merge != "" {
+				intoFirst = append(intoFirst, pull.merge)
+			}
 		}
 	}
 	var landingHeads []string
@@ -197,8 +235,23 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 		}
 		follow = landing.merge
 	}
+	if len(intoFirst) > 1 && r.IntN(3) != 0 {
+		to := g.trunk
+		if g.hops > 1 {
+			to = "int/2"
+		}
+		g.late = &diffPull{repo: g.repo, number: 950, head: intoFirst[len(intoFirst)-1], headRef: first, baseRef: to, state: "merged",
+			merge: g.sha(), mergedAt: g.mergedAt(40), rule: delivery.AttributionRuleVersion}
+	}
 	var open []string
-	if r.IntN(4) == 0 {
+	switch {
+	case flipping:
+		pull := diffPull{repo: g.repo, number: number, head: g.sha(), headRef: "legion/open-0", baseRef: g.trunk, state: "open", credit: diffSelf}
+		number++
+		g.pulls = append(g.pulls, pull)
+		open = append(open, pull.head)
+		g.flip = &diffFlip{number: pull.number, head: pull.head, merge: g.sha(), moved: r.IntN(2) == 0, afterPreRun: r.IntN(3) == 0}
+	case r.IntN(4) == 0:
 		for o := range 1 + r.IntN(2) {
 			pull := diffPull{repo: g.repo, number: number, head: g.sha(), headRef: fmt.Sprintf("legion/open-%d", o), baseRef: g.trunk,
 				state: "open", credit: diffSelf}
@@ -229,6 +282,13 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 			trunkMerges = append(trunkMerges, pull.merge)
 		}
 	}
+	if g.late != nil && g.late.baseRef == g.trunk {
+		trunkMerges = append(trunkMerges, g.late.merge)
+	}
+	heldMerges := trunkMerges
+	if g.flip != nil && !g.flip.moved {
+		heldMerges = append(slices.Clone(trunkMerges), g.flip.merge)
+	}
 	var ownHeads []string
 	for _, pull := range own {
 		ownHeads = append(ownHeads, pull.head)
@@ -243,6 +303,12 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 			return "fail"
 		}
 		return "pass"
+	}
+	conclusion := func() string {
+		if r.IntN(10) < 3 {
+			return "failure"
+		}
+		return "success"
 	}
 	placed := func(repo, branch, commit string, merges []string) {
 		switch r.IntN(5) {
@@ -263,17 +329,25 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 		}
 	}
 	run := int64((copy*10000+index)*100 + 1)
+	list := func(head, job, conclusion string) {
+		if g.staged {
+			g.listings[head] = append(g.listings[head], diffRun{id: run, name: job, conclusion: conclusion})
+		} else {
+			g.events = append(g.events, diffEvent{repo: g.repo, sha: head, conclusion: conclusion, run: run})
+		}
+		run++
+	}
 	heads := slices.Compact(slices.Sorted(slices.Values(slices.Concat(subjects, ownHeads))))
 	r.Shuffle(len(heads), func(i, j int) { heads[i], heads[j] = heads[j], heads[i] })
-	pair := r.IntN(4) == 0
+	pair := !flipping && r.IntN(4) == 0
 	g.checks = make([]diffCheck, 1+r.IntN(4))
 	if pair && len(g.checks) < 2 {
 		g.checks = make([]diffCheck, 2)
 	}
 	for c := range g.checks {
-		check := diffCheck{id: fmt.Sprintf("k%d", c+1), when: "before_merge"}
+		check := diffCheck{id: fmt.Sprintf("k%d", c+1), when: "before_merge", job: ciCheckRun}
 		switch x := r.IntN(20); {
-		case pair && c < 2:
+		case pair && c < 2, g.flip != nil && c == 0:
 			check.ci = true
 		case x < 9:
 			check.ci = r.IntN(3) == 0
@@ -282,25 +356,35 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 		default:
 			check.when = checkWhenDefaultBranch
 		}
+		if check.ci && g.staged {
+			check.job = diffPick(r, diffJobs)
+			if pair && c < 2 {
+				check.job = diffJobs[1-c]
+			}
+		}
 		g.checks[c] = check
 		switch {
+		case check.ci && flipping && c == 0:
+			flipped, kept := "success", "failure"
+			if r.IntN(2) == 0 {
+				flipped, kept = kept, flipped
+			}
+			list(g.flip.head, check.job, flipped)
+			for _, head := range ownHeads {
+				list(head, check.job, kept)
+			}
 		case check.ci:
 			for _, head := range heads[:1+r.IntN(min(3, len(heads)))] {
-				conclusion := "success"
-				if r.IntN(10) < 3 {
-					conclusion = "failure"
-				}
-				g.events = append(g.events, diffEvent{repo: g.repo, sha: head, conclusion: conclusion, run: run})
-				run++
+				list(head, check.job, conclusion())
+			}
+			if pair && c < 2 && g.staged && !slices.ContainsFunc(g.listings[subjects[0]], func(listed diffRun) bool { return listed.name == check.job }) {
+				list(subjects[0], check.job, "success")
 			}
 			if r.IntN(3) == 0 {
-				head, conclusion := diffPick(r, heads), "success"
-				if r.IntN(10) < 3 {
-					conclusion = "failure"
-				}
+				head, recorded := diffPick(r, heads), conclusion()
 				for _, pull := range g.pulls {
 					if pull.repo == g.repo && pull.head == head {
-						g.records = append(g.records, diffRecord{repo: g.repo, sha: head, conclusion: conclusion, number: pull.number})
+						g.records = append(g.records, diffRecord{repo: g.repo, sha: head, name: check.job, conclusion: recorded, number: pull.number})
 					}
 				}
 			}
@@ -346,7 +430,7 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 				if result.repo == g.linked {
 					placed(g.linked, linkedTrunk, result.commit, []string{linkedMerge})
 				} else {
-					placed(g.repo, g.trunk, result.commit, trunkMerges)
+					placed(g.repo, g.trunk, result.commit, heldMerges)
 				}
 				g.results = append(g.results, result)
 			}
@@ -365,7 +449,7 @@ func (g diffGraph) document() string {
 		attributes := ciCheckOrdinary
 		switch {
 		case check.ci:
-			attributes = ciCheckKept
+			attributes = ciCheckOrdinary + ` ci_check="` + check.job + `"`
 		case check.when != "before_merge":
 			attributes += ` when="` + check.when + `"`
 		}
@@ -376,18 +460,20 @@ func (g diffGraph) document() string {
 
 func (g diffGraph) String() string {
 	var text strings.Builder
-	fmt.Fprintf(&text, "graph %d (seed %d, copy %d): repo %s default %q, linked %s readable %t, links %v, %d integration hops\n",
-		g.index, g.seed, g.copy, g.repo, g.trunk, g.linked, g.defaults[g.linked] != "", g.links, g.hops)
+	fmt.Fprintf(&text, "graph %d (seed %d, copy %d): repo %s default %q, linked %s readable %t, links %v, %d integration hops, staged CI %t\n",
+		g.index, g.seed, g.copy, g.repo, g.trunk, g.linked, g.defaults[g.linked] != "", g.links, g.hops, g.staged)
 	for _, check := range g.checks {
-		fmt.Fprintf(&text, "  check %s when=%s ci=%t\n", check.id, check.when, check.ci)
+		fmt.Fprintf(&text, "  check %s when=%s ci=%t job=%s\n", check.id, check.when, check.ci, check.job)
 	}
 	for _, pull := range g.pulls {
-		at := "-"
-		if pull.mergedAt != nil {
-			at = pull.mergedAt.Format(time.RFC3339)
-		}
-		fmt.Fprintf(&text, "  pull %s#%d %s head=%s %s->%s credit=%s merge=%q merged_at=%s rule=%d\n",
-			pull.repo, pull.number, pull.state, pull.head, pull.headRef, pull.baseRef, pull.credit, pull.merge, at, pull.rule)
+		fmt.Fprintf(&text, "  %s\n", pull)
+	}
+	if g.late != nil {
+		fmt.Fprintf(&text, "  stored at the live read's second landing query of %s: %s\n", g.late.headRef, *g.late)
+	}
+	if g.flip != nil {
+		fmt.Fprintf(&text, "  between the views (after the pre-run %t): #%d at %s moved to another issue %t, else merged at %s\n",
+			g.flip.afterPreRun, g.flip.number, g.flip.head, g.flip.moved, g.flip.merge)
 	}
 	for _, hold := range g.holds {
 		fmt.Fprintf(&text, "  commit_holds %s %s holds %q: %t\n", hold.repo, hold.commit, hold.merge, hold.holds)
@@ -401,19 +487,36 @@ func (g diffGraph) String() string {
 	for _, event := range g.events {
 		fmt.Fprintf(&text, "  ci event %s@%s run %d %s\n", event.repo, event.sha, event.run, event.conclusion)
 	}
+	for _, head := range slices.Sorted(maps.Keys(g.listings)) {
+		for _, listed := range g.listings[head] {
+			fmt.Fprintf(&text, "  GitHub lists at %s run %d %s %s\n", head, listed.id, listed.name, listed.conclusion)
+		}
+	}
 	for _, record := range g.records {
-		fmt.Fprintf(&text, "  listener record %s#%d@%s %s\n", record.repo, record.number, record.sha, record.conclusion)
+		fmt.Fprintf(&text, "  listener record %s#%d@%s %s %s\n", record.repo, record.number, record.sha, record.name, record.conclusion)
 	}
 	return text.String()
+}
+
+func (pull diffPull) String() string {
+	at := "-"
+	if pull.mergedAt != nil {
+		at = pull.mergedAt.Format(time.RFC3339)
+	}
+	return fmt.Sprintf("pull %s#%d %s head=%s %s->%s credit=%s merge=%q merged_at=%s rule=%d",
+		pull.repo, pull.number, pull.state, pull.head, pull.headRef, pull.baseRef, pull.credit, pull.merge, at, pull.rule)
 }
 
 type diffRig struct {
 	handler  http.Handler
 	database *store.Store
+	side     *store.Store
 	served   *server
 	ci       *cieventstest.Writer
 	records  *diffRecords
 	hooks    *sync.Map
+	lates    *diffLates
+	listed   *diffListed
 }
 
 type diffRecords struct {
@@ -434,16 +537,69 @@ func (d *diffRecords) put(record diffRecord) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.states[record.repo+"#"+number+"@"+record.sha] = cistore.State{Owner: owner, Repo: repo, Number: number, SHA: record.sha,
-		Checks: map[string]cistore.Check{ciCheckRun: {Name: ciCheckRun, Status: "completed", Conclusion: record.conclusion,
+		Checks: map[string]cistore.Check{record.name: {Name: record.name, Status: "completed", Conclusion: record.conclusion,
 			ObservedAt: diffMergedAt.Format(time.RFC3339), AppID: "15368"}}}
 }
 
-func newDiffRig(t *testing.T, graphs []diffGraph) diffRig {
+type diffListed struct {
+	mu    sync.Mutex
+	reads map[string]int
+}
+
+func (d *diffListed) read(sha string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.reads[sha]++
+}
+
+func (d *diffListed) of(sha string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.reads[sha]
+}
+
+type diffLates struct {
+	armed sync.Map
+}
+
+type diffLate struct {
+	branch  string
+	queries atomic.Int32
+	stored  atomic.Bool
+	store   func(context.Context)
+}
+
+func (d *diffLates) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if len(data.Args) < 2 || !strings.Contains(data.SQL, diffLandingQuery) {
+		return ctx
+	}
+	repo, _ := data.Args[0].(string)
+	branch, _ := data.Args[1].(string)
+	held, armed := d.armed.Load(strings.ToLower(repo))
+	if !armed {
+		return ctx
+	}
+	late := held.(*diffLate)
+	if branch == late.branch && late.queries.Add(1) == 2 && late.stored.CompareAndSwap(false, true) {
+		late.store(context.WithoutCancel(ctx))
+	}
+	return ctx
+}
+
+func (d *diffLates) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func newDiffRig(t *testing.T, graphs []diffGraph, staged bool) diffRig {
 	t.Helper()
 	defaults := map[string]string{}
+	listings := map[string][]map[string]any{}
 	for _, g := range graphs {
 		for repo, branch := range g.defaults {
 			defaults[repo] = branch
+		}
+		for head, runs := range g.listings {
+			for _, listed := range runs {
+				listings[head] = append(listings[head], completedRun(listed.id, listed.name, listed.conclusion))
+			}
 		}
 	}
 	readable := func(r *http.Request) (string, bool) {
@@ -451,6 +607,7 @@ func newDiffRig(t *testing.T, graphs []diffGraph) diffRig {
 		branch, held := defaults[name]
 		return branch, held
 	}
+	listed := &diffListed{reads: map[string]int{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		if _, held := readable(r); !held {
@@ -473,18 +630,36 @@ func newDiffRig(t *testing.T, graphs []diffGraph) diffRig {
 		}
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, r.PathValue("owner")+"/"+r.PathValue("repo"), branch)
 	})
+	if staged {
+		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+			sha := r.PathValue("sha")
+			listed.read(sha)
+			body, err := json.Marshal(map[string]any{"total_count": len(listings[sha]), "check_runs": listings[sha]})
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(body)
+		})
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		fmt.Fprint(w, `{"message":"Internal Server Error"}`)
 	})
 	upstream := githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	records := &diffRecords{states: map[string]cistore.State{}}
+	side := storetest.Open(t)
+	lates := &diffLates{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
 		githubAPIBase: upstream.URL(),
 		ciRecords:     records,
+		stagedCI:      staged,
+		store:         side,
+		tracer:        lates,
 	})
-	rig := diffRig{handler: handler, database: database, served: served, ci: cieventstest.New(t, database.Pool), records: records, hooks: &sync.Map{}}
+	rig := diffRig{handler: handler, database: database, side: side, served: served, ci: cieventstest.New(t, database.Pool), records: records,
+		hooks: &sync.Map{}, lates: lates, listed: listed}
 	served.closeConfirming = func(ctx context.Context, key string) func() {
 		if hook, held := rig.hooks.Load(key); held {
 			return hook.(func(context.Context, string) func())(ctx, key)
@@ -492,6 +667,11 @@ func newDiffRig(t *testing.T, graphs []diffGraph) diffRig {
 		return nil
 	}
 	return rig
+}
+
+func newDiffRigs(t *testing.T, graphs []diffGraph) map[bool]diffRig {
+	t.Helper()
+	return map[bool]diffRig{false: newDiffRig(t, graphs, false), true: newDiffRig(t, graphs, true)}
 }
 
 type diffBuilt struct {
@@ -565,4 +745,51 @@ func (rig diffRig) build(t *testing.T, g diffGraph) diffBuilt {
 		rig.records.put(record)
 	}
 	return built
+}
+
+func (rig diffRig) armLate(t *testing.T, g diffGraph) *diffLate {
+	t.Helper()
+	pull := *g.late
+	late := &diffLate{branch: pull.headRef, store: func(ctx context.Context) {
+		if _, err := rig.side.Pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, url, title,
+				merge_commit_sha, merged_at, attribution_rule, event_at, checked_at)
+			values ($1, $2, $3, $4, $5, 'merged', $6, 'A landing', $7, $8, $9, now(), now())
+		`, pull.repo, pull.number, pull.head, pull.headRef, pull.baseRef, fmt.Sprintf("https://github.com/%s/pull/%d", pull.repo, pull.number),
+			pull.merge, pull.mergedAt, pull.rule); err != nil {
+			t.Errorf("store a landing between two landing queries of the live read: %v", err)
+		}
+	}}
+	rig.lates.armed.Store(strings.ToLower(g.repo), late)
+	return late
+}
+
+func (rig diffRig) disarmLate(g diffGraph) {
+	rig.lates.armed.Delete(strings.ToLower(g.repo))
+}
+
+func (rig diffRig) flipOpen(t *testing.T, g diffGraph, built diffBuilt) {
+	t.Helper()
+	if g.flip.moved {
+		seedExec(t, rig.database, "another request credits an open pull request of the issue to another issue", `
+			update pull_request_heads set issue_key = $3 where repo = $1 and number = $2
+		`, g.repo, g.flip.number, built.other)
+		return
+	}
+	seedExec(t, rig.database, "another request stores GitHub's merge of an open pull request of the issue", `
+		update pull_request_heads set state = 'merged', merge_commit_sha = $3, merged_at = $4, attribution_rule = $5
+		where repo = $1 and number = $2
+	`, g.repo, g.flip.number, g.flip.merge, g.mergedAt(35), delivery.AttributionRuleVersion)
+}
+
+func (rig diffRig) failCI(g diffGraph) {
+	for _, event := range g.events {
+		if event.conclusion == "success" {
+			rig.ci.Head(cieventstest.Run{Repo: event.repo, SHA: event.sha, Name: ciCheckRun, ID: event.run + 50, SuiteID: event.run + 50, Conclusion: "failure"})
+		}
+	}
+	for _, record := range g.records {
+		record.conclusion = "failure"
+		rig.records.put(record)
+	}
 }
