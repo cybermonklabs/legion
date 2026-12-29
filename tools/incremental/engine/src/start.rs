@@ -119,6 +119,11 @@ pub trait Started {
     /// What a unit used that has just ended and made these files, or `None` where nobody watched. The plug-in answers for
     /// the paths in `parts` and for all below them, so nothing about them is missing.
     fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen>;
+    /// Which of these files, with all below them, the program of a unit used only to start, before its look at
+    /// `$INCREMENTAL_MARK/ready/<unit>`. Each is named as in the questions. There are none where nobody watched.
+    fn at_start(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
     fn beside(&mut self) -> Vec<(Question, Answer)>;
@@ -344,6 +349,10 @@ mod watched {
 
         fn is_marked(&mut self, unit: &str) -> bool {
             self.process.is_marked(unit)
+        }
+
+        fn at_start(&mut self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+            self.process.at_start(unit, files)
         }
 
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {

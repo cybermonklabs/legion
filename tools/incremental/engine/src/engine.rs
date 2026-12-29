@@ -1959,7 +1959,9 @@ impl<'a> Engine<'a> {
         let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
         let decided = held.at;
         let asks_all = held.asks.complete == Complete::Yes;
-        let mut parts: Vec<String> = ran.parts.iter().flat_map(|part| part.files.iter().cloned()).collect();
+        // A part of the start hides nothing where nobody saw how the program used its files, as for a unit that a host ran.
+        let parts = ran.parts.iter().filter(|part| !part.start);
+        let mut parts: Vec<String> = parts.flat_map(|part| part.files.iter().cloned()).collect();
         parts.sort_unstable();
         let asked = ran.asked.into_iter().chain(ran.parts.into_iter().flat_map(|part| part.asked));
         let asked = asked.map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;

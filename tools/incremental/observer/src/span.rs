@@ -12,6 +12,9 @@
 //! all that these started. The uses of a family count for the units that one of its processes marked: they have its memory,
 //! or can read from it. What another process hands to a family is an argument, a variable or a pipe, and for that the client
 //! answers.
+//!
+//! By a third look a program says that the unit's own code begins now. Until then it only started, and the client can answer
+//! for what a program uses for that alone ([`Spans::ready`]).
 
 use crate::mem;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -64,15 +67,21 @@ impl Mark {
         path.strip_prefix(&self.at[..]).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
     }
 
-    /// The unit that this path marks, and whether it begins there.
-    fn read(&self, path: &[u8]) -> Option<(String, bool)> {
+    /// The unit that this path marks, and what it says of it.
+    fn read(&self, path: &[u8]) -> Option<(String, At)> {
         let rest = path.strip_prefix(&self.at[..])?;
-        let (name, begins) = match rest.strip_prefix(b"/begin/") {
-            Some(name) => (name, true),
-            None => (rest.strip_prefix(b"/end/")?, false),
-        };
-        Self::unit(name).map(|unit| (unit, begins))
+        let words = [(&b"/begin/"[..], At::Begin), (b"/ready/", At::Ready), (b"/end/", At::End)];
+        let (name, at) = words.into_iter().find_map(|(word, at)| Some((rest.strip_prefix(word)?, at)))?;
+        Self::unit(name).map(|unit| (unit, at))
     }
+}
+
+/// What a look at a mark says of its unit: it begins, its own code begins, or it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum At {
+    Begin,
+    Ready,
+    End,
 }
 
 /// One thing that was used.
@@ -115,6 +124,9 @@ struct Program {
     is_one: bool,
 }
 
+/// Files by their device and inode.
+pub type Files = HashSet<(u64, u64)>;
+
 /// A process that started a program: its number, and when it began, since the kernel uses the numbers again.
 type Root = (i32, u64);
 
@@ -139,6 +151,8 @@ pub struct Target {
     helpers: HashSet<i32>,
     /// The lists that together hold these uses, where they are no unit's: the name of each, and where it begins and ends.
     lists: Vec<(String, usize, usize)>,
+    /// A unit left a process running that did something for it, and what the unit used is here too.
+    has_left: bool,
 }
 
 impl Target {
@@ -172,6 +186,17 @@ struct Unit {
     at: u64,
     /// A process that it started and that was still running at its end mark.
     lives_on: Option<i32>,
+    /// What its program did to start, once that is known.
+    start: Option<Start>,
+}
+
+/// What was used before the own code of a unit began. An empty one says that nobody can tell.
+#[derive(Default)]
+struct Start {
+    /// The spans that have such uses, each with how many it had then. A thing that is used again later is in it once more.
+    until: Vec<(usize, usize)>,
+    /// The files that were open then. A read of one of them does not stop.
+    open: Files,
 }
 
 /// Where a thread is in the tree of processes.
@@ -202,6 +227,8 @@ pub struct Spans {
     /// Where each thread is. It is forgotten at each mark, because the kernel uses its numbers again.
     lines: HashMap<i32, Line>,
     units: HashMap<String, Unit>,
+    /// The processes that said that the own code of a unit begins, with when they began.
+    ready: HashMap<i32, u64>,
     /// The first process.
     first: i32,
     /// Whether the client answers for what one family hands to another.
@@ -236,6 +263,7 @@ impl Spans {
             open: HashMap::new(),
             lines: HashMap::new(),
             units: HashMap::new(),
+            ready: HashMap::new(),
             first,
             by_family,
             families: HashMap::new(),
@@ -253,11 +281,15 @@ impl Spans {
 
     /// Takes a look at a mark.
     pub fn look(&mut self, tid: i32, path: &[u8]) {
-        let Some((unit, begins)) = self.mark.as_ref().and_then(|mark| mark.read(path)) else {
+        let Some((unit, at)) = self.mark.as_ref().and_then(|mark| mark.read(path)) else {
             return;
         };
         // The kernel uses its process numbers again, so what was learnt of the tree before a mark is not trusted after it.
         self.lines.clear();
+        if at == At::Ready {
+            return self.ready(tid, &unit);
+        }
+        let begins = at == At::Begin;
         let old = self.units.get(&unit).map(|one| one.target).filter(|_| begins);
         if let Some(target) = self.units.get(&unit).map(|one| one.target) {
             self.open.values_mut().for_each(|open| open.retain(|one| *one != target));
@@ -274,7 +306,10 @@ impl Spans {
                 self.targets[target].gaps = gaps;
             }
             self.open.entry(by).or_default().push(target);
-            self.units.insert(unit, Unit { target, ended: false, is_split: false, by, at: mem::now(), lives_on: None });
+            // What it used the first time is no start of this time.
+            let start = old.map(|_| Start::default());
+            let one = Unit { target, ended: false, is_split: false, by, at: mem::now(), lives_on: None, start };
+            self.units.insert(unit, one);
             return;
         }
         let who = self.line(tid).chain.first().copied();
@@ -302,7 +337,50 @@ impl Spans {
             for (gap, times) in gaps {
                 *self.targets[shared].gaps.entry(gap).or_default() += times;
             }
+            self.targets[shared].has_left = true;
         }
+    }
+
+    /// The own code of a unit begins. That counts where the unit is alone in its process, and where neither this process nor
+    /// one above it said so before: else the code of a unit has run there already, and nobody can tell its uses from the start.
+    fn ready(&mut self, tid: i32, unit: &str) {
+        let chain = self.line(tid).chain.clone();
+        let began = |who: &i32| mem::process(*who).map(|(_, began)| began);
+        let is_first =
+            !chain.iter().any(|who| self.ready.contains_key(who) && self.ready.get(who).copied() == began(who));
+        self.ready.extend(chain.first().and_then(|who| Some((*who, began(who)?))));
+        let target = self.target(tid);
+        let Some(one) = self.units.get(unit).filter(|one| one.target == target && one.start.is_none()) else { return };
+        // What its own program used before the unit began is of the start too. What is shared by all is not: it can be anybody's.
+        let family = self.targets[target].root.and_then(|root| self.families.get(&root).copied());
+        let has_left = family.is_some_and(|family| self.targets[family].has_left);
+        let mut start = Start::default();
+        if is_first
+            && !has_left
+            && let Some(open) = mem::open_files(&[&mem::below(one.by)[..], &[one.by]].concat())
+        {
+            start.open = open;
+            for of in [Some(target), family].into_iter().flatten() {
+                start.until.push((of, self.targets[of].items.len()));
+                self.targets[of].noted.clear();
+            }
+        }
+        self.units.get_mut(unit).expect("it is there").start = Some(start);
+    }
+
+    /// The uses of paths that count for a unit, each with whether it came before the unit's own code began, and the files that
+    /// were open at that moment. `None` where nobody can tell.
+    pub fn of_start(&self, unit: &str) -> Option<(Vec<(usize, bool)>, &Files)> {
+        let (one, mut uses) = (self.units.get(unit)?, Vec::new());
+        let start = one.start.as_ref()?;
+        for of in self.shared_with(one.target).0.into_iter().chain([one.target]) {
+            let until = start.until.iter().find(|(at, _)| *at == of).map_or(0, |(_, until)| *until);
+            uses.extend(self.targets[of].items.iter().enumerate().filter_map(|(at, item)| match item {
+                Item::Path(place, _) => Some((*place, at < until)),
+                _ => None,
+            }));
+        }
+        Some((uses, &start.open))
     }
 
     /// A process is about to be made.
@@ -598,9 +676,9 @@ mod tests {
     fn a_mark_names_its_unit() {
         let mark = Mark::new(Path::new("/m"));
         for unit in ["a", "//pkg:target", "a b%/ü", ".."] {
-            for (word, begins) in [("begin", true), ("end", false)] {
+            for (word, at) in [("begin", At::Begin), ("ready", At::Ready), ("end", At::End)] {
                 let path = format!("/m/{word}/{}", Mark::name(unit));
-                assert_eq!(mark.read(path.as_bytes()), Some((unit.to_owned(), begins)));
+                assert_eq!(mark.read(path.as_bytes()), Some((unit.to_owned(), at)));
             }
         }
         assert_eq!(Mark::name("//pkg:target"), "%2F%2Fpkg%3Atarget");

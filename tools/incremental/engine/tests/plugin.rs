@@ -121,6 +121,14 @@ fn a_plugin_that_breaks_the_messages_ends_the_engine_with_its_name() {
         (r#"{"answers": [true]}"#, "no reply"),
         (r#"{"answers": [{"answer": "a", "rest_on": []}]}"#, "no reply"),
         (r#"{"answers": [{"complete": true}]}"#, "no answer and no value"),
+        (
+            r#"{"ran": {"unit": "a", "ended": "done", "parts": [{"files": [], "asked": [], "start": "yes"}]}}"#,
+            "a boolean",
+        ),
+        (
+            r#"{"ran": {"unit": "a", "ended": "done", "parts": [{"files": [], "asked": [], "starts": true}]}}"#,
+            "`starts`",
+        ),
         (r#"{"failed": "a reason"}"#, "a reason"),
         (r#"{"done": 7}"#, "no request"),
     ] {
