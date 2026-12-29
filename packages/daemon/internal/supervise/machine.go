@@ -430,6 +430,9 @@ type Deps struct {
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
+	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
+	// the claim's task process start (ErrTaskStartPaced), and its turn has come. It runs on the machine, so it
+	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
 	TaskStartDue            func(c Claim)
 	HeldRefreshPending      func(context.Context, string) (bool, error)
 	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
@@ -459,8 +462,15 @@ type Deps struct {
 	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-	StopRow                 func(ctx context.Context) (int64, error)
-	LiftStop                func(ctx context.Context, token claim.Token, mark int64) error
+	// StopRow reads the outbox's last row id when a person or the controller stops a claim. The stop writes it
+	// as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
+	// Nil reads no row: the mark then holds back only rows up to the claim's own last start row.
+	StopRow func(ctx context.Context) (int64, error)
+	// LiftStop lowers the stored stop mark to 0 for a start written after the stop (Machine.liftStop). A claim
+	// write keeps the greater of the stored mark and its own, so that a save from a snapshot older than a stop
+	// does not lower it; the lift is this write of its own, which lowers a stored mark no newer than mark. Nil
+	// writes nothing beyond the claim write.
+	LiftStop func(ctx context.Context, token claim.Token, mark int64) error
 }
 
 func (d Deps) check() error {
@@ -547,7 +557,8 @@ type Machine struct {
 	evictionWaiting atomic.Bool
 	onQuiescent     func(*Machine)
 
-	keptPlace    wakepace.KeptPlace
+	keptPlace wakepace.KeptPlace
+	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
 	taskStartLet bool
 
 	timers                map[TimerKind]armed

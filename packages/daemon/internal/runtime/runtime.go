@@ -551,6 +551,8 @@ type TaskScopeEndReader interface {
 }
 
 type TaskScopeStopper interface {
+	// StopTaskScope returns nil only with proof that the exact generation's process scope has ended.
+	// Sending a stop signal or losing contact with the process is not proof.
 	StopTaskScope(context.Context, Locator, uint64) error
 }
 
@@ -614,11 +616,12 @@ type SpawnSpec struct {
 	ReviewBaseRef      string
 	ReviewComparison   string
 	ReviewCheckoutOnly bool
-	ReviewTask         *bool
-	Model              string
-	MergedHeads        []string
-	PlanRole           bool
-	PhaseCommits       PhaseCommits
+	// ReviewTask is the classification of a native task. A nil value uses the phase role.
+	ReviewTask   *bool
+	Model        string
+	MergedHeads  []string
+	PlanRole     bool
+	PhaseCommits PhaseCommits
 
 	AgentProgram string
 
