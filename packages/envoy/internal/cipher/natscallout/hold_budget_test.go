@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"os"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -158,6 +159,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 			var phase atomic.Bool
 			started, replied := make(chan time.Time, 1), make(chan struct{}, 1)
 			var replyAt atomic.Int64
+			diag := func(format string, args ...any) { fmt.Fprintf(os.Stderr, "DIAG %s "+format+"\n", append([]any{time.Now().UTC().Format("15:04:05.000000")}, args...)...) }
 			dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				now := time.Now().UTC()
 				held := false
@@ -177,6 +179,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 					select {
 					case <-timer.C:
 					case <-r.Context().Done():
+						diag("%s request ended before the reply: %v", t.Name(), r.Context().Err())
 						return
 					}
 					held = row.held
@@ -186,6 +189,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","member_kind_as_of":%[3]q,"held":%[2]t,"as_of":%[3]q}`, person, held, now.Format(time.RFC3339Nano))
 				if fresh {
+					diag("%s reply written held=%t", t.Name(), held)
 					replyAt.Store(time.Now().UnixNano())
 					replied <- struct{}{}
 				}
@@ -224,6 +228,8 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 			server, url := testnats.StartWithCalloutServer(t, keys)
 			startService(t, url, keys, Deps{Introspect: introspect}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 				d, err := Decide(ctx, deps, services, req)
+				decided := time.Now()
+				diag("%s decision expires_in=%s exp_unix=%d now_unix=%d now_frac=%.3f whole_seconds_left=%d err=%v", t.Name(), d.Expires.Sub(decided), d.Expires.Unix(), decided.Unix(), float64(decided.Nanosecond())/1e9, d.Expires.Unix()-decided.Unix(), err)
 				select {
 				case decisions <- recorded{time.Now(), d, err}:
 				default:
@@ -245,6 +251,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 				askBefore = time.Now()
 				go gate.Decide(t.Context(), person)
 				askedAt = testwait.Receive(t, "Dispatch to receive the original question", started)
+				diag("%s askedAt", t.Name())
 				timer := time.NewTimer(time.Until(askedAt.Add(1500 * time.Millisecond)))
 				defer timer.Stop()
 				<-timer.C
@@ -274,6 +281,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 					default:
 					}
 				}))
+			diag("%s CONNECT returned err=%v", t.Name(), err)
 			require.NoError(t, err, "the first CONNECT must succeed even while Dispatch answers")
 			t.Cleanup(conn.Close)
 			first := testwait.Receive(t, "the first NATS admission", decisions)
