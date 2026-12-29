@@ -671,7 +671,7 @@ func driveReadTests() []func(*testing.T) {
 		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart5,
 		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart6,
 		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart7,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart8,
+		plantPick("DP-table", TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart7, TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart8),
 	}
 }
 
@@ -741,9 +741,41 @@ func driveReadPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, driveParts, driveReadTests())
 	all, drives := drivenRows(t, readWritesNothing)
+	if plantOn("DP-row") {
+		planted := drives[all[len(all)-2]]
+		planted.statement = regexp.MustCompile(`plant-never-sent`)
+		drives[all[len(all)-2]] = planted
+		t.Logf("PLANT: %s expects a statement nobody sends", all[len(all)-2])
+	}
 	seconds := readRowSeconds(t, driveSecondsPath)
+	if plantOn("DP-weight") {
+		seconds["GET /api/v1/plant-unused"] = 1
+	}
 	logUnusedSeconds(t, driveSecondsPath, seconds, all)
 	dealt := driveDeal(all, seconds)
+	if plantOn("DP-deal") {
+		for lane := range dealt {
+			if len(dealt[lane]) > 1 {
+				t.Logf("PLANT: the deal drops %s from %s", dealt[lane][0], driveLaneName(lane))
+				dealt[lane] = dealt[lane][1:]
+				break
+			}
+		}
+	}
+	if plantOn("DP-dup") {
+		t.Logf("PLANT: the deal deals %s to %s too", dealt[0][0], driveLaneName(1))
+		dealt[1] = append(dealt[1], dealt[0][0])
+	}
+	if plantOn("DP-lane") {
+		for lane := range dealt {
+			if held := dealt[lane]; len(held) > 1 {
+				t.Logf("PLANT: the deal moves %s from %s to a lane no part drives", held[len(held)-1], driveLaneName(lane))
+				dealt = append(dealt, []string{held[len(held)-1]})
+				dealt[lane] = held[:len(held)-1]
+				break
+			}
+		}
+	}
 	if problems := dealProblems(all, dealt, driveParts*driveWorlds, driveLaneName); len(problems) != 0 {
 		t.Fatalf("the deal of the table's %d read rows to the worlds of the %d parts: %s", len(all), driveParts, strings.Join(problems, "; "))
 	}
@@ -794,11 +826,14 @@ func driveReadPart(t *testing.T) {
 					world.calibrate(t)
 					world.precheck(t)
 					tally := driveTally{writes: map[string]int{}}
-					for _, name := range lanes[first] {
+					for _, name := range lanes[first][:len(lanes[first])-plantSkip("DP-count")] {
 						started := time.Now()
 						t.Run(name, func(t *testing.T) {
 							world.driveRead(t, name, drives[name], &tally)
 						})
+						if plantOn("DP-delay") && name == lanes[first][len(lanes[first])-1] || plantRow(name) {
+							plantDelayedWrite(t, world, name)
+						}
 						logRowSeconds(t, driveSecondsPath, name, time.Since(started))
 					}
 					done()
@@ -899,7 +934,11 @@ func (w *driveWorld) precheck(t *testing.T) {
 		t.Fatalf("the pre-check's read of a version no other test has shown made %d inserts into text_trees, want one: %v", stored, writesIn(trees))
 	}
 
-	w.staleRoster(t)
+	if plantOn("DP-roster-fresh") {
+		plantFreshRoster(t, w)
+	} else {
+		w.staleRoster(t)
+	}
 	roster := send(readOnly, "the pre-check's read of a stale roster", "/api/v1/agents")
 	upserts, unmarked := count(roster, statementOf(`^\s*insert\s+into\s+route_roster\b.*\bon\s+conflict\b`))
 	if upserts != 1 || unmarked != 1 {
@@ -987,6 +1026,16 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		if drive.provenSession {
 			w.reportRead.requireReceipt(t, target, answer)
 			w.reportRead.requireReceipt(t, target, answered)
+		}
+		if plantOn("DP-malformed") && (name == "GET /api/v2/words" || name == "GET /api/v2/workflow-changes") {
+			answer.Body.Reset()
+			answer.Body.WriteString(`{"plant": [malformed`)
+			answered.Body.Reset()
+			answered.Body.WriteString(`{"plant": [malformed`)
+			if name == "GET /api/v2/workflow-changes" {
+				answered.Body.WriteString(` and longer`)
+			}
+			t.Logf("PLANT: %s answers %q to the read-only credential and %q to its writer", name, answer.Body.String(), answered.Body.String())
 		}
 		if difference := answerDifference(answer, answered, drive.volatile, drive.credential); difference != "" {
 			t.Errorf("%s: %s", what, difference)

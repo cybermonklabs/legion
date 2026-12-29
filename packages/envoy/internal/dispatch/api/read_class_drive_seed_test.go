@@ -90,7 +90,9 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	world.sayTokens(t)
 	world.requirePersonalTokens(t)
 	world.answerGitHub()
-	world.seedProse(t)
+	if !plantOn("DP-tmpl-prose") {
+		world.seedProse(t)
+	}
 	world.settle(t)
 	world.tracer.checked = world.tracer.count()
 	world.tracer.checkGaps = true
@@ -119,9 +121,31 @@ func driveTemplate(t *testing.T) storetest.Filled {
 		defer stop()
 		seedPeople(t, database, drivePerson)
 		world.mintTokens(t)
+		if plantOn("DP-tmpl-untied") {
+			world.rig.serve(drivenRequest(world.caller.presenting(t, http.MethodGet, "/api/v1/whoami", world.untiedReadOnly, nil)))
+		}
 		world.seedRows(t, driveDaemon().URL)
 		world.as(t, "alice", http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
 		world.seedReportReads(t)
+		if plantOn("DP-tmpl-prose") {
+			world.seedProse(t)
+		}
+		if plantOn("DP-tmpl-prose") {
+			plantStoredTrees(t, world, func() {
+				planted := world.brokerSend("the machine login's narrowed token", world.readOnly)
+				if answer := world.rig.serve(planted.request(t, world.fill(t, "/api/v1/artifacts/$prose/versions/1"))); answer.Code != http.StatusOK {
+					t.Fatalf("PLANT: the pre-check's read of the prose version answered %d %s", answer.Code, answer.Body.String())
+				}
+			})
+			t.Logf("PLANT: the prose version %s was read before the pre-check, by the pre-check's own request", world.values["prose"])
+		}
+		if plantOn("DP-tmpl-rela") {
+			world.as(t, "alice", http.MethodGet, world.fill(t, "/api/v1/projects/$precheckProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask"), nil, http.StatusOK)
+			if err := world.waitReadWork(t.Context()); err != nil {
+				t.Fatalf("PLANT: wait for the related read: %v", err)
+			}
+			t.Logf("PLANT: the related project's term statistics were refreshed before the pre-check")
+		}
 		world.settle(t)
 		if err := world.waitReadWork(t.Context()); err != nil {
 			return fmt.Errorf("wait for the read work of the drive's seed: %w", err)

@@ -412,6 +412,9 @@ func newSightWalk(t *testing.T) *sightWalk {
 	const privateReportText = "private-report-body-for-the-sight-walk"
 	privateReport := seedStepReportRead(t, f.rig, reportIssue, sightControl, `{"summary":"`+privateReportText+`"}`)
 	reportPaths := privateReport.paths()
+	if plantOn("SP-report") {
+		reportPaths["GET /api/v2/plant-never-mounted"] = "/api/v2/plant-never-mounted"
+	}
 	for name := range reportPaths {
 		f.walkValues[name+" {key}"] = privateReport.Issue
 		f.walkValues[name+" {run}"] = privateReport.Run
@@ -475,6 +478,11 @@ func walkSightPart(t *testing.T, walk *sightWalk, part int, mine map[string]bool
 		}
 		logTimed()
 		timed, timedSince = name, time.Now()
+		if _, report := reportPaths[name]; plantOn("SP-report-part") && report {
+			t.Logf("PLANT: the report row %s is counted as a test hook", name)
+			hooks++
+			continue
+		}
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
 			continue
@@ -746,7 +754,7 @@ func sightWalkTests() []func(*testing.T) {
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart6,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7,
-		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart8,
+		plantPick("SP-table", TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7, TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart8),
 	}
 }
 
@@ -764,7 +772,7 @@ func holdSightWalkPart(t *testing.T) {
 	walk := newSightWalk(t)
 	served := walk.f.rig.served
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
-	routes := served.routes()
+	routes := plantDropRoute(t, served.routes())
 	if len(routes) != mounted {
 		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
 	}
@@ -773,8 +781,34 @@ func holdSightWalkPart(t *testing.T) {
 		names[at] = route.Method + " " + route.Pattern
 	}
 	seconds := readRowSeconds(t, sightSecondsPath)
+	if plantOn("SP-weight") {
+		seconds["GET /api/v2/plant-unused"] = 1
+	}
 	logUnusedSeconds(t, sightSecondsPath, seconds, names)
 	dealt := sightWalkDeal(names, routes, seconds)
+	if plantOn("SP-swap") {
+		t.Logf("PLANT: parts 1 and 2 swap their rows")
+		dealt[0], dealt[1] = dealt[1], dealt[0]
+	}
+	if plantOn("SP-misplace") {
+		t.Logf("PLANT: %s walks in the last part and %s alone in the first", dealt[0][0], dealt[1][0])
+		dealt[sightWalkParts-1] = append(dealt[sightWalkParts-1], dealt[0]...)
+		dealt[0] = []string{dealt[1][0]}
+		dealt[1] = dealt[1][1:]
+	}
+	if plantOn("SP-deal") {
+		t.Logf("PLANT: the deal drops %s", dealt[1][0])
+		dealt[1] = dealt[1][1:]
+	}
+	if plantOn("SP-dup") {
+		t.Logf("PLANT: the deal deals %s to part 3 too", dealt[1][0])
+		dealt[2] = append(dealt[2], dealt[1][0])
+	}
+	if plantOn("SP-alone") {
+		t.Logf("PLANT: the deal moves %s beside %s", dealt[1][0], dealt[0][0])
+		dealt[0] = append(dealt[0], dealt[1][0])
+		dealt[1] = dealt[1][1:]
+	}
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
 		t.Fatalf("the deal of the %d rows the server lists to the %d parts: %s", len(names), sightWalkParts, strings.Join(problems, "; "))
 	}
@@ -784,6 +818,10 @@ func holdSightWalkPart(t *testing.T) {
 	mine := map[string]bool{}
 	for _, name := range dealt[part] {
 		mine[name] = true
+	}
+	if plantOn("SP-count") {
+		t.Logf("PLANT: the part skips %s", dealt[part][len(dealt[part])-1])
+		delete(mine, dealt[part][len(dealt[part])-1])
 	}
 	unlisted, reportsHere := maps.Clone(walk.reportPaths), map[string]bool{}
 	for _, name := range names {
