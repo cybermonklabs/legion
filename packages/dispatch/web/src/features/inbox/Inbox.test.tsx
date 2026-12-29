@@ -45,7 +45,6 @@ import {
 } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerArtifactReviews,
@@ -81,7 +80,7 @@ import {
   myAnswersQuery,
   projectsQuery,
 } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
+import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   ApprovalGateLine,
@@ -8188,7 +8187,10 @@ test.each([
         seq: 1,
         type: "user_thread_state.updated",
       } as DispatchEvent;
-      await act(async () => refreshQueries(queryClient, eventRefreshTargets(event, "alice")));
+      await act(async () => {
+        hearLiveEvent(queryClient, event, "alice");
+        refreshQueries(queryClient, eventRefreshTargets(event, "alice"));
+      });
       await waitFor(() => expect(selectedIds()).toEqual(["reply:c9"]));
       await screen.findByText("Could not load this thread.");
       for (const _ of [0, 1]) await afterFrameAndTasks();
