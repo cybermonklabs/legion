@@ -61,7 +61,7 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the spent-proof bucket: %v", err)
 		}
-		spent, err := spentProofs{kv: kv}.CheckAndSetDPoPProofUsed(testwait.Context(t), jti, "", "", http.MethodGet, htu, time.Time{})
+		spent, err := newSpentProofs(kv).CheckAndSetDPoPProofUsed(testwait.Context(t), jti, "", "", http.MethodGet, htu, time.Time{})
 		if spent || !errors.Is(err, bus.ErrUnreadableSubject) {
 			t.Fatalf("the spent proof's create refused at sequence 0 answered spent %t, %v; want the store unavailable (bus.ErrUnreadableSubject), not a replay", spent, err)
 		}

@@ -503,7 +503,6 @@ func dropLookupAndKeepHold(relay *listenerRelay) {
 		}
 	}
 	relay.links = nil
-	relay.heldBy = nil
 }
 
 type discoveryDeadlineClock struct {
