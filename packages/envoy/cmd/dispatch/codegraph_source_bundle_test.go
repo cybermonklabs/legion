@@ -191,14 +191,18 @@ func TestCodegraphSavedProbeRefusesStaleWorkerInventory(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		inventory string
+		spotClass string
 	}{
-		{"worker removed", `[]`},
-		{"worker moved", `[{"worker":"fixture-worker","cluster":"replacement-cluster","computeClass":"fixture-full"}]`},
-		{"compute class changed", `[{"worker":"fixture-worker","cluster":"fixture-cluster","computeClass":"fixture-spot"}]`},
+		{"worker removed", `[{"worker":"another-worker","cluster":"another-cluster","computeClass":"fixture-spot"}]`, "fixture-spot"},
+		{"worker moved", `[{"worker":"fixture-worker","cluster":"replacement-cluster","computeClass":"fixture-spot"}]`, "fixture-spot"},
+		{"compute class changed", `[{"worker":"fixture-worker","cluster":"fixture-cluster","computeClass":"replacement-spot"}]`, "replacement-spot"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			values := bundleFixtureSettings()
 			values["PROBE_WORKERS"] = test.inventory
+			values["SPOT_CLASS"] = test.spotClass
+			values["DISK_PROFILES"] = fixtureDiskProfilesJSON(bundleFixtureID, strings.Repeat("1", 64), test.spotClass, "fixture-full",
+				codegraphsched.KindFetchProbe, codegraphsched.KindFull)
 			values["SOURCE_BUNDLE_BUCKET"], values["SOURCE_BUNDLE_FALLBACK"] = bundleFixtureBucket, bundleFixtureRepo
 			cfg, problems := bundleFixtureConfig(t, values)
 			if err := problems.first(); err != nil {
@@ -206,14 +210,14 @@ func TestCodegraphSavedProbeRefusesStaleWorkerInventory(t *testing.T) {
 			}
 			backend := codegraphBackend{config: cfg}
 			request := bundleFixtureRequest()
-			if _, err := backend.render(request, false); err == nil {
+			if _, err := backend.render(request, false); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "differs from the current inventory") {
 				t.Error("the manager would receive a broker probe with a stale worker pin")
 			}
 			request.Bundle = &codegraphsched.SourceBundle{Bucket: bundleFixtureBucket, Object: bundleFixtureObject}
-			if err := backend.validateSourceBundle(request); err == nil {
+			if err := backend.validateSourceBundle(request); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "opted-in repository and pinned attempt") {
 				t.Error("the scheduler would stage a bundle for a stale worker pin")
 			}
-			if _, err := backend.render(request, false); err == nil {
+			if _, err := backend.render(request, false); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "differs from the current inventory") {
 				t.Error("the manager would receive a bundle probe with a stale worker pin")
 			}
 		})
@@ -288,7 +292,9 @@ esac
 	}
 	t.Setenv("PATH", strings.TrimPrefix(wrappedPath, bin+string(os.PathListSeparator)))
 	checkout := filepath.Join(t.TempDir(), "checkout")
-	if err := builder.CheckoutSource(t.Context(), builder.SourceInputs{Repo: bundleFixtureRepo, Commit: pinned, Dir: checkout, BundlePath: bundle}); err != nil {
+	if err := builder.CheckoutSource(t.Context(), builder.SourceInputs{
+		Repo: bundleFixtureRepo, RepositoryID: bundleFixtureID, Commit: pinned, Dir: checkout, BundlePath: bundle,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if got := bundleTestGit(t, checkout, "rev-list", "HEAD"); got != pinned {

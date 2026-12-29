@@ -1177,7 +1177,17 @@ func TestSeededChainWaitsForAnUnjoinedReceipt(t *testing.T) {
 		t.Fatalf("unjoined receipt did not mark the chain failing: %+v", got)
 	}
 
+	f.ports.retired[0] = []Entry{{Generation: seed, RunSequence: 51}}
 	f.ports.retired[1] = []Entry{{Generation: seed, RunSequence: 52}}
+	err = f.scheduler().Tick(f.ctx)
+	if got := f.ports.builds(); len(got) != 0 {
+		t.Fatalf("conflicting seed sequences allocated %d build Jobs", len(got))
+	}
+	if err == nil || !strings.Contains(err.Error(), "conflicting index sequences") || !strings.Contains(err.Error(), receipt) {
+		t.Fatalf("missing seed sequence conflict diagnostic for %s: %v", receipt, err)
+	}
+
+	f.ports.retired[0] = nil
 	f.tick()
 	if got := f.latest(); got.Kind != KindUpdate || got.Predecessor != "west-parent" || got.RunSequence != 53 {
 		t.Fatalf("after the retired seed record arrived, got %+v; want update from west-parent at sequence 53", got)
