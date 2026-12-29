@@ -17,6 +17,32 @@ const IssueDepthCap = 32
 
 var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
+// SameProjectIssueChainSQL is the recursive term `chain`, the walk from the rows start selects up
+// their parent_key within one project, bounded at IssueDepthCap. Every reader of "this issue's
+// own-project ancestors" splices this one term: api's parent and child-status rules and the
+// outbox's read of an issue's architect, so none of them walks the tree another way. start
+// selects key, parent_key, labels, project_key and depth.
+func SameProjectIssueChainSQL(start string) string {
+	return `chain as (
+		select s.key, s.parent_key, s.labels collate "C" as labels, s.project_key, s.depth from (
+			` + start + `
+		) s
+		union
+		select p.key, p.parent_key, p.labels collate "C", c.project_key, c.depth + 1
+		from issues p join chain c on p.key = c.parent_key and p.project_key = c.project_key
+		where c.depth < ` + issueDepthCapSQL + `
+	)`
+}
+
+// LegionManagedIssueSQL is a whole statement answering one boolean: whether any issue on the
+// chain start opens carries the Legion label, which is what "Legion runs this tree" means
+// (model.LegionLabelSQL).
+func LegionManagedIssueSQL(start string) string {
+	return `with recursive ` + SameProjectIssueChainSQL(start) + ` select exists (
+		select 1 from chain c, unnest(c.labels) as label where ` + model.LegionLabelSQL + `
+	)`
+}
+
 func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {

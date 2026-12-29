@@ -86,9 +86,6 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	var failures []error
 	for _, item := range items {
-		if item.event.Type == model.ControllerFeedEventType {
-			continue
-		}
 		answer := model.WriteEventDestinations{Event: item.event}
 		if item.owner == "" {
 			result = append(result, answer)

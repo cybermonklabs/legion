@@ -40,6 +40,7 @@ type createMessageInput struct {
 	Quote          *string      `json:"quote"`
 	Occurrence     *int         `json:"occurrence"`
 	Target         *string      `json:"target"`
+	InheritTarget  bool         `json:"inherit_target,omitempty"`
 	Delivery       *string      `json:"delivery"`
 	Urgency        *string      `json:"urgency"`
 	Actor          *model.Actor `json:"actor"`
@@ -352,21 +353,23 @@ func (s *server) createStoredMessage(
 	thread := messageReplyThread{ReplyBody: parent.ReplyBody}
 	if input.InReplyTo != nil {
 		if input.Target == nil && actor.Kind == "user" {
-			var rootTarget *string
-			rootTarget, delivery, err = threadRootDelivery(ctx, tx, *input.InReplyTo)
+			rootTarget, inheritedDelivery, err := threadRootDelivery(ctx, tx, *input.InReplyTo)
 			if err != nil {
 				return model.Message{}, nil, err
 			}
+			delivery = inheritedDelivery
 			input.Target = rootTarget
 			thread = messageReplyThread{
-				ReplyBody:    parent.ReplyBody,
-				ThreadTarget: messageTarget(rootTarget),
+				ReplyBody:       parent.ReplyBody,
+				ThreadTarget:    messageTarget(rootTarget),
+				InheritedTarget: rootTarget != nil,
 			}
 		} else {
 			thread, err = parent.thread(ctx, tx)
 			if err != nil {
 				return model.Message{}, nil, err
 			}
+			thread.InheritedTarget = input.InheritTarget && thread.ThreadTarget != "" && thread.ThreadTarget == messageTarget(input.Target)
 		}
 	}
 	author, err := json.Marshal(actor)
@@ -729,8 +732,9 @@ func loadMessageReplyParent(
 }
 
 type messageReplyThread struct {
-	ReplyBody    string
-	ThreadTarget string
+	ReplyBody       string
+	ThreadTarget    string
+	InheritedTarget bool
 }
 
 func (t messageReplyThread) payload(
@@ -742,6 +746,7 @@ func (t messageReplyThread) payload(
 		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),
 		ReplyBody:               t.ReplyBody,
 		ThreadTarget:            t.ThreadTarget,
+		InheritedTarget:         t.InheritedTarget,
 	}
 	payload.Body, payload.BodyTruncated = model.EventBody(message.Body)
 	return payload
