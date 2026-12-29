@@ -1288,7 +1288,7 @@ messages it could not deliver, `listener_ready`, and the wakes that a send throu
 raises.
 It keeps no other wake.
 One raised while it delivers a stored message is raised again at that message's next delivery, if it
-has one, and the wake for a role with kept mail is repeated every five minutes.
+has one.
 It does not end itself for a lost connection.
 It gives a kept report up only where NATS refuses it for good, where 10,000 reports or 32 MiB of them
 already wait, or where the listener itself stops.
