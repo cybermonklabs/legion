@@ -4887,11 +4887,15 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		defer cancel()
 		rig.cancelStagedWaiters(takeover, gate, "fill-take-c")
 		deadline, _ := takeover.Deadline()
-		if !testwait.Holds(time.Until(deadline), 10*time.Millisecond, func() bool {
+		within := time.Until(deadline)
+		if within <= 0 {
+			t.Fatalf("no time remains for D to resume the BM25 counts fill: %v", within)
+		}
+		if !testwait.Holds(within, 10*time.Millisecond, func() bool {
 			return rig.fillHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
 				where datname = current_database() and application_name = 'fill-take-d'
 				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
-		}) {
+		}) || !time.Now().Before(deadline) {
 			t.Fatalf("D did not resume the BM25 counts fill within %v of C's SIGKILL: progress %+v, where C left (comment, bm25-take-01)",
 				keywordFillTakeOverWithin, readWorkerFillProgress(t, database))
 		}
