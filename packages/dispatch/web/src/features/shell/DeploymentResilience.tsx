@@ -8,7 +8,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeReload } from "../../api/event-compatibility";
+import { requireBuildReload, subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
 import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -41,6 +41,12 @@ async function deploymentChanged(): Promise<boolean> {
       ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     });
+    if (response.status === 410) {
+      body = await response.text();
+      const { code } = JSON.parse(body) as { code?: unknown };
+      if (code === "BUILD_RETIRED") requireBuildReload();
+      return false;
+    }
     if (response.status !== 200) {
       return false;
     }

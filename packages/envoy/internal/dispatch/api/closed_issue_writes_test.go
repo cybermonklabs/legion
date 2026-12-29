@@ -1,15 +1,22 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -110,34 +117,72 @@ func TestClosedIssueMessageReachesOnlyItsAuthorizedAssigneeOrDefault(t *testing.
 	t.Parallel()
 	for _, tc := range []struct {
 		name, assignee, defaultAssignee, want string
+		revokeAssignee                        bool
 	}{
 		{name: "issue assignee", assignee: mentionBob, defaultAssignee: mentionCarol, want: mentionBob},
 		{name: "unassigned issue", defaultAssignee: mentionCarol, want: mentionCarol},
 		{name: "unreachable assignee", assignee: mentionGhost, defaultAssignee: mentionCarol, want: mentionCarol},
+		{name: "access revoked before enrollment", assignee: mentionBob, defaultAssignee: mentionCarol, want: mentionCarol, revokeAssignee: true},
 		{name: "neither recipient reachable", assignee: mentionGhost, defaultAssignee: mentionGhost},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newLegionStatusRig(t)
+			rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+				return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+			}
 			seedPeople(t, rig.database, mentionBob, mentionCarol)
 			key := rig.issue(t, nil, "", "done")
 			seedExec(t, rig.database, "set the issue assignee and project default",
 				`update issues set assignee = nullif($1, '') where key = $2`, tc.assignee, key)
 			seedExec(t, rig.database, "set the project default",
 				`update projects set default_assignee = $1 where key = $2`, tc.defaultAssignee, brokerTestProject)
-			path := "/api/v1/issues/" + key
+			path := "/api/v2/issues/" + key + "/messages"
 			sender := rig.credential(t, legionDaemonToken)
-			plain := sender.send(t, http.MethodPost, path+"/messages", map[string]any{"body": "Ordinary unaddressed message."})
+			plain := sender.send(t, http.MethodPost, path, map[string]any{"body": "Ordinary unaddressed message."})
 			assertCreatedOnClosedIssue(t, "an ordinary message", plain)
 			normal := decodeBody[model.Message](t, plain)
-			if normal.Target != nil || len(normal.Deliveries) != 0 {
+			if normal.Target != nil || len(normal.Deliveries) != 0 || strings.Contains(plain.Body.String(), `"notify_assignee"`) {
 				t.Fatalf("the ordinary message unexpectedly targets a recipient: %+v", normal)
+			}
+			if !strings.Contains(plain.Body.String(), `"write_recipients"`) {
+				t.Fatalf("the ordinary message must report its write recipients: %s", plain.Body.String())
 			}
 			read := mentionFixture{handler: rig.handler, database: rig.database, issue: key}
 			for _, person := range []string{mentionBob, mentionCarol} {
 				read.threadRowCount(t, person, normal.ID, 0)
 			}
 			const text = "Who can repair the failed check on this closed issue?"
-			sent := sender.send(t, http.MethodPost, path+"/messages", map[string]any{"body": text, "notify_assignee": true})
+			if tc.revokeAssignee {
+				seedExec(t, rig.database, "make issue access depend on a project grant",
+					`update projects set visibility = 'private' where key = $1`, brokerTestProject)
+				for _, person := range []string{mentionBob, mentionCarol} {
+					seedExec(t, rig.database, "grant the proposed recipient project access", `
+						insert into project_access (project_key, principal_kind, principal, added_by)
+						values ($1, 'person', $2, '{"kind":"user","id":"alice"}')`, brokerTestProject, person)
+				}
+				seedExec(t, rig.database, "revoke the primary recipient's grant after the message insert", `
+					create function test_revoke_assignee() returns trigger language plpgsql as $$
+					begin
+						delete from project_access a
+						using issues i
+						where i.key = new.issue_key and a.project_key = i.project_key
+						  and a.principal_kind = 'person' and a.principal = i.assignee;
+						return new;
+					end $$;
+					create trigger test_revoke_assignee after insert on messages
+					for each row execute function test_revoke_assignee()`)
+			}
+			caller, requestKey := newBrokerCaller(t), uuid.NewString()
+			const token = "closed-issue-recipient-test"
+			rig.broker.Says(token, liveDaemonToken(caller.jkt))
+			send := func() *httptest.ResponseRecorder {
+				req := caller.presenting(t, http.MethodPost, path, token, map[string]any{
+					"body": text, "notify_assignee": true, "actor": daemonSessionOf(brokerTestProject),
+				})
+				req.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
+				return rig.serve(req)
+			}
+			sent := send()
 			if tc.want == "" {
 				if sent.Code != http.StatusBadRequest || !strings.Contains(sent.Body.String(), "neither the issue assignee nor the project default is reachable") {
 					t.Fatalf("the unaddressable message answered %d, want a refusal explaining the missing recipient: %s", sent.Code, sent.Body.String())
@@ -162,11 +207,217 @@ func TestClosedIssueMessageReachesOnlyItsAuthorizedAssigneeOrDefault(t *testing.
 					t.Fatalf("the accountable person %s's Inbox returned %+v, want the exact unread message %s", person, rows, message.ID)
 				}
 			}
-			if strings.Contains(sent.Body.String(), tc.want) {
-				t.Fatalf("the daemon's response disclosed the private recipient: %s", sent.Body.String())
+			if tc.want == mentionBob {
+				seedExec(t, rig.database, "reassign the issue after delivery",
+					`update issues set assignee = $1 where key = $2`, mentionCarol, key)
+			}
+			replay := send()
+			assertCreatedOnClosedIssue(t, "the same keyed message", replay)
+			type receipt struct {
+				ID             string `json:"id"`
+				NotifyAssignee bool   `json:"notify_assignee"`
+			}
+			for _, response := range []struct {
+				name string
+				*httptest.ResponseRecorder
+			}{{"initial response", sent}, {"keyed replay", replay}} {
+				answer := decodeBody[receipt](t, response.ResponseRecorder)
+				if answer.ID != message.ID || !answer.NotifyAssignee {
+					t.Errorf("%s must confirm delivery of %s: %s", response.name, message.ID, response.Body.String())
+				}
+				if strings.Contains(response.Body.String(), tc.want) {
+					t.Errorf("%s exposes the Inbox recipient: %s", response.name, response.Body.String())
+				}
+			}
+			events := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+key+"/events", nil)
+			if events.Code != http.StatusOK {
+				t.Fatalf("read the closed issue's events: status=%d body=%s", events.Code, events.Body.String())
+			}
+			type loggedMessage struct {
+				Type    string `json:"type"`
+				Payload struct {
+					ID           string   `json:"id"`
+					ThreadLogins []string `json:"thread_logins"`
+				} `json:"payload"`
+			}
+			found := false
+			for _, event := range decodeBody[[]loggedMessage](t, events) {
+				if event.Type != "message.created" || event.Payload.ID != message.ID {
+					continue
+				}
+				found = true
+				for _, login := range event.Payload.ThreadLogins {
+					if login == tc.want {
+						t.Errorf("issue events expose the Inbox recipient: %v", event.Payload.ThreadLogins)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("issue events must contain the delivered message %s: %s", message.ID, events.Body.String())
+			}
+			read.threadRowCount(t, tc.want, message.ID, 1)
+			if tc.want == mentionBob {
+				read.threadRowCount(t, mentionCarol, message.ID, 0)
 			}
 		})
 	}
+}
+
+func TestOnlyTheProjectDaemonCanUseTheKeyForAnAssigneeMessage(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			rig := newLegionStatusRig(t)
+			seedPeople(t, rig.database, mentionBob)
+			issue := rig.issue(t, nil, "", "done")
+			seedExec(t, rig.database, "assign the closed issue", `update issues set assignee = $1 where key = $2`, mentionBob, issue)
+			path := "/api/" + version + "/issues/" + issue + "/messages"
+			caller := newBrokerCaller(t)
+			const token = "test-daemon-notifying-assignee"
+			rig.broker.Says(token, liveDaemonToken(caller.jkt))
+			input := map[string]any{"body": "Who can repair the failed check?", "notify_assignee": true, "actor": daemonSessionOf(brokerTestProject)}
+			signed := func(key string) *httptest.ResponseRecorder {
+				req := caller.presenting(t, http.MethodPost, path, token, input)
+				req.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.serve(req)
+			}
+			browser := func(key string, payload any) *httptest.ResponseRecorder {
+				req := withPerson(brokerRequest(t, http.MethodPost, path, payload, "", ""), brokerTestPerson)
+				req.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.serve(req)
+			}
+			assertBrowserRefused := func(answer *httptest.ResponseRecorder) {
+				t.Helper()
+				if answer.Code != http.StatusBadRequest || answer.Header().Get(contracts.IdempotencyReplayedHeader) != "" ||
+					!strings.Contains(answer.Body.String(), "only the issue project's daemon") {
+					t.Errorf("browser obtained the daemon's receipt or key status: %d %s", answer.Code, answer.Body.String())
+				}
+			}
+			assertDaemonSent := func(key string) {
+				t.Helper()
+				answer := signed(key)
+				if answer.Code != http.StatusCreated || !strings.Contains(answer.Body.String(), `"notify_assignee":true`) {
+					t.Errorf("browser prevented the daemon's keyed send: %d %s", answer.Code, answer.Body.String())
+				}
+			}
+			before := uuid.NewString()
+			assertBrowserRefused(browser(before, input))
+			assertDaemonSent(before)
+			after := uuid.NewString()
+			assertDaemonSent(after)
+			assertBrowserRefused(browser(after, input))
+			same := uuid.NewString()
+			assertCreatedOnClosedIssue(t, "a browser's ordinary message", browser(same, map[string]string{"body": "Ordinary message."}))
+			assertDaemonSent(same)
+		})
+	}
+}
+
+func TestPrivateAssigneeEnrollmentIsNotNamedInLaterReplies(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+	}
+	seedPeople(t, rig.database, mentionBob, mentionCarol)
+	issue := rig.issue(t, nil, "", "done")
+	seedExec(t, rig.database, "assign the issue", `update issues set assignee = $1 where key = $2`, mentionBob, issue)
+	path := "/api/v1/issues/" + issue + "/messages"
+	open := func() string {
+		t.Helper()
+		opened := rig.credential(t, legionDaemonToken).send(t, http.MethodPost, path,
+			map[string]any{"body": "Who can repair the failed check?", "notify_assignee": true})
+		assertCreatedOnClosedIssue(t, "the daemon's repair question", opened)
+		return decodeBody[model.Message](t, opened).ID
+	}
+	reply := func(root, login, text, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		input := map[string]any{"body": text, "in_reply_to": root}
+		request := newDispatchRequest(t, http.MethodPost, path, input, login)
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		response := rig.serve(request)
+		assertCreatedOnClosedIssue(t, "a person's reply", response)
+		return response
+	}
+	assertAudience := func(response *httptest.ResponseRecorder, person string, visible bool) {
+		t.Helper()
+		answer := decodeBody[struct {
+			ID         string                `json:"id"`
+			Recipients model.WriteRecipients `json:"write_recipients"`
+		}](t, response)
+		named := slices.ContainsFunc(answer.Recipients.Items, func(recipient model.WriteRecipient) bool {
+			return recipient.Kind == "person" && recipient.ID == person
+		})
+		if named != visible {
+			t.Errorf("reply receipt for %s names %s: %t, want %t", answer.ID, person, named, visible)
+		}
+		events := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+issue+"/events", nil)
+		if events.Code != http.StatusOK {
+			t.Fatalf("read issue events: %d %s", events.Code, events.Body.String())
+		}
+		type replyEvent struct {
+			Type    string `json:"type"`
+			Payload struct {
+				ID           string   `json:"id"`
+				ThreadLogins []string `json:"thread_logins"`
+			} `json:"payload"`
+		}
+		rows := decodeBody[[]replyEvent](t, events)
+		index := slices.IndexFunc(rows, func(event replyEvent) bool {
+			return event.Type == "message.answered" && event.Payload.ID == answer.ID
+		})
+		if index < 0 {
+			t.Fatalf("issue events do not contain the reply %s", answer.ID)
+		}
+		if named := slices.Contains(rows[index].Payload.ThreadLogins, person); named != visible {
+			t.Errorf("public reply event for %s names %s: %t, want %t", answer.ID, person, named, visible)
+		}
+	}
+	root := open()
+	const question = "Please check the fix, " + carolLink + "."
+	key := uuid.NewString()
+	first := reply(root, brokerTestPerson, question, key)
+	assertAudience(first, mentionBob, false)
+	assertAudience(first, mentionCarol, true)
+	inbox := mentionFixture{handler: rig.handler, database: rig.database, issue: issue}
+	unread := inbox.v2Threads(t, mentionBob, "unread")
+	firstMessage := decodeBody[model.Message](t, first)
+	if len(unread) != 1 || unread[0].ThreadID != root || unread[0].Reply.ID != firstMessage.ID {
+		t.Fatalf("the privately enrolled person's Inbox has %+v, want the new reply to %s", unread, root)
+	}
+	if marked := markThreadRead(t, rig.handler, mentionBob, root, firstMessage.CreatedAt); marked.Code != http.StatusNoContent {
+		t.Fatalf("mark the private reply read: %d %s", marked.Code, marked.Body.String())
+	}
+	if unread := inbox.v2Threads(t, mentionBob, "unread"); len(unread) != 0 {
+		t.Errorf("the recipient still has unread replies after marking the private thread read: %+v", unread)
+	}
+	events, payloads := readEventLogPage(t, rig.handler, "")
+	mark := slices.IndexFunc(events, func(event eventLogRow) bool { return event.Type == "user_thread_state.updated" })
+	if mark < 0 {
+		t.Fatal("the project event log has no thread read mark")
+	}
+	var written struct {
+		Payload model.UserThreadStateEventPayload `json:"payload"`
+	}
+	if err := json.Unmarshal(payloads[events[mark].ID], &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.Payload.Login != mentionBob || written.Payload.ThreadID != "" {
+		t.Errorf("private thread read mark = %+v, want a refresh for the recipient without the thread ID", written.Payload)
+	}
+	reply(root, mentionBob, "I will repair the check.", "")
+	assertAudience(reply(root, brokerTestPerson, "Thanks for taking it.", ""), mentionBob, true)
+	replayed := reply(root, brokerTestPerson, question, key)
+	if replayed.Header().Get(contracts.IdempotencyReplayedHeader) == "" ||
+		decodeBody[model.Message](t, replayed).ID != firstMessage.ID {
+		t.Fatalf("the earlier reply did not replay: %s", replayed.Body.String())
+	}
+	assertAudience(replayed, mentionBob, false)
+
+	root = open()
+	assertAudience(reply(root, brokerTestPerson, "Please check the fix, "+bobLink+".", ""), mentionBob, true)
 }
 
 func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.T) {

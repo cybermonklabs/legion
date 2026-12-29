@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch tells outdated browser tabs to reload after one build has served alone for ten minutes. The refreshed page discards a saved automatic Search message and keeps deliberate messages and drafts.
+time: 2026-12-29T10:20:16Z
+custom:
+  Issue: INFRA-9487

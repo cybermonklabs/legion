@@ -821,12 +821,35 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	keep.Receipt = bus.KeptReceipt{}
 	keep.OriginDropped = originDropReport(cfg, path, keep.Origin)
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
+		return publishRoleCopyWithFeedManifest(kept, func(copy contracts.Envelope) (bus.StoredAck, error) {
+			return cfg.keepPublish(ctx, subject, copy, msgID, keep)
+		})
 	})
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
 	}
 	return ack, nil
+}
+
+func publishRoleCopyWithFeedManifest(item contracts.Envelope, publish func(contracts.Envelope) (bus.StoredAck, error)) (bus.StoredAck, error) {
+	ack, err := publish(item)
+	var tooLarge *bus.MessageTooLargeError
+	if !errors.As(err, &tooLarge) {
+		return ack, err
+	}
+	manifest, feed, manifestErr := contracts.DispatchControllerFeedManifest(item)
+	if !feed {
+		return ack, err
+	}
+	if manifestErr != nil {
+		return ack, manifestErr
+	}
+	ack, err = publish(manifest)
+	var originTooLarge *bus.OriginTooLargeError
+	if errors.As(err, &originTooLarge) {
+		return ack, fmt.Errorf("publish the controller feed manifest with its origin %s: %w", originTooLarge.Origin, &originTooLarge.MessageTooLargeError)
+	}
+	return ack, err
 }
 
 func takenFrameKeep(keep bus.Keep, item contracts.Envelope, storedAt time.Time) bus.Keep {

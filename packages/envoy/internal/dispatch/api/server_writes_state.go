@@ -11,6 +11,7 @@ import (
 
 type serverWriteState struct {
 	afterIssueLoad                                         func(ctx context.Context, key string)
+	beforeCloseOwnerLocks                                  func(ctx context.Context, key string)
 	afterControllerAdmitted                                func(ctx context.Context)
 	inboxStatementBound                                    time.Duration
 	claimWalkStatement                                     string

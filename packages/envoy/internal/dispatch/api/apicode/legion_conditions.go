@@ -92,3 +92,7 @@ var (
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
+
+var (
+	ControllerFeedPartUnavailable = Condition{"controller feed part absent or requested by a different session"}
+)

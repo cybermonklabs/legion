@@ -274,6 +274,16 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
 		default:
+			suppressed, err := routineRoleCopyToController(ctx, deps, held.role, forward.holder, event.item)
+			switch {
+			case err != nil:
+				slog.Warn("dispatch outbox: could not check the recipient of an expired role copy", "event_id", held.eventID, "role", held.role, "error", err)
+				fail(held)
+				continue
+			case suppressed:
+				records = append(records, expiryRecord{held: held, outcome: expirySkipped})
+				continue
+			}
 			keep := sentKeep{held: held, item: event.item, forward: forward}
 			var refusal error
 			if refusal, keep.answer = refusedAtOnce(forward.send(ctx, deps, sender, keep.item, handed)); refusal != nil {

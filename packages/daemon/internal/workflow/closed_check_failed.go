@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -63,10 +64,20 @@ func (e *Engine) keepClosedCheckFailure(ctx context.Context, tx pgx.Tx, fact int
 		Text:  fmt.Sprintf("Dispatch recorded failure %s for check %s at commit %s.", fact.ResultID, fact.Check, fact.Commit),
 		Check: fact.Check, Result: fact.ResultID, Head: fact.Commit, ReportedAt: fact.RecordedAt}
 	defect.ID, err = e.store.PutDefect(ctx, tx, defect)
-	if err != nil || offer == nil {
+	if err != nil {
 		return err
 	}
-	return offer(defect)
+	if offer != nil {
+		return offer(defect)
+	}
+	if close == nil && issue.VerifiedClosedRoot() {
+		return e.enqueue(ctx, tx, issue.Key, record.MessagePost{
+			AssigneeDelivery: &record.AssigneeMessageDelivery{DefectID: defect.ID},
+			Body: fmt.Sprintf("Dispatch verified the close of %s at %s. %s Who should repair the failed check, and what should they change?",
+				issue.Key, issue.ClosedOnChecksAt.UTC().Format(time.RFC3339Nano), defect.Text),
+		})
+	}
+	return nil
 }
 
 func (e *Engine) retainTaskChildReopen(ctx context.Context, tx pgx.Tx, issue record.Issue, reopen *intake.TaskChildReopen) ([]int64, error) {

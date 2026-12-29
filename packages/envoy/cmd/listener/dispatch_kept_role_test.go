@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,6 +152,81 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	}
 	if keys := lane.keys(); len(keys) != 1 {
 		t.Fatalf("the drain forwarded %d copies, want the one Dispatch kept: %v", len(keys), keys)
+	}
+}
+
+func TestAKeptRoleSendsOnlyItsAddressedAnswerToAController(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role, holder, issue = "kept-reviewer", "ses_kept_controller", "TT-1"
+	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+	database := migratedDispatchDatabase(t)
+	broker := events.NewBroker()
+	routine := outboxRoleEvent(t, database, broker, issue, role)
+	answer := outboxEvent(t, database, broker, model.Event{
+		IssueKey: new(issue), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"named_targets": []string{"role:" + role}},
+	})
+	runOutbox(t, harness, database, broker)
+	routineKey := fmt.Sprintf("dispatch-%d", routine.ID)
+	answerKey := fmt.Sprintf("dispatch-%d", answer.ID)
+	waitForKeptRoleMessage(t, harness.client, role, answerKey)
+	ctx := testwait.Context(t)
+	first, err := harness.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), 1)
+	if err != nil {
+		t.Fatalf("read the first of the two kept copies: %v", err)
+	}
+	var firstItem contracts.Envelope
+	if err := json.Unmarshal(first.Data, &firstItem); err != nil || firstItem.EventID != routineKey {
+		t.Fatalf("first kept copy = %q (%v), want the routine copy %q", firstItem.EventID, err, routineKey)
+	}
+	last, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read the tail of the two kept copies: %v", err)
+	}
+	lane.register(t, holder)
+	lane.claim(t, holder, contracts.ControllerRoleToken("tt"))
+	lane.claim(t, holder, role)
+	testwait.Until(t, "the drain to advance past both kept copies", func() (uint64, bool) {
+		cursor, err := harness.client.ReadKeptRoleCursor(ctx, role)
+		return cursor.Cursor.Kept, err == nil && cursor.Cursor.Kept >= last.Sequence
+	})
+	if got, want := lane.keys(), []string{roleForwardDedupePrefix + answerKey}; !slices.Equal(got, want) {
+		t.Fatalf("kept copies forwarded to the controller = %v, want only the addressed answer %v", got, want)
+	}
+}
+
+func TestAKeptRoleRechecksControllerStatusBetweenForwards(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role, holder, issue = "kept-reviewer", "ses_becomes_controller", "TT-1"
+	controller := contracts.ControllerRoleToken("tt")
+	lane := newKeptLaneUnderClaim(t, harness, func(attempt int, _ string, _ contracts.Envelope) error {
+		if attempt == 1 {
+			_, _, err := harness.registry.SetRole(holder, "test-machine", controller, false)
+			return err
+		}
+		return nil
+	})
+	database := migratedDispatchDatabase(t)
+	broker := events.NewBroker()
+	first := outboxRoleEvent(t, database, broker, issue, role)
+	second := outboxIssueEvent(t, database, broker, issue, "3b2f4a6d-7c18-4a52-9e0b-1d5c7a9f2e35", "another routine copy")
+	runOutbox(t, harness, database, broker)
+	waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", second.ID))
+	ctx := testwait.Context(t)
+	last, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lane.register(t, holder)
+	lane.claim(t, holder, role)
+	testwait.Until(t, "the drain to advance past the role's second copy", func() (uint64, bool) {
+		cursor, err := harness.client.ReadKeptRoleCursor(ctx, role)
+		return cursor.Cursor.Kept, err == nil && cursor.Cursor.Kept >= last.Sequence
+	})
+	if got, want := lane.keys(), []string{fmt.Sprintf("%sdispatch-%d", roleForwardDedupePrefix, first.ID)}; !slices.Equal(got, want) {
+		t.Fatalf("kept copies forwarded before and after the controller claim = %v, want %v", got, want)
 	}
 }
 

@@ -21,7 +21,8 @@ type askMentionResponse struct {
 
 type issueMessageResponse struct {
 	shapedMessage
-	People []string `json:"people,omitempty"`
+	People         []string `json:"people,omitempty"`
+	NotifyAssignee bool     `json:"notify_assignee,omitempty" description:"True if this write recorded an unread thread for the issue assignee or the project default assignee."`
 }
 
 func bodyPersonMentions(body string, origins text.Origins) []string {

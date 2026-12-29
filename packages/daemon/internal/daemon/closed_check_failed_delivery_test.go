@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,7 +329,7 @@ func TestAFailAfterAVerifiedCloseReachesOnlyTheParentArchitectThatOwnsItsRemedy(
 		rig.refuseControllerCopies(before, child)
 	})
 
-	t.Run("a closed root keeps its fail and tells no one", func(t *testing.T) {
+	t.Run("a closed root keeps its fail and queues a message to its accountable person", func(t *testing.T) {
 		const root = "LEGION-1"
 		rig := newLateFailRig(t, []record.Issue{
 			{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: lateFailProject, Tree: root,
@@ -340,10 +342,129 @@ func TestAFailAfterAVerifiedCloseReachesOnlyTheParentArchitectThatOwnsItsRemedy(
 		before := rig.lastRow()
 		rig.failAfterClose(root)
 		rig.refuseControllerCopies(before, root)
-		if written := rig.rowsAfter(before); len(written) != 0 {
-			t.Fatalf("the fail after the close of the root %s wrote the outbox rows %+v, want none: a closed root keeps the fail for its next authorized start",
-				root, written)
+		written := rig.rowsAfter(before)
+		if len(written) != 1 || written[0].Kind != record.OutboxKindDispatchMessage || written[0].Issue != root {
+			t.Fatalf("the fail after the close of %s wrote %+v, want one Dispatch message for that root", root, written)
+		}
+		payload, err := record.DecodeOutboxPayload(written[0])
+		if got, ok := payload.(record.MessagePost); err != nil || !ok || got.AssigneeDelivery == nil || got.AssigneeDelivery.DefectID <= 0 ||
+			!strings.Contains(got.Body, reason) || !strings.Contains(got.Body, closedAt.Format(time.RFC3339Nano)) {
+			t.Fatalf("the closed-root message reads %#v (%v), want the accountable person to receive the check and close evidence", payload, err)
 		}
 		rig.keptFailure(root, recordedAt)
 	})
+}
+
+func TestClosedRootAskNeedsDispatchRecipientConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, response, terminalReason string
+		status                         int
+		unconfirmed, expire            bool
+	}{
+		{name: "old Dispatch returns success", status: http.StatusCreated, response: `{"id":"message"}`, unconfirmed: true},
+		{name: "Dispatch confirms receipt", status: http.StatusCreated, response: `{"id":"message","notify_assignee":true}`},
+		{name: "Dispatch has no reachable person", status: http.StatusBadRequest,
+			response:       `{"code":"INVALID_MESSAGE","error":"neither the issue assignee nor the project default is reachable"}`,
+			terminalReason: "neither the issue assignee nor the project default is reachable"},
+		{name: "the unconfirmed receipt expires", status: http.StatusCreated, response: `{"id":"message"}`, unconfirmed: true, expire: true,
+			terminalReason: "delivery could not be confirmed before the 24-hour Dispatch receipt expired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			var elapsed atomic.Int64
+			started := time.Now()
+			now := func() time.Time { return started.Add(time.Duration(elapsed.Load())) }
+			runner, listener := routedOutbox(t, &logs, now)
+			root := retroRunningTree()
+			putOutboxIssue(t, runner.pool, runner.records, root)
+			const defectText = "Dispatch recorded a failed check."
+			var defectID int64
+			if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				defectID, err = runner.records.PutDefect(ctx, tx, record.Defect{Issue: root.Key, Kind: record.DefectKindCheck,
+					Text: defectText, Check: "verify", Result: "failed-result", ReportedAt: now()})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			type send struct {
+				Path, Key string
+				Notify    bool
+			}
+			requests := make(chan send, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload struct {
+					Notify bool `json:"notify_assignee"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Errorf("decode issue message: %v", err)
+				}
+				key := r.Header.Get("Idempotency-Key")
+				requests <- send{Path: r.URL.Path, Key: key, Notify: payload.Notify}
+				w.Header().Set("Idempotency-Key", key)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.response)
+			}))
+			t.Cleanup(server.Close)
+			runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, root.Key,
+				record.MessagePost{Body: "Who should repair this check?", AssigneeDelivery: &record.AssigneeMessageDelivery{DefectID: defectID}}, now()))
+			id := noticeRowID(t, runner.pool)
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-requests:
+				want := send{Path: "/api/v2/issues/" + root.Key + "/messages", Key: messageKey(runner.dispatchProject, id), Notify: true}
+				if got != want {
+					t.Fatalf("the server received %+v, want %+v", got, want)
+				}
+			default:
+				t.Fatal("the sender never attempted the check repair question")
+			}
+			if tc.unconfirmed {
+				const want = "Dispatch did not confirm delivery to the issue's assignee or project default"
+				var lastError string
+				var first time.Time
+				if err := runner.pool.QueryRow(t.Context(), `select last_error, (payload #>> '{assignee_delivery,first_attempt_at}')::timestamptz
+					from outbox where id = $1`, id).Scan(&lastError, &first); err != nil || !strings.Contains(lastError, want) ||
+					first.Sub(started).Abs() > time.Microsecond {
+					t.Fatalf("a 201 without a recipient confirmation left outbox error %q and first attempt %s (%v), want %q at %s",
+						lastError, first, err, want, started)
+				}
+			}
+			if tc.expire {
+				elapsed.Store(int64(25 * time.Hour))
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-requests:
+					t.Error("the sender retried after the 24-hour receipt expired")
+				default:
+				}
+			}
+			if !tc.unconfirmed || tc.expire {
+				if rows := outboxRows(t, runner.pool); rows != 0 {
+					t.Errorf("the completed write or terminal failure left %d outbox rows, want zero", rows)
+				}
+			}
+			var kept string
+			if err := runner.pool.QueryRow(t.Context(), `select text from defects where id = $1`, defectID).Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			if tc.terminalReason != "" {
+				if !strings.HasPrefix(kept, defectText) || !strings.Contains(kept, tc.terminalReason) {
+					t.Errorf("the defect records %q, want the original fact and terminal reason %q", kept, tc.terminalReason)
+				}
+			} else if kept != defectText {
+				t.Errorf("the defect records %q, want only %q", kept, defectText)
+			}
+			if topics := listener.attemptedTopics(); len(topics) != 0 {
+				t.Fatalf("the issue question attempted role deliveries to %v", topics)
+			}
+		})
+	}
 }

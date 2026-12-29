@@ -285,12 +285,18 @@ func MentionAbandonedSQL(row string) string {
 	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
-// OwedTopicFamily and OwedAnySession are the two words of events.owed_keys that name no subject:
+// OwedTopicFamily, OwedAnySession and OwedIssueArchitect are the three words of events.owed_keys
+// that name no subject:
 // what an event still owes once the outbox's last record of it was written (recordBatch and
 // owedKeys in internal/dispatch/outbox). OwedTopicFamily is a send to the event's owner's topic
 // family, the notifications.dispatch. subjects of its issue, document or project, which reach
 // every session that follows them. OwedAnySession is the session an event whose recipient read
-// failed may still owe a copy, unnamed because the read that would name it did not answer. Every
+// failed may still owe a copy, unnamed because the read that would name it did not answer.
+// OwedIssueArchitect is the notice an issue's responsible architect is still owed, held because
+// the issue's architect role is vacant or because the holder cannot yet read a private project
+// the fact belongs to (addIssueArchitect); an event that owes it alone is read again only once an
+// eligible holder exists (architectFactReady), and its other owed words are dropped, since every
+// other copy of it already went. Every
 // other word is a subject: notifications.agent.<session>, a send to that session, whichever form
 // the copy goes on - a copy on Dispatch's form, notifications.dispatch.agent.<project>.<session>,
 // is owed as notifications.agent.<session> - or a role's own topic (contracts.RoleTopicPrefix), a
@@ -298,8 +304,9 @@ func MentionAbandonedSQL(row string) string {
 // asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a holder that changed
 // between the record and the copy is the one asked about.
 const (
-	OwedTopicFamily = "topic-family"
-	OwedAnySession  = "any-session"
+	OwedTopicFamily    = "topic-family"
+	OwedAnySession     = "any-session"
+	OwedIssueArchitect = "issue-architect"
 )
 
 const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.payload ->> 'pending') is distinct from 'true'`
@@ -379,6 +386,7 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 		  and k.id < c.id
 		  and k.published_at is null
 		  and (k.payload ->> 'pending') is distinct from 'true'
+		  and k.owed_keys is distinct from array['` + OwedIssueArchitect + `']
 		  and (k.owed_keys is null
 		       or k.owed_seq is null
 		       or k.owed_seq < o.last_seq

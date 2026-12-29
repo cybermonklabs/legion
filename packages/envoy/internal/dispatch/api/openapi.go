@@ -788,7 +788,8 @@ func CallerCodes() []apicode.Code {
 }
 
 func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
-	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
+	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8,
+		apicode.BuildRetired, apicode.DatabaseUnavailable, apicode.InternalError}
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}

@@ -240,16 +240,20 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 			where `+where+`
 			  and d.state = 'pending'
 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
+			  and ($3 <> 'message' or d.created_at + $15::interval > clock_timestamp())
 			  and (select mine from hold)
 			  and not exists (
 			      select 1 from delivery_intents i
 			      where i.post_kind = $3 and i.post_id = $4 and i.target = $5 and i.attempt = $6
 			  )
-			returning d.claimed_at
+			returning d.claimed_at, d.created_at
 		),
 		adopted as (
-			insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
-			select $3, $4, $5, $6, $7, nullif($8::text, ''), $9, $10, $11, $12, $13, $14, claim.claimed_at
+			insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, created_at)
+			select $3, $4, $5, $6, $7, nullif($8::text, ''), $9, $10, $11, $12, $13, $14, claim.claimed_at,
+			       case when $3 = 'message'
+			            then least(claim.claimed_at, claim.created_at + $15::interval - $16::interval)
+			            else claim.claimed_at end
 			from claim
 			on conflict (post_kind, post_id, target, attempt) do nothing
 			returning 1
@@ -260,6 +264,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 		intent.PostKind, intent.PostID, intent.Target, intent.Attempt,
 		intent.EventID, intent.EventOwner, intent.EventSeq,
 		intent.Addressee, intent.Reason, intent.Delivery, intent.ConnectedOnly, intent.DedupeID,
+		contracts.DeliveryDuplicateWindow, model.IntentMaxRetryAge,
 	).Scan(&mine, &adopted)
 	if err != nil {
 		return false, false, fmt.Errorf("adopt the delivery attempt %s %s/%d an older build left: %w",

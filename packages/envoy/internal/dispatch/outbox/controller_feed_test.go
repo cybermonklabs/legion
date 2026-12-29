@@ -2,7 +2,9 @@ package outbox
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,8 +13,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/sessiontiming"
@@ -67,23 +71,14 @@ func TestAFeedSummaryNormalizesAndBoundsTheFirstLineWithoutChangingThePayload(t 
 	}
 }
 
-func requireFeedRecipient(t *testing.T, rig *roleRig, event model.Event, state, holder string) {
+func requireFeedAbsentFromWriteRecipients(t *testing.T, rig *roleRig, event model.Event) {
 	t.Helper()
 	answer, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
 	if err != nil {
 		t.Fatalf("select the feed's write recipients: %v", err)
 	}
-	if len(answer) != 1 || len(answer[0].Subjects) != 0 || len(answer[0].Items) != 1 {
-		t.Fatalf("write destinations = %+v, want one role and no owner subject", answer)
-	}
-	recipient := answer[0].Items[0]
-	var sessionID string
-	if recipient.SessionID != nil {
-		sessionID = *recipient.SessionID
-	}
-	if recipient.Kind != "role" || recipient.ID != feedRole || recipient.State != state || sessionID != holder {
-		t.Fatalf("write recipient = %s %s (%s) at %q, want role %s (%s) at %q",
-			recipient.Kind, recipient.ID, recipient.State, sessionID, feedRole, state, holder)
+	if len(answer) != 1 || answer[0].Event.ID != event.ID || len(answer[0].Subjects) != 0 || len(answer[0].Items) != 0 {
+		t.Fatalf("write destinations = %+v, want the entry for event %d without a recipient or owner subject", answer, event.ID)
 	}
 }
 
@@ -167,12 +162,173 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	if got := storedCopies(t, rig.client, other.subject); got != 0 {
 		t.Errorf("the other project's controller received %d copies, want none", got)
 	}
-	requireFeedRecipient(t, rig, event, "routed", feedHolder)
+	requireFeedAbsentFromWriteRecipients(t, rig, event)
 
 	item := requireOneFeedForward(t, rig, recv, event)
 	requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
 	if item.KeptAt != nil || len(keptCopies(t, rig.client, feedRole)) != 0 {
 		t.Fatal("the live holder's feed should not take the kept lane")
+	}
+}
+
+func TestARefusedControllerFeedSendsOneManifestForTheWholeStoredCascade(t *testing.T) {
+	t.Parallel()
+	t.Run("storage fits but relay does not", func(t *testing.T) {
+		testControllerFeedManifest(t, true)
+	})
+	t.Run("storage does not fit", func(t *testing.T) {
+		testControllerFeedManifest(t, false)
+	})
+}
+
+func testControllerFeedManifest(t *testing.T, fitsStorage bool) {
+	t.Helper()
+	const limit = 64 << 10
+	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", limit), []string{"-js"}, true)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { envoybustest.Close(t, client) })
+	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
+	seedProject(t, rig.database)
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	recv := rig.receiver(t, feedHolder)
+	want := model.ControllerFeedEventPayload{
+		Project: "TT",
+		Write:   model.ControllerFeedWrite{EventType: "issue.updated", EventID: 42, Actor: model.Actor{Kind: "user", ID: "alice"}},
+	}
+	var lines []string
+	changes := 280
+	if fitsStorage {
+		changes = 120
+	}
+	for i := 1; i <= changes; i++ {
+		key := fmt.Sprintf("TT-%d", i)
+		title := fmt.Sprintf("Issue %03d %s", i, strings.Repeat("work ", 18))
+		want.Changes = append(want.Changes, model.ControllerFeedChange{
+			Kind: "level", Issue: key, Title: title, Field: "resolved_priority", Before: new("2"), After: new("1"),
+		})
+		lines = append(lines, fmt.Sprintf("Resolved priority of %s %q changed from P2 to P1.", key, title))
+	}
+	want.Text = strings.Join(lines, "\n")
+	input := model.Event{
+		ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
+	}
+	const probeHolder = "ses_size_controller"
+	probe := &natsgo.Msg{Subject: contracts.LegacyAgentSubject(probeHolder)}
+	encodeForward := func(item contracts.Envelope) {
+		t.Helper()
+		probe.Header = natsgo.Header{
+			natsgo.ExpectedStreamHdr: {bus.Stream},
+			natsgo.MsgIdHdr:          {bus.ForwardMsgID(item.DedupeKey, probe.Subject)},
+		}
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe.Data = data
+	}
+	if fitsStorage {
+		sample := input
+		sample.ID, sample.Seq, sample.CreatedAt, sample.Notify, sample.Payload = 1, 1, fixtureTime, true, want
+		item, err := envelope(sample, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item.Topic, item.DedupeKey = feedTopic, contracts.RoleForwardDedupeKey(item, feedHolder)
+		encodeForward(item)
+		padding := limit - 24 - bus.MessageBytes(probe)
+		if padding <= 0 {
+			t.Fatalf("base fixture uses %d bytes, leaving %d for padding", bus.MessageBytes(probe), padding)
+		}
+		want.Text += strings.Repeat("p", padding)
+	}
+	input.Payload = want
+	event := appendEvent(t, rig.database, rig.broker, input)
+	item, err := envelope(event, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.Topic = feedTopic
+	dedupe := contracts.RoleForwardDedupeKey(item, feedHolder)
+	full := item
+	full.DedupeKey = dedupe
+	if got := rig.conn.MaxPayload(); got != limit {
+		t.Fatalf("NATS max_payload = %d, want %d", got, limit)
+	}
+	encodeForward(full)
+	size := bus.MessageBytes(probe)
+	probeAck, err := rig.client.JS().PublishMsg(probe)
+	if fitsStorage {
+		if err != nil || size > limit {
+			t.Fatalf("NATS could not store the %d-byte forward against the %d-byte limit: %v", size, limit, err)
+		}
+		stored, err := rig.client.JS().GetMsg(bus.Stream, probeAck.Sequence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(stored.Data, probe.Data) {
+			t.Fatalf("the probe at sequence %d does not hold the original envelope", probeAck.Sequence)
+		}
+		header := bus.RelayFrameHeader(recv.subject, probeAck.Sequence, strings.Repeat("f", bus.StreamIDBytes), 1, stored.Time, false, bus.RelayGapRetention)
+		headerBytes := bus.MessageBytes(&natsgo.Msg{Header: header})
+		relayBytes := len(stored.Data) + headerBytes
+		t.Logf("NATS limit %d, stored probe %d (%d envelope + %d storage headers), full relay %d (%d relay headers)",
+			limit, size, len(stored.Data), size-len(stored.Data), relayBytes, headerBytes)
+		if relayBytes <= limit {
+			t.Fatalf("the original forward would fit after relaying: %d bytes against the NATS limit of %d", relayBytes, limit)
+		}
+	} else {
+		if !errors.Is(err, natsgo.ErrMaxPayload) || size <= limit {
+			t.Fatalf("the %d-byte forward was not refused at the %d-byte NATS limit: %v", size, limit, err)
+		}
+		t.Logf("NATS refused the %d-byte forward against its %d-byte limit", size, limit)
+	}
+
+	outbox := holding(t, rig.deps())
+	outbox.scan(t.Context(), unfenced{})
+	outbox.scan(t.Context(), unfenced{})
+	got := requireOneFeedForward(t, rig, recv, event)
+	var frame struct {
+		ID      int64  `json:"id"`
+		Type    string `json:"type"`
+		Project string `json:"project"`
+		Quiet   bool   `json:"quiet"`
+		Payload struct {
+			Project string `json:"project"`
+			Parts   struct {
+				Changes   int `json:"changes"`
+				TextBytes int `json:"text_bytes"`
+			} `json:"parts"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(got.Payload), &frame); err != nil {
+		t.Fatal(err)
+	}
+	if frame.ID != event.ID || frame.Type != model.ControllerFeedEventType || frame.Project != "TT" || !frame.Quiet ||
+		frame.Payload.Project != "TT" || frame.Payload.Parts.Changes != len(want.Changes) ||
+		frame.Payload.Parts.TextBytes != len(want.Text) {
+		t.Fatalf("wrong quiet manifest for event %d with %d changes and %d text bytes: %.512s",
+			event.ID, len(want.Changes), len(want.Text), got.Payload)
+	}
+	if got.EventID != item.EventID || got.SourceEventID != item.SourceEventID || got.DedupeKey != dedupe {
+		t.Fatalf("the manifest changed the event's forward identity: %+v", got)
+	}
+	stored, err := rig.client.JS().GetLastMsg(bus.Stream, recv.subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestBytes := bus.MessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header})
+	t.Logf("stored manifest %d (%d envelope + %d stored headers), %d changes, %d text bytes",
+		manifestBytes, len(stored.Data), manifestBytes-len(stored.Data), len(want.Changes), len(want.Text))
+	var persisted model.ControllerFeedEventPayload
+	if err := rig.database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, event.ID).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Text != want.Text || !reflect.DeepEqual(persisted.Changes, want.Changes) {
+		t.Fatal("the manifest did not retain the complete source payload")
 	}
 }
 
@@ -194,12 +350,15 @@ func TestAFeedCopyWaitsInDispatchWhileNoSessionHoldsTheRole(t *testing.T) {
 	rig.silent(t, feedTopic)
 	recv := rig.receiver(t, feedHolder)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
-	requireFeedRecipient(t, rig, event, "pending", "")
 
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})
-	if publishedAt(t, rig.database, event.ID) != nil || len(keptCopies(t, rig.client, feedRole)) != 0 {
-		t.Fatal("the vacant role's feed should remain unpublished in Dispatch, not in the kept lane")
+	attempts, failure, destinations := eventState(t, rig.database, event.ID)
+	if publishedAt(t, rig.database, event.ID) != nil || attempts != 1 ||
+		!strings.Contains(publishFailure(failure), errControllerVacant.Error()) || len(destinations) != 0 ||
+		len(keptCopies(t, rig.client, feedRole)) != 0 {
+		t.Fatalf("vacant feed attempts = %d, error = %s, destinations = %v, want one pending attempt without a kept copy",
+			attempts, publishFailure(failure), destinations)
 	}
 	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	dueNow(t, rig.database, event.ID)
@@ -240,7 +399,6 @@ func TestAFeedCopyWaitsForAnUnresponsiveHolder(t *testing.T) {
 	claim := rig.roleClaim(t, feedRole)
 	recv := rig.receiver(t, feedHolder)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
-	requireFeedRecipient(t, rig, event, "pending", feedHolder)
 
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})

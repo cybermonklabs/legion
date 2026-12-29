@@ -88,3 +88,49 @@ func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(
 		})
 	}
 }
+
+type staleClaimBucket struct {
+	nats.KeyValue
+	entry nats.KeyValueEntry
+}
+
+func (kv staleClaimBucket) Get(string) (nats.KeyValueEntry, error) {
+	return kv.entry, nil
+}
+
+func TestTheControllerClaimReadUsesTheLeaderWhenADirectCopyIsBehind(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	_, url := testnats.Start(t)
+	client := bustest.HeldClient(t, url)
+	conn := client.Connection()
+	bustest.Fixture(conn)
+	claims, err := bus.EnsureKeyValue(ctx, conn, client.JS(), &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const role = "legion-infra-controller"
+	if _, err := claims.Put(role, []byte(`{"holder_session_id":"ses_before"}`)); err != nil {
+		t.Fatal(err)
+	}
+	old, err := claims.Get(role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claims.Put(role, []byte(`{"holder_session_id":"ses_after"}`)); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := bus.WrapKeyValue(conn, staleClaimBucket{KeyValue: claims.Legacy(), entry: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buckets := NewBuckets(client, Windows{})
+	buckets.js, buckets.roles = client.JS(), &stale
+	if direct, err := buckets.RoleClaim(ctx, role); err != nil || direct.HolderSessionID != "ses_before" {
+		t.Fatalf("direct read must see the predecessor, got %+v, %v", direct, err)
+	}
+	current, err := (leaderBucketClaims{buckets}).RoleClaim(ctx, role)
+	if err != nil || current.HolderSessionID != "ses_after" || current.Revision <= old.Revision() {
+		t.Fatalf("controller claim read after takeover = %+v, %v, want the succeeding holder's newer claim", current, err)
+	}
+}

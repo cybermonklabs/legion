@@ -22,7 +22,8 @@ import (
 // (TestEveryRowThatDoesNotAnswerAsOfRefusesIt), so a chain that dropped routeContext fails here.
 func TestARowsContextSaysWhetherAnEarlierPageSentIt(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	registerTestDashboard(t, database)
 	const name = "GET /api/v1/issues/{key}"
 	table := readOnlyTable()
 	index := slices.IndexFunc(table, func(route apiRoute) bool { return route.Method+" "+route.Pattern == name })

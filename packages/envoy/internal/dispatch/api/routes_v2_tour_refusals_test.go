@@ -313,6 +313,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRout
 			}
 		})
 	}
+	registerTestDashboard(t, tour.database)
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
 		step, stepped := first[name]
 		if !stepped {

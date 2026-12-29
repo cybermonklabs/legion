@@ -623,6 +623,96 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 	}
 }
 
+func TestAnOutboxHandoverSkipsARoutineCopyWhenAControllerClaimsTheRole(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const role = "reviewer"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	recv := rig.receiver(t, feedHolder)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	claimed := make(chan error, 1)
+	publisher := claimedUnderTheKeep(rig.client, func() {
+		claimed <- rig.claimUnder(role, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	})
+	holding(t, rig.publisherOn(publisher)).scan(t.Context(), unfenced{})
+
+	if err := testwait.Receive(t, "the controller's claim made under the keep", claimed); err != nil {
+		t.Fatal(err)
+	}
+	kept := keptCopies(t, rig.client, role)
+	if len(kept) != 1 || kept[0].EventID != envelopeKey(event.ID) || publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatalf("role received %v in its kept lane, want the routine copy of event %d", kept, event.ID)
+	}
+	if got := recv.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("Dispatch handed the controller %v, want no routine copy", got)
+	}
+}
+
+type roleClaimsWithControllerJoin struct {
+	*roleresolution.Buckets
+	role string
+	join func()
+	once sync.Once
+}
+
+func (r *roleClaimsWithControllerJoin) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	if role == r.role {
+		r.once.Do(r.join)
+	}
+	return r.Buckets.RoleClaim(ctx, role)
+}
+
+func TestALiveRoleForwardSkipsAControllerClaimedDuringResolution(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const role = "reviewer"
+	const ordinaryRole, ordinaryHolder = "other-reviewer", "ses_other_review"
+	const otherController = "ses_other_controller"
+	entry := roleresolution.SessionEntry{SelfSubscribed: true}
+	rig.claim(t, role, feedHolder, entry)
+	rig.claim(t, "legion-other-controller", otherController, entry)
+	rig.claim(t, ordinaryRole, ordinaryHolder, entry)
+	receiver := rig.receiver(t, feedHolder)
+	ordinaryReceiver := rig.receiver(t, ordinaryHolder)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	ordinary := rig.routedEvent(t, "T-2", ordinaryRole, model.Actor{Kind: "user", ID: "alice"})
+	deps := rig.deps()
+	buckets := deps.RoleClaims.(*roleresolution.Buckets)
+	initial, err := buckets.ReadControllerHolders(ctx)
+	if err != nil || len(initial) != 1 {
+		t.Fatalf("read the initial controller holders, want the existing other controller: %v, %v", initial, err)
+	}
+	if _, becameController := initial[feedHolder]; becameController {
+		t.Fatalf("the ordinary holder was already a controller: %v", initial)
+	}
+	claimed := make(chan error, 1)
+	deps.RoleClaims = &roleClaimsWithControllerJoin{
+		Buckets: buckets,
+		role:    role,
+		join:    func() { claimed <- rig.claimUnder(feedRole, feedHolder, entry) },
+	}
+	holding(t, deps).scan(ctx, unfenced{})
+
+	if err := testwait.Receive(t, "the ordinary role holder's new controller claim", claimed); err != nil {
+		t.Fatal(err)
+	}
+	if got := ordinaryReceiver.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(ordinary.ID) {
+		t.Fatalf("ordinary holder received %v, want the control event %d", got, ordinary.ID)
+	}
+	if got := receiver.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("Dispatch forwarded %d copies of event %d after the holder became a controller, want none", len(got), event.ID)
+	}
+	if publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatal("the event did not settle after the routine role copy was skipped")
+	}
+	_, _, destinations := eventState(t, rig.database, event.ID)
+	if slices.Contains(destinations, contracts.RoleTopicPrefix+role) {
+		t.Fatalf("published destinations %v claim delivery to the skipped role", destinations)
+	}
+}
+
 // A holder whose own record is past the gone horizon is gone, and the role route counts as
 // reached: the event is published with nothing sent to that holder, its copy kept for the role's
 // next holder as an unclaimed role's is, rather than being retried for a session that will not

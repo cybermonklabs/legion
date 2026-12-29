@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -27,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -40,12 +44,15 @@ type createMessageInput struct {
 	Quote          *string      `json:"quote"`
 	Occurrence     *int         `json:"occurrence"`
 	Target         *string      `json:"target"`
+	InheritTarget  bool         `json:"inherit_target,omitempty"`
 	Delivery       *string      `json:"delivery"`
 	Urgency        *string      `json:"urgency"`
 	Actor          *model.Actor `json:"actor"`
+	NotifyAssignee bool         `json:"notify_assignee,omitempty" description:"Notify the issue assignee who can read the issue, or the project default assignee. Only the issue project's daemon can request this on a new unaddressed message."`
 	sendRequestKey *string
 	liveView       bool
 	returnPending  bool
+	searchIntake   bool
 	mentionPeople  *[]string
 	recordWith     func(b *store.WriteBatch, messageID string)
 }
@@ -94,6 +101,15 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	if input.NotifyAssignee {
+		if !s.authorizeAssigneeMessage(w, r, input.Actor) {
+			return
+		}
+		if input.InReplyTo != nil || input.Target != nil || input.Delivery != nil {
+			writeError(w, r, apicode.MessageInput, "notify_assignee requires a new message without a target or delivery")
+			return
+		}
+	}
 	if err := s.refuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -102,12 +118,86 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
 	if err != nil {
+		var rejected *pgconn.PgError
+		if input.searchIntake && errors.As(err, &rejected) && rejected.ConstraintName == "search_intake_relay_ready" {
+			writeError(w, r, apicode.EnvoyUnavailable, "the search intake relay is not ready; retry the message")
+			return
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.NotifyAssignee {
+		w = assigneeReceiptWriter(w)
+	}
 	WriteJSON(w, http.StatusCreated, withAdvice(issueMessageResponse{
 		shapedMessage: newShapedMessage(message, wantsDisplayTrees(r)), People: people,
+		NotifyAssignee: input.NotifyAssignee,
 	}, advice))
+}
+
+func (s *server) authorizeAssigneeMessage(w http.ResponseWriter, r *http.Request, actor *model.Actor) bool {
+	writer, err := s.requestWriter(r, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if !writer.provesProjectDaemon(legionProjectOf(r.PathValue("key"))) {
+		writeError(w, r, apicode.MessageInput, "only the issue project's daemon can notify its assignee")
+		return false
+	}
+	return true
+}
+
+func (s *server) issueMessageKeyLogin(w http.ResponseWriter, r *http.Request, limit routeBodyLimit, login string) (string, bool) {
+	var input createMessageInput
+	if decoded, ok := decodedV2(r); ok && decoded.bodyRead {
+		input, _ = decoded.body.(createMessageInput)
+	} else if r.Body != nil && r.Body != http.NoBody && jsonContentTypeRefusal(r) == nil {
+		raw, err := readBounded(r, limit)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return "", false
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		if json.Unmarshal(raw, &input) != nil {
+			return login, true
+		}
+	}
+	if !input.NotifyAssignee {
+		return login, true
+	}
+	if !s.authorizeAssigneeMessage(w, r, input.Actor) {
+		return "", false
+	}
+	return "assignee-message:" + legionProjectOf(r.PathValue("key")), true
+}
+
+func assigneeReceiptWriter(w http.ResponseWriter) http.ResponseWriter {
+	if routing, ok := w.(*writeRecipientWriter); ok {
+		return routing.Unwrap()
+	}
+	return w
+}
+
+var errMessageAssigneeUnreachable = errorf(apicode.InvalidMessage, "neither the issue assignee nor the project default is reachable")
+
+func queueIssueAssigneeInbox(b *store.WriteBatch, issue, message string, at time.Time) {
+	b.Queue("notify the issue assignee", `
+		insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at,
+		                          last_reply_id, assignee_enrollment_private)
+		select person.email, $2::uuid, 'message', p.key, i.key, $3::timestamptz - interval '1 microsecond',
+		       $3::timestamptz, $2::uuid, true
+		from issues i join projects p on p.key = i.project_key
+		cross join lateral (values (i.assignee, 1), (p.default_assignee, 2)) recipient(login, precedence)
+		join people person on person.email = recipient.login
+		where i.key = $1 and `+accessrule.PersonSeesProjectSQL("person.email", "person.member_kind", "p")+`
+		order by recipient.precedence limit 1
+	`, issue, message, at).Exec(func(inserted pgconn.CommandTag) error {
+		if inserted.RowsAffected() == 0 {
+			return errMessageAssigneeUnreachable
+		}
+		return nil
+	})
 }
 
 type createAgentMessageInput struct {
@@ -176,10 +266,11 @@ func noteAgentSend(ctx context.Context, message *model.Message) {
 }
 
 type messageRecovery struct {
-	MessageID string `json:"message_id"`
-	CommentID string `json:"comment_id,omitempty"`
-	Delivery  string `json:"delivery"`
-	LiveView  bool   `json:"live_view,omitempty"`
+	MessageID      string `json:"message_id"`
+	CommentID      string `json:"comment_id,omitempty"`
+	Delivery       string `json:"delivery"`
+	LiveView       bool   `json:"live_view,omitempty"`
+	NotifyAssignee bool   `json:"notify_assignee,omitempty"`
 }
 
 func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point messageRecovery) (model.Message, error) {
@@ -229,6 +320,12 @@ func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 	message, err := s.recoveredMessage(r.Context(), who, point)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if point.NotifyAssignee {
+		s.writeRefreshed(w, r, http.StatusCreated, stored, issueMessageResponse{
+			shapedMessage: newShapedMessage(message, wantsDisplayTrees(r)), NotifyAssignee: true,
+		})
 		return
 	}
 	s.writeRefreshed(w, r, http.StatusCreated, stored, message)
@@ -352,21 +449,23 @@ func (s *server) createStoredMessage(
 	thread := messageReplyThread{ReplyBody: parent.ReplyBody}
 	if input.InReplyTo != nil {
 		if input.Target == nil && actor.Kind == "user" {
-			var rootTarget *string
-			rootTarget, delivery, err = threadRootDelivery(ctx, tx, *input.InReplyTo)
+			rootTarget, inheritedDelivery, err := threadRootDelivery(ctx, tx, *input.InReplyTo)
 			if err != nil {
 				return model.Message{}, nil, err
 			}
+			delivery = inheritedDelivery
 			input.Target = rootTarget
 			thread = messageReplyThread{
-				ReplyBody:    parent.ReplyBody,
-				ThreadTarget: messageTarget(rootTarget),
+				ReplyBody:       parent.ReplyBody,
+				ThreadTarget:    messageTarget(rootTarget),
+				InheritedTarget: rootTarget != nil,
 			}
 		} else {
 			thread, err = parent.thread(ctx, tx)
 			if err != nil {
 				return model.Message{}, nil, err
 			}
+			thread.InheritedTarget = input.InheritTarget && thread.ThreadTarget != "" && thread.ThreadTarget == messageTarget(input.Target)
 		}
 	}
 	author, err := json.Marshal(actor)
@@ -390,7 +489,9 @@ func (s *server) createStoredMessage(
 		if err != nil {
 			return model.Message{}, nil, err
 		}
-		logins = events.ThreadLoginsOf(root)
+		if !input.NotifyAssignee {
+			logins = events.ThreadLoginsOf(root)
+		}
 		advice = s.writeAdvice(
 			ctx, tx, routeName(ctx), *issueKey, actor, adviceAsks{}, status, eventType, false,
 		)
@@ -446,7 +547,7 @@ func (s *server) createStoredMessage(
 	var event model.Event
 	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
-	if input.mentionPeople != nil {
+	if !input.NotifyAssignee && input.mentionPeople != nil {
 		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.deps.Origins), nil)
 		if err != nil {
 			return model.Message{}, nil, err
@@ -469,7 +570,9 @@ func (s *server) createStoredMessage(
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
-		if len(mentionTargets) != 0 {
+		if input.NotifyAssignee {
+			queueIssueAssigneeInbox(b, *issueKey, messageID, createdAt)
+		} else if len(mentionTargets) != 0 {
 			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
 		}
 		if input.sendRequestKey != nil {
@@ -479,6 +582,7 @@ func (s *server) createStoredMessage(
 		}
 		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{
 			MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
+			NotifyAssignee: input.NotifyAssignee,
 		}); err != nil {
 			return err
 		}
@@ -512,6 +616,10 @@ func (s *server) createStoredMessage(
 				attempt, err = scanMessageDelivery(row)
 				return err
 			})
+			reason := model.IntentReasonDirect
+			if input.searchIntake {
+				reason = model.IntentReasonSearchIntake
+			}
 			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
 				postKind:      model.IntentPostMessage,
 				postID:        messageID,
@@ -519,7 +627,7 @@ func (s *server) createStoredMessage(
 				attempt:       1,
 				eventOwner:    messageEventOwnerKey(message, *message.Target),
 				addressee:     intentAddressee(*message.Target),
-				reason:        model.IntentReasonDirect,
+				reason:        reason,
 				delivery:      delivery,
 				connectedOnly: connectedOnly,
 				dedupeID:      model.MessageIdempotencyKey(messageID, delivery),
@@ -539,6 +647,18 @@ func (s *server) createStoredMessage(
 			IntentIDs: intentIDs,
 		}); err != nil {
 			return model.Message{}, nil, err
+		}
+	}
+	if input.searchIntake {
+		if err := lockNewIssueSettings(ctx, tx); err != nil {
+			return model.Message{}, nil, err
+		}
+		set, err := s.configuredNewIssue(ctx, tx)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+		if set.Session == "" || messageTarget(input.Target) != "session:"+set.Session {
+			return model.Message{}, nil, errorf(apicode.PreconditionFailed, searchIntakeChanged)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -729,8 +849,9 @@ func loadMessageReplyParent(
 }
 
 type messageReplyThread struct {
-	ReplyBody    string
-	ThreadTarget string
+	ReplyBody       string
+	ThreadTarget    string
+	InheritedTarget bool
 }
 
 func (t messageReplyThread) payload(
@@ -742,6 +863,7 @@ func (t messageReplyThread) payload(
 		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),
 		ReplyBody:               t.ReplyBody,
 		ThreadTarget:            t.ThreadTarget,
+		InheritedTarget:         t.InheritedTarget,
 	}
 	payload.Body, payload.BodyTruncated = model.EventBody(message.Body)
 	return payload

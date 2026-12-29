@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -163,6 +164,29 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 		return KeptCopySession
 	}
 	return KeptCopyUnanswered
+}
+
+// IsRoutineDispatchRoleCopy identifies the issue route's copies, including
+// copies kept before the outbox checked whether the holder is a controller.
+func IsRoutineDispatchRoleCopy(item contracts.Envelope, role string) bool {
+	if item.Source != "dispatch" || item.EventID != "dispatch-"+item.SourceEventID {
+		return false
+	}
+	if _, err := strconv.ParseUint(item.SourceEventID, 10, 64); err != nil {
+		return false
+	}
+	var event struct {
+		Type    string `json:"type"`
+		Payload struct {
+			NamedTargets []string `json:"named_targets"`
+			Restored     bool     `json:"restored"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+		return true
+	}
+	return event.Type != "controller.feed" &&
+		(event.Type != "ask.answered" || event.Payload.Restored || !slices.Contains(event.Payload.NamedTargets, "role:"+role))
 }
 
 func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCopyKind {

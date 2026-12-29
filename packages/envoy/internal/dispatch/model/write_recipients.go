@@ -25,7 +25,8 @@ type WriteRecipientAttempt struct {
 }
 
 type WriteEventDestinations struct {
-	Event    Event
-	Subjects []string
-	Items    []WriteRecipient
+	Event             Event
+	Subjects          []string
+	Items             []WriteRecipient
+	AwaitingArchitect bool
 }

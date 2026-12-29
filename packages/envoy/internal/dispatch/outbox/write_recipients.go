@@ -21,7 +21,8 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, '')
+		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+		       coalesce(e.owed_keys = `+architectFactOnly+`, false)
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -37,7 +38,7 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		var actor, payload []byte
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant); err != nil {
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant, &item.architectOnly); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
@@ -61,6 +62,9 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
 	for _, item := range items {
+		if item.event.Type == model.ControllerFeedEventType {
+			continue
+		}
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
 		if owned && !item.reachesNobody {
 			item.owner = "owned"
@@ -79,7 +83,11 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if err != nil {
 		return nil, err
 	}
-	resolved := map[string]roleResolution{}
+	found.checkChildArchitectScopes(ctx, deps.readArchitectScope, want.childArchitects)
+	resolved := prepareRecipientRoles(ctx, deps, want, found)
+	if resolved == nil {
+		resolved = map[string]roleResolution{}
+	}
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	var failures []error
 	for _, item := range items {
@@ -89,10 +97,26 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			continue
 		}
 		selected, selectErr := eventDestinations(item, found)
+		answer.AwaitingArchitect = selected.awaitingArchitect != architectAvailable
 		if selectErr != nil {
 			failures = append(failures, selectErr)
 		}
 		for _, dest := range selected.list {
+			if dest.messageReplyID != "" {
+				sessionID, _ := subjectnames.AgentSession(dest.subject)
+				decision, err := decideMessageReplyCopy(ctx, deps, item.event.ID, dest.messageReplyID, sessionID)
+				if err != nil {
+					failures = append(failures, err)
+					continue
+				}
+				switch decision {
+				case skipped:
+					continue
+				case waiting:
+					answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: sessionID, State: "pending"})
+					continue
+				}
+			}
 			if dest.role == "" {
 				routedTo(&answer, dest.subject)
 				continue

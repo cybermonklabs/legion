@@ -113,6 +113,11 @@ type roleResolution struct {
 
 var errControllerVacant = errors.New("no live session holds the controller role")
 
+func isControllerRole(role string) bool {
+	_, ok := bus.ControllerNoticeLane(role)
+	return ok
+}
+
 func eventRoleForward(eventType, role string, item contracts.Envelope, result roleResolution) *roleForward {
 	forward := forwardOf(role, item, result.resolution, result.err, result.at)
 	if eventType == model.ControllerFeedEventType && forward.keptFor != "" {
@@ -166,7 +171,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 	}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if event.delivered.has(dest.subject) {
+			if event.delivered.has(dest.subject) || dest.forward != nil {
 				continue
 			}
 			if dest.intent != nil {
@@ -189,7 +194,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 				}
 				continue
 			}
-			if result, ok := resolved[dest.role]; ok {
+			if result, ok := resolved[dest.role]; ok && dest.forward == nil {
 				dest.forward = eventRoleForward(event.event.Type, dest.role, event.item, result)
 			}
 		}
@@ -604,6 +609,10 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if err != nil || handover == nil {
 		return err
 	}
+	suppressed, err := routineRoleCopyToController(reads, deps, role, handover.holder, item)
+	if err != nil || suppressed {
+		return err
+	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
 	if err := <-handover.forward(deps, sender, item); err != nil {
@@ -611,6 +620,15 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	}
 	handed.handed(role, handover.holder, seq)
 	return nil
+}
+
+func routineRoleCopyToController(ctx context.Context, deps Deps, role, holder string, item contracts.Envelope) (bool, error) {
+	if holder == "" || !bus.IsRoutineDispatchRoleCopy(item, role) {
+		return false, nil
+	}
+	controllers := readControllerRecipients(ctx, deps)
+	_, controller := controllers.holders[holder]
+	return controller, controllers.unread
 }
 
 func leadingKeptCopy(ctx context.Context, deps Deps, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, uint64, bus.KeptSearch, error) {

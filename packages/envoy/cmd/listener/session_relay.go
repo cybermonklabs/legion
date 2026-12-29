@@ -2642,6 +2642,20 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 			return err
 		}
 	}
+	var item contracts.Envelope
+	if json.Unmarshal(msg.Data, &item) == nil {
+		manifest, feed, err := contracts.DispatchControllerFeedManifest(item)
+		if err != nil {
+			return err
+		}
+		if feed {
+			out.Data, err = json.Marshal(manifest)
+			if err != nil {
+				return fmt.Errorf("encode the relay manifest for %s: %w", item.EventID, err)
+			}
+			return m.delivery.consumers.Publish(ctx, out)
+		}
+	}
 	out.Reply = m.noticeReply(run, frame.reply)
 	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
 		return err

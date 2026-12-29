@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -763,6 +764,14 @@ func (s *server) storeArtifact(
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if requestAPIVersion(r) == apiV2 && target.Project != "" && kind == "doc" &&
+		input.precondition != nil && input.precondition.Document == dispatchbody.AbsentDocument {
+		if !destination.created {
+			s.writeHandlerError(w, r, artifactNameTakenRefusal(input.name, destination.artifact))
+			return
+		}
+		input.precondition = nil
 	}
 	if input.blank {
 		if refusal := blankUploadRefusal(destination, input.name, kind); refusal != nil {

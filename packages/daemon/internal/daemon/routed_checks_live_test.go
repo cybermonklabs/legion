@@ -487,19 +487,35 @@ func TestLateFailureOnAClosedRootReachesItsAccountablePerson(t *testing.T) {
 		Items []struct {
 			Kind   string `json:"kind"`
 			Unread bool   `json:"unread"`
+			Thread string `json:"thread_id"`
 			Issue  struct {
 				Key string `json:"key"`
 			} `json:"issue"`
 		} `json:"items"`
 	}
 	dispatchCallAs(t, board.base, http.MethodGet, "/api/v2/me/threads?state=unread", nil, &inbox, asPerson)
-	received := 0
+	var received []string
 	for _, row := range inbox.Items {
 		if row.Kind == "message" && row.Unread && row.Issue.Key == root {
-			received++
+			received = append(received, row.Thread)
 		}
 	}
-	if received != 1 {
-		t.Fatalf("the project default's Inbox holds %d unread messages about the late failure %s of the closed root, want one", received, failureID)
+	if len(received) != 1 || received[0] == "" {
+		t.Fatalf("the project default's Inbox holds unread messages %v about the late failure %s of the closed root, want one", received, failureID)
+	}
+	var read struct {
+		Message struct {
+			ID   string `json:"id"`
+			Body string `json:"body"`
+		} `json:"message"`
+	}
+	dispatchCallAs(t, board.base, http.MethodGet, "/api/v1/issues/"+root+"/messages/"+received[0], nil, &read, asPerson)
+	if read.Message.ID != received[0] {
+		t.Fatalf("the unread item names message %s, but Dispatch read %s", received[0], read.Message.ID)
+	}
+	for _, evidence := range []string{root, check, failureID, merge, closedIssue.ClosedAt.UTC().Format(time.RFC3339Nano)} {
+		if !strings.Contains(read.Message.Body, evidence) {
+			t.Errorf("the person's message lacks %q: %s", evidence, read.Message.Body)
+		}
 	}
 }

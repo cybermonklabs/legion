@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -26,12 +27,13 @@ import (
 // role's holder (resolveRoleHolders), nil for every other destination, which is published to
 // subject itself.
 type destination struct {
-	subject  string
-	label    string
-	id       string
-	role     string
-	forward  *roleForward
-	envelope *contracts.Envelope
+	subject          string
+	label            string
+	id               string
+	role             string
+	forward          *roleForward
+	envelope         *contracts.Envelope
+	coalescedSubject string
 	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
 	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
@@ -46,6 +48,7 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	messageReplyID    string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -106,11 +109,12 @@ type batchEvent struct {
 	// when it does, and resolveLost that the error is the batch's context ending (a
 	// recipient read the process's stop cancelled), which releases the event rather than backing
 	// it off.
-	delivered      recordedSet
-	destinationsOf []destination
-	resolveErr     error
-	resolveLost    bool
-	directRefusals map[string]struct{}
+	delivered         recordedSet
+	destinationsOf    []destination
+	resolveErr        error
+	resolveLost       bool
+	directRefusals    map[string]struct{}
+	awaitingArchitect architectWait
 	// incomplete is that the list ends at a recipient read that failed (unansweredRecipients): the
 	// sessions that read would add are unknown, so the event holds its owner's later events back
 	// from every session key its list neither names nor it already reached or had refused
@@ -236,6 +240,35 @@ func (s *chainSend) envelope() contracts.Envelope {
 		return *s.dest.envelope
 	}
 	return s.event.item
+}
+
+func (s *chainSend) useStandIn(item contracts.Envelope) error {
+	if s.event.event.Type == model.ControllerFeedEventType {
+		manifest, feed, err := contracts.DispatchControllerFeedManifest(item)
+		if err != nil {
+			return err
+		}
+		if !feed {
+			return fmt.Errorf("event %q does not carry its controller feed", item.EventID)
+		}
+		s.standIn = &manifest
+		return nil
+	}
+	standIn := standInEnvelope(item)
+	s.standIn = &standIn
+	return nil
+}
+
+func controllerFeedNeedsManifest(publisher Publisher, holder string, item contracts.Envelope) bool {
+	sizer, ok := publisher.(interface {
+		RelayFrameTooLarge(string, contracts.Envelope, string, bus.Keep) error
+	})
+	if !ok {
+		return false
+	}
+	subject := contracts.LegacyAgentSubject(holder)
+	item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
+	return sizer.RelayFrameTooLarge(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), bus.Keep{}) != nil
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -587,7 +620,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
 		// NATS refused carries the key the copy carried and asks the attempts no second time.
-		if send.dest.postIntentComment != "" && !send.intentDecided {
+		if (send.dest.postIntentComment != "" || send.dest.messageReplyID != "") && !send.intentDecided {
 			decided, err := decideIntentCopy(ctx, deps, send)
 			switch {
 			case err != nil:
@@ -615,7 +648,24 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
-			send.answer = forward.send(ctx, deps, sender, routed, handed)
+			// The holder can claim a controller role after the batch reads its recipients.
+			suppressed, err := routineRoleCopyToController(ctx, deps, send.dest.role, forward.holder, routed)
+			switch {
+			case err != nil:
+				send.answer = failedAnswer(err)
+			case suppressed:
+				send.state, send.answer = skipped, failedAnswer(nil)
+			default:
+				if send.event.event.Type == model.ControllerFeedEventType && send.standIn == nil &&
+					controllerFeedNeedsManifest(deps.Publisher, forward.holder, routed) {
+					if err := send.useStandIn(routed); err != nil {
+						send.answer = failedAnswer(err)
+						break
+					}
+					routed = *send.standIn
+				}
+				send.answer = forward.send(ctx, deps, sender, routed, handed)
+			}
 		}
 		inflight = append(inflight, c)
 	}
@@ -659,16 +709,18 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
 		switch {
 		case send.state == skipped, send.state == waiting:
-			// D4 decided this copy before any send was made: skipped, the mention having
-			// delivered the comment to that session, or waiting for a mention still being sent
-			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
-			// already, and the chain is taken on from there.
+			// No send was made. The copy was suppressed or it waits for a mention.
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
 				// only now has it reached NATS.
-				slog.Warn("dispatch outbox: a stand-in went out with the payload left out",
-					"event_id", send.event.event.ID, "topic", send.dest.subject)
+				if send.event.event.Type == model.ControllerFeedEventType {
+					slog.Info("dispatch outbox: sent a controller feed by reference",
+						"event_id", send.event.event.ID, "topic", send.dest.subject)
+				} else {
+					slog.Warn("dispatch outbox: a stand-in went out with the payload left out",
+						"event_id", send.event.event.ID, "topic", send.dest.subject)
+				}
 			}
 			send.state = reached
 		case errors.Is(err, bus.ErrRefused):
@@ -683,6 +735,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				slog.Error("dispatch outbox: the stand-in was refused too",
 					"event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
 				send.state = refused
+				if send.event.event.Type == model.ControllerFeedEventType {
+					send.state = failed
+				}
 				break
 			}
 			deps.countPublishFailure("refused")
@@ -696,8 +751,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.envelope())
-			send.standIn = &standIn
+			item := send.envelope()
+			item.Topic = send.dest.subject
+			if manifestErr := send.useStandIn(item); manifestErr != nil {
+				send.state, send.err = failed, errors.Join(err, manifestErr)
+				break
+			}
 			issue(c)
 			return
 		case send.fenced, errors.Is(err, bus.ErrUnavailable):
@@ -856,12 +915,6 @@ const standInPayloadFieldBytes = 256
 //     reader on its own topic, which names no document, learns it from these alone. They grow
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
-//   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
-//     outbox sends the answer to each of them (addAnswerParties), and a named Legion
-//     controller's plugin reads it to know the answer is addressed to it (packages/pi-envoy's
-//     controllerInbound), which drops an agent's answer that names it nowhere. It grows by one
-//     route with each party the text names, not with the answer's text, and eight session routes
-//     are already past standInPayloadFieldBytes.
 var standInWholeFields = map[string]bool{
 	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
 }
@@ -880,6 +933,13 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	if json.Unmarshal([]byte(item.Payload), &event) != nil || event == nil {
 		// envelope encodes every event as an object, so this is an envelope it did not build.
 		event = map[string]json.RawMessage{}
+	}
+	if string(event["type"]) == `"`+model.ControllerFeedEventType+`"` {
+		manifest, _, err := contracts.DispatchControllerFeedManifest(item)
+		if err == nil {
+			return manifest
+		}
+		return item
 	}
 	// A payload that is not a JSON object does not decode here, and payload stays empty.
 	var payload map[string]json.RawMessage

@@ -138,6 +138,11 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 			}
 		}
 	}
+	if receipt, issueMessage := fresh.(issueMessageResponse); issueMessage && receipt.NotifyAssignee {
+		delete(current, "people")
+		WriteJSON(assigneeReceiptWriter(w), status, current)
+		return
+	}
 	if r != nil && s.deps.Store != nil {
 		var previous struct {
 			Recipients *model.WriteRecipients `json:"write_recipients"`
@@ -613,6 +618,12 @@ func (s *server) prepareKeyedBody(
 			return r, prepared, false
 		}
 		prepared.login = requestKeyLogin(caller, human)
+		if _, issueMessage := mounted.Shape.Response.(issueMessageResponse); issueMessage {
+			prepared.login, ok = s.issueMessageKeyLogin(w, r, mounted.BodyLimit, prepared.login)
+			if !ok {
+				return r, prepared, false
+			}
+		}
 		var err error
 		prepared.inFlight, err = s.requestKeyInFlight(r.Context(), prepared.login, key)
 		if err != nil {

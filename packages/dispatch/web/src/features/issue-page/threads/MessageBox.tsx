@@ -48,7 +48,10 @@ interface MessagePress {
 }
 
 function messageInput(body: string, address: MessageAddress): CreateMessageInput {
-  const reply = address.inReplyTo === undefined ? {} : { in_reply_to: address.inReplyTo };
+  const reply =
+    address.inReplyTo === undefined
+      ? {}
+      : { in_reply_to: address.inReplyTo, inherit_target: true };
   const { thread } = address;
   if (thread === undefined) return { body, ...reply };
   const plan = deliveryPlan(body, thread.delivery);

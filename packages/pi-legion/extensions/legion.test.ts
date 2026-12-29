@@ -102,6 +102,7 @@ import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
+import { originalFetch, rowFetch } from "../../pi-envoy/test/listener-stand-in";
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
@@ -318,8 +319,6 @@ const hook = (handlers: Map<string, Handler>, name: string): Handler => {
 const CONTROLLER_SECRET = fixtureSecret("ctl");
 
 const LAUNCH_BOOT_TOKEN = fixtureSecret("boot");
-
-const originalFetch = globalThis.fetch;
 
 const temporaryPaths: string[] = [];
 const paneStateDirectory = temporaryDirectories("legion-pane-state");
@@ -4383,7 +4382,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate" });
     process.env.DISPATCH_URL = "http://dispatch.unreachable.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       if (new URL(input.toString()).host === "dispatch.unreachable.test") {
         throw new TypeError("Unable to connect. Is the computer able to access the url?");
@@ -4420,7 +4419,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     process.env.DISPATCH_URL = "http://dispatch.named.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const sent: { readonly path: string; readonly userAgent: string | null }[] = [];
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.named.test") {
@@ -4472,7 +4471,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       envoyEntry: profileEnvoy,
     });
     const dispatchHosts: string[] = [];
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const host = new URL(input.toString()).host;
       if (host.endsWith("dispatch.example")) {
@@ -8352,7 +8351,7 @@ describe("the vendor base trial", () => {
     process.env.DISPATCH_URL = "http://dispatch.trial.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const issueReads: string[] = [];
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.trial.test") {
@@ -8650,7 +8649,7 @@ describe("the vendor base trial", () => {
     process.env.DISPATCH_URL = "http://dispatch.trial.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     let dispatchCalls = 0;
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.trial.test") {
@@ -8696,7 +8695,7 @@ describe("the vendor base trial", () => {
     });
     process.env.DISPATCH_URL = "http://dispatch.trial.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.trial.test") {
@@ -8771,7 +8770,7 @@ describe("the vendor base trial", () => {
     });
     process.env.DISPATCH_URL = "http://dispatch.trial.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.trial.test") {
@@ -9153,7 +9152,7 @@ describe("the vendor base trial", () => {
     });
     process.env.DISPATCH_URL = "http://dispatch.fields.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.fields.test") {
@@ -9338,7 +9337,7 @@ describe("the vendor base trial", () => {
     });
     process.env.DISPATCH_URL = "http://dispatch.ntools.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.ntools.test") {
@@ -9424,7 +9423,7 @@ describe("the vendor base trial", () => {
     });
     process.env.DISPATCH_URL = "http://dispatch.ctrl.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.ctrl.test") {

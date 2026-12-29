@@ -159,6 +159,34 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 	}
 }
 
+func TestAnExpiredRoutineCopySkipsTheControllerWhoTakesTheRole(t *testing.T) {
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const role = "expiry-now-a-controller"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	lane := keptLane(t, rig.client, role)
+	if len(lane) != 1 || envelopeOf(t, lane[0]).EventID != envelopeKey(event.ID) {
+		t.Fatalf("role kept %v, want one copy for event %d", lane, event.ID)
+	}
+	expire(t, rig.client, role, lane[0])
+	recv := rig.receiver(t, feedHolder)
+	rig.claim(t, role, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the expiry pass failed")
+	}
+	if got := recv.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("the controller received %v from expiry for a routine copy, want no forward", got)
+	}
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 ||
+		!rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != expirySkipped {
+		t.Fatalf("expiry recorded %+v, want one settled skip", rows)
+	}
+}
+
 func msgIDOf(lane []envoybustest.StoredMessage) string {
 	if len(lane) == 0 {
 		return ""

@@ -205,6 +205,7 @@ var (
 
 	//carry:part documents_codes.go
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
+	BuildRetired     = both("BUILD_RETIRED", http.StatusGone)
 )
 
 var (

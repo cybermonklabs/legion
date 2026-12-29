@@ -982,6 +982,16 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
+		if judged.step == keptCopyForward && bus.IsRoutineDispatchRoleCopy(judged.item, role) {
+			controllers, err := roles.NewBuckets(cfg.client, roles.Windows{}).ReadControllerHolders(ctx)
+			if err != nil {
+				result.end = roleKeepDrainFailed
+				return result, fmt.Errorf("read controller holders for role %s's kept lane: %w", role, err)
+			}
+			if _, controller := controllers[holder]; controller {
+				judged.step = keptCopyEnd
+			}
+		}
 		if judged.publishes {
 			report := judged.report
 			judged.report = func() { owe(report) }
@@ -1013,7 +1023,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		keep.Since = keptCopyStart(stored)
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
 		keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
-		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		ack, forwarded := publishRoleCopyWithFeedManifest(forward, func(copy contracts.Envelope) (bus.StoredAck, error) {
+			return cfg.forwardAndWait(ctx, subject, copy, msgID, roleForwardBound(), keep)
+		})
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, keep, forward, msgID, ack.Sequence)
@@ -1083,7 +1095,9 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
 		keep := bus.ForwardKeep(walked.Origin, stored.Keep)
 		keep.OriginDropped = walked.OriginDropped
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		ack, err := publishRoleCopyWithFeedManifest(forward, func(copy contracts.Envelope) (bus.StoredAck, error) {
+			return cfg.forwardAndWait(ctx, subject, copy, msgID, roleForwardBound(), keep)
+		})
 		if err != nil || !ack.Duplicate {
 			return err
 		}

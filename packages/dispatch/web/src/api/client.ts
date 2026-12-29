@@ -33,6 +33,7 @@ import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+  DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_TIMING_GET_ROUTES,
@@ -57,6 +58,7 @@ import {
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
+import { requireBuildReload } from "./event-compatibility";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -294,6 +296,8 @@ export interface WriteRequest<T = unknown> {
   readonly path: string;
   readonly body?: unknown;
   readonly ifMatch?: string;
+  // Older builds can still load a saved request with this extra field.
+  readonly issueComposer?: true;
   readonly messageSource?: AgentMessageSource;
   readonly underKey?: true;
   readonly [answeredWith]?: T;
@@ -496,12 +500,18 @@ export function isReadRefusal(error: unknown): boolean {
   );
 }
 
+/** Whether Dispatch refused the page's build before handling its request. */
+export function isBuildRetired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 410 && error.code === "BUILD_RETIRED";
+}
+
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
     !isArtifactDeleted(error) &&
+    !isBuildRetired(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
@@ -1205,7 +1215,11 @@ export class DispatchApiClient {
         answer.ok ? quiet : undefined,
         init.signal
       );
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) {
+        const refusal = await errorFrom(response);
+        if (isBuildRetired(refusal)) requireBuildReload();
+        throw refusal;
+      }
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {
@@ -1259,6 +1273,9 @@ export class DispatchApiClient {
     timingRoute?: WritePressRoute
   ): Promise<T> {
     const { body, method, path } = request;
+    const messageSource = request.issueComposer
+      ? DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE
+      : request.messageSource;
     const keyed = goesUnderKey(request);
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
@@ -1272,9 +1289,7 @@ export class DispatchApiClient {
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
         ...(request.ifMatch === undefined ? {} : { "If-Match": request.ifMatch }),
-        ...(request.messageSource === undefined
-          ? {}
-          : { [DISPATCH_MESSAGE_SOURCE_HEADER]: request.messageSource }),
+        ...(messageSource === undefined ? {} : { [DISPATCH_MESSAGE_SOURCE_HEADER]: messageSource }),
       },
       ...(keepalive ? { keepalive: true } : {}),
       method,
@@ -1915,7 +1930,21 @@ export class DispatchApiClient {
     input: Body<"/api/v1/issues/{key}/messages", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/issues/{key}/messages", { key }, input, bounds);
+    return this.send(
+      {
+        ...writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input),
+        issueComposer: true,
+      },
+      bounds
+    );
+  }
+
+  createSearchIntakeMessage(
+    key: string,
+    input: Body<"/api/v2/issues/{key}/search-intake", "post">,
+    bounds: WriteBounds
+  ) {
+    return this.post("/api/v2/issues/{key}/search-intake", { key }, input, bounds);
   }
 
   async createAgentMessage(

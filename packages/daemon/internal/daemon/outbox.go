@@ -575,6 +575,26 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow, told, dropsFence = rule.refused(r, row, value, cause)
 	case record.MessagePost:
+		if value.AssigneeDelivery != nil && value.AssigneeDelivery.DefectID > 0 {
+			follow = func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.RecordCheckRepairUndelivered(ctx, tx, row.Issue, value.AssigneeDelivery.DefectID, "Dispatch repair question: "+kept)
+			}
+			told = func() {
+				r.logger().Error("outbox closed-root check repair message finished undelivered", "row", row.ID, "issue", row.Issue,
+					"check_failure", refusedPreview(value.Body), "error", kept)
+			}
+			break
+		}
+		if value.AssigneeDelivery != nil {
+			follow = func(ctx context.Context, tx pgx.Tx) error {
+				_, err := r.records.MarkProcessed(ctx, tx, "merge-read-upgrade-undelivered", row.Issue)
+				return err
+			}
+			told = func() {
+				r.logger().Error("outbox new-work upgrade question delivery was not confirmed", "row", row.ID, "subject", row.Issue, "error", kept)
+			}
+			break
+		}
 		if value.NoticeFallback {
 			told = func() {
 				r.logger().Error("outbox issue notice fallback refused by Dispatch", "row", row.ID, "issue", row.Issue, "error", kept)
@@ -838,7 +858,10 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return true
 	}
 	switch row.Kind {
-	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
+	case record.OutboxKindDispatchMessage:
+		_, permanent := dispatch.PermanentRefusal(err)
+		return permanent || errors.Is(err, errAssigneeReceiptExpired)
+	case record.OutboxKindDispatchStatus, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindDesignGatesPublish:
@@ -1932,9 +1955,17 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
+const assigneeReceiptWindow = 24 * time.Hour
+
+var errAssigneeReceiptExpired = errors.New("delivery could not be confirmed before the 24-hour Dispatch receipt expired")
+
 func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if r.dispatch == nil {
 		return errors.New("dispatch message executor has no Dispatch client")
+	}
+	key := messageKey(r.dispatchProject, row.ID)
+	if payload.AssigneeDelivery != nil {
+		return r.assigneeMessage(ctx, row, payload, key)
 	}
 	marker := record.MessageMarker(row.ID)
 	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
@@ -1962,7 +1993,6 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 			}
 		}
 	}
-	key := messageKey(r.dispatchProject, row.ID)
 	err = r.dispatch.PostNoticeComment(ctx, row.Issue, payload.RawPost(row.ID), key, artifactRefusal)
 	var noticeRefusal *dispatch.Error
 	if dispatch.NoRoute(err) || (errors.As(err, &noticeRefusal) && noticeRefusal.Code == "NOTICE_ARTIFACT_REFUSAL_INVALID") {
@@ -1978,6 +2008,49 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		}
 	}
 	return fmt.Errorf("post Dispatch comment for %s: %w", row.Issue, err)
+}
+
+func (r *outbox) assigneeMessage(ctx context.Context, row record.OutboxRow, payload record.MessagePost, key string) error {
+	first := payload.AssigneeDelivery.FirstAttemptAt
+	if first == nil {
+		var at time.Time
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			at, err = r.records.KeepAssigneeMessageFirstAttempt(ctx, tx, row.ID, row.LeaseToken, r.now().UTC())
+			return err
+		}); err != nil {
+			return err
+		}
+		first = &at
+	}
+	remaining := first.Add(assigneeReceiptWindow).Sub(r.now())
+	if remaining <= 0 {
+		if payload.AssigneeDelivery.ProjectQuestion && row.LastError != "" {
+			return fmt.Errorf("%w: %s", errAssigneeReceiptExpired, row.LastError)
+		}
+		return errAssigneeReceiptExpired
+	}
+	ctx, cancel := context.WithTimeout(ctx, remaining)
+	defer cancel()
+	if payload.AssigneeDelivery.ProjectQuestion {
+		client, ok := r.dispatch.(dispatch.ProjectUpgradeQuestionWriter)
+		if !ok {
+			return fmt.Errorf("the Dispatch client cannot notify the default assignee of %s", row.Issue)
+		}
+		key := "legion-merge-read-upgrade-20261228153512-" + strings.ToLower(row.Issue)
+		if err := client.PostProjectUpgradeQuestion(ctx, row.Issue, payload.Body, key); err != nil {
+			return fmt.Errorf("post the new-work upgrade question for project %s: %w", row.Issue, err)
+		}
+		return nil
+	}
+	client, ok := r.dispatch.(dispatch.IssueAssigneeMessenger)
+	if !ok {
+		return fmt.Errorf("the Dispatch client cannot notify the assignee of %s", row.Issue)
+	}
+	if err := client.PostIssueMessageForAssignee(ctx, row.Issue, payload.Posted(row.ID), key); err != nil {
+		return fmt.Errorf("post the assignee message for %s: %w", row.Issue, err)
+	}
+	return nil
 }
 
 func messageKey(project string, row int64) string {
