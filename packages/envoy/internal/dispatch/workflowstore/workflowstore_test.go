@@ -806,7 +806,7 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 		t.Fatal(err)
 	}
 	want(1, late.ID)
-	if _, err := pool.Exec(ctx, `truncate workflow_tuples, workflow_nodes`); err != nil {
+	if _, err := pool.Exec(ctx, `truncate workflow_plan_cancellation_answers, workflow_tuples, workflow_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	want(0, "")
