@@ -698,9 +698,17 @@ pmdoc_comparison_proxy(
     head_pins = pmdoc_module_pins,
 )
 
-legion_release_modules_repository = use_repo_rule("//bazel/go:module_cache.bzl", "legion_release_modules_repository")
+go_module_cache_repository = use_repo_rule("//bazel/go:module_cache.bzl", "go_module_cache_repository")
 
-legion_release_modules_repository(
+go_module_cache_repository(
     name = "legion_release_modules",
+    module = "packages/daemon",
+    module_files = ["@@//:go_work"],
+    packages = [
+        "./cmd/legion",
+        "./cmd/legiond",
+    ],
+    platform_key = "legion",
     platform_manifest = "//:.github/go-release-targets.json",
+    skeleton = "@@//packages/daemon/cmd/legion:release_import_skeleton",
 )
