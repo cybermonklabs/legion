@@ -79,6 +79,54 @@ describe("the Experiment routes' windows", () => {
     }
   });
 
+  test("both routes give the same result for RFC 3339 offsets and UTC", async () => {
+    using model = experimentModel();
+    const { db } = model;
+    db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    prepared(model, experimentSurface, "g", day.to);
+    db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+    db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[999,3],[1000,7],[1001,11]]')", [
+      ...measured,
+      day.from,
+    ]);
+    mergesRead(model);
+    proofMerged(model, 7, day.from + 1_000);
+
+    const from = "2026-12-26T00:00:00.999750001Z";
+    const to = "2026-12-26T00:00:01.000250001Z";
+    for (const name of ["item", "list"] as const) {
+      const read = routesByName[name];
+      const utc = await read(model, { from, to });
+      expect([utc.status, windowOf(name, utc)]).toEqual([200, { from, to }]);
+      for (const offset of [
+        { from: from.replace("Z", "+00:00"), to: to.replace("Z", "-00:00") },
+        {
+          from: "2026-12-26T05:30:00.999750001+05:30",
+          to: "2026-12-26T05:30:01.000250001+05:30",
+        },
+        {
+          from: "2026-12-26T05:30:00.999750001+05:30",
+          to: "2026-12-25T16:00:01.000250001-08:00",
+        },
+      ]) {
+        expect(await read(model, offset)).toEqual(utc);
+      }
+    }
+  });
+
+  test("both routes name the date and day of an invalid calendar bound", async () => {
+    using model = experimentModel();
+    for (const name of ["item", "list"] as const) {
+      const result = await routesByName[name](model, {
+        from: "2026-02-30T00:00:00+05:30",
+        to: "2026-03-02T00:00:00Z",
+      });
+      expect(result.status).toBe(400);
+      expect(result.body.error?.message).toContain("2026-02-30");
+      expect(result.body.error?.message).toContain("day 30");
+    }
+  });
+
   test("the fractional upper bound includes the stored millisecond just inside it", async () => {
     using model = experimentModel();
     model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
