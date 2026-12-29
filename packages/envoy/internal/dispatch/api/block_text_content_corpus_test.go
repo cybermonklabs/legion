@@ -81,8 +81,6 @@ const (
 	corpusSetAside
 )
 
-// corpusRead is what one text of a corpus reads as: whether blockTextContent cuts it, which count
-// it adds to, the failure it reports, and the error that stops the corpus.
 type corpusRead struct {
 	cut     bool
 	count   corpusCount
@@ -90,9 +88,6 @@ type corpusRead struct {
 	err     error
 }
 
-// readCorpusTexts reads each text on GOMAXPROCS goroutines and answers the reads in the texts'
-// order, so the counts, the failures and the first error are the ones reading them one by one
-// gives.
 func readCorpusTexts(texts []string) []corpusRead {
 	reads := make([]corpusRead, len(texts))
 	var next atomic.Int64

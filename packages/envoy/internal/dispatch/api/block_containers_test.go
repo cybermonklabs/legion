@@ -370,13 +370,18 @@ func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 	t.Parallel()
 	for _, shape := range manyCopiesShapes {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			list, texts := shape.build()
 			markdown := list + "\n"
-			tree, size, err := pmdoc.ParseRenderingWithSize(markdown)
+			size := pmdoc.MeasureDocument(markdown)
 			t.Logf("the document is %d bytes and %d elements (counted %t)", size.Bytes, size.Elements, size.Counted)
 			if size.TooLong() || size.TooHeavy() {
 				t.Fatalf("the document is %d bytes and %d elements (counted %t), past the %d bytes and %d elements one upload may send",
 					size.Bytes, size.Elements, size.Counted, pmdoc.MaxDocumentBytes, pmdoc.MaxDocumentElements)
+			}
+			tree, read, err := pmdoc.ParseRenderingWithSize(markdown)
+			if read != size {
+				t.Fatalf("the one read measures %+v, want %+v, what MeasureDocument measures of the same document", read, size)
 			}
 			nested := footnoteParseReadBy(markdown, "document", true, func(string) (*pmdoc.Node, error) { return tree, err }).Nested
 			parsed := make([]string, len(texts))

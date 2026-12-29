@@ -325,6 +325,7 @@ func TestParseRenderingWithSizeAnswersAsParseRenderingAndMeasureDocument(t *test
 		{"a leading mark and front matter", "\ufeff---\ntitle: x\n---\n\n# a\n"},
 		{"front matter left open", "---\ntitle: x\n\n# a\n"},
 		{"a NUL", "a\x00b\n"},
+		{"a NUL before an underscore", "\x00_x\n"},
 		{"a lone carriage return", "a\rb\n"},
 		{"carriage returns before line feeds", "a\r\nb\r\n"},
 		{"a table whose padding a write refuses", strings.Repeat("| h ", 101) + "|\n" + strings.Repeat("| - ", 101) + "|\n" + strings.Repeat("| x |\n", 101)},
