@@ -150,11 +150,11 @@ _CODEX_ARTIFACT_TESTS = [
     "tests/codex-pruned-install.test.ts",
 ]
 
-_CODEX_SHARED_TESTS = [
-    "tests/codex-shared-faults.test.ts",
-    "tests/codex-shared-server.test.ts",
-    "tests/codex-shared.test.ts",
-]
+_CODEX_SHARED_TESTS = {
+    "bun_test_codex_shared_faults": "tests/codex-shared-faults.test.ts",
+    "bun_test_codex_shared_server": "tests/codex-shared-server.test.ts",
+    "bun_test_codex_shared": "tests/codex-shared.test.ts",
+}
 
 _CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
 
@@ -188,7 +188,7 @@ _CODEX_ROLE_TESTS = {
     ],
 }
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS.values() + _CODEX_PARTITIONS.values() + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -347,15 +347,18 @@ bun_test(
     ],
 )
 
-bun_test(
-    name = "bun_test_codex_shared",
-    size = "small",
-    srcs = _CODEX_SHARED_TESTS,
-    data = _TEST_DATA,
-    script = "test:main",
-    tags = ["cpu:4"],
-    tmpdir_left_empty = True,
-)
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [test_file],
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, test_file in _CODEX_SHARED_TESTS.items()
+]
 
 bun_test(
     name = "bun_test_codex_no_proc",
