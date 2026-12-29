@@ -810,7 +810,7 @@ export function createModUserTurnRouter<Effort>(
     answersPosted: writes.answersPosted,
     async idle() {
       await writes.idle()
-      await receipts?.idle()
+      await receipts?.settle()
     },
     observe(event) {
       if (event.kind === "turn-complete") {

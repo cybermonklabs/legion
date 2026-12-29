@@ -165,7 +165,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     answersPosted: writes.answersPosted,
     async idle() {
       await writes.idle()
-      await receipts?.idle()
+      await receipts?.settle()
     },
     observe() {},
   }

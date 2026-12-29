@@ -243,10 +243,13 @@ test("the ledger settles within its signal though a receipt's send does not retu
   const directory = scratch()
   let reached = 0
   const ledger = writeReceipts(directory, () => undefined)
-  await ledger.serve(() => "ses_a", () => {
-    reached += 1
-    return new Promise<DispatchClient>(() => undefined)
-  })
+  await ledger.serve(
+    () => "ses_a",
+    () => {
+      reached += 1
+      return new Promise<DispatchClient>(() => undefined)
+    },
+  )
   await ledger.promise({ sessionId: "ses_a", commentId: POST, attempt: 1 })
   ledger.written(POST)
   await ledger.settle(AbortSignal.timeout(100))
@@ -280,4 +283,61 @@ test("the rows a replay reports are bounded though no session restores its kept 
   for (let row = 0; row < 12_000; row++) ledger.written(`row-${row}`)
   await ledger.promise({ sessionId: "ses_a", commentId: POST, attempt: 1 })
   expect(ledger.awaiting()).toEqual([POST])
+})
+
+test("a row a kept promise names is held, however many rows a replay reports before a session is served", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch()
+  const kept = writeReceipts(directory, () => undefined)
+  await kept.serve(() => "ses_a", dispatch.dispatch)
+  await kept.promise({ sessionId: "ses_a", commentId: POST, attempt: 1 })
+
+  const replay = writeReceipts(directory, () => undefined)
+  await replay.idle()
+  replay.written(POST)
+  for (let row = 0; row < 12_000; row++) replay.written(`row-${row}`)
+  await replay.serve(() => "ses_a", dispatch.dispatch)
+  await until("the receipt of the row the replay reported first", async () => {
+    await replay.idle()
+    return dispatch.sent.length === 1
+  })
+  expect(dispatch.sent).toEqual([{ id: POST, attempt: 1, actor: "ses_a" }])
+})
+
+test("a restore that ends for a session no longer served does not forget the served session's rows", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch()
+  const kept = writeReceipts(directory, () => undefined)
+  await kept.serve(() => "ses_b", dispatch.dispatch)
+  await kept.promise({ sessionId: "ses_b", commentId: "other", attempt: 1 })
+
+  let serving = "ses_a"
+  const host = writeReceipts(directory, () => undefined)
+  await host.idle()
+  const first = host.serve(() => serving, dispatch.dispatch)
+  serving = "ses_b"
+  host.written(POST)
+  for (let row = 0; row < 1_200; row++) host.written(`row-${row}`)
+  await first
+  await host.promise({ sessionId: "ses_b", commentId: POST, attempt: 1 })
+  await until("the receipt of the row the moved session reported first", async () => {
+    await host.idle()
+    return dispatch.sent.some(({ id }) => id === POST)
+  })
+})
+
+test("serving a session whose restore already runs waits for that restore", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch()
+  const kept = writeReceipts(directory, () => undefined)
+  await kept.serve(() => "ses_b", dispatch.dispatch)
+  await kept.promise({ sessionId: "ses_b", commentId: POST, attempt: 1 })
+
+  let serving = "ses_a"
+  const host = writeReceipts(directory, () => undefined)
+  await host.serve(() => serving, dispatch.dispatch)
+  serving = "ses_b"
+  host.written("a row of the session this host moved to")
+  await host.serve(() => serving, dispatch.dispatch)
+  expect(host.awaiting()).toEqual([POST])
 })

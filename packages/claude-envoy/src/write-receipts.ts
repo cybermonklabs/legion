@@ -24,7 +24,7 @@ export interface WriteReceipts {
   written(commentId: string): void
   retry(): void
   idle(): Promise<void>
-  settle(signal: AbortSignal): Promise<void>
+  settle(signal?: AbortSignal): Promise<void>
 }
 
 const RECEIPT_TIMEOUT_MS = USER_TURN_ACCEPT_TIMEOUT_MS.comment
@@ -34,6 +34,8 @@ const WRITTEN_POSTS_MAX = 1_000
 const REPLAYED_ROWS_MAX = 10_000
 
 const SETTLE_PACE_MS = 20
+
+const SETTLE_LAST_MS = 2_000
 
 const RETRY_FIRST_MS = 1_000
 
@@ -47,6 +49,8 @@ const FINAL_REFUSALS: Readonly<Record<string, true>> = {
 }
 
 const RECORD_SUFFIX = ".json"
+
+const ATTEMPT_MARK = "#"
 
 export const PROMISED_SUFFIX = ".promised"
 
@@ -84,6 +88,8 @@ function refusedForGood(error: unknown): boolean {
 export function writeReceipts(stateDirectory: string, warn: (text: string) => void): WriteReceipts {
   const open = new Map<string, OpenReceipt>()
   const rows = new Set<string>()
+  const heldRows = new Set<string>()
+  const promisedIds = new Set<string>()
   const sending = new Set<string>()
   const saving = new Set<string>()
   const pending = new Set<Promise<void>>()
@@ -91,7 +97,8 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
   let retryMs = RETRY_FIRST_MS
   let later: ReturnType<typeof setTimeout> | undefined
   let restoredFor: string | undefined
-  let restoring: string | undefined
+  let running: { readonly sessionId: string; readonly done: Promise<void> } | undefined
+  let learnt = false
 
   const track = (work: Promise<void>): Promise<void> => {
     pending.add(work)
@@ -102,11 +109,23 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
     return work
   }
 
+  const seenRow = (commentId: string): boolean => rows.has(commentId) || heldRows.has(commentId)
+
+  const remember = (commentId: string): void => {
+    if (promisedIds.has(commentId)) {
+      heldRows.add(commentId)
+      return
+    }
+    const sessionId = serving?.sessionId()
+    const settled = learnt && sessionId !== undefined && sessionId === restoredFor
+    rememberBounded(rows, commentId, settled ? WRITTEN_POSTS_MAX : REPLAYED_ROWS_MAX)
+  }
+
   const keep = (promised: PromisedReceipt, kept: boolean): string => {
     const key = JSON.stringify([promised.sessionId, promised.commentId, promised.attempt])
     const held = open.get(key)
     if (held === undefined) {
-      open.set(key, { promised, seen: rows.has(promised.commentId), kept })
+      open.set(key, { promised, seen: seenRow(promised.commentId), kept })
     } else if (kept) held.kept = true
     return key
   }
@@ -245,25 +264,61 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
     }
   }
 
+  const learnPromised = async (): Promise<void> => {
+    const turns = join(stateDirectory, "turns")
+    let entries: string[]
+    try {
+      entries = await readdir(turns)
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT")) return
+      throw error
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith(PROMISED_SUFFIX)) continue
+      const names = await readdir(join(turns, entry)).catch(() => [] as string[])
+      for (const name of names) {
+        if (!name.endsWith(RECORD_SUFFIX)) continue
+        const attempt = decodeURIComponent(name.slice(0, -RECORD_SUFFIX.length))
+        const mark = attempt.lastIndexOf(ATTEMPT_MARK)
+        if (mark > 0) promisedIds.add(attempt.slice(0, mark))
+      }
+    }
+  }
+
   const followServed = (): Promise<void> => {
     const sessionId = serving?.sessionId()
-    if (sessionId === undefined || sessionId === restoredFor || sessionId === restoring) {
-      return Promise.resolve()
-    }
-    restoring = sessionId
-    return track(
+    if (sessionId === undefined || sessionId === restoredFor) return Promise.resolve()
+    if (running?.sessionId === sessionId) return running.done
+    const done = track(
       restore(sessionId)
         .catch((error: unknown) => {
           warn(`could not read this session's kept write receipts — ${messageFor(error)}`)
         })
         .finally(() => {
-          if (restoring === sessionId) restoring = undefined
+          if (running?.sessionId !== sessionId) return
+          running = undefined
           restoredFor = sessionId
           trimBounded(rows, WRITTEN_POSTS_MAX)
           retry()
         }),
     )
+    running = { sessionId, done }
+    return done
   }
+
+  void track(
+    learnPromised()
+      .catch((error: unknown) => {
+        warn(`could not read the write receipts this host keeps — ${messageFor(error)}`)
+      })
+      .finally(() => {
+        learnt = true
+        for (const commentId of promisedIds) {
+          if (!rows.delete(commentId)) continue
+          heldRows.add(commentId)
+        }
+      }),
+  )
 
   const idleOnce = async (): Promise<void> => {
     while (pending.size > 0) await Promise.allSettled(pending)
@@ -286,9 +341,7 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
       return [...posts]
     },
     written(commentId) {
-      const sessionId = serving?.sessionId()
-      const settled = sessionId !== undefined && sessionId === restoredFor
-      rememberBounded(rows, commentId, settled ? WRITTEN_POSTS_MAX : REPLAYED_ROWS_MAX)
+      remember(commentId)
       void followServed()
       for (const receipt of open.values()) {
         if (receipt.promised.commentId === commentId) receipt.seen = true
@@ -297,7 +350,8 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
     },
     retry: () => retry(),
     idle: idleOnce,
-    async settle(signal) {
+    async settle(given) {
+      const signal = given ?? AbortSignal.timeout(SETTLE_LAST_MS)
       const ended = Promise.withResolvers<void>()
       if (signal.aborted) ended.resolve()
       else signal.addEventListener("abort", () => ended.resolve(), { once: true })

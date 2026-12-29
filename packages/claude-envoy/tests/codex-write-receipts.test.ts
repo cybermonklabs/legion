@@ -72,6 +72,7 @@ interface StandInDispatch {
   readonly accepts: { readonly resource: string; readonly input: Record<string, unknown> }[]
   readonly receipts: { readonly id: string; readonly attempt: number; readonly input: unknown }[]
   readonly failures: Error[]
+  readonly hang: { on: boolean }
   readonly dispatch: () => Promise<DispatchClient>
 }
 
@@ -104,7 +105,17 @@ function standInDispatch(promises: boolean, body = BODY): StandInDispatch {
       return { body: BODY, delivery: "steer", comment_id: id, attempt, write_receipt: "written" }
     },
   } as unknown as DispatchClient
-  return { accepts, receipts, failures, dispatch: async () => client }
+  const hang = { on: false }
+  return {
+    accepts,
+    receipts,
+    failures,
+    hang,
+    dispatch: async () => {
+      if (hang.on) await new Promise(() => undefined)
+      return client
+    },
+  }
 }
 
 async function codexHost(
@@ -530,3 +541,20 @@ test("a receipt that fails as the thread ends is sent again before its follower 
     host.stop()
   }
 })
+
+test("the router's idle returns though a receipt's send does not", async () => {
+  const directory = scratch()
+  const write = await rollout(directory)
+  const dispatch = standInDispatch(true)
+  const host = await codexHost(directory, dispatch)
+  try {
+    await host.route(postFrame())
+    dispatch.hang.on = true
+    await write(queuedRow("post-row", BODY))
+    await host.read()
+    await host.idle()
+    expect(dispatch.receipts).toEqual([])
+  } finally {
+    host.stop()
+  }
+}, 20_000)
