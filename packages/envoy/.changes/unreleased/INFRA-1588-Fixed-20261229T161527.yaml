@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar reads the words it wrote before it leaves a comment or a message out, so it keeps the ones whose words the request gives."
+time: 2026-12-29T16:15:27Z
+custom:
+  Issue: INFRA-1588

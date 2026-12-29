@@ -738,22 +738,27 @@ func TestTheSameWordsToSeveralAgentsAreOneBroadcastRow(t *testing.T) {
 	for name, tc := range map[string]struct {
 		issues []string
 		yes    []string
+		ways   map[string]string
 		want   []string
 	}{
-		"agents on no issue": {nil, nil, []string{
+		"agents on no issue": {nil, nil, nil, []string{
 			`dispatch_send_to_agent {"body":"` + body + `","delivery":"aside","sessions":["ses-ops-a","ses-ops-b"]}`}},
-		"agents on an issue": {[]string{"DEMO-6"}, []string{"on:send:ses-ops-a:DEMO-6", "on:send:ses-ops-b:DEMO-6"}, []string{
+		"one agent is steered": {nil, nil, map[string]string{"val:send:ses-ops-b:delivery": "steer"}, []string{
+			`dispatch_send_to_agent {"body":"` + body + `","delivery":"steer","sessions":["ses-ops-a","ses-ops-b"]}`}},
+		"agents on an issue": {[]string{"DEMO-6"}, []string{"on:send:ses-ops-a:DEMO-6", "on:send:ses-ops-b:DEMO-6"}, nil, []string{
 			`dispatch_send_to_agent {"body":"` + body + `","delivery":"aside","issue":"DEMO-6","session":"ses-ops-a"}`,
 			`dispatch_send_to_agent {"body":"` + body + `","delivery":"aside","issue":"DEMO-6","session":"ses-ops-b"}`}},
 	} {
 		var notes []string
+		ways := map[string]string{"val:send:ses-ops-a:delivery": "aside", "val:send:ses-ops-b:delivery": "aside"}
+		maps.Copy(ways, tc.ways)
 		agents := []Agent{
 			{ID: "ses-ops-a", Title: "Deploy watcher", Role: "deploy", State: "live", Issues: tc.issues},
 			{ID: "ses-ops-b", Title: "Release runner", Role: "release", State: "live", Issues: tc.issues},
 		}
 		source := scripted{issues: board(demo("DEMO-6", nil)), agents: map[string][]Agent{"": agents}, notes: &notes, bodies: bodies,
 			yes:     yesTo(append([]string{"op:send", "only:send", "pick:send:ses-ops-a", "pick:send:ses-ops-b"}, tc.yes...)...),
-			choices: map[string]string{"val:send:ses-ops-a:delivery": "aside", "val:send:ses-ops-b:delivery": "aside"}}
+			choices: ways}
 		got := calls(t, source, Request{Words: "tell the deploy watcher and the release runner on DEMO-6 that the deploy is frozen", Project: "DEMO"})
 		slices.Sort(got)
 		if !slices.Equal(got, tc.want) {
@@ -877,8 +882,11 @@ func TestWordsThatMustBeLookedUpAreLeftOutWithALine(t *testing.T) {
 	}{
 		"a message that must be looked up, on its own": {1, false,
 			[]string{"I would have to look that up first, and I cannot look things up yet. What should the message to Triage agent say?"}, ""},
-		"an unsure judgment": {0.4, false,
+		"a clear judgment": {0.8, false,
 			[]string{"I would have to look that up first, and I cannot look things up yet. What should the message to Triage agent say?"}, ""},
+		// Words are left out only on a clear judgment: an unsure one left out messages whose words
+		// the request gave, which is worse than sending them.
+		"an unsure judgment": {0.4, false, []string{message}, ""},
 		"beside another change": {1, true, []string{`dispatch_issue_update {"issue":"DEMO-6","priority":1}`},
 			"Left out: the message to Triage agent, since I would have to look up what it says first; ask me that, then I can post it"},
 		"words the request holds": {0.1, false, []string{message}, ""},

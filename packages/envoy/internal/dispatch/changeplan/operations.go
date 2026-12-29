@@ -363,15 +363,21 @@ func (p *planner) words(asked intent) error {
 	if err != nil {
 		return err
 	}
-	if picked, err = p.lookups(picked); err != nil {
-		return err
-	}
 	if len(picked) == 0 {
 		return nil
 	}
 	bodies, err := p.writeBodies(picked, found)
 	if err != nil {
 		return err
+	}
+	if picked, err = p.lookups(picked, bodies); err != nil {
+		return err
+	}
+	if err := p.plannedTexts(picked); err != nil {
+		return err
+	}
+	if len(picked) == 0 {
+		return nil
 	}
 	kept, needs, err := p.settle(asked, picked, found, bodies)
 	if err != nil {
@@ -403,24 +409,36 @@ func (p *planner) words(asked intent) error {
 	return nil
 }
 
-// broadcastKey names the messages one broadcast can carry: the same words, sent the same way, to
-// agents that work on no issue. A message on an issue is posted on that issue, so it stays a row of
-// its own.
-func broadcastKey(c chosen, found answers, bodies map[string]string) (string, bool) {
+// broadcastKey names the messages one broadcast can carry: the same words to agents that work on
+// no issue. A message on an issue is posted on that issue, so it stays a row of its own.
+func broadcastKey(c chosen, _ answers, bodies map[string]string) (string, bool) {
 	if c.action.id != "send" || c.target.issue != "" {
 		return "", false
 	}
-	return found.pick("val:send:"+c.target.id+":delivery") + "\x00" + bodies[c.id()], true
+	return bodies[c.id()], true
 }
+
+// deliveryOrder reads how far a delivery breaks into the agent's work: a steer stops it, an aside
+// waits for a break in it, and a BTW is answered apart from it.
+var deliveryOrder = map[string]int{"btw": 0, "aside": 1, "steer": 2}
 
 // broadcast plans one row for the same words to several agents at once. Dispatch sends a copy to
 // each of them and keeps the send in the deployment's list of broadcasts.
+//
+// One send carries one delivery. The words are the same for every agent of the group, so the way
+// they reach each agent comes from the request, not from the agent: where the judgments differ,
+// the row takes the one that breaks furthest into the work, since words that must stop one agent
+// must stop the others too.
 func (p *planner) broadcast(group []chosen, found answers, bodies map[string]string, needs map[string][]int) error {
 	sessions := make([]string, 0, len(group))
 	var waits []int
+	delivery := ""
 	for _, c := range group {
 		sessions = append(sessions, c.target.id)
 		waits = append(waits, needs[c.id()]...)
+		if way := found.pick("val:send:" + c.target.id + ":delivery"); deliveryOrder[way] >= deliveryOrder[delivery] {
+			delivery = way
+		}
 	}
 	slices.Sort(waits)
 	waits = slices.Compact(waits)
@@ -431,7 +449,7 @@ func (p *planner) broadcast(group []chosen, found answers, bodies map[string]str
 		return err
 	}
 	return p.change("dispatch_send_to_agent", map[string]any{"sessions": sessions,
-		"delivery": found.pick("val:send:" + group[0].target.id + ":delivery"), "body": bodies[group[0].id()]}, waits...)
+		"delivery": delivery, "body": bodies[group[0].id()]}, waits...)
 }
 
 // picks asks whether the request asks for each offered comment and message, one decision batch at a
@@ -528,11 +546,15 @@ func agentNames(agents map[string]any) []string {
 // name a list, a count or a state that somebody must look up in Dispatch first. The bar cannot
 // look things up yet, and words it invented would be worse than none, so it says what it would
 // have to look up and asks the person for it.
-func (p *planner) lookups(picked []chosen) ([]chosen, error) {
+//
+// The judgment reads the text the bar wrote, not the request alone: a text that had to look
+// something up says a fact that the request never gave, or leaves a blank for somebody to fill.
+func (p *planner) lookups(picked []chosen, bodies map[string]string) ([]chosen, error) {
 	if len(picked) == 0 {
 		return picked, nil
 	}
-	state := map[string]any{}
+	texts := map[string]any{}
+	state := map[string]any{"texts": texts}
 	questions := map[string]agentloop.Question{}
 	for _, c := range picked {
 		group, _ := state[c.action.group].(map[string]any)
@@ -541,7 +563,8 @@ func (p *planner) lookups(picked []chosen) ([]chosen, error) {
 			state[c.action.group] = group
 		}
 		group[c.target.id] = c.target.about
-		questions["lookup:"+c.id()] = noul("To write %s that `request` asks for, must somebody first look up in the issue tracker facts that `request` does not give, such as which issues are in a state, how many there are, who holds one, or what one says? Answer no when the request gives the words themselves, or when the words only pass on what the request already says.", c.action.name(c.target))
+		texts[c.target.id] = bodies[c.id()]
+		questions["lookup:"+c.id()] = noul("Read the words of `texts.%s`, which the bar wrote for %s. Do they give a fact that `request` never gave, which somebody must read out of the issue tracker first: which issues are in a state, how many there are, who holds one, or what somebody wrote? Answer yes also when the words leave a blank, a placeholder or a list for somebody to fill in, or tell the reader to go and look it up. Answer no when the words only pass on what `request` says.", c.target.id, c.action.name(c.target))
 	}
 	found, err := p.decideAll(state, questions)
 	if err != nil {
@@ -549,7 +572,7 @@ func (p *planner) lookups(picked []chosen) ([]chosen, error) {
 	}
 	kept := make([]chosen, 0, len(picked))
 	for _, c := range picked {
-		if found["lookup:"+c.id()].Noul <= perhaps {
+		if found["lookup:"+c.id()].Noul < likely {
 			kept = append(kept, c)
 			continue
 		}
@@ -1083,5 +1106,14 @@ func (p *planner) writeBodies(picked []chosen, found answers) (map[string]string
 			return nil, ask("What should %s say?", c.action.name(c.target))
 		}
 	}
-	return bodies, p.source.Note(p.ctx, "Planned "+counted(len(picked), "text"))
+	return bodies, nil
+}
+
+// plannedTexts says how many comments and messages the plan holds, after the ones whose words the
+// bar could not write are left out, so the count says what the person gets.
+func (p *planner) plannedTexts(picked []chosen) error {
+	if len(picked) == 0 {
+		return nil
+	}
+	return p.source.Note(p.ctx, "Planned "+counted(len(picked), "text"))
 }
