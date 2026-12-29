@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"os/exec"
 	"slices"
@@ -14,6 +16,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
+
+func untouchedCommand() subcommand {
+	command := newSubcommand("untouched", "Checks recorded ci-ok evidence from a merge group or staging push: every failed job must be a test leg whose failed-target file explains it, and the group's change must reach none of its failed targets (mergebot.FindCause).\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
+		collectUntouched, checkUntouched)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.Int64Var(&o.run, "run", 0, "the merge-group or staging workflow run id")
+		fs.Int64Var(&o.self, "self", 0, "ci-ok's own check run id (job.check_run_id), left out of the run's jobs")
+		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
+		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
+		fs.BoolVar(&o.staging, "staging", false, "the run is the merge bot's staging push, whose verdict is ci-ok")
+	}
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if o.run <= 0 {
+			return errors.New("--run is required")
+		}
+		if o.self <= 0 || o.base == "" {
+			return errors.New("untouched requires --self and --base")
+		}
+		return nil
+	}
+	return command
+}
 
 type untouchedRecord struct {
 	Repo          string                     `json:"repo"`

@@ -1,10 +1,8 @@
 package api
 
 import (
-	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
@@ -22,28 +20,6 @@ type deliveryMeasuresResponse struct {
 	Targets     measures.Targets               `json:"targets"`
 	Status      measures.Status                `json:"status"`
 	Freshness   delivery.DeliveryFreshnessView `json:"freshness"`
-}
-
-func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	query := r.URL.Query()
-	from, to, err := parseDeliveryWindow(query)
-	if err != nil {
-		writeError(w, r, apicode.InvalidQuery, err.Error())
-		return
-	}
-	settings, ok := s.deliverySettings(w, r)
-	if !ok {
-		return
-	}
-	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query, false)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, deliveryMeasuresCompute(settings, population, from, to, s.clock().Now().UTC()))
 }
 
 func (d deliveryDerived) measuresPRs() []measures.PR {

@@ -88,6 +88,7 @@ type issueCreateArm struct {
 	front                     *issueCreateDispatchFront
 	controllerOnly            bool
 	selectionOnly             bool
+	controllerSessionMaxAge   time.Duration
 }
 
 type issueCreateLive struct {
@@ -212,7 +213,8 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 			repository: burstableLiveRepository.String(), branch: firstMessagePodRepository.branch})
 		architect = r.token(issue, claim.RoleArchitect)
 	case issue != "":
-		seedFirstMessagePod(t, r, issue)
+		r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue.",
+			repository: burstableLiveRepository.String(), branch: firstMessagePodRepository.branch})
 		implementer, architect = r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleArchitect)
 		seedFirstMessagePlan(t, r, issue, implementer)
 		seedIssueCreateArchitect(t, r, issue, architect)
@@ -228,6 +230,9 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	}
 	configureKindPodModel(t, r, client, standin.url, "issue-create", arm.modelFiles...)
 
+	if arm.controllerSessionMaxAge > 0 {
+		r.cfg.ControllerSessionMaxAge = arm.controllerSessionMaxAge
+	}
 	o := r.overrides()
 	o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.environ = issueCreateDaemonIdentity(o.environment(), in.broker.URL, in.exchangeTokenFile)

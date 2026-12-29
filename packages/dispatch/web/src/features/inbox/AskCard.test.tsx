@@ -219,6 +219,47 @@ test("a read of the thread asked before a changed answer landed does not put bac
   }
 });
 
+test("a changed answer keeps the null document of the ask's read in the thread it holds", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk({ question_document: null });
+  const secondAnswer: AskAnswer = {
+    at: "2026-10-08T02:00:00Z",
+    selected: ["Hold"],
+    text: null,
+    user: "alice",
+  };
+  const after = answeredAsk({ answer: secondAnswer });
+  const refreshed = Promise.withResolvers<AskRead>();
+  answerAskAnswers().mockResolvedValue(after);
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={before}
+      getAskThread={() => refreshed.promise}
+      initialThread={thread({ ...before, question_document: "the-document" })}
+    />
+  );
+  try {
+    expect(
+      queryClient.getQueryData<AskRead>(["ask-thread", before.id])?.ask.question_document
+    ).toBe("the-document");
+    await user.click(await view.findByRole("button", { name: "Change answer" }));
+    await user.click(await view.findByRole("radio", { name: "Hold" }));
+    await user.clear(view.getByLabelText("Your answer"));
+    await user.click(view.getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(view.getByText("Show 1 earlier answer")).toBeTruthy());
+    expect(
+      queryClient.getQueryData<AskRead>(["ask-thread", before.id])?.ask.question_document
+    ).toBeNull();
+
+    await act(async () => {
+      refreshed.resolve(thread({ ...after, question_document: null }, [firstAnswer, secondAnswer]));
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  } finally {
+    view.unmount();
+  }
+});
+
 function UnseededThreadRead({ id }: { id: string }): ReactNode {
   useQuery(askThreadQuery(id));
   return null;
@@ -1759,8 +1800,8 @@ test("Define is offered over a selection from an open ask's question into its fi
     const question = await view.findByText(openQuestion.question);
     const threadElement = view.getByTestId("thread-ask-1");
     const option = view.getByText("Ship");
-    expect(precedes(question, threadElement)).toBe(true);
-    expect(precedes(threadElement, option)).toBe(true);
+    expect(precedes(question, option)).toBe(true);
+    expect(precedes(option, threadElement)).toBe(true);
     await expectDefineOffered(view, question, option, option.childNodes.length);
   } finally {
     view.unmount();
@@ -1965,6 +2006,38 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
     await user.click(send);
     await act(async () => out.resolve(answeredAsk()));
     await waitFor(() => expect(send).not.toBeInTheDocument());
+    expect(view.getByTestId("document-ask-block")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("keyboard Send from a decision option outside Inbox hands focus back to its block", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const send = answerAskAnswers().mockReturnValue(out.promise);
+  const { view } = renderCard(
+    <KeymapProvider>
+      <div data-testid="document-ask-block" tabIndex={-1}>
+        <AskCard
+          ask={open}
+          frame="block"
+          getAskThread={async () => thread(open)}
+          initialThread={thread(open)}
+          onAnswered={() => {}}
+        />
+      </div>
+    </KeymapProvider>
+  );
+  try {
+    const choice = await view.findByRole("radio", { name: "Ship" });
+    await user.click(choice);
+    expect(choice).toHaveFocus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await act(async () => out.resolve(answeredAsk()));
+    await waitFor(() => expect(choice).not.toBeInTheDocument());
     expect(view.getByTestId("document-ask-block")).toHaveFocus();
   } finally {
     view.unmount();

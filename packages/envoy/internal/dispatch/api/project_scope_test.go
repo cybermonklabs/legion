@@ -23,8 +23,8 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 
 	t.Run("a mutating row with no class fails this walk", func(t *testing.T) {
 		undecidable := served.undecidableWrites([]apiRoute{
-			{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/widgets", Auth: authAny}},
-			{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets", Auth: authAny}},
+			{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: callerRule{Kind: callerSignedIn}}},
+			{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: callerRule{Kind: callerSignedIn}}},
 		})
 		if len(undecidable) != 1 || !strings.HasPrefix(undecidable[0], "POST /api/v1/widgets:") {
 			t.Fatalf("the walk answered %q, want the unclassed POST named and the GET left alone", undecidable)
@@ -33,7 +33,7 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 
 	t.Run("a project row whose address names no object fails it too", func(t *testing.T) {
 		undecidable := served.undecidableWrites([]apiRoute{
-			{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint", Auth: authAny, Scope: scopeProject}},
+			{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint", Caller: callerRule{Kind: callerSignedIn}, Scope: scopeProject}},
 		})
 		if len(undecidable) != 1 || !strings.Contains(undecidable[0], "names no object") {
 			t.Fatalf("the walk answered %q, want the unresolvable project row named", undecidable)
@@ -42,37 +42,36 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 }
 
 // The controller rule stands in for the settings scope alone, on a write of the one project a row
-// addresses: register refuses a table where a route, or an authority rule, names it on a GET, on a
-// write of any other class, or beside scopes that are not exactly settings. The table as it
-// stands names it nowhere else, and each misplaced row below is named while the two placed rows
-// are not.
+// addresses: register refuses a table where a route's caller rule (callerSettingsOrController,
+// whose scopes are settings) or an authority rule names it on a GET or on a write of any other
+// class, and an authority rule that names it beside scopes that are not exactly settings. The
+// table as it stands names it nowhere else, and each misplaced row below is named while the two
+// placed rows are not.
 func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
 	t.Parallel()
 	if faults := controllerRuleFaults((&server{deps: Deps{TestHooksEnabled: true}}).routes()); len(faults) > 0 {
 		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
 	}
-	project := func(method, pattern string, scopes routeScopeSet) routeRow {
-		return routeRow{Method: method, Pattern: pattern, Scope: scopeProject, ProjectOf: projectPathProject, OAuthScopes: scopes}
+	project := func(method, pattern string) routeRow {
+		return routeRow{Method: method, Pattern: pattern, Scope: scopeProject, ProjectOf: projectPathProject}
 	}
 	routeLevel := func(row routeRow) apiRoute {
-		row.OAuthAlternative = controllerRule
+		row.Caller = callerRule{Kind: callerSettingsOrController}
 		return apiRoute{routeRow: row}
 	}
 	fieldLevel := func(row routeRow, scopes routeScopeSet) apiRoute {
 		row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "member"}, Scopes: scopes, Alternative: controllerRule}}
 		return apiRoute{routeRow: row}
 	}
-	deployment := project(http.MethodPut, "/api/v2/projects/{key}/deployment-wide", settingsScope)
+	deployment := project(http.MethodPut, "/api/v2/projects/{key}/deployment-wide")
 	deployment.Scope, deployment.ProjectOf = scopeDeployment, projectPathNone
 	routes := []apiRoute{
-		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/placed", settingsScope)),
-		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/placed-member", nil), settingsScope),
-		routeLevel(project(http.MethodGet, "/api/v2/projects/{key}/a-read", settingsScope)),
+		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/placed")),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/placed-member"), settingsScope),
+		routeLevel(project(http.MethodGet, "/api/v2/projects/{key}/a-read")),
 		routeLevel(deployment),
-		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/person", v2PersonScope)),
-		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/settings-and-person", routeScopeSet{model.ScopeSettings, model.ScopePerson})),
-		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/no-scope", nil)),
-		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/person-member", nil), v2PersonScope),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/person-member"), v2PersonScope),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/settings-and-person-member"), routeScopeSet{model.ScopeSettings, model.ScopePerson}),
 		fieldLevel(deployment, settingsScope),
 	}
 	var named []string
@@ -82,10 +81,8 @@ func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) 
 	if want := []string{
 		"GET /api/v2/projects/{key}/a-read",
 		"PUT /api/v2/projects/{key}/deployment-wide",
-		"PUT /api/v2/projects/{key}/person",
-		"PUT /api/v2/projects/{key}/settings-and-person",
-		"PUT /api/v2/projects/{key}/no-scope",
 		"PATCH /api/v2/projects/{key}/person-member member",
+		"PATCH /api/v2/projects/{key}/settings-and-person-member member",
 		"PUT /api/v2/projects/{key}/deployment-wide member",
 	}; !slices.Equal(named, want) {
 		t.Fatalf("controllerRuleFaults named %q, want %q", named, want)

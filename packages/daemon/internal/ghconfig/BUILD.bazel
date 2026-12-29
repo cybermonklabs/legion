@@ -19,11 +19,11 @@ go_library(
 
 go_test(
     name = "ghconfig_test",
+    size = "small",
     srcs = [
         "bundle_test.go",
         "ghconfig_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghconfig/ghconfig_test.tsv",
     embed = [":ghconfig"],
     tags = ["x86_64"],
     tools = ["gh"],  # keep

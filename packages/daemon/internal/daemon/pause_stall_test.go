@@ -5,47 +5,26 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
-	t.Parallel()
-	rig := newBackstopRig(t)
-	stopped := rig.claim(claim.RoleImplementer, "LEGION-218", backstopBound+time.Hour, true)
-	stopped.State, stopped.SuspendedBy, stopped.Locator = supervise.StateSuspended, supervise.SuspendedByReleased, nil
-	claims := rig.supervising(stopped)
-
-	rig.sweep(claims)
-	rig.settled(stopped)
-
-	if told := rig.reported(); told != 0 {
-		t.Fatalf("the machines' reports = %d, want none: an agent the pause stopped is in no turn, so no owner is told of a stall", told)
-	}
-	if notices := rig.notices(stopped.Issue); len(notices) != 0 {
-		t.Fatalf("notices = %+v, want nobody told of a stall", notices)
-	}
-	if resumes := rig.resumes(stopped.Token); len(resumes) != 0 {
-		t.Fatalf("resumes = %d, want the agent the pause stopped left alone", len(resumes))
-	}
-}
-
 func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	flag := &orderPause{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused}, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
 	pause := openLegionPause(t, rig.pool, podUpdateStart.Add(time.Minute))
-	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(time.Minute))
-	rig.handle(claim.RoleImplementer, supervise.RequestSuspend{
-		Claim: rig.tokens[claim.RoleImplementer], By: supervise.SuspendedByReleased, Reason: "the project is paused",
+	flag.id.Store(pause)
+	rig.handle(claim.RoleImplementer, supervise.RequestEnd{
+		Claim: rig.tokens[claim.RoleImplementer], Pause: pause, Reason: "the project is paused",
 	})
 	rig.awaitClaim(claim.RoleImplementer, "the pause's stop to let its process go", func(c supervise.Claim) bool {
-		return c.State == supervise.StateSuspended && c.Locator == nil
+		return c.State == supervise.StateQueued && c.Locator == nil
 	})
 
 	rig.clockAt(podUpdateBound.Add(time.Hour))
@@ -63,37 +42,53 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	}
 }
 
-func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing.T) {
+func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
 	t.Parallel()
-	r := newPauseDaemonRig(t, nil)
-	r.o.orphanSweep = 200 * time.Millisecond
-	issue := r.issue(1)
-	architect := r.token(issue, claim.RoleArchitect)
-	running := inPodRound(r.running(issue, claim.RoleArchitect, supervise.StateIdle), r.clock.Now().Add(-time.Minute))
-	r.seed(r.root(issue, phase.Implementing), running)
-	r.rt.ScriptIssuePod(issue, running.Locator.Sandbox.PodUID)
-	trace := r.traced()
-	r.boot()
-	r.pauseProject()
-	r.awaitState(architect, supervise.StateSuspended, "the pause stops the architect")
-	r.advanceTicked(trace, pauseRigPodUpdateGrace+time.Minute)
-	if n := r.replacedPods(issue); n != 0 || !r.openPodHold(issue) {
-		t.Fatalf("paused pod: replacements=%d, held=%t; want none and a standing hold", n, r.openPodHold(issue))
-	}
-	before := len(r.rt.launchesOf(architect))
-	r.resumeProject()
-	r.advanceTicked(trace, pauseRigPodUpdateGrace+time.Minute)
-	testwait.Eventually(t, "the architect-only pod's open round to replace its clean disk after the resume", func() bool {
-		return r.replacedPods(issue) == 1 && !r.openPodHold(issue)
+	t.Run("through a process", func(t *testing.T) {
+		flag := &orderPause{}
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused}, readyWorker(claim.RoleImplementer))
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.settleAll()
+		entered := false
+		rig.rt.HoldReplacePod(func() {
+			rig.rt.HoldReplacePod(nil)
+			entered = true
+			flag.id.Store(1)
+		})
+		testwait.Eventually(t, "the replacement to reach its last word", func() bool {
+			rig.tick()
+			return entered
+		})
+		if refused, made := len(rig.rt.CallsOf("ReplacePodNotDue")), len(rig.replacements()); refused != 1 || made != 0 {
+			t.Fatalf("the last word refused %d replacements and made %d, want one refusal and no replacement", refused, made)
+		}
+		rig.wantRefusedUnderTurn(backgroundNotDueLine, "a project's pause holds the pod")
 	})
-	if got := len(r.rt.launchesOf(architect)); got != before {
-		t.Fatalf("the resume or round launched the architect %d times, want none", got-before)
-	}
-	reads := r.rt.CallsOf("PodWorkspaceWork")
-	if len(reads) == 0 || !reads[0].AllHeads {
-		t.Fatalf("disk reads = %+v, want the round's read before its replacement to read every head", reads)
-	}
-	if c := r.claim(architect); c.UpdateRound != "" {
-		t.Fatalf("the architect still records round %q after the replacement", c.UpdateRound)
-	}
+
+	t.Run("by issue", func(t *testing.T) {
+		flag := &orderPause{}
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused},
+			releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
+		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+		entered := false
+		rig.rt.HoldReplaceIssuePod(func() {
+			rig.rt.HoldReplaceIssuePod(nil)
+			rig.awaitPosted(claim.RoleImplementer)
+			rig.awaitPosted(claim.RoleTester)
+			entered = true
+			flag.id.Store(1)
+		})
+		testwait.Eventually(t, "the replacement by issue to reach its last word", func() bool {
+			rig.tick()
+			return entered
+		})
+		if refused, made := len(rig.rt.CallsOf("ReplaceIssuePodNotDue")), len(rig.issueReplacements()); refused != 1 || made != 0 {
+			t.Fatalf("the last word refused %d issue replacements and made %d, want one refusal and no replacement", refused, made)
+		}
+		rig.wantRefusedUnderTurn("supervise: this update round's replacement by issue was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
+			"a project's pause holds the pod")
+	})
 }

@@ -23,11 +23,11 @@ case	request	reader	verdict	slice
 2	GET /api/v1/comments/{id}/blocks (a comment on the private project's document)	bob	hidden	E1
 2	GET /api/v1/comments/{id}/history (a comment on the private project's document)	bob	hidden	E1
 2	GET /api/v2/asks/{id} (an ask on the private project's document)	bob	hidden	E1
-3	GET /api/v1/references?to= (the private project's comment)	bob	leaks	9
-3	GET /api/v1/references?from= (the private project's ask)	bob	leaks	9
+3	GET /api/v1/references?to= (the private project's comment)	bob	hidden	INFRA-9882
+3	GET /api/v1/references?from= (the private project's ask)	bob	hidden	INFRA-9882
 3	GET /api/v1/reference-targets?ref= (the private project's message)	bob	hidden	#10346
 3	GET /api/v1/references/questions (the private project's comment)	bob	hidden	E1
-11	GET /api/v1/references?to= (the private project's issue)	bob	leaks	9
+11	GET /api/v1/references?to= (the private project's issue)	bob	hidden	INFRA-9882
 11	GET /api/v1/reference-targets?ref= (the private project's issue)	bob	hidden	#10346
 4	POST /api/v2/definitions (the private project's ask by ask_id)	bob	hidden	#10652
 5	GET /api/v2/asks?project=	bob	hidden	#11411

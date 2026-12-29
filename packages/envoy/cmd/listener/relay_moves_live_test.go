@@ -39,6 +39,15 @@ func pacedMoveListenerBinary(t *testing.T) string {
 	}})
 }
 
+func pacedPullListenerBinary(t *testing.T) string {
+	t.Helper()
+	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
+		"main.storeRequestWaitBuild=150s",
+		"main.sessionAckWaitBuild=1h",
+		"main.sessionPullExpiresBuild=" + pacedPullExpires.String(),
+	}})
+}
+
 func startMoveListener(t *testing.T, uri, machine string, held bool, env ...string) *listenertest.Listener {
 	t.Helper()
 	return startMoveListenerOf(t, moveListenerBinary(t), uri, machine, held, env...)
@@ -138,28 +147,16 @@ func TestARunTheBindingGainStartsCountsABindingMove(t *testing.T) {
 }
 
 // With no holder seen, a first bind counts the earlier process's sessions by their consumers:
-// an older consumer and one recreated after the new process started but already delivered from.
-// The recreation follows an unanswered frame, its receipt pause, the session's received alone to
-// the pause's probe, which leaves the frame awaiting its acknowledgement, and RestartAtFloor; the
-// copy after the recreation is answered done. No count of copies is asserted.
+// an older consumer and one created after the new process started but already delivered from.
 func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	const machine, older, recreated = "moves-ended", "ses_moves_ended_older", "ses_moves_ended_recreated"
+	const machine, older, newer = "moves-ended", "ses_moves_ended_older", "ses_moves_ended_newer"
 	a := startMoveListener(t, uri, machine, false)
 	publisher := connectPublisher(t, uri)
 	one := listenertest.StartStandIn(t, testnats.Connect(t, uri), older, listenertest.Done)
-	two := listenertest.StartStandIn(t, testnats.Connect(t, uri), recreated, func(frame listenertest.Frame) []string {
-		switch frame.Number {
-		case 1:
-			return nil
-		case 2:
-			return []string{bus.RelayReplyReceived}
-		}
-		return listenertest.Done(frame)
-	})
+	two := listenertest.StartStandIn(t, testnats.Connect(t, uri), newer, listenertest.Done)
 	registerMoveSession(t, a, older)
-	registerMoveSession(t, a, recreated)
 	a.Control.Await(t, 0, "the older session's relay to start pulling without a delivery", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventPullRequest && event.SessionID == older
 	})
@@ -173,23 +170,17 @@ func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	publish(t, publisher, newEnvelope("agent", "notifications.agent."+recreated, "unanswered until the consumer is recreated"))
-	first := two.Next(t)
-	if probe := two.Next(t); probe.Msg.Reply != first.Msg.Reply {
-		t.Fatalf("the second copy came on reply subject %s, want the probe's resend on the first copy's %s", probe.Msg.Reply, first.Msg.Reply)
-	}
-	if again := two.Next(t); again.Msg.Reply == first.Msg.Reply {
-		t.Fatalf("the copy after the probe's answer came on the probe's reply subject %s, want the recreated consumer's", again.Msg.Reply)
-	}
-	name, _ := bus.SessionConsumerName(recreated)
+	registerMoveSession(t, a, newer)
+	requireFrameOf(t, two, publisher, newer, "the ending process relays the newer session")
+	name, _ := bus.SessionConsumerName(newer)
 	info, err := publisher.JS().ConsumerInfo(bus.Stream, name, natsgo.Context(testwait.Context(t)))
 	if err != nil || !info.Created.After(afterStart) || info.Delivered.Consumer == 0 {
-		t.Fatalf("recreated consumer = %+v, %v; want creation after %s and a delivery", info, err, afterStart)
+		t.Fatalf("newer consumer = %+v, %v; want creation after %s and a delivery", info, err, afterStart)
 	}
 	stopMoveListener(t, a, publisher, machine)
 	releaseFirstBind(t, d)
 	requireFrameOf(t, one, publisher, older, "the first gain relays the older consumer")
-	requireFrameOf(t, two, publisher, recreated, "the first gain relays the newer delivered consumer")
+	requireFrameOf(t, two, publisher, newer, "the first gain relays the newer delivered consumer")
 	requireProcessMoves(t, d, 0, 2)
 }
 

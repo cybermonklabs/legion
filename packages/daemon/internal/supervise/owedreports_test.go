@@ -235,9 +235,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		if got, ok := line.attr("sqlstate"); !ok || got.String() != refusal.Code {
 			t.Fatalf("the line reads sqlstate %v (present %v), want %s: the server's code for the refused write", got, ok, refusal.Code)
 		}
-		if got, ok := line.attr("droppedStops"); !ok || got.Int64() != 0 {
-			t.Fatalf("the line reads droppedStops %v (present %v), want 0: the mark held no pause stop", got, ok)
-		}
 		if got, ok := line.attr("droppedReports"); !ok || got.Int64() != 2 {
 			t.Fatalf("the line reads droppedReports %v (present %v), want 2: the reports the dropped write held", got, ok)
 		}

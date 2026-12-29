@@ -1,14 +1,23 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
+	"math"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
@@ -17,20 +26,75 @@ const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
 var defaultRouteMixText string
 
 type route struct {
-	Name     string
-	Weight   float64
-	Caller   string
-	Person   bool
-	Template string
-	holes    []string
-	lits     []string
-	need     loopNeed
+	Name        string
+	Weight      float64
+	Caller      string
+	Identity    requestReader
+	Trees       bool
+	Conditional bool
+	Group       int
+	Readers     int
+	person      string
+	Template    string
+	holes       []string
+	lits        []string
+	need        loopNeed
+	form        *routeForm
+	issueList   map[string]string
+	cursor      *changedAfterLine
+	cycle       *formCycle
+	due         float64
+	value       string
+	seedIDs     *routeSeedIDs
+	clock       clock.Clock
+}
+
+type requestReader string
+
+const (
+	identityPerson requestReader = "person"
+	identityAgent  requestReader = "agent"
+	identityToken  requestReader = "token"
+)
+
+const routePeople = 7
+
+func routePerson(n int) string { return fmt.Sprintf("person-%d", n) }
+
+func isPersonLogin(login string) bool {
+	n, ok := strings.CutPrefix(login, "person-")
+	return ok && n != "" && strings.Trim(n, "0123456789") == ""
 }
 
 type routeMix struct {
 	Source string
 	Routes []route
 	total  float64
+	groups []float64
+	inTurn bool
+}
+
+const groupMarker = "group="
+
+func (m routeMix) groupCount() int { return max(0, len(m.groups)-1) }
+
+func parseGroupMarker(word string) (int, error) {
+	value := strings.TrimPrefix(word, groupMarker)
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || strconv.Itoa(n) != value {
+		return 0, fmt.Errorf("group marker %q is not %s<n>, n a whole number from 1 with no sign or leading zero", word, groupMarker)
+	}
+	return n, nil
+}
+
+const readersMarker = "readers="
+
+func parseReadersMarker(word string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimPrefix(word, readersMarker))
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("readers marker %q is not %s<n>, n a whole number from 1", word, readersMarker)
+	}
+	return n, nil
 }
 
 type routeMixError struct {
@@ -69,14 +133,28 @@ func pollsSourceOf(name string) *pollsSource {
 }
 
 var routePlaceholders = func() []string {
-	names := []string{"key", "project", "artifact_id", "key_ref",
+	names := []string{"key", "project", "artifact_id", "key_ref", "event_head", "roster_middle", "roster_end",
 		"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
 		"search_term", "status_term"}
 	for _, p := range pollsPlaceholders {
 		names = append(names, p.name)
 	}
-	return names
+	for _, field := range routeSeedPlaceholders {
+		names = append(names, field.name)
+	}
+	return append(names, issueListPlaceholders...)
 }()
+
+const eventHeadHole = "event_head"
+
+const (
+	rosterMiddleHole = "roster_middle"
+	rosterEndHole    = "roster_end"
+	rosterMiddleBack = rosterFrontSpreadMs / 2 * time.Millisecond
+	rosterEndBack    = (rosterFrontFixtureLagMs + rosterFrontSpreadMs) * time.Millisecond
+)
+
+const rosterPositionLayout = "2006-01-02T15:04:05.000Z07:00"
 
 var loopPlaceholders = map[string]loopNeed{
 	"artifact_id":              loopNeedPart,
@@ -114,23 +192,45 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) != 5 {
-			return fail("has %d fields, want 5: <weight> <caller> <person|agent> GET <path template>", len(f))
+		group, readers := 0, 0
+		if last := len(f) - 1; last >= 5 && strings.HasPrefix(f[last], readersMarker) {
+			r, err := parseReadersMarker(f[last])
+			if err != nil {
+				return fail("%v", err)
+			}
+			readers, f = r, f[:last]
+		}
+		if last := len(f) - 1; last >= 5 && strings.HasPrefix(f[last], groupMarker) {
+			g, err := parseGroupMarker(f[last])
+			if err != nil {
+				return fail("%v", err)
+			}
+			group, f = g, f[:last]
+		}
+		if len(f) < 5 || len(f) > 8 {
+			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances] [%s]] [%s<n>|%s<n>]", len(f), wholeWord, groupMarker, readersMarker)
+		}
+		if i := slices.IndexFunc(f[5:], func(word string) bool { return strings.HasPrefix(word, groupMarker) }); i >= 0 {
+			return fail("has the group marker %q before its last word: a row's group marker is its last word", f[5+i])
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
-		if err != nil || !finite(w) || w <= 0 {
-			return fail("weight %q is not a positive number", f[0])
+		if err != nil || !finite(w) || w < 0 || (w == 0) != (readers > 0) {
+			return fail("weight %q is not a positive number, or 0 on a row of %s<n>, which no schedule sends", f[0], readersMarker)
 		}
-		var person bool
-		switch f[2] {
-		case "person":
-			person = true
-		case "agent":
+		ident, person := requestReader(f[2]), ""
+		if login, fixed := strings.CutPrefix(f[2], string(identityPerson)+":"); fixed {
+			if !isPersonLogin(login) {
+				return fail("identity %q names no login of the stack's people: person:<login> takes a login person-<n>", f[2])
+			}
+			ident, person = identityPerson, login
+		}
+		switch ident {
+		case identityPerson, identityAgent, identityToken:
 		default:
-			return fail("identity %q is neither person nor agent", f[2])
+			return fail("identity %q is none of person, person:<login>, agent and token", f[2])
 		}
-		if f[3] != "GET" {
-			return fail("method %q is refused: only GET routes are requests (writes are the event generator's)", f[3])
+		if f[3] != http.MethodGet && f[3] != conditionalMethod {
+			return fail("method %q is refused: only GET and %s routes are requests (writes are the event generator's)", f[3], conditionalMethod)
 		}
 		lits, holes, err := checkTemplate(f[4])
 		if err != nil {
@@ -140,17 +240,66 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Person: person,
-			Template: f[4], holes: holes, lits: lits, need: need}
+		options := f[5:]
+		trees := len(options) == 1 && options[0] == treesWord
+		if trees {
+			options = nil
+		}
+		form, err := parseRouteForm(f[1], options)
+		if err != nil {
+			return fail("%v", err)
+		}
+		whole := form != nil && form.whole
+		switch {
+		case whole && templateForm(f[4]).route != issueListV1Route:
+			return fail("%s is read of %s alone, whose lists are counted by SQL", wholeWord, issueListV1Route)
+		case whole && slices.ContainsFunc(holes, isPagingHole):
+			return fail("a row that names %s reads one list or one page of it, and takes no paging placeholder", wholeWord)
+		case readers > 0 && !whole:
+			return fail("%s<n> marks a row that names %s", readersMarker, wholeWord)
+		case readers > 0:
+			form.perSecond = slowReaderBytes
+		}
+		conditional := f[3] == conditionalMethod
+		if conditional && form != nil {
+			return fail("%s cannot use an issue-list form. Use GET for explicit encoding and value cycles.", conditionalMethod)
+		}
+		if conditional {
+			if at := slices.IndexFunc(holes, isPagingHole); at >= 0 {
+				return fail("%s cannot use dynamic paging placeholder {%s}. Use GET for issue-list paging.", conditionalMethod, holes[at])
+			}
+		}
+		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Identity: ident, Trees: trees, Group: group, Readers: readers, person: person,
+			Conditional: conditional, Template: f[4], holes: holes, lits: lits, need: need, form: form}
+		if err := r.initCycle(); err != nil {
+			return fail("%v", err)
+		}
 		if first, dup := seen[r.Name]; dup {
 			return fail("repeats route %q of line %d", r.Name, first)
 		}
 		seen[r.Name] = n
+		if w > 0 {
+			_, phase := math.Modf(float64(len(m.Routes)) * math.Phi)
+			r.due = phase / w
+		}
+		m.inTurn = m.inTurn || whole
 		m.Routes = append(m.Routes, r)
 		m.total += w
+		if group >= len(m.groups) {
+			m.groups = append(m.groups, make([]float64, group+1-len(m.groups))...)
+		}
+		m.groups[group] += w
 	}
-	if len(m.Routes) == 0 {
+	if m.total == 0 {
 		return routeMix{}, fmt.Errorf("route mix %s has no routes", source)
+	}
+	if m.inTurn && m.groupCount() > 0 {
+		return routeMix{}, fmt.Errorf("route mix %s: a mix with a row that names %s takes its rows in turn throughout, and none is in a group", source, wholeWord)
+	}
+	for g := 1; g < len(m.groups); g++ {
+		if !slices.ContainsFunc(m.Routes, func(r route) bool { return r.Group == g }) {
+			return routeMix{}, fmt.Errorf("route mix %s: group %d has no row, and its groups run one after another from group 1", source, g)
+		}
 	}
 	return m, nil
 }
@@ -239,6 +388,45 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	return nil
 }
 
+const (
+	issueSubscribersRoute    = "/issues/{key}/subscribers"
+	documentSubscribersRoute = "/artifacts/{doc_id}/subscribers"
+)
+
+func (r route) reads(path string) bool {
+	return strings.HasSuffix(routeTemplatePath(r.Template), path)
+}
+
+func bindRouteSeedIDs(m routeMix, seedPath string) error {
+	var ids *routeSeedIDs
+	for i := range m.Routes {
+		rt := &m.Routes[i]
+		for _, hole := range rt.holes {
+			if !isRouteSeedID(hole) {
+				continue
+			}
+			if seedPath == "" {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which needs IDs beside seed.json, not a loop seed", m.Source, rt.Name, hole)
+			}
+			if ids == nil {
+				path := filepath.Join(filepath.Dir(seedPath), routeSeedIDsFile)
+				var err error
+				if ids, err = readRouteSeedIDs(path); err != nil {
+					return fmt.Errorf("route mix %s: %s uses {%s}: %w", m.Source, rt.Name, hole, err)
+				}
+			}
+			if !ids.has(hole) {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which %s does not fill", m.Source, rt.Name, hole, routeSeedIDsFile)
+			}
+			if rt.reads(documentSubscribersRoute) && !ids.hasDocTopics() {
+				return fmt.Errorf("route mix %s: %s reads document subscribers, and %s does not hold a follow topic for each document: seed again with stack.sh seed --force --asks-census FILE", m.Source, rt.Name, routeSeedIDsFile)
+			}
+			rt.seedIDs = ids
+		}
+	}
+	return nil
+}
+
 func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	for _, rt := range m.Routes {
 		for _, name := range rt.holes {
@@ -256,16 +444,56 @@ func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	return nil
 }
 
-func (r route) render(is seedIssue, project string) string {
-	return strings.NewReplacer(
-		"{key}", is.Key,
-		"{project}", project,
-		"{artifact_id}", is.ArtifactID,
-		"{key_ref}", url.QueryEscape("dispatch://"+is.Key),
-	).Replace(r.Template)
+func (r route) render(is seedIssue, project string, rng *rand.Rand, eventHead string) string {
+	if len(r.holes) == 0 {
+		return r.Template
+	}
+	var drawn [drawnRouteSeedIDs]string
+	var b strings.Builder
+	b.Grow(len(r.Template) + 64)
+	for i, hole := range r.holes {
+		b.WriteString(r.lits[i])
+		switch hole {
+		case "key":
+			b.WriteString(is.Key)
+		case "project":
+			b.WriteString(project)
+		case "artifact_id":
+			b.WriteString(is.ArtifactID)
+		case "key_ref":
+			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		case eventHeadHole:
+			b.WriteString(eventHead)
+		case rosterMiddleHole:
+			b.WriteString(r.rosterPosition(rosterMiddleBack))
+		case rosterEndHole:
+			b.WriteString(r.rosterPosition(rosterEndBack))
+		default:
+			if index, ok := routeSeedPlaceholderIndex[hole]; ok {
+				b.WriteString(r.seedIDs.render(index, rng, &drawn))
+			} else {
+				r.writeIssueList(&b, hole)
+			}
+		}
+	}
+	b.WriteString(r.lits[len(r.holes)])
+	return b.String()
 }
 
-func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand) string {
+func (r route) call(ctx context.Context, a *api, path string, id who, userAgent string) callResult {
+	res, _ := a.sendRoute(ctx, &r, path, id, userAgent)
+	return res
+}
+
+func (r route) rosterPosition(back time.Duration) string {
+	clk := r.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	return clk.Now().Add(-back).UTC().Format(rosterPositionLayout) + ","
+}
+
+func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand, eventHead string) string {
 	var b strings.Builder
 	b.Grow(len(r.Template) + 64)
 	for i, lit := range r.lits {
@@ -283,8 +511,16 @@ func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *ran
 			b.WriteString(is.ArtifactID)
 		case "key_ref":
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		case eventHeadHole:
+			b.WriteString(eventHead)
+		case rosterMiddleHole:
+			b.WriteString(r.rosterPosition(rosterMiddleBack))
+		case rosterEndHole:
+			b.WriteString(r.rosterPosition(rosterEndBack))
 		default:
-			if vals := ps.values(name); len(vals) > 0 {
+			if pollsSourceOf(name) == nil {
+				r.writeIssueList(&b, name)
+			} else if vals := ps.values(name); len(vals) > 0 {
 				b.WriteString(vals[rng.IntN(len(vals))])
 			}
 		}
@@ -292,7 +528,7 @@ func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *ran
 	return b.String()
 }
 
-func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand) string {
+func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string) string {
 	pr := &ls.Proposals[at]
 	var part loopSeedPart
 	if n := len(pr.Parts); n > 0 {
@@ -329,9 +565,52 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand) string {
 			b.WriteString(search)
 		case "status_term":
 			b.WriteString(status)
+		case eventHeadHole:
+			b.WriteString(eventHead)
+		case rosterMiddleHole:
+			b.WriteString(r.rosterPosition(rosterMiddleBack))
+		case rosterEndHole:
+			b.WriteString(r.rosterPosition(rosterEndBack))
+		default:
+			r.writeIssueList(&b, r.holes[i])
 		}
 	}
 	return b.String()
+}
+
+func routesUse(ident requestReader, mixes ...routeMix) bool {
+	for _, m := range mixes {
+		for _, rt := range m.Routes {
+			if rt.Identity == ident {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func routesUseHole(hole string, mixes ...routeMix) bool {
+	for _, m := range mixes {
+		for _, rt := range m.Routes {
+			if slices.Contains(rt.holes, hole) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func readEventHead(ctx context.Context, pgURL string) (string, error) {
+	conn, err := pgx.Connect(ctx, pgURL)
+	if err != nil {
+		return "", fmt.Errorf("read the event log's head for {%s}: %w", eventHeadHole, err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	var head int64
+	if err := conn.QueryRow(ctx, `select coalesce(max(id), 0) from public.events`).Scan(&head); err != nil {
+		return "", fmt.Errorf("read the event log's head for {%s}: %w", eventHeadHole, err)
+	}
+	return strconv.FormatInt(head, 10), nil
 }
 
 func (m routeMix) pick(x float64) *route {
@@ -343,4 +622,46 @@ func (m routeMix) pick(x float64) *route {
 		x -= m.Routes[i].Weight
 	}
 	return &m.Routes[len(m.Routes)-1]
+}
+
+func (m routeMix) nextInTurn() *route {
+	var next *route
+	for i := range m.Routes {
+		if rt := &m.Routes[i]; rt.Readers == 0 && (next == nil || rt.due < next.due) {
+			next = rt
+		}
+	}
+	next.due += 1 / next.Weight
+	return next
+}
+
+func (m routeMix) running(group int) float64 {
+	if m.groupCount() == 0 {
+		return m.total
+	}
+	w := m.groups[0]
+	if group > 0 {
+		w += m.groups[group]
+	}
+	return w
+}
+
+func (m routeMix) pickIn(x float64, group int) *route {
+	if m.groupCount() == 0 {
+		return m.pick(x)
+	}
+	x *= m.running(group)
+	var last *route
+	for i := range m.Routes {
+		rt := &m.Routes[i]
+		if rt.Group != 0 && rt.Group != group {
+			continue
+		}
+		if x < rt.Weight {
+			return rt
+		}
+		x -= rt.Weight
+		last = rt
+	}
+	return last
 }

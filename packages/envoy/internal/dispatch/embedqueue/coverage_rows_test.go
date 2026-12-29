@@ -19,12 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fillCounts fills the coverage counts as the counts loop's first run does (FillCoverage),
-// failing the test on an error.
-func fillCounts(t *testing.T, database *store.Store) {
+func recountCounts(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := FillCoverage(context.Background(), database); err != nil {
-		t.Fatalf("fill the coverage counts: %v", err)
+	if err := (CountsDeps{Store: database}).recount(context.Background()); err != nil {
+		t.Fatalf("recount the coverage counts: %v", err)
 	}
 }
 
@@ -34,19 +32,6 @@ func foldCounts(t *testing.T, database *store.Store) {
 	if err := (CountsDeps{Store: database}).fold(context.Background()); err != nil {
 		t.Fatalf("fold the coverage counts: %v", err)
 	}
-}
-
-// failFill runs a fill that fails at its last group, after every group before it has written its
-// base rows: search_coverage_filled refuses the row the fill records itself with, and takes it
-// again once the fill has failed. The counts are then filled in every group but the record that
-// says so, the state a fill a stop or a database error cut off at its end leaves.
-func failFill(t *testing.T, database *store.Store) {
-	t.Helper()
-	mustExec(t, database.Pool, `alter table search_coverage_filled add constraint fill_refused check (false)`)
-	if err := FillCoverage(context.Background(), database); err == nil {
-		t.Fatal("a fill whose record of its end is refused succeeded")
-	}
-	mustExec(t, database.Pool, `alter table search_coverage_filled drop constraint fill_refused`)
 }
 
 // topUpDeltas adds delta rows until search_coverage_deltas holds total, each of the component's
@@ -139,18 +124,15 @@ type coverageRouteState struct {
 	answers error
 }
 
-// coverageRouteStates is every state the route reads the kept counts in: filled; not filled, with
-// the delta rows the triggers wrote from the migration on; after a fill that failed at its end,
-// which wrote every base row but the record that it ended; at the delta bound; and above it. Each
-// holds coverageDeltaBound delta rows unfolded, which is as many as any but the last allows, and
-// the last one more. The filled state's base has had its fold; the state at the bound has had
-// none since its fill.
+// coverageRouteStates is every state the route reads the kept counts in: recounted and folded; not
+// recounted, where the delta rows the triggers wrote are all it has; at the delta bound; and above
+// it. Each holds coverageDeltaBound delta rows unfolded, which is as many as any but the last
+// allows, and the last one more. The state at the bound has had no fold since its recount.
 var coverageRouteStates = []coverageRouteState{
-	{"filled", func(t *testing.T, database *store.Store) { fillCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil},
-	{"not filled", func(*testing.T, *store.Store) {}, coverageDeltaBound, ErrCoverageNotFilled},
-	{"after a failed fill", failFill, coverageDeltaBound, ErrCoverageNotFilled},
-	{"at the delta bound", fillCounts, coverageDeltaBound, nil},
-	{"above the delta bound", fillCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind},
+	{"recounted and folded", func(t *testing.T, database *store.Store) { recountCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil},
+	{"not recounted", func(*testing.T, *store.Store) {}, coverageDeltaBound, nil},
+	{"at the delta bound", recountCounts, coverageDeltaBound, nil},
+	{"above the delta bound", recountCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind},
 }
 
 // seedRouteState writes the rows corpus of size items of every kind to a database of its own,
@@ -277,9 +259,9 @@ func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 
 // coverageReadUnkeyedTables are the tables the report may read with no index condition: the base
 // rows and the delta rows, which it reads whole (the delta rows up to coverageDeltaBound + 1), and
-// the two tables of one row. Every other table it reads grows with the corpus and is read through
-// an index condition.
-var coverageReadUnkeyedTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "route_roster"}
+// route_roster, a table of one row. Every other table it reads grows with the corpus and is read
+// through an index condition.
+var coverageReadUnkeyedTables = []string{"search_coverage_counts", "search_coverage_deltas", "route_roster"}
 
 // indexTables is every index of the database's public schema, with the table it is on.
 func indexTables(t *testing.T, database *store.Store) map[string]string {
@@ -443,7 +425,7 @@ func TestCoverageReadsAtMostTheDeltaBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedEveryCoverageState(t, database)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	topUpDeltas(t, database, coverageDeltaBound)
 
 	requireMainsAnswer(t, database, "100,000 delta rows unfolded")

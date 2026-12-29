@@ -5,6 +5,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { brokerCredential } from "../broker-credential";
+import { LoggableError } from "../errors";
 import { createEnvoyClient, EnvoySendUnconfirmedError } from "../transport";
 import { brokerStandIns } from "./broker-stand-ins";
 
@@ -41,9 +42,11 @@ test("an Envoy call gives its credential the attempt less the request's reserve,
       headers: (_method, _url, _session, signal) => {
         given.push(signal);
         const { promise, reject } = Promise.withResolvers<Readonly<Record<string, string>>>();
-        signal?.addEventListener("abort", () => reject(new Error(`pending: ${POD_SESSION}`)), {
-          once: true,
-        });
+        signal?.addEventListener(
+          "abort",
+          () => reject(new LoggableError(`pending: ${POD_SESSION}`)),
+          { once: true }
+        );
         return promise;
       },
       stale: () => {},
@@ -68,9 +71,11 @@ test("a send the auth gate refused for want of the credential that could not be 
     scheme: "DPoP" as const,
     headers: (_method: string, _url: string, _session?: string, signal?: AbortSignal) => {
       const { promise, reject } = Promise.withResolvers<Readonly<Record<string, string>>>();
-      signal?.addEventListener("abort", () => reject(new Error(`pending: ${POD_SESSION}`)), {
-        once: true,
-      });
+      signal?.addEventListener(
+        "abort",
+        () => reject(new LoggableError(`pending: ${POD_SESSION}`)),
+        { once: true }
+      );
       return promise;
     },
     stale: () => {},

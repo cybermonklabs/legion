@@ -1,12 +1,11 @@
+//go:build testhooks
+
 package api
 
 import (
-	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,12 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -29,12 +27,6 @@ func miscTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	asAlice := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
 		return func(*testing.T, *routeTour) tourRequest { return tourRequest{Query: query, As: alice} }
-	}
-	groupMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SessionGroupNotFound}}
-	onGroup := func(body any) func(*testing.T, *routeTour) tourRequest {
-		return func(t *testing.T, tour *routeTour) tourRequest {
-			return tourRequest{Path: map[string]string{"id": tour.sessionGroup(t)}, Body: body, As: alice}
-		}
 	}
 	window := func() (string, string) {
 		return time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
@@ -69,6 +61,45 @@ func miscTourSteps() []tourStep {
 				tour.agentStream.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
 				return tourRequest{
 					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/unsubscribe-requests", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				caller := newBrokerCaller(t)
+				token := "unsub-tour-get-" + uuid.NewString()
+				answer := liveNamedToken(caller.jkt)
+				answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
+				tour.brokerSays(token, answer)
+				user := model.Actor{Kind: "user", ID: "alice"}
+				seedUnsubscribeEvent(t, tour.database, issueOwner(issue.Key), "subscription.removed", user, map[string]any{
+					"session_id": answer.Session, "by": user, "topics": []string{issueSubscriberBase(issue.Key) + ".>"},
+				}, time.Time{})
+				return tourRequest{
+					Path: map[string]string{"session_id": answer.Session},
+					As:   tourCaller{Token: token, Broker: caller},
+				}
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Status: http.StatusNoContent,
+			Missing: []tourMissing{{Param: "event_id", Value: "dispatch-999999999", Code: apicode.UnsubscribeRequestNotFound}},
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				caller := newBrokerCaller(t)
+				token := "unsub-tour-put-" + uuid.NewString()
+				answer := liveNamedToken(caller.jkt)
+				answer.Session = "ses-unsub-report-" + uuid.NewString()[:8]
+				tour.brokerSays(token, answer)
+				user := model.Actor{Kind: "user", ID: "alice"}
+				req := seedUnsubscribeEvent(t, tour.database, issueOwner(issue.Key), "subscription.removed", user, map[string]any{
+					"session_id": answer.Session, "by": user, "topics": []string{issueSubscriberBase(issue.Key) + ".>"},
+				}, time.Time{})
+				return tourRequest{
+					Path: map[string]string{"session_id": answer.Session, "event_id": events.EnvelopeEventID(req.ID)},
+					As:   tourCaller{Token: token, Broker: caller},
 				}
 			},
 		},
@@ -153,12 +184,7 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/search-coverage", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				if _, err := embedqueue.Coverage(t.Context(), tour.database, ""); errors.Is(err, embedqueue.ErrCoverageNotFilled) {
-					fillCoverageCounts(t, tour.database)
-				}
-				return tourRequest{As: alice}
-			},
+			Setup: asAlice(nil),
 		},
 		{
 			Method: http.MethodGet, Pattern: "/legion/admission-blocks", Status: http.StatusOK,
@@ -201,6 +227,13 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
 		},
 		{
+			Method: http.MethodPut, Pattern: "/going-requests/{id}/cancellation", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, Body: map[string]string{"reason": "stopped"}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,
 			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: tourBearer(tour.personToken)}
@@ -227,6 +260,16 @@ func miscTourSteps() []tourStep {
 				return request
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Status: http.StatusOK,
+			SetupIsolated: commandTourRun(false),
+			Missing:       []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/reversal", Status: http.StatusOK,
+			SetupIsolated: commandTourRun(true),
+			Missing:       []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Status: http.StatusOK,
@@ -287,41 +330,9 @@ func miscTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				key := "tour-" + uuid.NewString()
-				body, stop := tour.served.receiving.start(model.CanonicalLogin("alice"), key,
-					io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
-				testcleanup.Add(t, stop)
-				if _, err := io.CopyN(io.Discard, body, 3); err != nil {
-					t.Fatal(err)
-				}
+				key := receivingRequestKey(t, tour.served, "tour-")
 				return tourRequest{Path: map[string]string{"key": key}, As: alice}
 			},
-		},
-		{
-			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
-				return tourRequest{Body: map[string]any{
-					"name": "tour group " + uuid.NewString(), "sessions": []string{"session-tour-" + uuid.NewString()},
-				}, As: alice}
-			},
-		},
-		{
-			Method: http.MethodDelete, Pattern: "/session-groups/{id}", Status: http.StatusNoContent,
-			Setup: onGroup(nil), Missing: groupMissing,
-		},
-		{
-			Method: http.MethodPatch, Pattern: "/session-groups/{id}", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return onGroup(map[string]any{"name": "tour group " + uuid.NewString()})(t, tour)
-			},
-			Missing: groupMissing,
-		},
-		{
-			Method: http.MethodGet, Pattern: "/deploy-runs/{id}", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"id": tour.deployRun(t)}, As: alice}
-			},
-			Missing: []tourMissing{{Param: "id", Value: "999999", Code: apicode.DeployRunNotFound}},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/markdown-round-trips", Status: http.StatusOK,
@@ -396,7 +407,7 @@ func miscTourSteps() []tourStep {
 
 func (tour *routeTour) goingRequest(t *testing.T) string {
 	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/going/requests",
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v2/going-requests",
 		map[string]any{"words": "Where does the tour end?"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("ask a question: %d %s", created.Code, created.Body.String())
@@ -417,15 +428,98 @@ func (tour *routeTour) goingRun(t *testing.T) string {
 	return decodeBody[struct{ ID string }](t, created).ID
 }
 
-func (tour *routeTour) sessionGroup(t *testing.T) string {
-	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
-		"name": "tour group " + uuid.NewString(), "sessions": []string{"session-tour-" + uuid.NewString()},
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create a session group: %d %s", created.Code, created.Body.String())
+func commandTourRun(ended bool) func(*testing.T) (*routeTour, tourRequest) {
+	return func(t *testing.T) (*routeTour, tourRequest) {
+		t.Helper()
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Original tour title")
+		path, client := w.propose(t, "Rename the issue on the tour", e4Rename(t, issue, "Approved tour title"))
+		plan := w.readPlan(t, path)
+		ticked := true
+		request := tourRequest{
+			Path: map[string]string{"id": plan.Run},
+			As:   tourCaller{Cookie: w.aliceCookie},
+			Body: goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+				Rows: []goingplan.Tick{{Row: 0, Tick: &ticked}}},
+		}
+		if ended {
+			approved := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+			requireCommandStatus(t, "approve the tour's plan before reversal", approved, http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			request.Body = nil
+		}
+		return &routeTour{handler: w.handler, database: w.db, served: w.server, routes: tourRouteIndex(w.server)}, request
 	}
-	return decodeBody[delivery.SessionGroup](t, created).ID
+}
+
+func testCommandSignInReplays(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern string
+		ended         bool
+	}{
+		{"plan-review", "/going-runs/{id}/plan-review", false},
+		{"reversal", "/going-runs/{id}/reversal", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, tokenFirst := range []bool{true, false} {
+				order := "signed-in-first"
+				if tokenFirst {
+					order = "token-first"
+				}
+				t.Run(order, func(t *testing.T) {
+					tour, signed := commandTourRun(tc.ended)(t)
+					route := tour.requireMounted(t, http.MethodPut, tc.pattern)
+					token := refusalCommandPersonalToken(t, tour, signed)
+					key := uuid.NewString()
+					refuseToken := func() {
+						t.Helper()
+						response := tour.send(t, route, token, key)
+						if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden ||
+							code != apicode.OAuthScopeRequired.Name() || replayed(response) {
+							t.Fatalf("personal token: status=%d body=%s replayed=%v, want a fresh 403 %s",
+								response.Code, response.Body.String(), replayed(response), apicode.OAuthScopeRequired.Name())
+						}
+					}
+					if tokenFirst {
+						refuseToken()
+						var claimed bool
+						if err := tour.database.Pool.QueryRow(t.Context(), `select exists (
+							select 1 from request_keys where idempotency_key = $1
+						)`, key).Scan(&claimed); err != nil || claimed {
+							t.Fatalf("a token refusal must leave the key unclaimed: claimed=%v, err=%v", claimed, err)
+						}
+					}
+					first := tour.send(t, route, signed, key)
+					if first.Code != http.StatusOK || replayed(first) {
+						t.Fatalf("signed-in write: status=%d body=%s replayed=%v, want a fresh 200",
+							first.Code, first.Body.String(), replayed(first))
+					}
+					events := tour.eventCount(t, "", "")
+					if !tokenFirst {
+						refuseToken()
+					}
+					if tc.ended && !tokenFirst {
+						sending := tour.request(t, route, signed, key)
+						sending.Body = io.NopCloser(strings.NewReader(""))
+						bad := tour.serve(sending)
+						if code, _ := refusalOf(t, bad); bad.Code != http.StatusBadRequest ||
+							code != apicode.GoingPlanReviewInput.Name() || replayed(bad) {
+							t.Fatalf("reversal with an empty supplied reader: status=%d body=%s replayed=%v, want a fresh 400 %s",
+								bad.Code, bad.Body.String(), replayed(bad), apicode.GoingPlanReviewInput.Name())
+						}
+					}
+					again := tour.send(t, route, signed, key)
+					if again.Code != first.Code || !replayed(again) || again.Body.String() != first.Body.String() {
+						t.Fatalf("signed-in replay: status=%d body=%s replayed=%v, want first 200 body %s replayed",
+							again.Code, again.Body.String(), replayed(again), first.Body.String())
+					}
+					if after := tour.eventCount(t, "", ""); after != events {
+						t.Fatalf("refusals and signed-in replay appended %d events, want none", after-events)
+					}
+				})
+			}
+		})
+	}
 }
 
 func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
@@ -443,169 +537,4 @@ func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	return answer.SearchID, answer.Items[0]
 }
 
-const tourDeployRun = 7
-
 const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
-
-func (tour *routeTour) deployRun(t *testing.T) string {
-	t.Helper()
-	ctx := t.Context()
-	if _, err := delivery.PutSettings(ctx, tour.database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "tour"}); err != nil {
-		t.Fatalf("configure delivery: %v", err)
-	}
-	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	if err := delivery.UpsertRun(ctx, tour.database.Pool, delivery.DeliveryRun{
-		Repo: "acme/widgets", RunID: tourDeployRun, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "abc",
-		HeadCommitAt: start, StartedAt: start, URL: "https://github.com/acme/widgets/actions/runs/7",
-		HeadBranch: new("main"), Event: new("push"),
-	}); err != nil {
-		t.Fatalf("record a deploy run: %v", err)
-	}
-	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, nil, []delivery.DeliveryRunJob{{
-		Repo: "acme/widgets", RunID: tourDeployRun, Name: "release", StartedAt: new(start),
-		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
-	}}, delivery.ListedAfterEnd(nil)); err != nil {
-		t.Fatalf("record the run's job: %v", err)
-	}
-	return "7"
-}
-
-func searchedIssues(results []displaymodel.SearchResult) []string {
-	var keys []string
-	for _, result := range results {
-		if result.Kind == "issue" {
-			keys = append(keys, result.ID)
-		}
-	}
-	slices.Sort(keys)
-	return keys
-}
-
-// GET /api/v2/search-results narrows every leg to each project project= names, repeated, and to
-// the items written within [from, to): a search of two projects of three answers the issues of
-// those two, echoing both; one of a window that ends before the issues were written answers none;
-// and one project alone answers that project's issue, as /api/v1's one-project search does.
-func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	var keys []string
-	for _, project := range []string{"SEVA", "SEVB", "SEVC"} {
-		keys = append(keys, createInteractionIssue(t, handler, project, "Zebraquill "+project, "Body text.").Key)
-	}
-	search := func(query url.Values) searchResultsV2 {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?"+query.Encode(), nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("search %v: %d %s", query, response.Code, response.Body.String())
-		}
-		return decodeBody[searchResultsV2](t, response)
-	}
-	two := search(url.Values{"q": {"zebraquill"}, "project": {"SEVA", "SEVB"}})
-	if got := searchedIssues(two.Items); !slices.Equal(got, keys[:2]) || !slices.Equal(two.Filters.Project, []string{"SEVA", "SEVB"}) {
-		t.Fatalf("a search of SEVA and SEVB answered %v, filters %+v; want %v", got, two.Filters, keys[:2])
-	}
-	earlier := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
-	before := search(url.Values{"q": {"zebraquill"}, "to": {earlier}})
-	if before.Total != 0 || len(before.Items) != 0 || before.Filters.To == "" {
-		t.Fatalf("a search of a window ending an hour ago answered %d of %d, filters %+v; want none", len(before.Items), before.Total, before.Filters)
-	}
-	within := search(url.Values{"q": {"zebraquill"}, "from": {earlier}, "to": {time.Now().Add(time.Minute).UTC().Format(time.RFC3339)}})
-	if got := searchedIssues(within.Items); !slices.Equal(got, keys) {
-		t.Fatalf("a search of the window the issues were written in answered %v, want %v", got, keys)
-	}
-	one := search(url.Values{"q": {"zebraquill"}, "project": {"SEVC"}})
-	if got := searchedIssues(one.Items); !slices.Equal(got, keys[2:]) || !slices.Equal(one.Filters.Project, []string{"SEVC"}) {
-		t.Fatalf("a search of SEVC answered %v, filters %+v; want %v", got, one.Filters, keys[2:])
-	}
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?q=zebraquill&from="+url.QueryEscape(earlier)+
-		"&to="+url.QueryEscape(earlier), nil, "alice")
-	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-		t.Fatalf("a from not before to answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
-	}
-}
-
-// The meaning statements of a search of several projects keep the items of those projects
-// and no other: each meaning leg, on the candidate row's own column and on the owner each arm
-// joins, answers the issues of the two projects named out of three whose vectors all stand near
-// the query.
-func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
-	t.Parallel()
-	const spec = "Body text."
-	titles := map[string]string{"MSVA": "Astrolabe calibration", "MSVB": "Sextant calibration", "MSVC": "Quadrant calibration"}
-	vectors := map[string][]float32{}
-	axis := 2
-	for _, title := range titles {
-		vectors[issueEmbeddingText(title, spec)] = angledVector(0.9, axis)
-		axis++
-	}
-	embedder := &fakeEmbedder{vectors: vectors}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	keys := map[string]string{}
-	for project, title := range titles {
-		keys[project] = createInteractionIssue(t, handler, project, title, spec).Key
-	}
-	processAllPending(t, database, embedder)
-	want := []string{keys["MSVA"], keys["MSVB"]}
-	slices.Sort(want)
-	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit, viewer: everyProjectViewer}
-	present := searchKinds(0).statements()
-	for name, statement := range map[string]string{"column": present.meaningSeveral, "joined": present.meaningSeveralJoined} {
-		rows, err := database.Pool.Query(context.Background(), statement,
-			presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)
-		if err != nil {
-			t.Fatalf("%s: run the statement: %v", name, err)
-		}
-		found, err := scanSearchRows(rows, parameters.text, parameters.limit, 0, false)
-		rows.Close()
-		if err != nil {
-			t.Fatalf("%s: read the rows: %v", name, err)
-		}
-		if got := searchedIssues(found.Results); !slices.Equal(got, want) {
-			t.Errorf("the %s statement over MSVA and MSVB answered %v, want %v", name, got, want)
-		}
-	}
-}
-
-// GET /api/v2/ci-reconcile-passes answers the passes that started within [from, to), and reads a
-// pass with no end as running only while it is the newest pass of all, inside the window or not:
-// an open pass a newer one has overtaken reads ended_without_completing in a window that ends
-// before the newer began, though its process is live and the lease is held. With neither bound it
-// reads the last 24 hours, as /api/v1 does. The server's live window is pastTheRun, as in
-// TestCIReconcilePassesShowsARunningPass, so the newest pass still reads running however long a
-// loaded machine takes between the heartbeat and the read.
-func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
-	instance := seedServerProcess(t, database, 0)
-	overtaken := openCIPass(t, database, instance, 26*time.Hour)
-	newest := openCIPass(t, database, instance, time.Minute)
-	holdCIReconcileLease(t, database)
-	read := func(target string) page[ciPassView] {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
-		}
-		return decodeBody[page[ciPassView]](t, response)
-	}
-	from := url.QueryEscape(time.Now().Add(-27 * time.Hour).UTC().Format(time.RFC3339))
-	to := url.QueryEscape(time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339))
-	earlier := read("/api/v2/ci-reconcile-passes?from=" + from + "&to=" + to)
-	if earlier.Total != 1 || len(earlier.Items) != 1 || earlier.Items[0].ID != overtaken ||
-		earlier.Items[0].State != string(ciPassAbandoned) {
-		t.Fatalf("the window 27 to 25 hours ago answered %+v, want pass %d alone, %s", earlier, overtaken, ciPassAbandoned)
-	}
-	recent := read("/api/v2/ci-reconcile-passes")
-	if recent.Total != 1 || len(recent.Items) != 1 || recent.Items[0].ID != newest ||
-		recent.Items[0].State != string(ciPassRunning) {
-		t.Fatalf("the last 24 hours answered %+v, want pass %d alone, %s", recent, newest, ciPassRunning)
-	}
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes?from="+to+"&to="+from, nil, "alice")
-	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-		t.Fatalf("a from after to answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
-	}
-}

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  When `dispatch read` reads an issue and the server cannot answer the issue's references read (for
+  example 503 `REFERENCES_TIMEOUT`), the command no longer reads every edge into the issue. It reads
+  only the edges set on purpose (`child_of`, `blocked_by`, `part_of`, `followed_by`, `affects`,
+  `depends_on`, `has_kind`, `triggered_by`, `constrained_by` and `prevented_by`) in one read, lists
+  them under `Referenced by:`, and then says that it did not read the links from text or the links to
+  the issue's documents, with the reason. A read whose references read answers prints what it printed
+  before.
+time: 2026-12-28T09:47:32Z
+custom:
+    Issue: INFRA-7284

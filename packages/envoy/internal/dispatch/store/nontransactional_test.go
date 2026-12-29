@@ -475,7 +475,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			}
 			var fake *clocktest.Fake
 			if row.giveUp {
-				store.locking = threeAttempts
+				store.locking.RetryBudget = threeAttempts
 				store.locking.IndexBuildTimeout = shortLockTimeout
 				fake = underLocking(store, shortLockTimeout)
 				holdWrite(t, store)
@@ -981,7 +981,7 @@ const bootRaces = 20
 // blocking pg_advisory_lock on a session - would keep the snapshot its blocked statement took,
 // and a concurrent index build waits for every older snapshot, so the holder would wait for the
 // waiter and the waiter for the holder: PostgreSQL 18.6 answers that cycle with "deadlock
-// detected" (SQLSTATE 40P01) and one of the two boots fails on it. Polling for the key
+// detected" (SQLSTATE 40P01), which ends one of the two attempts. Polling for the key
 // (lockMigrations) leaves nothing open between two tries, so both boots finish.
 //
 // The second runner is a Store of its own on the same database, not a goroutine on the first
@@ -1000,10 +1000,11 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 			ctx := context.Background()
 			first := openMigratedTestStore(t, 20261102233625)
 			leftover := leaveInvalidWindowOwner(t, first)
-			second, err := Open(ctx, first.Pool.Config().ConnString())
+			opened, err := Open(ctx, first.Pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the second booting process's store: %v", err)
 			}
+			second := withTestDeadline(t, opened)
 			// A boot of second's that never returns keeps a connection of its pool, and the
 			// pool's Close waits for every connection to come back, so the close is a wait.
 			t.Cleanup(func() {
@@ -1100,9 +1101,8 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 // CONCURRENTLY while the loser is still inside the statement it was waiting in - a statement
 // whose snapshot is older than the build's phase, which the build must therefore see out, while
 // the loser waits for the key the builder holds. PostgreSQL 18.6 ends that cycle with "deadlock
-// detected" (SQLSTATE 40P01), which is no lock timeout and so fails the boot that gets it
-// (RetryLockTimeouts). Polling for the key (lockMigrations) keeps no snapshot between two tries,
-// so both runners finish.
+// detected" (SQLSTATE 40P01), which ends the attempt that gets it. Polling for the key
+// (lockMigrations) keeps no snapshot between two tries, so both runners finish.
 //
 // The two runners call applyMigration rather than migrate because migrate's first wait for the
 // key is prepareVersionTable's: with a third session holding the key both boots would queue
@@ -1145,10 +1145,11 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	// held, the wait for both runners giving up among them, ends the holder's session and the
 	// key with it before pgxpool.Pool.Close waits for the connections of the runners blocked on
 	// that key.
-	second, err := Open(ctx, first.Pool.Config().ConnString())
+	opened, err := Open(ctx, first.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the second booting process's store: %v", err)
 	}
+	second := withTestDeadline(t, opened)
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the second runner's pool to come back, so the pool closes", second.Pool.Close)
 	})

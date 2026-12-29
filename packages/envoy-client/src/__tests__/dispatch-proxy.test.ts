@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { ServerResponse } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { dirname, join, posix } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -29,6 +30,7 @@ interface ProxyRun {
 }
 
 const running = new Set<ProxyRun>();
+let spies: { mockRestore(): void }[] = [];
 
 afterEach(async () => {
   setSystemTime();
@@ -37,11 +39,12 @@ afterEach(async () => {
   for (const run of runs) {
     if (run.done !== "") writeFileSync(run.done, "");
   }
-  await within(
-    Promise.allSettled(runs.map((run) => run.exited)),
-    4_000,
-    "every proxy run this row started exited"
+  await settled(
+    "every proxy run this row started exited",
+    Promise.allSettled(runs.map((run) => run.exited))
   ).catch(() => undefined);
+  for (const spy of spies) spy.mockRestore();
+  spies = [];
 });
 
 const makeDirectory = temporaryDirectories("dp");
@@ -82,6 +85,25 @@ beforeEach(() => {
   stateDir = makeDirectory("state");
   toolRead.bytes = Buffer.alloc(0);
   toolRead.watchers.clear();
+  queued.headed.clear();
+  queued.destroyed.clear();
+  const { writeHead, destroy } = ServerResponse.prototype;
+  spies = [
+    spyOn(ServerResponse.prototype, "writeHead").mockImplementation(function (
+      this: ServerResponse,
+      ...args: unknown[]
+    ) {
+      noteQueued(this, queued.headed);
+      return Reflect.apply(writeHead, this, args);
+    }),
+    spyOn(ServerResponse.prototype, "destroy").mockImplementation(function (
+      this: ServerResponse,
+      error?: Error
+    ) {
+      noteQueued(this, queued.destroyed);
+      return destroy.call(this, error);
+    }),
+  ];
 });
 
 type Environment = Record<string, string | undefined>;
@@ -96,16 +118,6 @@ function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environmen
     DISPATCH_TOKEN_BROKER: "1",
     DISPATCH_STATE_DIR: stateDir,
   };
-}
-
-async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => late.reject(new Error(`not done within ${ms} ms: ${what}`)), ms);
-  try {
-    return await Promise.race([promise, late.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function socketPath(): string {
@@ -142,7 +154,7 @@ async function ran(
   env: Environment
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const run = launch(argv, env);
-  const code = await within(run.exited, 10_000, `dispatch ${argv.join(" ")} exited`);
+  const code = await settled(`dispatch ${argv.join(" ")} exited`, run.exited);
   return { code, ...run.printed };
 }
 
@@ -342,6 +354,14 @@ interface ToolSide {
 }
 
 const toolRead = { bytes: Buffer.alloc(0), watchers: new Set<() => void>() };
+
+const queued = { headed: new Set<string>(), destroyed: new Set<string>() };
+
+function noteQueued(response: ServerResponse, into: Set<string>): void {
+  if (response.socket) return;
+  into.add(response.req?.url ?? "");
+  for (const watcher of [...toolRead.watchers]) watcher();
+}
 
 function untilClosed(
   socket: string,
@@ -621,6 +641,8 @@ type Gate =
   | { readonly toolRead: Buffer | string }
   | { readonly asked: string }
   | { readonly ended: string }
+  | { readonly headedQueued: string }
+  | { readonly destroyedQueued: string }
   | { readonly hungUp: true };
 
 type Step = Buffer | string | number | Gate;
@@ -641,7 +663,11 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
           ? toolRead.bytes.includes(gate.toolRead)
           : "asked" in gate
             ? targets.includes(gate.asked)
-            : "ended" in gate && closedTargets.has(gate.ended));
+            : "ended" in gate
+              ? closedTargets.has(gate.ended)
+              : "headedQueued" in gate
+                ? queued.headed.has(gate.headedQueued)
+                : "destroyedQueued" in gate && queued.destroyed.has(gate.destroyedQueued));
       if (!holds) return;
       toolRead.watchers.delete(check);
       resolve();
@@ -1379,16 +1405,30 @@ const SLOW_STEPS: readonly Step[] = [
   "bbb",
   { toolRead: "aaabbb" },
   "ccc",
+  { destroyedQueued: FRAMED },
+  "ddd",
+  "eee",
+];
+
+const SLOW_STEPS_TO_CLOSE: readonly Step[] = [
+  onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 15"]),
+  { asked: FRAMED },
+  "aaa",
+  { toolRead: "aaa" },
+  "bbb",
+  { toolRead: "aaabbb" },
+  "ccc",
   { ended: FRAMED },
   "ddd",
   "eee",
 ];
 
-function longSteps(fill: string): readonly Step[] {
+function longSteps(fill: string, hold?: Gate): readonly Step[] {
   return [
     onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 100000"]),
     fill.repeat(100),
     { toolRead: fill.repeat(100) },
+    ...(hold === undefined ? [] : [hold]),
     fill.repeat(100),
     { hungUp: true },
   ];
@@ -1697,7 +1737,7 @@ function framingRows(): readonly FramingRow[] {
     },
     {
       name: "a tool that hangs up mid-body of the first of two requests pipelined on one connection",
-      dispatch: { [FRAMED]: longSteps("x"), [NEXT]: longSteps("y") },
+      dispatch: { [FRAMED]: longSteps("x", { headedQueued: NEXT }), [NEXT]: longSteps("y") },
       requests: [keptGet(FRAMED), keptGet(NEXT)],
       side: { pipelined: true, hangUpAfter: 150 },
       answers: [
@@ -1872,7 +1912,7 @@ test("starts its command only once the socket accepts and its first trade is mad
       podProxyEnvironment(broker.url, dispatch.url),
       socket
     );
-    const code = await within(run.exited, 10_000, "dispatch proxy exited once its command ended");
+    const code = await settled("dispatch proxy exited once its command ended", run.exited);
     expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
     expect(lastLine(run.printed.stderr)).toBe(exitLine(1, 1, 0));
   } finally {
@@ -2215,7 +2255,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2247,6 +2287,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   editMessage: "edit-message",
   deleteMessage: "delete-message",
   agentMessage: "send-to-agent",
+  directReply: "comment",
   artifact: "artifact",
   projectArtifact: "artifact",
   deleteArtifact: "artifact-delete",
@@ -2260,6 +2301,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   reviewArtifact: "review",
   recordResult: "result",
   dryRunResult: "result",
+  carryResult: "result",
+  dryRunCarryResult: "result",
   retractResult: "result",
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",
@@ -2281,13 +2324,16 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
+  acceptCommentDelivery: null,
   nameArtifactVersion: "api",
+  reportWorkflowRun: null,
+  writePersonWait: null,
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or none outside /api/v1, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2304,7 +2350,8 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     if (key !== null && SENT_WITH_A_KEY[call] !== true) headers[IDEMPOTENCY_KEY_HEADER] = key;
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
-    const command = COMMAND_OF[call] ?? "";
+    const command = COMMAND_OF[call];
+    if (command === undefined) throw new Error(`No refusal expectation for ${call}`);
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };
     expect({ call, method, target, ...seen }).toEqual({
@@ -2313,7 +2360,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: [command],
+      commands: command === null ? [] : [command ?? ""],
       methodNamed: true,
     });
   }
@@ -2522,7 +2569,7 @@ test("gives back at most a start of a 1 MiB answer cut after 128 KiB, queued beh
   const sent = Buffer.concat([FIRST_64_KIB, FIRST_64_KIB]);
   const dispatch = await rawDispatch({
     [SECOND]: SECOND_STEPS,
-    [SLOW]: SLOW_STEPS,
+    [SLOW]: SLOW_STEPS_TO_CLOSE,
     [FRAMED]: [
       onTheWire("HTTP/1.1 200 OK", [
         "Content-Type: application/octet-stream",

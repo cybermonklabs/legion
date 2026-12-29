@@ -91,31 +91,6 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1250,
-        "head": "head-a",
-        "state": "open"
-      },
-      "pullRequests": [
-        {
-          "repo": "acme/widgets",
-          "number": 1250,
-          "head": "head-a",
-          "state": "open",
-          "task": "a",
-          "linked": false
-        },
-        {
-          "repo": "acme/widgets",
-          "number": 1251,
-          "head": "head-b",
-          "state": "open",
-          "mergeState": "draft",
-          "task": "b",
-          "linked": false
-        }
-      ],
       "gatedSteps": [
         {
           "step": "spec",
@@ -150,12 +125,6 @@
           "agent": "implementer",
           "claim": "legion-legion-legion-208-implementer",
           "stoppedReason": "its owner stopped it",
-          "pullRequest": {
-            "repo": "acme/widgets",
-            "number": 1250,
-            "head": "head-a",
-            "state": "open"
-          },
           "counts": {
             "pass": 3
           }
@@ -173,23 +142,6 @@
           "claim": "legion-legion-legion-208-reviewer",
           "phaseEntry": 1,
           "phaseEntryRole": "reviewer",
-          "pullRequest": {
-            "repo": "acme/widgets",
-            "number": 1251,
-            "head": "head-b",
-            "state": "open",
-            "mergeState": "draft",
-            "reviewDecision": "approved"
-          },
-          "mergeWait": {
-            "waitsOn": "head-b",
-            "mergeState": "draft",
-            "stateReadAt": "2126-11-22T09:00:00Z",
-            "headUpdatedAt": "2126-11-22T08:59:00Z",
-            "checkRuns": 2,
-            "toldHead": "head-b",
-            "toldState": "draft"
-          },
           "counts": {
             "pass": 0
           }
@@ -301,7 +253,6 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 0,
   "capabilities": [
@@ -470,13 +421,10 @@
     "linger_hours": 72,
     "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
-    "stalled_tree_notice_hours": 6,
-    "worker_silence_minutes": 30,
-    "worker_background_hours": 4,
+    "goal_check_interval_minutes": 60,
     "pod_update_max_open_rounds": null,
     "pod_update_rounds_per_minute": null,
     "controller": "operator",
-    "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
     "consumer_names": "fixed",
     "capabilities": {

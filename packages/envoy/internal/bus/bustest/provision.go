@@ -8,16 +8,29 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) natsgo.StreamConfig {
 	t.Helper()
-	config, err := testnatsstream.Provision(urls, s)
-	if err != nil {
-		t.Fatal(err)
+	if s.RequestWait == 0 {
+		s.RequestWait = AnsweredWait(t)
 	}
-	return config
+	type provisioned struct {
+		config natsgo.StreamConfig
+		err    error
+	}
+	done := make(chan provisioned, 1)
+	go func() {
+		config, err := testnatsstream.Provision(urls, s)
+		done <- provisioned{config: config, err: err}
+	}()
+	got := testwait.Receive(t, "the notifications stream to be provisioned", done)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	return got.config
 }
 
 func SetStreamSubjects(t testing.TB, js natsgo.JetStreamContext, subjects []string) natsgo.StreamConfig {

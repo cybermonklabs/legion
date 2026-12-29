@@ -42,6 +42,35 @@ func TestBranchReadsTheExactRefOfTheBranch(t *testing.T) {
 	}
 }
 
+func TestBranchRulesetRequiresTheRequestedBranchRevision(t *testing.T) {
+	t.Parallel()
+	const good = `{"id":71,"target":"branch","updated_at":"2026-09-03T12:03:00Z","rules":[]}`
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"empty rules", good, true},
+		{"wrong id", strings.Replace(good, `71`, `72`, 1), false},
+		{"tag target", strings.Replace(good, `"branch"`, `"tag"`, 1), false},
+		{"no revision", strings.Replace(good, `"updated_at":"2026-09-03T12:03:00Z",`, ``, 1), false},
+		{"nil rules", strings.Replace(good, `[]`, `null`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/rulesets/71" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, tc.body)
+			})
+			got, err := client.BranchRuleset(t.Context(), "ghs_installation", "acme", "widgets", 71)
+			if (err == nil) != tc.valid {
+				t.Fatalf("BranchRuleset returned %+v, %v; want success = %t", got, err, tc.valid)
+			}
+		})
+	}
+}
+
 func TestBranchMissingIsErrNoBranch(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {

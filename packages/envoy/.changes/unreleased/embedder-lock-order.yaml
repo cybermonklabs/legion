@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Deleting a comment or a message with several sections no longer fails with `500` while the meaning search's embedder
+  commits vectors for its text windows. The deletion, the write of a post's or a document's windows and the embedder
+  could each hold a window that another waited for, and PostgreSQL ended one of them. They now lock the windows by their
+  key, and two processes that start at once add missing issues in one order.
+time: 2026-12-28T20:30:00Z

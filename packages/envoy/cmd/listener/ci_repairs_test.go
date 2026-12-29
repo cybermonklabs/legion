@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -35,7 +38,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	client := connectWebhookBus(t, uri)
-	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1))
+	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
@@ -43,7 +46,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		t.Fatalf("the CI store's cache: %v", err)
 	}
 	head := contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: repairHeldCommit}
-	if err := store.Record(testwait.Context(t), contracts.CIObservation{
+	if _, err := store.Record(testwait.Context(t), contracts.CIObservation{
 		Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
 		AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, SuiteID: "900",
 		Status: "completed", Conclusion: "success", StartedAt: "2026-12-20T01:00:00Z",
@@ -232,7 +235,7 @@ func TestAnAttemptOneSuiteRepairCannotSettleAttemptTwo(t *testing.T) {
 				AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, RunAttempt: 1,
 				Status: "completed", Conclusion: "success", ObservedAt: "2026-12-20T01:04:00Z",
 			}
-			if err := store.Record(ctx, run); err != nil {
+			if _, err := store.Record(ctx, run); err != nil {
 				t.Fatal(err)
 			}
 			workflow := contracts.SuiteEventObservation{
@@ -257,8 +260,8 @@ func TestAnAttemptOneSuiteRepairCannotSettleAttemptTwo(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !r.fold(ctx, envelope.Topic, data) {
-					t.Fatal("the listener handed the suite answer back")
+				if got := r.fold(ctx, envelope.Topic, data); got != eventline.AckAck {
+					t.Fatalf("the listener ended the suite answer with %s, want %s", got, eventline.AckAck)
 				}
 			}
 			if order == "answer-before-attempt-two" {
@@ -268,11 +271,11 @@ func TestAnAttemptOneSuiteRepairCannotSettleAttemptTwo(t *testing.T) {
 				}
 			}
 			workflow.Attempt, workflow.RunStartedAt = 2, "2026-12-20T01:02:00Z"
-			if err := store.RecordSuiteEvent(ctx, workflow); err != nil {
+			if _, err := store.RecordSuiteEvent(ctx, workflow); err != nil {
 				t.Fatal(err)
 			}
 			run.CheckRunID, run.RunAttempt = 12, 2
-			if err := store.Record(ctx, run); err != nil {
+			if _, err := store.Record(ctx, run); err != nil {
 				t.Fatal(err)
 			}
 			if order == "answer-after-attempt-two" {

@@ -1,0 +1,14 @@
+# nats-verify-catchup-live-pattern-unread: catchup-live-export judges stream exports against envoy.catchup.v1.> alone, not the live-subject patterns the layout was declared with.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-live-pattern-export
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1040,7 +1040,7 @@
+ func catchupLiveExport(j *judge) {
+ 	sessions := placeOf(j.l, natslayout.Occupant{Kind: natslayout.KindSession})
+ 	catchup := func(subject string) bool {
+-		return slices.ContainsFunc(append([]string{native.CatchupPrefix + ">"}, j.l.CatchupLiveSubjects...), func(p string) bool { return natsgrant.SubjectsOverlap(subject, p) })
++		return slices.ContainsFunc([]string{native.CatchupPrefix + ">"}, func(p string) bool { return natsgrant.SubjectsOverlap(subject, p) })
+ 	}
+ 	for _, a := range j.l.Accounts {
+ 		for _, e := range a.StreamExports {

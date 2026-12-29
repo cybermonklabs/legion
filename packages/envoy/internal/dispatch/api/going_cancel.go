@@ -1,0 +1,78 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+type goingCancellation struct {
+	ID          string    `json:"id"`
+	CancelledAt time.Time `json:"cancelled_at"`
+}
+
+type goingCancelInput struct {
+	Reason string `json:"reason,omitempty" enum:",stopped,superseded"`
+}
+
+const (
+	goingCancelStopped    = "stopped"
+	goingCancelSuperseded = "superseded"
+)
+
+var goingCancelEndings = map[string]string{
+	"":                    going.AnswerStopped,
+	goingCancelStopped:    going.AnswerStopped,
+	goingCancelSuperseded: going.AnswerSuperseded,
+}
+
+func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
+	input := v2Body[goingCancelInput](r)
+	ending, known := goingCancelEndings[input.Reason]
+	if !known {
+		writeError(w, r, apicode.InvalidBody, fmt.Sprintf("reason %q is no reason of a cancel: %s (the person stopped the answer, the reason of a cancel that names none) or %s (the person asked a newer question)",
+			input.Reason, goingCancelStopped, goingCancelSuperseded))
+		return
+	}
+	request, _, ok := s.readCallersGoingRequest(w, r)
+	if !ok {
+		return
+	}
+	cancelled, err := s.cancelGoingRun(r.Context(), request.ID, ending)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeGoingRequestNotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, goingCancellation{ID: request.ID, CancelledAt: cancelled})
+}
+
+func (s *server) cancelGoingRun(ctx context.Context, requestID, code string) (time.Time, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := endGoingRun(ctx, tx, requestID, going.Fault(code)); err != nil {
+		return time.Time{}, err
+	}
+	var cancelled time.Time
+	if err := tx.QueryRow(ctx, `
+		update going_requests set cancelled_at = coalesce(cancelled_at, now())
+		where id = $1::uuid
+		returning cancelled_at
+	`, requestID).Scan(&cancelled); err != nil {
+		return time.Time{}, err
+	}
+	return cancelled, tx.Commit(ctx)
+}

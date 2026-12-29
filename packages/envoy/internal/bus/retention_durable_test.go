@@ -99,10 +99,20 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 			}
 			other.DeliverPolicy = nats.DeliverByStartSequencePolicy
 			other.OptStartSeq = ack.Sequence
-			if _, err := js.AddConsumer(Stream, &other); err != nil {
+			created, err := js.AddConsumer(Stream, &other)
+			if err != nil {
 				t.Fatalf("re-create delivery-events at its floor: %v", err)
 			}
-			sub, err := js.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
+			var leader string
+			if created.Cluster != nil {
+				leader = created.Cluster.Leader
+			}
+			member := cluster.Member(leader)
+			if member < 0 {
+				t.Fatalf("the re-created delivery-events names leader %q, no member of the cluster", leader)
+			}
+			reader := cluster.MemberJetStream(t, member)
+			sub, err := reader.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -140,7 +150,7 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 			t.Fatal(err)
 		}
 	}
-	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	client.HoldRetention()
@@ -153,7 +163,7 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable after the raise: %v", err)
 	}
-	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	var order []string
@@ -207,8 +217,8 @@ func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(consumers.Close)
-	count, err := consumers.pendingOn(testwait.Context(t), "s-test", subject, 1)
-	if err != nil || count != 2 {
+	count, counted, err := consumers.pendingOn(testwait.Context(t), "s-test", []string{subject}, 1)
+	if err != nil || !counted || count != 2 {
 		t.Fatalf("pendingOn = %d, %v; want two messages", count, err)
 	}
 }
