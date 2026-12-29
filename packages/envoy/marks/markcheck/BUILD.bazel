@@ -201,6 +201,12 @@ _FAULTS = [
         "the suspend has ended and the agent runs",
     ),
     (
+        "empty-look-proves-an-end",
+        "//packages/envoy/marks/markowner",
+        "TestEnds7AHeldFirstWriteStoresNothingOnceItsConnectionAndTheEndAreGone",
+        "the mark of a1 has ended",
+    ),
+    (
         "end-at-the-agents-connection",
         ":markcheck",
         "TestEnds9AStartedAgentWhosePresenceIsNotStoredYet",
@@ -411,6 +417,12 @@ _FAULTS = [
         "the mark of a1 has ended",
     ),
     (
+        "old-look-writes-over-a-new-connection",
+        "//packages/envoy/marks/markstore",
+        "TestEnds7AHeldFirstWriteStoresNothingOnceItsConnectionAndTheEndAreGone",
+        "no mark is stored that no record expects",
+    ),
+    (
         "owner-reads-at-the-leader",
         ":markcheck",
         "TestSuspend9AnOwnerReadsNothingOfAnotherOwner",
@@ -463,6 +475,12 @@ _FAULTS = [
         ":markcheck",
         "TestLoss2TheMarksAreLostWhileTheOwnerIsStopped",
         "the soft claim of",
+    ),
+    (
+        "place-of-the-slice-is-that-of-each-session",
+        ":markcheck",
+        "TestSuspend8NoAgentIsFrozenWhileASessionThatItReplacedIsBehind",
+        "the owner gives the suspend of a1 up",
     ),
     (
         "sign-in-is-no-place",

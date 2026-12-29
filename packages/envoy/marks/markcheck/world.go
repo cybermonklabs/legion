@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -174,14 +175,24 @@ func reconnects(options *nats.Options) error {
 	return nil
 }
 
-func (w *world) connect(user string) *nats.Conn {
-	w.t.Helper()
-	return w.connectTo(w.cluster.URL(), user)
+// connectsOnce opens the connections of an owner to url, as markstore.Connect asks for them.
+func (w *world) connectsOnce(url, owner string) markstore.Connect {
+	return func(context.Context) (*nats.Conn, error) {
+		return testnats.ConnectSeed(w.t, url, w.seeds[owner], nats.ReconnectBufSize(-1), nats.Timeout(2*time.Second))
+	}
 }
 
-func (w *world) connectTo(url, user string) *nats.Conn {
+func (w *world) opensOwner(url, name string) *markstore.Owner {
 	w.t.Helper()
-	conn, err := testnats.ConnectSeed(w.t, url, w.seeds[user], nats.ReconnectBufSize(-1),
+	side, err := markstore.NewOwner(w.connectsOnce(url, name), name)
+	require.NoError(w.t, err)
+	w.t.Cleanup(side.Close)
+	return side
+}
+
+func (w *world) connect(user string) *nats.Conn {
+	w.t.Helper()
+	conn, err := testnats.ConnectSeed(w.t, w.cluster.URL(), w.seeds[user], nats.ReconnectBufSize(-1),
 		reconnects, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
 	require.NoError(w.t, err)
 	w.t.Cleanup(conn.Close)

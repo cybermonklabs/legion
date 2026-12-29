@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/reads.go
 +++ b/packages/envoy/marks/markcheck/reads.go
-@@ -362,9 +362,7 @@
+@@ -374,9 +374,7 @@
  		if err != nil {
  			return nil, err
  		}
@@ -8,6 +8,6 @@
 -			continue
 -		}
 +		_ = end
- 		var at cursor
+ 		var at, behind cursor
  		if _, err := read(ctx, api, (&slice{index: sliceOf(former)}).cursorKey(), &at); err != nil {
  			return nil, err

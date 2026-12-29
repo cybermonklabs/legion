@@ -39,15 +39,31 @@ func (b *Behind) Error() string {
 	return fmt.Sprintf("the reader %s of %s in %s has %d values to bring after number %d, and a wait brought none", b.Reader, b.Owner, b.Stream, b.Pending, b.Delivered)
 }
 
+// Connect opens one connection to NATS as the owner, and ends with ctx. The connection never comes back once it is closed:
+// it has nats.NoReconnect and nats.ReconnectBufSize(-1), and nobody calls its ForceReconnect, as a keeper of credentials
+// does (bus.Connect). Else a process that stood still between a look and its write could store the write days later, over
+// an end that has gone by its age. Each call brings a fresh credential. The owner's side closes what it no longer uses.
+type Connect func(ctx context.Context) (*nats.Conn, error)
+
 // Owner is one owner's side of the marks: its own keys in the store of marks, and the answers of fan-out and
 // the role service to them. It keeps nothing of what it finds, so any number of processes of the owner and
 // of goroutines may use one beside the other. marks.Agent judges each Look.
+//
+// It opens its connection at its first call and another one once that is gone, one at a time. A write goes only over the
+// connection of the look that it rests on.
 type Owner struct {
 	name    string
-	conn    *nats.Conn
-	js      jetstream.JetStream
+	connect Connect
 	buckets map[string]string
 	endTTL  time.Duration
+	// turn is held by the call that reads or replaces present.
+	turn    chan struct{}
+	present *client
+}
+
+type client struct {
+	conn *nats.Conn
+	js   jetstream.JetStream
 }
 
 // Look is what the owner found under Key.
@@ -58,28 +74,62 @@ type Look struct {
 	connection connection
 }
 
-// NewOwner returns the side of owner over conn, which must send nothing again after a reconnect
-// (nats.ReconnectBufSize(-1)): a write belongs to the connection on which its condition was read.
-func NewOwner(conn *nats.Conn, owner string) (*Owner, error) {
-	if err := sendsOnce(conn); err != nil {
-		return nil, err
-	}
+// NewOwner returns the side of owner over the connections that connect opens.
+func NewOwner(connect Connect, owner string) (*Owner, error) {
 	buckets, err := bucketsOf(owner)
 	if err != nil {
 		return nil, fmt.Errorf("markstore: %w", err)
 	}
+	return &Owner{name: owner, connect: connect, buckets: buckets, endTTL: native.MarkEndedTTL, turn: make(chan struct{}, 1)}, nil
+}
+
+// Close closes the present connection. No call may follow or be under way.
+func (o *Owner) Close() {
+	if o.present != nil {
+		o.present.conn.Close()
+	}
+}
+
+func (o *Owner) client(ctx context.Context, op string) (*client, error) {
+	select {
+	case o.turn <- struct{}{}:
+		defer func() { <-o.turn }()
+	case <-ctx.Done():
+		return nil, &Outage{Op: op, Err: ctx.Err()}
+	}
+	if o.present != nil {
+		if isFirst := connectionOf(o.present.conn).reconnects == 0; isFirst && o.present.conn.IsConnected() {
+			return o.present, nil
+		}
+		o.present.conn.Close()
+		o.present = nil
+	}
+	conn, err := o.connect(ctx)
+	if err != nil {
+		return nil, &Outage{Op: op, Err: err}
+	}
+	if conn.Opts.AllowReconnect || conn.Opts.ReconnectBufSize >= 0 {
+		conn.Close()
+		return nil, &Refused{Op: op, Err: errors.New("the connection could come back after it is lost: set nats.NoReconnect and nats.ReconnectBufSize(-1)")}
+	}
 	js, err := jetstream.New(conn)
 	if err != nil {
-		return nil, fmt.Errorf("markstore: %w", err)
+		conn.Close()
+		return nil, &Refused{Op: op, Err: err}
 	}
-	return &Owner{name: owner, conn: conn, js: js, buckets: buckets, endTTL: native.MarkEndedTTL}, nil
+	o.present = &client{conn, js}
+	return o.present, nil
 }
 
 // Store returns the identity of the store of marks, which the owner's reader there carries. An owner asks for
 // it before each pass, and compares it with the one in its record.
 func (o *Owner) Store(ctx context.Context) (string, error) {
 	op := "read the identity of the store of marks for " + o.name
-	reader, err := o.reader(ctx, native.MarksBucket)
+	over, err := o.client(ctx, op)
+	if err != nil {
+		return "", err
+	}
+	reader, err := o.reader(ctx, over, native.MarksBucket)
 	if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) {
 		return "", &Refused{Op: op, Err: fmt.Errorf("%w: %w", ErrNoStore, err)}
 	}
@@ -103,8 +153,12 @@ func (o *Owner) Look(ctx context.Context, kind, session string) (Look, error) {
 	if err != nil {
 		return Look{}, &Refused{Op: op, Err: err}
 	}
-	look := Look{Key: native.MarkKeyName{Kind: kind, Owner: o.name, Session: session}, connection: connectionOf(o.conn)}
-	if look.Found, err = directGet(ctx, o.conn, bucket, key); err != nil {
+	over, err := o.client(ctx, op)
+	if err != nil {
+		return Look{}, err
+	}
+	look := Look{Key: native.MarkKeyName{Kind: kind, Owner: o.name, Session: session}, connection: connection{conn: over.conn}}
+	if look.Found, err = directGet(ctx, over.conn, bucket, key); err != nil {
 		return Look{}, &Outage{Op: op, Err: err}
 	}
 	return look, nil
@@ -123,8 +177,12 @@ func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([
 	if err != nil {
 		return nil, &Refused{Op: op, Err: err}
 	}
-	at, before := connectionOf(o.conn), o.conn.LastError()
-	reader, err := o.reader(ctx, bucket)
+	over, err := o.client(ctx, op)
+	if err != nil {
+		return nil, err
+	}
+	at, before := connection{conn: over.conn}, over.conn.LastError()
+	reader, err := o.reader(ctx, over, bucket)
 	if err != nil {
 		return nil, &Outage{Op: op, Err: err}
 	}
@@ -138,13 +196,13 @@ func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([
 	isEmpty := len(looks) == 0 && (err == nil || errors.Is(err, context.DeadlineExceeded))
 	if isEmpty && ctx.Err() == nil {
 		next := "$JS.API.CONSUMER.MSG.NEXT.KV_" + bucket + "." + topology.OwnerReaderName(o.name)
-		if err = kvpublish.GrantRefusal(o.conn, before, next); err != nil {
+		if err = kvpublish.GrantRefusal(over.conn, before, next); err != nil {
 			return nil, &Refused{Op: op, Err: err}
 		}
 		if reader.CachedInfo().NumPending == 0 {
 			return nil, nil
 		}
-		return nil, o.behind(ctx, op, bucket)
+		return nil, o.behind(ctx, op, over, bucket)
 	}
 	if err == nil && len(looks) > 0 {
 		if batch, err = reader.FetchNoWait(readerBatch); err == nil {
@@ -159,8 +217,8 @@ func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([
 	return looks, nil
 }
 
-func (o *Owner) behind(ctx context.Context, op, bucket string) error {
-	reader, err := o.reader(ctx, bucket)
+func (o *Owner) behind(ctx context.Context, op string, over *client, bucket string) error {
+	reader, err := o.reader(ctx, over, bucket)
 	if err != nil {
 		return &Outage{Op: op, Err: err}
 	}
@@ -177,8 +235,13 @@ func (o *Owner) behind(ctx context.Context, op, bucket string) error {
 func (o *Owner) Restart(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	if _, err := o.js.ResetConsumerToSequence(ctx, stream, topology.OwnerReaderName(o.name), 1); err != nil {
-		return &Outage{Op: "set back the reader of " + o.name, Err: err}
+	op := "set back the reader of " + o.name
+	over, err := o.client(ctx, op)
+	if err != nil {
+		return err
+	}
+	if _, err := over.js.ResetConsumerToSequence(ctx, stream, topology.OwnerReaderName(o.name), 1); err != nil {
+		return &Outage{Op: op, Err: err}
 	}
 	return nil
 }
@@ -211,7 +274,7 @@ func (o *Owner) SetComplete(ctx context.Context, store string, at Look) (uint64,
 	if store == "" {
 		return 0, &Refused{Op: op, Err: ErrNoStore}
 	}
-	_, write, err := completeWrite(o.conn, o.name, store)
+	_, write, err := completeWrite(at.connection.conn, o.name, store)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
@@ -219,7 +282,7 @@ func (o *Owner) SetComplete(ctx context.Context, store string, at Look) (uint64,
 }
 
 func (o *Owner) put(ctx context.Context, op string, at Look, mark native.Mark) (uint64, error) {
-	_, write, err := markWrite(o.conn, o.name, at.Key.Session, mark, o.endTTL)
+	_, write, err := markWrite(at.connection.conn, o.name, at.Key.Session, mark, o.endTTL)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
@@ -230,13 +293,13 @@ func (o *Owner) write(ctx context.Context, op string, at Look, kind string, writ
 	if at.Key.Kind != kind || at.Key.Owner != o.name {
 		return 0, &Refused{Op: op, Err: fmt.Errorf("the look was at the %s key of %s", at.Key.Kind, at.Key.Owner)}
 	}
-	return written(op, o.conn, at.connection, func() (uint64, error) { return write(ctx, at.Revision) })
+	return written(op, at.connection.conn, at.connection, func() (uint64, error) { return write(ctx, at.Revision) })
 }
 
-func (o *Owner) reader(ctx context.Context, bucket string) (jetstream.Consumer, error) {
+func (o *Owner) reader(ctx context.Context, over *client, bucket string) (jetstream.Consumer, error) {
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	return o.js.Consumer(ctx, "KV_"+bucket, topology.OwnerReaderName(o.name))
+	return over.js.Consumer(ctx, "KV_"+bucket, topology.OwnerReaderName(o.name))
 }
 
 // bucketsOf names the store of each kind of key that owner reads, as its fixed readers declare them.

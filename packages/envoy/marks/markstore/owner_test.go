@@ -102,15 +102,21 @@ func makeStores(t *testing.T, js nats.JetStreamContext, identity string, replica
 
 func (r ownerRig) open(t *testing.T) *markstore.Owner {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, r.server.URL(), r.seed, nats.ReconnectBufSize(-1))
-	require.NoError(t, err)
-	return sideOf(t, conn)
+	return sideOver(t, r.server.URL(), r.seed)
 }
 
-func sideOf(t *testing.T, conn *nats.Conn) *markstore.Owner {
+func sideOver(t *testing.T, url, seed string) *markstore.Owner {
 	t.Helper()
-	side, err := markstore.NewOwner(conn, owner)
+	return sideOf(t, func(context.Context) (*nats.Conn, error) {
+		return testnats.ConnectSeed(t, url, seed, nats.ReconnectBufSize(-1))
+	})
+}
+
+func sideOf(t *testing.T, connect markstore.Connect) *markstore.Owner {
+	t.Helper()
+	side, err := markstore.NewOwner(connect, owner)
 	require.NoError(t, err)
+	t.Cleanup(side.Close)
 	return side
 }
 
@@ -229,6 +235,109 @@ func TestAnOwnerSeesANewStoreOnItsReader(t *testing.T) {
 	require.ErrorIs(t, err, markstore.ErrNoStore, "no reader")
 }
 
+func TestAConnectionThatCouldComeBackIsRefused(t *testing.T) {
+	t.Parallel()
+	r := startOwners(t, 0)
+	once := nats.ReconnectBufSize(-1)
+	for name, options := range map[string][]nats.Option{
+		"it keeps what it sends for later": nil,
+		"it reconnects":                    {once, func(o *nats.Options) error { o.AllowReconnect = true; return nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var opened *nats.Conn
+			side := sideOf(t, func(context.Context) (*nats.Conn, error) {
+				opened = testnats.Connect(t, r.server.AdminURL, options...)
+				return opened, nil
+			})
+			_, err := side.Look(testwait.Context(t), native.MarkKindMark, "ses_a")
+			var refused *markstore.Refused
+			require.ErrorAs(t, err, &refused)
+			require.ErrorContains(t, err, "nats.NoReconnect")
+			require.True(t, opened.IsClosed())
+		})
+	}
+	_, err := markstore.New(testnats.Connect(t, r.server.AdminURL), "late", nil)
+	require.ErrorContains(t, err, "nats.ReconnectBufSize(-1)")
+}
+
+func TestAWriteGoesOnlyOverTheConnectionOfItsLook(t *testing.T) {
+	t.Parallel()
+	for name, loses := range map[string]func(*testing.T, *nats.Conn){
+		"the connection is closed": func(_ *testing.T, conn *nats.Conn) { conn.Close() },
+		"a keeper of credentials brings it back": func(t *testing.T, conn *nats.Conn) {
+			require.NoError(t, conn.ForceReconnect())
+			testwait.Eventually(t, "it is back", func() bool { return conn.Stats().Reconnects == 1 && conn.IsConnected() })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := startOwners(t, 0)
+			var opened []*nats.Conn
+			side := sideOf(t, func(context.Context) (*nats.Conn, error) {
+				conn, err := testnats.ConnectSeed(t, r.server.URL(), r.seed, nats.ReconnectBufSize(-1))
+				opened = append(opened, conn)
+				return conn, err
+			})
+			before := map[string]markstore.Look{
+				"mark":     look(t, side, native.MarkKindMark, "ses_a"),
+				"end":      look(t, side, native.MarkKindMark, "ses_b"),
+				"complete": look(t, side, native.MarkKindComplete, ""),
+			}
+			require.Len(t, opened, 1)
+			loses(t, opened[0])
+			writes := map[string]func(markstore.Look) (uint64, error){
+				"mark": func(at markstore.Look) (uint64, error) {
+					return side.Set(testwait.Context(t), "identity-a", at, standsAs(first))
+				},
+				"end": func(at markstore.Look) (uint64, error) {
+					mark := standsAs(second)
+					mark.State, mark.Reason = native.MarkStateEnded, native.MarkEndResumed
+					return side.Set(testwait.Context(t), "identity-a", at, mark)
+				},
+				"complete": func(at markstore.Look) (uint64, error) {
+					return side.SetComplete(testwait.Context(t), "identity-a", at)
+				},
+			}
+			for _, isReplaced := range []bool{false, true} {
+				if isReplaced {
+					look(t, side, native.MarkKindMark, "ses_a")
+					require.Len(t, opened, 2)
+					require.True(t, opened[0].IsClosed())
+				}
+				for what, write := range writes {
+					_, err := write(before[what])
+					var outage *markstore.Outage
+					require.ErrorAs(t, err, &outage, what)
+				}
+			}
+			for what, at := range before {
+				now := look(t, side, at.Key.Kind, at.Key.Session)
+				require.Equal(t, marks.Found{}, now.Found, what)
+				_, err := writes[what](now)
+				require.NoError(t, err, what)
+			}
+			require.Len(t, opened, 2)
+		})
+	}
+}
+
+func TestAnOldWriteOverALivingConnectionLandsOnceTheEndIsGone(t *testing.T) {
+	t.Parallel()
+	r := startOwners(t, 0)
+	side, other := r.open(t), r.open(t)
+	other.SetEndTTL(time.Second)
+	before := look(t, side, native.MarkKindMark, "ses_a")
+	end := standsAs(first)
+	end.State, end.Reason = native.MarkStateEnded, native.MarkEndResumed
+	_, err := other.Set(testwait.Context(t), "identity-a", look(t, other, native.MarkKindMark, "ses_a"), end)
+	require.NoError(t, err)
+	_, err = side.Set(testwait.Context(t), "identity-a", before, standsAs(first))
+	require.ErrorIs(t, err, markstore.ErrChanged, "the end refuses it")
+	testwait.Eventually(t, "the end is gone by its age", func() bool { return look(t, other, native.MarkKindMark, "ses_a").Data == nil })
+	_, err = side.Set(testwait.Context(t), "identity-a", before, standsAs(first))
+	require.NoError(t, err, "so the server has to close each connection long before an end goes by its age")
+}
+
 func TestALookThatNobodyAnswersIsAnOutage(t *testing.T) {
 	t.Parallel()
 	r := startOwners(t, 0)
@@ -241,7 +350,9 @@ func TestALookThatNobodyAnswersIsAnOutage(t *testing.T) {
 	silent := func(subject string) *markstore.Owner {
 		relay := testnats.StartUnansweredRelayOn(t, r.server.AdminURL, subject)
 		relay.Arm(1000)
-		return sideOf(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)))
+		return sideOf(t, func(context.Context) (*nats.Conn, error) {
+			return testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)), nil
+		})
 	}
 	var outage *markstore.Outage
 	key, err := native.MarkKey(owner, "ses_a")
@@ -250,8 +361,10 @@ func TestALookThatNobodyAnswersIsAnOutage(t *testing.T) {
 	require.ErrorAs(t, err, &outage)
 
 	brought, err := silent("$JS.API.CONSUMER.MSG.NEXT."+stream+"."+topology.OwnerReaderName(owner)).Changes(testwait.Context(t), native.MarkKindMark, 300*time.Millisecond)
-	require.NoError(t, err, "a reader that brings nothing says nothing")
 	require.Empty(t, brought)
+	var behind *markstore.Behind
+	require.ErrorAs(t, err, &behind)
+	require.Equal(t, markstore.Behind{Owner: owner, Stream: stream, Reader: topology.OwnerReaderName(owner), Pending: 1}, *behind)
 
 	side := r.open(t)
 	require.NoError(t, r.js.DeleteStream(stream))
@@ -268,9 +381,7 @@ func TestAReaderThatTheOwnerMayNotAskIsRefused(t *testing.T) {
 		return strings.HasPrefix(subject, "$JS.API.CONSUMER.MSG.NEXT.") && !strings.Contains(subject, roleAnswersBucket)
 	})
 	r.server.Regrant(t, user)
-	conn, err := testnats.ConnectSeed(t, r.server.URL(), seed, nats.ReconnectBufSize(-1), nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
-	require.NoError(t, err)
-	side := sideOf(t, conn)
+	side := sideOver(t, r.server.URL(), seed)
 	set(t, side, "ses_a", first)
 
 	for kind, bucket := range map[string]string{native.MarkKindMark: native.MarksBucket, native.MarkKindMail: native.FanoutBucket} {
@@ -283,23 +394,21 @@ func TestAReaderThatTheOwnerMayNotAskIsRefused(t *testing.T) {
 			require.ErrorContains(t, refused, "$JS.API.CONSUMER.MSG.NEXT.KV_"+bucket+"."+topology.OwnerReaderName(owner))
 		}
 	}
-	_, err = side.Changes(testwait.Context(t), native.MarkKindRoles, 300*time.Millisecond)
+	_, err := side.Changes(testwait.Context(t), native.MarkKindRoles, 300*time.Millisecond)
 	require.NoError(t, err, "a violation from before, of another reader")
 }
 
 func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	connect := func(t *testing.T, url string) *nats.Conn {
-		t.Helper()
-		return testnats.Connect(t, url, nats.ReconnectBufSize(-1), nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
-	}
-	js, err := connect(t, cluster.URL()).JetStream()
+	js, err := testnats.Connect(t, cluster.URL()).JetStream()
 	require.NoError(t, err)
 	makeStores(t, js, "identity-a", 3, 0)
 	sides := make([]*markstore.Owner, 3)
 	for i, url := range cluster.URLs() {
-		sides[i] = sideOf(t, connect(t, url))
+		sides[i] = sideOf(t, func(context.Context) (*nats.Conn, error) {
+			return testnats.Connect(t, url, nats.ReconnectBufSize(-1)), nil
+		})
 	}
 
 	t.Run("each pass of a lone process brings every key", func(t *testing.T) {
@@ -355,7 +464,7 @@ func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 		require.Equal(t, marks.ActEnd, marks.Agent{}.JudgeMark("identity-a", older.Found, nil))
 		_, err := follower.End(ctx, older, native.MarkEndResumed, time.Now())
 		require.ErrorIs(t, err, markstore.ErrChanged)
-		reading, err := over(t, connect(t, cluster.URL())).Read(ctx, owner, "ses_behind")
+		reading, err := over(t, testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1))).Read(ctx, owner, "ses_behind")
 		require.NoError(t, err)
 		standing, mark := reading.Judge(nil)
 		require.Equal(t, marks.Stands, standing)

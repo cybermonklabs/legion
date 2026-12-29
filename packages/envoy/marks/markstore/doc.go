@@ -7,10 +7,11 @@
 //
 // Every write names the reading or the look that it rests on: the store refuses it once the key has
 // changed, and this package once the connection has, which a reconnect changes too. After a loss of the store
-// each connection from before is closed. One moment stays open: a process that stands still between this
-// check and its write, until the store is made again, writes into the new store on its next connection
-// where the key has the same number there. The owner's next pass then writes the mark again. A connection
-// that never comes back by itself (nats.NoReconnect) does not have this moment.
+// each connection from before is closed. For a Store one moment stays open: a process that stands still between this
+// check and its write writes on its next connection, where the key has the same number then. A Store writes over marks
+// that are there and over the complete key alone, so that is the case only in a store that was made again, and the
+// owner's next pass writes the mark again. An Owner also writes where no mark is, so its connections never come back
+// (Connect).
 //
 // # Following the marks
 //

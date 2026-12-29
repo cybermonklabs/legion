@@ -84,8 +84,8 @@ The whole search looks at that state in every state that it visits, and a search
 
 - **A mark that the servers lost without a word.**
   A soft claim can take the role until the owner's next pass, or until the owner starts.
-  Such a loss also brings the mark before it back, which an older process of the owner may be about to end, and gives the lost mark's number out again.
-  Where an older process of the owner was about to end the lost mark, its end can take the new mark away.
+  Such a loss also brings the mark before it back, and gives the lost mark's number out again.
+  Where the servers then lose the end of that mark too, an older process of the owner that was about to end it can take the next mark away.
   A soft claim can take the role then until the owner has started the agent again.
   The model names the sessions of both cases in `quiet`, until their next mark.
   A loss of the whole store can do the same where a process stands still between its check of the connection and its write, until the store is made again, and the key has the same number there.
@@ -97,15 +97,11 @@ The whole search looks at that state in every state that it visits, and a search
 The model judges no role after an end that is not "resumed", nor after an operator's `complete`.
 How soon a soft claim gets the role then is the role service's rule.
 
-`endNotRefusedForGood` leaves out a mark that its owner cannot know of, while the owner's reader brings no mark.
-The record owes no end then, so the mark stands until the value that stops the reader is repaired.
-The alert on values that cannot be read tells the operator.
-The model names such sessions in `strays`, and a mark comes there in two ways:
-
-- **An old process of the owner writes it** over an agent at rest.
-
-- **The owner looked for it at servers that were behind,** found nothing, and took its end as done.
-  The code takes that from two looks that are 5 seconds apart, and the model from one.
+`endNotRefusedForGood` says that no process of the owner leaves a mark that no record expects, whatever it has read and however long it paused.
+It leaves out one case: the servers lose the end of a mark without a word, so that the mark stands again while the record waits for none.
+The owner finds that mark as soon as its reader or an answer to the mark names it.
+While the owner's reader brings nothing, the mark stands.
+The model names such sessions in `strays`.
 
 `listStays` judges the read service, and a list can still end under a mark in two ways that it does not judge:
 
@@ -141,8 +137,13 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 - The owner looks a second time at an answer that is missing or older than the one in its record before it starts the agent for it.
   The model starts the agent at once, which allows more orders.
-  In the same way it starts the agent when the store refuses to take a missing mark again for the first time, not the second, and an owed end is over after one look that finds no mark that stands.
-  The code looks twice, and then the end is over only once the store has taken one: a server that cannot read a mark finds nothing either.
+  In the same way it starts the agent when the store refuses to take a missing mark again for the first time, not the second, and it writes an owed end after one look that finds no mark that stands, not after two.
+
+- The owner starts an agent whose mark somebody has ended, and then writes the same end once more.
+  The code tries that write for a second first, and notes the start and the end in one change of the record.
+
+- An end stays for 72 hours, and the server closes each connection of an owner within 15 minutes, for good.
+  So an act of the owner that rests on a value from before the end writes nothing any more once the end has gone by its age.
 
 - The store of marks has room.
   A full one refuses a mark, and its agent stays awake, or an end, which is tried again.
@@ -178,6 +179,9 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 - A look at `complete` that brings an older value.
   The store refuses the write that follows from it.
+
+- A look at a mark that an answer to it causes while the agent works.
+  The model has the owner's reader and its passes alone.
 
 - An agent that its owner deletes.
   The owner ends its mark as it does for one that works.

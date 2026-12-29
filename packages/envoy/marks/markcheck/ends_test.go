@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -214,6 +215,45 @@ func TestEnds7AHeldFirstWriteThatLandsAfterTheSuccessorHasStarted(t *testing.T) 
 	c.isOver("a1", before+2)
 	require.Zero(t, c.owner.book.see("a1").frozen)
 	c.losesRoles("a1")
+}
+
+func TestEnds7AHeldFirstWriteStoresNothingOnceItsConnectionAndTheEndAreGone(t *testing.T) {
+	t.Parallel()
+	for name, loses := range map[string]func(*testing.T, *nats.Conn){
+		"the connection is closed": func(_ *testing.T, conn *nats.Conn) { conn.Close() },
+		"a keeper of credentials brings it back": func(t *testing.T, conn *nats.Conn) {
+			require.NoError(t, conn.ForceReconnect())
+			testwait.Eventually(t, "it is back", func() bool { return conn.Stats().Reconnects == 1 && conn.IsConnected() })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := begin(t)
+			a := c.agent("a1", statement{})
+			c.owns(a)
+			former := c.owner
+			reached, release := c.hold("owner-1 sets the mark of a1")
+			former.suspends("a1")
+			reached()
+			c.owner = c.startOwner("owner-2", ownerA, former.book, func(o *owner) { o.isOff.Store(true) })
+			require.Equal(t, native.MarkEndGaveUp, c.ended("a1").Reason)
+			testwait.Eventually(t, "a1 is at rest", func() bool { return c.owner.book.see("a1").IsAtRest() })
+			at := markKey(ownerA, "a1")
+			c.losesKey(at)
+			stored, err := c.connect(adminName).SubscribeSync(at.subject())
+			require.NoError(t, err)
+			loses(t, former.conn.Load())
+			release()
+			before := former.passes.Load()
+			testwait.Eventually(t, "the former process goes on", func() bool { return former.passes.Load() > before+1 })
+			require.ErrorIs(t, nextOf(stored), nats.ErrTimeout, "no mark is stored that no record expects")
+		})
+	}
+}
+
+func nextOf(sub *nats.Subscription) error {
+	_, err := sub.NextMsg(time.Second)
+	return err
 }
 
 func TestEnds8AnOldProcessOfTheOwnerBetweenItsTwoReads(t *testing.T) {

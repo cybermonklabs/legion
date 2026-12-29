@@ -50,9 +50,7 @@ func (w *world) storeCrowd(n int) *crowd {
 func (w *world) startCrowd(n int) *crowd {
 	w.t.Helper()
 	c := w.storeCrowd(n)
-	var err error
-	c.side, err = markstore.NewOwner(w.connect(ownerA), ownerA)
-	require.NoError(w.t, err)
+	c.side = w.opensOwner(w.cluster.URL(), ownerA)
 	w.start(0, c.hears)
 	for range 8 {
 		w.start(0, c.startsNext)

@@ -377,9 +377,15 @@ func unfinished(ctx context.Context, api bus.JetStreamAPI, session string, store
 		if end != session {
 			continue
 		}
-		var at cursor
+		var at, behind cursor
 		if _, err := read(ctx, api, (&slice{index: sliceOf(former)}).cursorKey(), &at); err != nil {
 			return nil, err
+		}
+		if _, err := read(ctx, api, behindKey(former), &behind); err != nil {
+			return nil, err
+		}
+		if behind.Log == at.Log {
+			at.Number = min(at.Number, behind.Number)
 		}
 		newest, err := newestOf(ctx, api, former)
 		if err != nil {

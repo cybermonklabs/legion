@@ -2357,7 +2357,25 @@
           "name": "old-end-hits-the-next-mark",
           "patch": "tests/models/suspended-marks/faults/old-end-hits-the-next-mark.patch",
           "violates": "holdsAtEachStep",
-          "tests": ["endAfterAQuietLossTest"]
+          "tests": ["endAfterTwoQuietLossesTest"]
+        },
+        {
+          "name": "empty-look-proves-an-end",
+          "patch": "tests/models/suspended-marks/faults/empty-look-proves-an-end.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["emptyLookEndsNothingTest", "lateFirstMarkTest"]
+        },
+        {
+          "name": "end-of-another-is-not-written-again",
+          "patch": "tests/models/suspended-marks/faults/end-of-another-is-not-written-again.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["lateMarkOverAnotherEndTest"]
+        },
+        {
+          "name": "old-connection-comes-back",
+          "patch": "tests/models/suspended-marks/faults/old-connection-comes-back.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["lateFirstMarkAfterTheEndIsGoneTest"]
         },
         {
           "name": "answer-without-the-id",
@@ -2499,6 +2517,15 @@
                 "end-is-not-noted",
                 "owed-end-is-dropped",
                 "suspend-forgets-an-owed-end"
+              ]
+            },
+            {
+              "name": "late-write-faults",
+              "part": "scripted",
+              "members": [
+                "empty-look-proves-an-end",
+                "end-of-another-is-not-written-again",
+                "old-connection-comes-back"
               ]
             },
             {

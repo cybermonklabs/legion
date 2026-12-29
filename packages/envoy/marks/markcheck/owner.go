@@ -102,7 +102,6 @@ type owner struct {
 	name    string
 	owner   string
 	server  string
-	conn    *nats.Conn
 	side    *markstore.Owner
 	book    *book
 	loop    *markowner.Loop
@@ -117,6 +116,8 @@ type owner struct {
 	missed map[native.MarkKeyName]int64
 
 	stalled atomic.Pointer[markstore.Behind]
+	// conn is the connection that the owner opened last.
+	conn atomic.Pointer[nats.Conn]
 
 	passes, gaps, heard, unread atomic.Int64
 	isOff, hasNoRoom            atomic.Bool
@@ -128,10 +129,17 @@ func (w *world) startOwner(name, ownerName string, b *book, options ...func(*own
 	for _, option := range options {
 		option(o)
 	}
-	o.conn = w.connectTo(o.server, ownerName)
+	connect := w.connectsOnce(o.server, ownerName)
 	var err error
-	o.side, err = markstore.NewOwner(o.conn, ownerName)
+	o.side, err = markstore.NewOwner(func(ctx context.Context) (*nats.Conn, error) {
+		conn, err := connect(ctx)
+		if err == nil {
+			o.conn.Store(conn)
+		}
+		return conn, err
+	}, ownerName)
 	require.NoError(w.t, err)
+	w.t.Cleanup(o.side.Close)
 	o.loop = markowner.New(ownerKeys{o}, ownerRecords{o}, markowner.Options{
 		PassEvery: w.ages.pass, SecondLookAfter: w.ages.again,
 		Passed:     o.hasPassed,

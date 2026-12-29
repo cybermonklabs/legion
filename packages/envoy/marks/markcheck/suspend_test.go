@@ -346,6 +346,26 @@ func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 	testwait.Eventually(t, "the successor is started and has the later copy", func() bool { return next.has("later") })
 }
 
+func TestSuspend8NoAgentIsFrozenWhileASessionThatItReplacedIsBehind(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	former := c.agent("b1", statement{})
+	c.fanout.lagging.Store("b1", true)
+	c.publishes(directPrefix+"b1", "owed")
+	former.set(func(a *agent) { a.isAway = true })
+	next := c.agent("a1", statement{replaces: []string{"b1"}})
+	c.owns(next)
+	c.mailGoes("b1", "a1")
+	c.copied("b1")
+	c.copied("a1")
+	c.givesUp("a1", "mail: waits since ")
+	require.False(t, next.has("owed"))
+	c.fanout.lagging.Delete("b1")
+	testwait.Eventually(t, "the successor has the copy", func() bool { return next.has("owed") })
+	c.finished("a1")
+	c.freezesAtLast("a1")
+}
+
 func TestSuspend8AMarkOnASessionThatAnotherOneReplaced(t *testing.T) {
 	t.Parallel()
 	c := begin(t)

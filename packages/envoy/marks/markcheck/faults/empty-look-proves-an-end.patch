@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -649,7 +649,7 @@
+ 	session := look.Key.Session
+ 	soon, cancel := context.WithTimeout(ctx, endAtOnceWithin)
+ 	defer cancel()
+-	revision, err := l.keys.Set(soon, store, look.Look, endOf(row, agent, look.Look))
++	revision, err := look.Revision, soon.Err()
+ 	switch {
+ 	case err == nil:
+ 		l.forgetsRefusal(session)

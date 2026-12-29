@@ -30,6 +30,22 @@
 // time. After two in a row a pass leaves the other keys of that kind to the next one, which begins where this one
 // stopped.
 //
+// # No mark without a record
+//
+// An owner cannot find a mark whose session it does not know: its reader leaves out a value that its server cannot read,
+// and stops before a block that the server cannot open. So no such mark may come to be.
+//
+//   - The record of an agent is no longer at rest before its mark is written, and it names that mark until the store has
+//     taken an end of it. No look proves an end by itself, also not one that finds the end: a server can be behind or
+//     unable to read a mark. The store refuses the write where the key holds anything newer than the look has found, and
+//     then the end stays owed. An agent that has to start does not wait for that.
+//   - The program removes a record only once it is at rest, also for an agent that it deletes (marks.Agent.Delete).
+//   - An end stays in the store for 72 hours, and refuses each write of a mark that was decided before it. A write goes
+//     out only over the connection of its look, which never comes back once it is closed (markstore.Connect), and the
+//     server closes each one within 15 minutes. So none arrives after the end has gone by its age.
+//
+// An answer about an agent at rest leads to a look at its mark. That is a second net, and nothing rests on it.
+//
 // # Side by side
 //
 // In a pass a process works on up to 32 sessions at once, and so it does on those that each reader brings, with
@@ -96,7 +112,8 @@ type Records interface {
 	// Load of that session fails, which holds complete back and nothing else. Sessions at rest may be among them.
 	Sessions(ctx context.Context) ([]string, error)
 	// Load reads the record of the agent that has session. isKnown is false where the owner has no such agent,
-	// and the loop then ends a mark that stands for it. A record that could not be read is an error.
+	// and the loop then ends a mark that stands for it. A record that could not be read is an error. The record of an
+	// agent that the owner deletes stays until it is at rest (marks.Agent.Delete).
 	Load(ctx context.Context, session string) (row Row, isKnown bool, err error)
 }
 

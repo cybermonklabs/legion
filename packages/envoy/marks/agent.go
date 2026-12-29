@@ -76,9 +76,10 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 // Agent is what an owner's record holds of one agent.
 //
 // MarkID is the id of its mark. MarkStore is the identity of the store in which the owner set that mark, or which
-// refused it for good. IsMarkOver says that the owner has seen the mark ended. An agent that runs with a mark that is
-// not over is owed its end. SuspendedAt is the time of the first mark of this suspend, which each later one keeps.
+// refused it for good. IsMarkOver says that the store has taken the end of the mark. An agent that runs with a mark that
+// is not over is owed its end. SuspendedAt is the time of the first mark of this suspend, which each later one keeps.
 // Mail and Roles are the answers "nothing waits" to this mark that the owner has kept, and on which it froze the agent.
+// IsDeleted says that the owner deletes the agent (Delete).
 //
 // The record can hold it as JSON: the zero Agent, of an agent that was never suspended, is {"state":"running"}.
 type Agent struct {
@@ -89,6 +90,7 @@ type Agent struct {
 	SuspendedAt time.Time  `json:"suspended_at,omitzero"`
 	Mail        Found      `json:"mail,omitzero"`
 	Roles       Found      `json:"roles,omitzero"`
+	IsDeleted   bool       `json:"is_deleted,omitempty"`
 }
 
 // IsAtRest reports whether the owner has nothing to look at for the agent: it runs, and no mark is owed its end.
@@ -106,7 +108,7 @@ func (a Agent) AllowsComplete(store string) bool {
 // the end of its last mark is owed, no new suspend begins, since the record could then lose that mark. So the
 // owner reads the state that comes back, and asks again later where it is not AgentSuspending.
 func (a Agent) Suspend() Agent {
-	if !a.IsAtRest() {
+	if !a.IsAtRest() || a.IsDeleted {
 		return a
 	}
 	return Agent{State: AgentSuspending}
@@ -123,6 +125,14 @@ func (a Agent) Keep(kind string, found Found) Agent {
 	if a.State == AgentSuspending && a.Mail.Data != nil && a.Roles.Data != nil {
 		a.State = AgentSuspended
 	}
+	return a
+}
+
+// Delete is the record of the agent once its owner deletes it: the loop then ends its mark and starts nothing. The owner
+// removes the record only once it is at rest (IsAtRest). Without the record nobody would know that a mark is owed its
+// end, and a mark that the owner's reader cannot bring would stand for good.
+func (a Agent) Delete() Agent {
+	a.State, a.IsDeleted = AgentRunning, true
 	return a
 }
 
@@ -167,12 +177,13 @@ const (
 	// ActStart is a suspended agent started. One that is suspending goes on working, and one that is
 	// starting already is not started again.
 	ActStart
-	// ActOver is IsMarkOver set, and ActStart where the agent does not run.
+	// ActOver is the end of the record's mark written over what was found, the same one where an end was found, and
+	// IsMarkOver set once the store has taken it. A look proves no end by itself: a server can be behind, or unable to
+	// read a mark, and then the store refuses the write. An agent that does not run is started in either case (ActStart).
 	ActOver
-	// ActEndUnseen is an end written under the record's id over what was found, and ActOver once the store has taken it.
-	// Two looks have found no mark that stands, but a server that cannot read a mark finds nothing there either. The
-	// store refuses the end where the key holds another value than the looks have found.
-	ActEndUnseen
+	// ActLookAtMark is one look at the mark of an agent at rest, judged at once. Somebody has answered a mark of its
+	// session, so one can stand that the record does not expect.
+	ActLookAtMark
 )
 
 func (a Act) String() string {
@@ -191,8 +202,8 @@ func (a Act) String() string {
 		return "start"
 	case ActOver:
 		return "over"
-	case ActEndUnseen:
-		return "end unseen"
+	case ActLookAtMark:
+		return "look at the mark"
 	default:
 		return fmt.Sprintf("Act(%d)", int(a))
 	}
@@ -241,10 +252,8 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 		return ActEnd
 	case a.IsAtRest():
 		return ActNone
-	case isEnded && mark.ID == a.MarkID:
+	case isEnded && mark.ID == a.MarkID, before != nil && found.equal(*before):
 		return ActOver
-	case before != nil && found.equal(*before):
-		return ActEndUnseen
 	default:
 		return ActLookAgain
 	}
@@ -279,6 +288,9 @@ func (a Agent) JudgeAnswer(kind string, found Found, before *Found) Act {
 			return ActStart
 		}
 	default:
+		if a.IsAtRest() && found.Data != nil {
+			return ActLookAtMark
+		}
 		return ActNone
 	}
 }

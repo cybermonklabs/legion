@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markowner"
-	"github.com/sjawhar/envoy/marks/markstore"
 )
 
 const (
@@ -195,8 +194,7 @@ func TestWakeTime5APassOverEveryAgentEndsInTimeAndHoldsNoWakeBack(t *testing.T) 
 	w.fresh()
 	t.Log(machine(w.cluster.Servers[0].StoreDir()))
 	c := w.storeCrowd(standingMarks)
-	side, err := markstore.NewOwner(w.connect(ownerA), ownerA)
-	require.NoError(t, err)
+	side := w.opensOwner(w.cluster.URL(), ownerA)
 	store, err := side.Store(testwait.Context(t))
 	require.NoError(t, err)
 	s := &sleepers{Owner: side, delay: 5 * time.Millisecond, rows: map[string]sleeper{}}

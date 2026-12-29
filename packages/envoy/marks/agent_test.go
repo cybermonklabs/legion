@@ -115,14 +115,14 @@ func TestCompleteMayNameAStoreOnceNoAgentSleepsWithoutAMarkInIt(t *testing.T) {
 	require.True(t, marks.Agent{MarkID: own, MarkStore: "the store that was lost"}.AllowsComplete(here), "an end that is owed")
 }
 
-func TestAnOwedEndIsWrittenOnceTwoLooksFindNoMarkThatStands(t *testing.T) {
+func TestAnOwedEndIsOverOnceTwoLooksFindNoMarkThatStands(t *testing.T) {
 	t.Parallel()
 	stands, otherEnded := markOf(t, native.MarkStateStands, own), markOf(t, native.MarkStateEnded, older)
 	laterEnd := otherEnded
 	laterEnd.Revision++
 	owed := marks.Agent{State: marks.AgentRunning, MarkID: own, MarkStore: here}
-	require.Equal(t, marks.ActEndUnseen, owed.JudgeMark(here, nothing, &nothing))
-	require.Equal(t, marks.ActEndUnseen, owed.JudgeMark(here, otherEnded, &otherEnded))
+	require.Equal(t, marks.ActOver, owed.JudgeMark(here, nothing, &nothing))
+	require.Equal(t, marks.ActOver, owed.JudgeMark(here, otherEnded, &otherEnded))
 	require.Equal(t, marks.ActOver, owed.JudgeMark(here, markOf(t, native.MarkStateEnded, own), &nothing))
 	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(here, nothing, &otherEnded))
 	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(here, laterEnd, &otherEnded))
@@ -161,6 +161,32 @@ func TestAnAgentIsAtRestOnceItRunsAndIsOwedNoEnd(t *testing.T) {
 	for _, agent := range []marks.Agent{suspending, suspended, starting} {
 		agent.IsMarkOver = true
 		require.False(t, agent.IsAtRest(), "%s", agent.State)
+	}
+}
+
+func TestADeletedAgentIsOwedTheEndOfItsMarkAndNoSuspend(t *testing.T) {
+	t.Parallel()
+	for _, state := range []marks.AgentState{marks.AgentSuspending, marks.AgentSuspended, marks.AgentStarting, marks.AgentRunning} {
+		deleted := marks.Agent{State: state, MarkID: own, MarkStore: here}.Delete()
+		require.Equal(t, marks.AgentRunning, deleted.State, "nobody starts or freezes it")
+		require.False(t, deleted.IsAtRest())
+		require.Equal(t, marks.ActEnd, deleted.JudgeMark(here, markOf(t, native.MarkStateStands, own), nil))
+	}
+	never := marks.Agent{}.Delete()
+	require.True(t, never.IsAtRest())
+	require.Equal(t, never, never.Suspend())
+}
+
+func TestAnAnswerAboutAnAgentAtRestLeadsToItsMark(t *testing.T) {
+	t.Parallel()
+	waits := marks.Found{Data: []byte(`{"state":"waits"}`), Revision: 9}
+	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
+		for _, atRest := range []marks.Agent{{}, {State: marks.AgentRunning, MarkID: own, IsMarkOver: true}} {
+			require.Equal(t, marks.ActLookAtMark, atRest.JudgeAnswer(kind, waits, nil))
+			require.Equal(t, marks.ActNone, atRest.JudgeAnswer(kind, nothing, nil), "an answer that is gone")
+		}
+		require.Equal(t, marks.ActNone, marks.Agent{State: marks.AgentRunning, MarkID: own}.JudgeAnswer(kind, waits, nil), "each pass looks at the mark")
+		require.Equal(t, marks.ActNone, marks.Agent{State: marks.AgentStarting, MarkID: own}.JudgeAnswer(kind, waits, nil))
 	}
 }
 

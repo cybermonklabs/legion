@@ -62,6 +62,8 @@ type fanout struct {
 	slices [sliceCount]*slice
 	runs   []*process
 	asked  atomic.Int64
+	// lagging holds each session whose copies stay in line while its slice moves on.
+	lagging sync.Map
 }
 
 func (w *world) startFanout(name string, indexes ...int) *fanout {
@@ -101,7 +103,7 @@ func (f *fanout) failures() string {
 
 func (f *fanout) takesOver(index int) {
 	f.w.t.Helper()
-	s := &slice{fanout: f, index: index, lists: map[string]listEntry{}, newest: map[string]uint64{}}
+	s := &slice{fanout: f, index: index, lists: map[string]listEntry{}, newest: map[string]uint64{}, owed: map[string][]bus.StreamValue{}}
 	testwait.Eventually(f.w.t, "the store of fan-out lets "+f.name+" take over", func() bool {
 		ctx, cancel := f.w.context()
 		defer cancel()
@@ -144,6 +146,7 @@ type slice struct {
 	savedAt time.Time
 	lists   map[string]listEntry
 	newest  map[string]uint64
+	owed    map[string][]bus.StreamValue
 	first   uint64
 	isKnown bool
 	isLost  bool
@@ -151,6 +154,9 @@ type slice struct {
 
 func (s *slice) ownerKey() key  { return key{fanoutStore, fmt.Sprintf("slice.%d", s.index)} }
 func (s *slice) cursorKey() key { return key{fanoutStore, fmt.Sprintf("cursor.%d", s.index)} }
+
+// behindKey holds the place of a session that is behind its slice, and no log where it has caught up.
+func behindKey(session string) key { return key{fanoutStore, "behind." + session} }
 
 func (s *slice) takeOver(ctx context.Context) error {
 	var former string
@@ -216,6 +222,9 @@ func (s *slice) step(ctx context.Context) error {
 			return err
 		}
 		s.marks.Started()
+	}
+	if err := s.catchesUp(ctx); err != nil {
+		return err
 	}
 	for {
 		goesOn, err := s.copyNext(ctx)
@@ -378,6 +387,12 @@ func (s *slice) copyNext(ctx context.Context) (bool, error) {
 		if sliceOf(session) != s.index {
 			continue
 		}
+		if isBehind, err := s.leavesBehind(ctx, session, next); isBehind || err != nil {
+			if err != nil {
+				return false, err
+			}
+			continue
+		}
 		if err := s.copy(ctx, session, next); err != nil {
 			return false, err
 		}
@@ -437,6 +452,58 @@ func (s *slice) receivers(subject string) []string {
 	return receivers
 }
 
+// leavesBehind notes message as owed where session is behind, before the slice passes it.
+func (s *slice) leavesBehind(ctx context.Context, session string, message bus.StreamValue) (isBehind bool, err error) {
+	s.mu.Lock()
+	owed := s.owed[session]
+	s.mu.Unlock()
+	if _, isLagging := s.lagging.Load(session); !isLagging && len(owed) == 0 {
+		return false, nil
+	}
+	if len(owed) == 0 {
+		if err := s.puts(ctx, behindKey(session), cursor{s.Stores().Log, message.Seq - 1}); err != nil {
+			return true, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owed[session] = append(owed, message)
+	return true, nil
+}
+
+func (s *slice) catchesUp(ctx context.Context) error {
+	s.mu.Lock()
+	owed := maps.Clone(s.owed)
+	s.mu.Unlock()
+	for session, messages := range owed {
+		if _, isLagging := s.lagging.Load(session); isLagging {
+			continue
+		}
+		for _, message := range messages {
+			if err := s.copy(ctx, session, message); err != nil {
+				return err
+			}
+		}
+		if err := s.puts(ctx, behindKey(session), cursor{}); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		delete(s.owed, session)
+		s.mu.Unlock()
+		s.marks.Progressed()
+	}
+	return nil
+}
+
+func (s *slice) puts(ctx context.Context, at key, place cursor) error {
+	var last cursor
+	revision, err := read(ctx, s.api, at, &last)
+	if err == nil {
+		_, err = write(ctx, s.conn, at, place, revision)
+	}
+	return err
+}
+
 func (s *slice) copy(ctx context.Context, session string, message bus.StreamValue) error {
 	stores := s.Stores()
 	ack, err := s.w.publishCopy(ctx, s.conn, session, message.Data, fmt.Sprintf("%s/%d/%s", stores.Log, message.Seq, session))
@@ -487,11 +554,7 @@ func (s *slice) saves(ctx context.Context) error {
 	if number == s.saved {
 		return nil
 	}
-	var last cursor
-	revision, err := read(ctx, s.api, s.cursorKey(), &last)
-	if err == nil {
-		_, err = write(ctx, s.conn, s.cursorKey(), cursor{s.Stores().Log, number}, revision)
-	}
+	err := s.puts(ctx, s.cursorKey(), cursor{s.Stores().Log, number})
 	if err == nil {
 		s.saved = number
 	}
@@ -510,10 +573,14 @@ func (s *slice) Stores() fanoutmarks.Stores {
 	return s.stores
 }
 
-func (s *slice) Passed(_ string, end fanoutmarks.Position) bool {
+func (s *slice) Passed(session string, end fanoutmarks.Position) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.stores.Log == end.Log && s.cursor >= end.Number
+	place := s.cursor
+	if owed := s.owed[session]; len(owed) > 0 {
+		place = owed[0].Seq - 1
+	}
+	return s.stores.Log == end.Log && place >= end.Number
 }
 
 func (s *slice) Newest(session string) (uint64, bool) {

@@ -460,6 +460,8 @@ func (l *Loop) judgesOnce(ctx context.Context, look seen, before *note) error {
 		return row.Save(ctx, agent.Keep(look.Key.Kind, look.Found), "")
 	case marks.ActStart:
 		return l.starts(ctx, row, agent, look, wordsOfAnswer(look.Look))
+	case marks.ActLookAtMark:
+		return l.looksAtMark(ctx, look.Key.Session)
 	default:
 		return nil
 	}
@@ -522,7 +524,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		if agent.State == marks.AgentSuspending && l.isBehind(look, store) {
 			return nil
 		}
-	case marks.ActLookAgain, marks.ActEndUnseen:
+	case marks.ActLookAgain, marks.ActOver:
 	default:
 		l.forgetsRefusal(session)
 	}
@@ -534,8 +536,6 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		return l.sets(ctx, row, agent, look, store)
 	case marks.ActEnd:
 		return l.ends(ctx, row, agent, look, store)
-	case marks.ActEndUnseen:
-		return l.endsUnseen(ctx, row, agent, look, store)
 	case marks.ActStart:
 		if agent.State != marks.AgentSuspending {
 			if err := l.sets(ctx, row, agent, look, store); !isStoreRefusal(err) {
@@ -546,8 +546,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		agent.MarkStore = store
 		return l.starts(ctx, row, agent, look, "mark: missing, and the store refuses it")
 	case marks.ActOver:
-		agent.IsMarkOver = true
-		return l.starts(ctx, row, agent, look, wordsOfMark(look.Look))
+		return l.closes(ctx, row, agent, look, store)
 	default:
 		return nil
 	}
@@ -624,7 +623,7 @@ func (l *Loop) forgetsRefusal(session string) {
 
 func reasonOf(row Row, agent marks.Agent) string {
 	switch {
-	case row == nil:
+	case row == nil || agent.IsDeleted:
 		return native.MarkEndDeleted
 	case agent.MarkID != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
 		return native.MarkEndGaveUp
@@ -638,34 +637,40 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	if err != nil {
 		return err
 	}
-	return l.isOver(ctx, row, agent, look.Key.Session, store, revision)
-}
-
-func (l *Loop) endsUnseen(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-	session := look.Key.Session
-	host, title := row.Label()
-	revision, err := l.keys.Set(ctx, store, look.Look, native.Mark{State: native.MarkStateEnded, ID: agent.MarkID, At: time.Now(), Reason: reasonOf(row, agent),
-		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)})
-	if isStoreRefusal(err) {
-		if l.refusal(session, look.began) != nil {
-			l.options.Unreadable(session)
-		}
-		l.notesRefusal(session, agent.MarkID, store)
-	}
-	if err != nil {
-		return err
-	}
-	return l.isOver(ctx, row, agent, session, store, revision)
-}
-
-func (l *Loop) isOver(ctx context.Context, row Row, agent marks.Agent, session, store string, revision uint64) error {
-	l.forgetsRefusal(session)
-	l.wrote(session, store, revision)
+	l.wrote(look.Key.Session, store, revision)
 	if agent.IsAtRest() {
 		return nil
 	}
 	agent.IsMarkOver = true
 	return row.Save(ctx, agent, "")
+}
+
+func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
+	session := look.Key.Session
+	soon, cancel := context.WithTimeout(ctx, endAtOnceWithin)
+	defer cancel()
+	revision, err := l.keys.Set(soon, store, look.Look, endOf(row, agent, look.Look))
+	switch {
+	case err == nil:
+		l.forgetsRefusal(session)
+		l.wrote(session, store, revision)
+		agent.IsMarkOver = true
+	case isStoreRefusal(err) && look.Data == nil:
+		if l.refusal(session, look.began) != nil {
+			l.options.Unreadable(session)
+		}
+		l.notesRefusal(session, agent.MarkID, store)
+	}
+	return errors.Join(err, l.starts(ctx, row, agent, look, wordsOfMark(look.Look)))
+}
+
+func endOf(row Row, agent marks.Agent, look markstore.Look) native.Mark {
+	if found, err := native.DecodeMark(look.Data); err == nil && found.State == native.MarkStateEnded && found.ID == agent.MarkID {
+		return found
+	}
+	host, title := row.Label()
+	return native.Mark{State: native.MarkStateEnded, ID: agent.MarkID, At: time.Now(), Reason: reasonOf(row, agent),
+		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)}
 }
 
 func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {
@@ -679,9 +684,13 @@ func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen
 	if err := row.Save(ctx, next, why); err != nil || next.State != marks.AgentRunning || next.IsAtRest() {
 		return err
 	}
+	return l.looksAtMark(ctx, look.Key.Session)
+}
+
+func (l *Loop) looksAtMark(ctx context.Context, session string) error {
 	soon, cancel := context.WithTimeout(ctx, endAtOnceWithin)
 	defer cancel()
-	mark, err := l.finds(soon, native.MarkKindMark, look.Key.Session)
+	mark, err := l.finds(soon, native.MarkKindMark, session)
 	if err != nil {
 		return err
 	}

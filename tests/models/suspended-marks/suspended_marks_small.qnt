@@ -1,8 +1,9 @@
 // -*- mode: Bluespec; -*-
 /// The instance that is searched whole: session a, any number of suspends, both processes of its owner, one
 /// message and one loss, which is that of the store of marks or, without a word, that of its last mark. The
-/// owner's processes work side by side, and each can pause or stop before each of its writes. Fan-out, the role
-/// service and a sign-in act in one step each. So does a soft claim, which finds the agent silent at every state.
+/// owner's processes work side by side, and each can pause or stop before each of its writes. An operator can end the
+/// mark, and an end can go by its age. Fan-out, the role service, the operator and a sign-in act in one step each. So
+/// does a soft claim, which finds the agent silent at every state.
 module suspended_marks_small {
   import suspended_marks as S from "./suspended_marks"
 
@@ -31,8 +32,8 @@ module suspended_marks_small {
       else { ...op.mark, rev: rev }
     if (op.kind == "idle") op
     else { ...op, mark: mark, complete: { ...op.complete, rev: if (op.complete.rev != x.complete.get("a").rev) OLD else if (op.complete.rev > 0) 1 else 0 },
-      id: if (op.verdict == "end") 0 else op.id, gen: 1,
-      was: if (Set("again", "end").contains(op.verdict) and op.was == x.records.get("a").id) op.was else 0 }
+      id: if (Set("end", "over").contains(op.verdict)) 0 else op.id, gen: 1,
+      was: if (Set("again", "end", "over").contains(op.verdict) and op.was == x.records.get("a").id) op.was else 0 }
   }
   // Answers of one content are told apart by their order alone.
   pure def plainAnswer(answers: Set[S::Answer], a: S::Answer): S::Answer =
@@ -129,6 +130,8 @@ module suspended_marks_small {
     becomes(S::handle(S::w, "a")),
     all { S::w.sends < 1, becomes(S::copy(S::publish(S::w, "a"), "F")) },
     claims,
+    becomes(S::through(S::operatorEnds(S::w, "a"), "O")),
+    becomes(S::expireEnd(S::w, "a")),
     all { S::w.losses < 1, becomes(S::lose(S::w, Set("marks"))) },
     all { S::w.losses < 1, becomes(S::loseQuietly(S::w, "a")) },
     rests,

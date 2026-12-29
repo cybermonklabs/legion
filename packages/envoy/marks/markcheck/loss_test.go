@@ -434,7 +434,7 @@ func TestLoss6TheLogComesBackWithoutATopic(t *testing.T) {
 func TestLoss7TheOwnersReaderBreaksDuringAWake(t *testing.T) {
 	t.Parallel()
 	for name, breaks := range map[string]func(*rigCase){
-		"the owner's connection breaks during a wake": func(c *rigCase) { require.NoError(c.t, c.owner.conn.ForceReconnect()) },
+		"the owner's connection breaks during a wake": func(c *rigCase) { c.owner.conn.Load().Close() },
 		"the owner's reader gets another leader during a wake": func(c *rigCase) {
 			reader := topology.OwnerReaderName(ownerA)
 			c.leads((c.cluster.Member(c.leader(fanoutStore, reader))+1)%3, fanoutStore, reader)
@@ -738,6 +738,16 @@ func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 	c.leads(good, marksStore, "")
 	c.leads(bad, marksStore, reader)
 	c.writes(ownerA, "a2", native.Mark{State: native.MarkStateStands, Title: "an old process writes late"})
+	testwait.Eventually(t, "both answer that mark", func() bool {
+		return c.mail(ownerA, "a2") != nil && strings.Contains(c.valueOf(rolesStore, native.RolesKey, "a2"), native.AnswerStateNone)
+	})
+	stopped := c.opensOwner(c.cluster.URL(), ownerA)
+	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
+		testwait.Eventually(t, "a process that then stops takes the answers of "+kind, func() bool {
+			came, err := stopped.Changes(testwait.Context(t), kind, c.ages.pass)
+			return err == nil && len(came) == 0
+		})
+	}
 
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
 	testwait.Eventually(t, "the owner tells of the reader that stands still", func() bool { return c.owner.stalled.Load() != nil })

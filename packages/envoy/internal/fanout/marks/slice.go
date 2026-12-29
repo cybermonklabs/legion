@@ -50,8 +50,10 @@ type Record struct {
 	// Place is the copy up to which the session has handled its mail.
 	Place marks.Copy
 	// IsUnfinished is true while a mailbox is not finished whose chain in the log ends at this session. It is not
-	// finished while the slice that copies for it has not passed the newest of these places: each handover on the way
-	// from the replaced session to this one, and this session's own last sign-in. Nor is it while its row names a higher
+	// finished while fan-out has not passed, for the replaced session, the newest of these places: each handover on the
+	// way from it to this one, and this session's own last sign-in. A slice can be past a place while that one session is
+	// still behind. The place is then the one that its mark of being behind holds, read after the slice's own. Nor is a
+	// mailbox finished while its row names a higher
 	// copy than the higher of two places in the replaced session's own record: the one up to which it has handled its
 	// mail, and the one up to which others have (others_place). This session's record holds only the names of those that
 	// it replaced, and a name whose chain does not end here counts for nothing.

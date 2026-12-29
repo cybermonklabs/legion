@@ -113,7 +113,7 @@ func endOf(standing marks.Standing, mark native.Mark, reason string, when time.T
 }
 
 func written(op string, conn *nats.Conn, at connection, send func() (uint64, error)) (uint64, error) {
-	if connectionOf(conn) != at {
+	if conn == nil || connectionOf(conn) != at {
 		return 0, &Outage{Op: op, Err: ErrReconnected}
 	}
 	revision, err := send()

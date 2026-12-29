@@ -186,6 +186,49 @@ func TestAnOwedEndStaysOwedWhileTheStoreHoldsAMarkThatTheLooksDoNotFind(t *testi
 	})
 }
 
+func TestADeletedAgentIsAtRestOnlyOnceItsMarkHasEnded(t *testing.T) {
+	t.Parallel()
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.freezesByLooks()
+		stands := r.mark()
+		r.finds(keyOf(native.MarkKindMark, session), make([]marks.Found, 2)...)
+		r.record.changes(marks.Agent.Delete)
+		r.after(markowner.PassEvery + marks.SecondLookAfter)
+		require.False(r, r.record.get().IsAtRest())
+		require.Equal(r, stands, r.mark())
+		r.after(2 * markowner.PassEvery)
+		require.True(r, r.record.get().IsAtRest())
+		require.Equal(r, marks.AgentRunning, r.record.get().State)
+		require.Equal(r, []string{native.MarkStateEnded, native.MarkEndDeleted, stands.ID}, []string{r.mark().State, r.mark().Reason, r.mark().ID})
+	})
+}
+
+func TestAnAnswerAboutAnAgentAtRestEndsAMarkThatTheReaderDoesNotBring(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
+		for name, forgets := range map[string]func(*rig){
+			"at rest": func(*rig) {},
+			"unknown": func(r *rig) { delete(r.record.agents, session) },
+		} {
+			begins(t, func(r *rig) {
+				forgets(r)
+				data, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
+				require.NoError(r, err)
+				r.isDeaf = true
+				r.values[keyOf(native.MarkKindMark, session)] = marks.Found{Data: data, Revision: 1}
+			}, func(r *rig) {
+				r.after(markowner.PassEvery)
+				require.Equal(r, native.MarkStateStands, r.mark().State, "the reader left it out")
+				waits, err := native.EncodeAnswer(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)})
+				require.NoError(r, err)
+				r.news[kind] <- markstore.Look{Key: keyOf(kind, session), Found: marks.Found{Data: waits, Revision: 2}}
+				synctest.Wait()
+				require.Equal(r, native.MarkStateEnded, r.mark().State, name)
+			})
+		}
+	}
+}
+
 func TestAMissingAnswerStartsTheAgentOnlyAfterTheSecondLook(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
@@ -360,6 +403,51 @@ func TestAMarkThatIsLostAfterARefusalStandsAgainBeforeItsAgentStarts(t *testing.
 		require.Zero(r, r.unreadable, "it was lost, and the store took the next one")
 		require.Equal(r, native.MarkStateStands, r.mark().State)
 		require.Equal(r, r.record.get().MarkID, r.mark().ID)
+	})
+}
+
+func TestALookThatFoundSomethingProvesNoMarkMissing(t *testing.T) {
+	t.Parallel()
+	data, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: older, At: time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC), Reason: native.MarkEndResumed})
+	require.NoError(t, err)
+	older := marks.Found{Data: data, Revision: 1}
+	for name, finds := range map[string][]marks.Found{
+		"the first look finds an older value":  {older, {}},
+		"an older value comes between the two": {{}, older, {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+				r.freezesByLooks()
+				stands := r.mark()
+				for _, found := range finds {
+					r.finds(keyOf(native.MarkKindMark, session), found)
+					r.after(marks.SecondLookAfter + time.Second)
+					require.NoError(r, r.loop.Look(r.Context(), session))
+				}
+				require.Equal(r, marks.AgentSuspended, r.record.get().State)
+				require.Equal(r, stands, r.mark())
+			})
+		})
+	}
+}
+
+func TestAnAnswerIsMissingOnceTwoLooksForTheSameMarkFindNone(t *testing.T) {
+	t.Parallel()
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.freezesByLooks()
+		r.loses(native.MarkKindMail)
+		r.after(markowner.PassEvery)
+		r.record.changes(func(a marks.Agent) marks.Agent { a.MarkID = older; return a })
+		mark := r.mark()
+		mark.ID = older
+		data, err := native.EncodeMark(mark)
+		require.NoError(r, err)
+		r.puts(keyOf(native.MarkKindMark, session), data)
+		r.after(marks.SecondLookAfter + time.Second)
+		require.Equal(r, marks.AgentSuspended, r.record.get().State, "the first look was for another mark")
+		r.after(marks.SecondLookAfter + time.Second)
+		require.Equal(r, marks.AgentStarting, r.record.get().State)
 	})
 }
 

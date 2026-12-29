@@ -1,27 +1,24 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -624,16 +624,18 @@
- 	case agent.MarkID != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
- 		reason = native.MarkEndGaveUp
- 	}
-+	if row != nil && agent.IsAtRest() {
-+		return nil
-+	}
- 	revision, err := l.keys.End(ctx, look.Look, reason, time.Now())
+@@ -633,16 +633,15 @@
+ }
+ 
+ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
+-	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent), time.Now())
 -	if err != nil {
 -		return err
+-	}
+-	l.wrote(look.Key.Session, store, revision)
+ 	if agent.IsAtRest() {
+ 		return nil
+ 	}
++	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent), time.Now())
 +	if err == nil {
 +		l.wrote(look.Key.Session, store, revision)
- 	}
--	l.wrote(look.Key.Session, store, revision)
--	if agent.IsAtRest() {
--		return nil
-+	if row == nil {
-+		return err
- 	}
++	}
  	agent.IsMarkOver = true
 -	return row.Save(ctx, agent, "")
 +	return errors.Join(err, row.Save(ctx, agent, ""))
  }
  
- func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {
+ func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {

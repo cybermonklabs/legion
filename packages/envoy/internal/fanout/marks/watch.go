@@ -217,7 +217,12 @@ func (w *Watch) takes(news markstore.News) {
 	if news.IsWhole {
 		as = background
 	}
-	w.gives(func(m *Marks, owns func(string) bool) { m.takes(owns, changed, as) })
+	w.gives(func(m *Marks, owns func(string) bool) {
+		if news.IsWhole {
+			m.storeIsAnother()
+		}
+		m.takes(owns, changed, as)
+	})
 }
 
 func (w *Watch) learns(news markstore.News) (changed map[Name]struct{}) {

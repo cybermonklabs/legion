@@ -196,12 +196,22 @@ func (m *Marks) Started() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.hasStarted = true
+	m.asksAll()
+	m.signal()
+}
+
+func (m *Marks) asksAll() {
 	for session, of := range m.sessions {
 		for owner, known := range of {
 			m.asks(Name{owner, session}, known, background)
 		}
 	}
-	m.signal()
+}
+
+func (m *Marks) storeIsAnother() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.asksAll()
 }
 
 func (m *Marks) compares() {

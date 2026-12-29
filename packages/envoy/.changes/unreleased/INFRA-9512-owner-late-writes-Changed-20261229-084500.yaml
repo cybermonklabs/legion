@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  No process of an owner can leave a mark that no record expects. `markstore.NewOwner` takes a function that opens
+  a connection (`markstore.Connect`) in place of one connection. That connection never comes back once it is closed,
+  and a write goes out only over the connection of the look that it rests on. `markowner.Loop` takes the end of
+  a mark for done only once the store has taken it, also where a look finds no mark or finds the end. Until then
+  the program keeps the agent's record (`marks.Agent.IsAtRest`), also for an agent that it deletes
+  (`marks.Agent.Delete`). `markowner.Options.Stalled` tells of a reader of the owner that stands still.
+time: 2026-12-29T08:45:00Z
+custom:
+  Issue: INFRA-9512

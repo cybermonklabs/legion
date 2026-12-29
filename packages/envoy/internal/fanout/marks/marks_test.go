@@ -296,13 +296,16 @@ func TestNoNewCopyAndNoRecordWakesNobody(t *testing.T) {
 func TestAnErrorThatComesAtOnceHoldsBackNoOtherMark(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
+		r.slice.fail("record ses_bad", errNoLeader)
+		r.has("ses_bad", 7)
+		r.sets("ses_bad", first)
+		r.failsWith(errNoLeader)
 		r.slice.then(func(call string) {
 			if call == "record" {
 				time.Sleep(10 * time.Millisecond)
 			}
 		})
-		r.slice.fail("record ses_bad", errNoLeader)
-		for _, other := range []string{"ses_bad", "ses_0", "ses_1", "ses_2", "ses_3", "ses_4", "ses_5", "ses_6", "ses_7", "ses_8", "ses_9"} {
+		for _, other := range []string{"ses_0", "ses_1", "ses_2", "ses_3", "ses_4", "ses_5", "ses_6", "ses_7", "ses_8", "ses_9"} {
 			r.has(other, 7)
 			r.sets(other, first)
 		}

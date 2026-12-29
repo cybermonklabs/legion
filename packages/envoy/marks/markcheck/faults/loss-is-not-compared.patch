@@ -8,5 +8,5 @@
 +		return
 +	}
  	m.hasStarted = true
- 	for session, of := range m.sessions {
- 		for owner, known := range of {
+ 	m.asksAll()
+ 	m.signal()
