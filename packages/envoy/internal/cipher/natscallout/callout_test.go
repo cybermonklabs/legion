@@ -588,6 +588,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
 		{"catchup-store", natscred.CatchupStoreUser, long(catchupAccount), tenMinutes},
 		{"catchup-answer", natscred.CatchupAnswerUser, long(catchupAccount), tenMinutes},
+		{"broker-wake", natscred.ServiceUser, long("system:serviceaccount:example-ns:broker-wake"), capped},
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
 		{"stepdown", natscred.StepDownUser, long(stepdownAccount), capped},
@@ -606,6 +607,9 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = append(slices.Clone(holdServices), edge...)
+	broker, err := config.ParseNATSServices("broker-wake/-/*=system:serviceaccount:example-ns:broker-wake", boot.Settings{})
+	require.NoError(t, err)
+	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
 	settings.Services = append(settings.Services, catchupLogins(t)...)
 	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {

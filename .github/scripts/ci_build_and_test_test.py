@@ -13,6 +13,8 @@ import yaml
 
 ROOT = Path(__file__).absolute().parents[2]
 STEPS = {step.get("name"): step.get("run") for step in yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]}
+COLD_STREAM = Path(__file__).with_name("testdata") / "bazel-cold-test-start.jsonl"
+COLD_LABEL = "//:check_ci_workflow_steps\n"
 HEAD = "a" * 40
 LIMIT, STEP_SECONDS = 1 << 20, 30
 BAZEL = r"""#!/usr/bin/env bash
@@ -21,6 +23,10 @@ printf '%s\n' "$@" > "$RUNNER_TEMP/$phase.args"
 for arg in "$@"; do case $arg in --build_event_json_file=*) events=${arg#*=} ;; esac; done
 exit_name=BAZEL_EXIT_${phase//-/_} events_name=BAZEL_EVENTS_${phase//-/_}
 status=${!exit_name:-0}
+if [[ $phase == test && -n ${BAZEL_TEST_STREAM:-} ]]; then
+    printf '%s\n' "$BAZEL_TEST_STREAM" > "$events" || exit
+    exit "$status"
+fi
 printf '{"id":{"started":{}},"started":{"command":"%s"}}\n' "$1" > "$events"
 if [[ -n ${!events_name:-} ]]; then printf '%s\n' "${!events_name}" >> "$events"; fi
 case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/ci-build-and-test/$phase.exit" ;; esac
@@ -28,7 +34,12 @@ case $status in
   stops-on-term) exec sleep 30 ;;
   ignores-term) trap '' TERM; exec sleep 30 ;;
 esac
-printf '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"EXIT","code":%s}},"lastMessage":true}\n' "$status" >> "$events"
+if [[ $status == 0 ]]; then
+  printf '{"id":{"buildFinished":{}},"finished":{"overallSuccess":true,"exitCode":{"name":"SUCCESS"}}}\n' >> "$events"
+  if [[ -z ${BAZEL_TRUNCATED:-} ]]; then printf '{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}\n' >> "$events"; fi
+else
+  printf '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"EXIT","code":%s}},"lastMessage":true}\n' "$status" >> "$events"
+fi
 exit "$status"
 """
 
@@ -39,6 +50,25 @@ def events(*items):
 
 def summary(label, status):
     return {"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": status}}
+
+
+def package_test(label="//:small", shards=1, configuration="linux"):
+    target = {"label": label, "configuration": {"id": configuration}}
+    completion = {"targetCompleted": target}
+    attempts = [{"testResult": dict(target, run=1, shard=shard, attempt=1)} for shard in range(1, shards + 1)]
+    counts = {"overallStatus": "PASSED", "runCount": 1, "attemptCount": 1, "totalRunCount": shards}
+    if shards > 1:
+        counts["shardCount"] = shards
+    return [
+        {"id": {"targetConfigured": {"label": label}}, "configured": {"testSize": "SMALL"}, "children": [completion]},
+        {"id": completion, "completed": {"success": True}, "children": [*attempts, {"testSummary": target}]},
+        *({"id": attempt, "testResult": {"status": "PASSED"}} for attempt in reversed(attempts)),
+        {"id": {"testSummary": target}, "testSummary": counts},
+    ]
+
+
+def package_events(*items):
+    return events(*({"id": {"configuration": {"id": name}}, "configuration": {}} for name in ("linux", "other")), *items)
 
 
 ERROR = "ERROR: BUILD.bazel:1:1: Compiling broken failed: (Exit 1)\n  long command line\n", "broken.go:7:2: undefined: Foo\n"
@@ -161,27 +191,68 @@ class RecorderTest(unittest.TestCase):
         return runner, cls.step("Build and test", runner, ("ci_bazel_prepare 3590", f"ci_bazel_prepare {deadline}"),
                                 unwritten_files_left_empty(before), **given)
 
+    def test_only_required_stops_on_the_first_build_or_test_failure(self):
+        for mode in ("required", "larger", ""):
+            with self.subTest(mode=mode):
+                runner, ran = self.build_and_test(f"stop-{mode}", LEGION_PACKAGE_TESTS=mode, BAZEL_EXIT_test="3")
+                self.assertEqual(ran.returncode, 3, ran.stderr)
+                arguments = (runner / "test.args").read_text().splitlines()
+                for flag in ("--nokeep_going", "--notest_keep_going"):
+                    self.assertEqual(mode == "required", flag in arguments, flag)
+
     def test_required_runs_only_tests_and_preserves_their_exit(self):
         for status in (0, 1, 3, 4):
             runner, ran = self.build_and_test(f"required-{status}", LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test=str(status),
-                                              BAZEL_EVENTS_test=events(summary("//:small", "PASSED")) if not status else "")
+                                              BAZEL_EVENTS_test=package_events(*package_test()) if not status else "")
             self.assertEqual(ran.returncode, status, ran.stderr)
             self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
             self.assertIn("--test_size_filters=small", (runner / "test.args").read_text().splitlines())
+            self.assertIn("--flaky_test_attempts=1", (runner / "test.args").read_text().splitlines())
             self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
 
+    def test_package_check_accepts_a_cold_bazel_stream(self):
+        _, ran = self.build_and_test("cold-package", labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+                                     BAZEL_TEST_STREAM=COLD_STREAM.read_text().rstrip("\n"))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    def test_package_check_rejects_missing_start_and_premature_evidence(self):
+        progress, fetch, start, *body = COLD_STREAM.read_text().splitlines()
+        preamble = [progress, fetch]
+        attempt = next(line for line in body if "testResult" in json.loads(line)["id"])
+        unknown = '{"id":{"unknownEvent":{}}}'
+        disguised = '{"id":{"progress":{}},"testResult":{"status":"PASSED"}}'
+        fetch_event = json.loads(fetch)
+        failed_finish = {"overallSuccess": False, "exitCode": {"name": "BUILD_FAILURE", "code": 1}}
+        disguised_finish = json.dumps(dict(fetch_event, finished=failed_finish))
+        missing_fetch_payload = json.dumps({"id": fetch_event["id"]})
+        for name, lines, diagnostic in (
+            ("no-start", [*preamble, *body], "Missing Bazel test start"),
+            ("duplicate-start", [*preamble, start, start, *body], "Expected one Bazel test command"),
+            ("early-attempt", [*preamble, attempt, start, *body], "Missing Bazel test start"),
+            ("unknown-before-start", [*preamble, unknown, start, *body], "Missing Bazel test start"),
+            ("disguised-attempt", [*preamble, disguised, start, *body], "Unexpected test evidence in progress"),
+            ("disguised-finish", [progress, disguised_finish, start, *body], "Malformed Bazel fetch event before test start"),
+            ("missing-fetch-payload", [progress, missing_fetch_payload, start, *body], "Malformed Bazel fetch event before test start"),
+            ("missing-attempt", [*preamble, start, *(line for line in body if line != attempt)], "Missing test events"),
+        ):
+            with self.subTest(name):
+                _, ran = self.build_and_test(name, labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+                                             BAZEL_TEST_STREAM="\n".join(lines))
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                self.assertIn(diagnostic, ran.stderr)
+
     def test_bazel_success_must_account_for_every_selected_package_test(self):
-        passed = summary("//:small", "PASSED")
-        vet = summary("//mod:go_vet", "PASSED")
+        passed = package_test()
+        vet = package_test("//mod:go_vet", configuration="other")
         for name, reports, status in (
-            ("all", events(vet, passed), 0),
-            ("flaky", events(vet, summary("//:small", "FLAKY")), 0),
-            ("filtered", events(passed), 1),
-            ("substitute", events(passed, summary("//:other", "PASSED")), 1),
-            ("skipped", events(passed, summary("//mod:go_vet", "NO_STATUS")), 1),
+            ("all", package_events(*vet, *passed), 0),
+            ("filtered", package_events(*passed), 1),
+            ("substitute", package_events(*passed, *package_test("//:other")), 1),
+            ("extra", package_events(*passed, *vet, *package_test("//:other")), 1),
+            ("skipped", package_events(*passed, *vet[:-1], summary("//mod:go_vet", "NO_STATUS")), 1),
             ("none", "", 1),
-            ("malformed", events(vet, passed) + "\n{", 1),
+            ("malformed", package_events(*vet, *passed) + "\n{", 1),
         ):
             with self.subTest(name):
                 _, ran = self.build_and_test(f"summaries-{name}", LEGION_PACKAGE_TESTS="required",
@@ -190,11 +261,68 @@ class RecorderTest(unittest.TestCase):
                 if name == "filtered":
                     self.assertIn("//mod:go_vet", ran.stderr)
 
+    def test_package_checks_require_one_passing_attempt_per_shard(self):
+        configured, completed, result, report = package_test()
+        retry = {"id": {"testResult": dict(result["id"]["testResult"], attempt=2)}, "testResult": {"status": "PASSED"}}
+        flaky = dict(report, testSummary=dict(report["testSummary"], overallStatus="FLAKY"))
+        for mode in ("required", "larger"):
+            for name, records, status in (
+                ("sharded", package_test(shards=2), 0),
+                ("flaky", [configured, completed, result, flaky], 1),
+                ("hidden-retry", [configured, completed, result, retry, report], 1),
+                ("second-only", [configured, completed, retry, report], 1),
+                ("failed", [configured, completed, dict(result, testResult={"status": "FAILED"}), report], 1),
+            ):
+                with self.subTest(mode=mode, name=name):
+                    _, ran = self.build_and_test(f"{mode}-{name}", LEGION_PACKAGE_TESTS=mode, BAZEL_EVENTS_test=package_events(*records))
+                    self.assertEqual(ran.returncode, status, ran.stderr)
+
+    def test_package_check_matches_the_announced_shards_and_summary_counts(self):
+        configured, completed, second, first, report = package_test(shards=2)
+        for name, records in (
+            ("missing-shard", [configured, completed, first, report]),
+            ("duplicate-shard", [configured, completed, first, first, report]),
+            ("unannounced-shard", [configured, dict(completed, children=completed["children"][1:]), first, second, report]),
+            ("failed-build", [configured, dict(completed, completed={}), first, second, report]),
+            ("early-end", [configured, completed, first, second, dict(report, lastMessage=True)]),
+        ):
+            with self.subTest(name=name):
+                _, ran = self.build_and_test(name, LEGION_PACKAGE_TESTS="required", BAZEL_EVENTS_test=package_events(*records))
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+        for field in ("runCount", "attemptCount", "totalRunCount", "shardCount"):
+            with self.subTest(field=field):
+                changed = dict(report, testSummary={**report["testSummary"], field: 3})
+                _, ran = self.build_and_test(field, LEGION_PACKAGE_TESTS="required",
+                                             BAZEL_EVENTS_test=package_events(configured, completed, first, second, changed))
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+
+    def test_package_check_matches_each_event_to_its_announced_configuration_once(self):
+        records = package_test()
+        other = package_test(configuration="other")
+        for index, record in enumerate(records):
+            prefix, suffix = records[:index], records[index + 1:]
+            for change, replacement in (("missing", []), ("duplicate", [record, record]), ("other-config", [other[index]])):
+                with self.subTest(change=change, event=record["id"]):
+                    _, ran = self.build_and_test(f"{change}-{index}", LEGION_PACKAGE_TESTS="required",
+                                                 BAZEL_EVENTS_test=package_events(*prefix, *replacement, *suffix))
+                    self.assertEqual(ran.returncode, 1, ran.stderr)
+
+    def test_package_check_rejects_a_file_cut_after_build_finished(self):
+        _, ran = self.build_and_test("truncated", LEGION_PACKAGE_TESTS="larger", BAZEL_TRUNCATED="1",
+                                     BAZEL_EVENTS_test=package_events(*package_test()))
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+
+    def test_broad_selection_can_exclude_incompatible_targets(self):
+        runner, ran = self.build_and_test("incompatible", BAZEL_EXIT_test="4")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("--skip_incompatible_explicit_targets", (runner / "test.args").read_text().splitlines())
+
     def test_larger_package_check_runs_only_the_other_sizes(self):
         runner, ran = self.build_and_test("larger", LEGION_PACKAGE_TESTS="larger", BAZEL_EXIT_test="3")
         self.assertEqual(ran.returncode, 3, ran.stderr)
         self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
         self.assertIn("--test_size_filters=medium,large,enormous", (runner / "test.args").read_text().splitlines())
+        self.assertIn("--flaky_test_attempts=1", (runner / "test.args").read_text().splitlines())
 
     def test_only_a_complete_empty_selection_can_pass_without_running_bazel(self):
         for marker, expected in ((HEAD, 0), ("", 1), ("e" * 40, 1)):
