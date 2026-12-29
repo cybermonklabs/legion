@@ -104,7 +104,7 @@ func (r *planRig) deliver(h head, body map[string]any) {
 	if len(observations) != 1 {
 		r.t.Fatalf("the workflow_run body maps to %+v, want one observation", observations)
 	}
-	if err := r.store.RecordSuiteEvent(context.Background(), observations[0]); err != nil {
+	if _, err := r.store.RecordSuiteEvent(context.Background(), observations[0]); err != nil {
 		r.t.Fatalf("fold the workflow_run delivery %+v: %v", observations[0], err)
 	}
 	awaitRowAtStored(r.t, r.store, h)
@@ -566,7 +566,7 @@ func TestAPlacedCheckWaitsForItsOwnAttemptNotTheNewest(t *testing.T) {
 	r.put(actionsCheckRun(h, "deploy", 9921, "900", "in_progress", "", planTime(0)))
 	r.deliverRun(h, "900", 1, "completed", "failure", planTime(-60*time.Minute), planTime(-50*time.Minute))
 	r.deliverRun(h, "900", 2, "in_progress", "", planTime(-40*time.Minute), planTime(-40*time.Minute))
-	if err := r.store.NoteJobAttempt(context.Background(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 9921, Attempt: 2}); err != nil {
+	if _, err := r.store.NoteJobAttempt(context.Background(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 9921, Attempt: 2}); err != nil {
 		t.Fatalf("note the job's attempt: %v", err)
 	}
 	awaitRowAtStored(t, r.store, h)
