@@ -228,7 +228,7 @@ func (w *workflowRuntime) taskWaitProcess(ctx context.Context, due report.TaskWa
 	// workflow reads omit it from the public launch snapshot.
 	confirmed := attempt.Launches[len(attempt.Launches)-1]
 	if confirmed.Number != launch.Launch || confirmed.Retired || confirmed.Session != launch.Session || confirmed.Placement == nil ||
-		confirmed.BindingID != "" && confirmed.BindingID != launch.BindingID {
+		confirmed.BindingID != launch.BindingID {
 		return false, nil
 	}
 	spec, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, c.Issue, *confirmed.Placement)
