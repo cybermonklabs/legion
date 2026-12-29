@@ -538,7 +538,7 @@ func TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories(t *
 	})
 
 	if !within(10*time.Second, func() bool { return recordedIssue(t, w, served.Key) != nil }) {
-		position, _ := w.consumers.DispatchPosition(ctx)
+		position, _ := w.consumers.DispatchPosition(ctx, admission.Target())
 		t.Fatalf("%s on served acme/widgets not admitted while zeta/tools' read fails: admission held %t, consumer at %+v", served.Key, admission.Held(), position)
 	}
 	if got := recordedIssue(t, w, failing.Key); got != nil {
