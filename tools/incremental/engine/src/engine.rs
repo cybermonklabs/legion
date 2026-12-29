@@ -274,13 +274,50 @@ impl Look {
     }
 }
 
+/// What an engine reads from its store before it does anything else. It rests on the store and on who makes the records,
+/// and on nothing of a plug-in or of a project, so whoever makes an engine can read it while this process waits for
+/// something that the engine does not need, such as a language loading its project.
+pub struct Ready {
+    maker: Maker,
+    today: Today,
+    stamps: Stamps,
+}
+
+impl Ready {
+    /// Reads it. `maker` has to be the maker of the engine that takes it, with the plug-in and the version that the
+    /// engine will have: a layer holds only for those. [`Engine::with`] reads it again itself where they differ.
+    pub fn of(store: &mut Store, maker: Maker) -> Result<Self> {
+        let _span = profile::Span::new(profile::Class::Open);
+        let today = Today::open(store, &maker)?;
+        let stamps = store.stamps()?;
+        Ok(Self { maker, today, stamps })
+    }
+}
+
 impl<'a> Engine<'a> {
     /// `maker` says who runs this engine; its plug-in and version are those of `plugin`, where there is one.
-    pub fn new(
+    pub fn new(world: World, store: Store, plugin: Option<&'a mut dyn Plugin>, maker: Maker) -> Result<Self> {
+        Self::opened(world, store, plugin, maker, None)
+    }
+
+    /// The same, with what [`Ready::of`] read from the store before the engine was made. Where that was read for another
+    /// maker than this engine has, it is read again here.
+    pub fn with(
+        world: World,
+        store: Store,
+        plugin: Option<&'a mut dyn Plugin>,
+        maker: Maker,
+        ready: Ready,
+    ) -> Result<Self> {
+        Self::opened(world, store, plugin, maker, Some(ready))
+    }
+
+    fn opened(
         mut world: World,
         mut store: Store,
         mut plugin: Option<&'a mut dyn Plugin>,
         mut maker: Maker,
+        ready: Option<Ready>,
     ) -> Result<Self> {
         let _span = profile::Span::new(profile::Class::Open);
         if let Some(plugin) = &mut plugin {
@@ -289,8 +326,12 @@ impl<'a> Engine<'a> {
             world.name_places(plugin.places())?;
             plugin.clock(&Clock::new(store.clock_dir(), world.places().clone()));
         }
-        let today = Today::open(&mut store, &maker)?;
-        world.remember(store.stamps()?);
+        let ready = match ready {
+            Some(ready) if ready.maker == maker => ready,
+            _ => Ready::of(&mut store, maker.clone())?,
+        };
+        let Ready { today, stamps, .. } = ready;
+        world.remember(stamps);
         store.clean(world.root())?;
         Ok(Self {
             world,

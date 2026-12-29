@@ -2,7 +2,7 @@
 //! that changed.
 
 use incremental::drive::{End, drive};
-use incremental::engine::Engine;
+use incremental::engine::{Engine, Ready};
 use incremental::message::{Question, Why};
 use incremental::profile;
 use incremental::say::line;
@@ -10,7 +10,7 @@ use incremental::store::{Maker, Store};
 use incremental::world::World;
 use incremental::{Error, On, Result};
 use leanplug::graph::Graph;
-use leanplug::plug::{Compiler, Lake, Lean};
+use leanplug::plug::{Compiler, Lake, Lean, VERSION};
 use leanplug::project::Project;
 use leanplug::taken::Taken;
 use std::io::Write as _;
@@ -94,10 +94,14 @@ fn run(options: Options) -> Result<bool> {
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
     let (lakeside, cache) = (lakeside()?, options.cache.clone());
     let loading = std::thread::spawn(move || load(&lakeside, &root, &cache));
-    let store = Store::open(&options.store)?;
+    let mut store = Store::open(&options.store)?;
     for refused in &store.refused {
         eprintln!("not used: {refused}");
     }
+    // The layers and the stamps of the store, which the engine would read once it is made. They rest on the store and on
+    // the maker alone, and this thread would otherwise only wait for Lake here.
+    let maker = Maker { plugin: "lean".to_owned(), version: VERSION.to_owned(), ..Maker::default() };
+    let ready = Ready::of(&mut store, maker)?;
     drop(open);
     let start = profile::Span::new(profile::Class::Start);
     let (project, graph) = loading.join().map_err(|_| Error::new("the thread that loads the project ended"))??;
@@ -111,7 +115,7 @@ fn run(options: Options) -> Result<bool> {
     let mut plugin = Lake::new(project, graph, compiler, options.jobs)?;
     let gone = store.units().filter(|unit| !plugin.has(unit)).cloned().collect();
     drop(start);
-    let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
+    let mut engine = Engine::with(world, store, Some(&mut plugin), Maker::default(), ready)?;
     if options.is_from_runs {
         engine.compare_with_runs();
     }

@@ -32,8 +32,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
-/// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it.
-const VERSION: &str = "2";
+/// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it. It is
+/// public because the maker of the records is known before the project is loaded ([`incremental::engine::Ready`]).
+pub const VERSION: &str = "2";
 
 /// How a module compiles: by the compiler, or in a test by taking the files that another build made ([`crate::taken`]).
 pub trait Compiler: Send + Sync {
