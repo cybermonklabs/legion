@@ -117,12 +117,18 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 	return false
 }
 
+// expireOwedDeliveries deletes the owed envelopes parked before cutoff, up to owedDeliveryBatch a
+// pass, and logs each at ERROR with its last error. It keeps an authority envelope
+// (owedAuthorityKinds) whatever its age: a revocation it deleted would leave the user's
+// connections and reader proofs standing. The reconcile replays such an envelope until it applies
+// (replayOwedDeliveries), so one whose transaction never succeeds stays owed, and is tried again
+// once each maxOwedBackoff.
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {
 	rows, err := pool.Query(ctx, `
 		delete from delivery_owed_envelopes where delivery_guid in (
-			select delivery_guid from delivery_owed_envelopes where owed_since < $1
+			select delivery_guid from delivery_owed_envelopes where owed_since < $1 and not (kind = any($3))
 			order by owed_since, delivery_guid limit $2
-		) returning delivery_guid, subject, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch)
+		) returning delivery_guid, subject, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch, owedAuthorityKinds)
 	if err != nil {
 		return err
 	}
@@ -152,7 +158,7 @@ type connectionsWrittenByKey struct{}
 // withConnectionsWrittenBy carries, for an envelope the intake parked, the time of the park
 // (delivery_owed_envelopes.owed_since): in the reconcile's replay, and in a delivery of the
 // envelope after the park (Intake.applyGitHubAuthority). A parked revocation then ends only the
-// connections written by that time (store.GitHubAuthorityChange.ConnectionsWrittenBy). A delivery
+// connections linked by that time (store.GitHubAuthorityChange.ConnectionsWrittenBy). A delivery
 // of an envelope no row owes carries none, nor does one whose read of the row failed or did not
 // answer within owedReadWithin, so a revocation it delivers ends every connection of its user.
 func withConnectionsWrittenBy(ctx context.Context, parked time.Time) context.Context {
@@ -172,7 +178,9 @@ type owedFailure struct {
 
 // owedAuthorityKinds are the kinds of a GitHub authority envelope, which the intake parks past the
 // deliveries allowed (githubAuthorityHandBack). Their replay reads no setting, so every pass
-// replays them, with or without settings.
+// replays them, with or without settings, and whatever their age: the expiry keeps them
+// (expireOwedDeliveries), and the replay selects them also when they were parked before
+// BackfillWindow.
 var owedAuthorityKinds = []string{contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 	contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization}
 
@@ -183,7 +191,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	}
 	rows, err := r.pool.Query(ctx, `
 		select delivery_guid, payload, attempts, received_at, owed_since from delivery_owed_envelopes
-		where (owed_since >= $1 and next_attempt_at <= $2 and ($4 or kind = 'pr' or kind = any($6))) or delivery_guid = any($5)
+		where ((owed_since >= $1 or kind = any($6)) and next_attempt_at <= $2 and ($4 or kind = 'pr' or kind = any($6))) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
 		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil, keptGUIDs, owedAuthorityKinds)
 	if err != nil {

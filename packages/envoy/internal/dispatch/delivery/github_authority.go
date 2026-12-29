@@ -48,7 +48,7 @@ func owedReadWithin(messageTimeout time.Duration) time.Duration {
 // A delivery of an envelope a delivery before parked (its acknowledgement did not reach the
 // server) applies it as the reconcile's replay does: first it reads the envelope's row in
 // delivery_owed_envelopes, and with a row it carries the time of the park
-// (withConnectionsWrittenBy), so a revocation leaves a connection written after the park. The row
+// (withConnectionsWrittenBy), so a revocation leaves a connection linked after the park. The row
 // stays; the reconcile's replay then finds the delivery applied before and deletes it.
 //
 // The read gets owedReadWithin of the budget. A read that fails, or does not answer within that
@@ -91,7 +91,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 // intake parked in delivery_owed_envelopes (replayOwedDelivery). A revocation the intake delivers
 // ends every connection of its user. One the reconcile replays, or the intake delivers again after
 // it was parked, carries the time of the park (withConnectionsWrittenBy), so it leaves a connection
-// written after the park (store.GitHubAuthorityChange.ConnectionsWrittenBy).
+// linked after the park (store.GitHubAuthorityChange.ConnectionsWrittenBy).
 func applyGitHubAuthority(ctx context.Context, pool *store.Pool, broker *events.Broker, log *slog.Logger, envelope *contracts.Envelope, repo string) error {
 	event, ok, err := contracts.DecodeGitHubAuthorityEvent(*envelope)
 	if err != nil {
