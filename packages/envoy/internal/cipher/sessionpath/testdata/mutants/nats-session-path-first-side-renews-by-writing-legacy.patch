@@ -6,7 +6,7 @@
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
 @@ -230,7 +230,7 @@
  			path = Legacy
- 			kept, _, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs(), now.access)
+ 			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs(), now.access)
  		case path == Legacy:
 -			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
 +			_, err = s.Pool.Exec(ctx, `update `+s.table("session_paths")+` set path = 'legacy', used_at = clock_timestamp() where session = $1`, l.Session)

@@ -167,11 +167,11 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 	}
 	_, notASession := ciphertoken.SessionCaller(answer)
 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
-	if p.paths.Member != nil {
-		right := sessionpath.RightOf(ctx, answer, p.paths.Member)
-		login.Judge = right.Check
-	}
 	if asks == servedPath && notASession == nil {
+		if p.paths.Member != nil {
+			right := sessionpath.RightOf(ctx, answer, p.paths.Member)
+			login.Judge = right.Check
+		}
 		now := p.validityNow()
 		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, now), now.Sub(asked)) != nil
 	}
