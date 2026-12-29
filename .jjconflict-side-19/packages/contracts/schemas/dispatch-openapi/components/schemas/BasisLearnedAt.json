@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "read_at",
+        "updated_at"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "at",
+    "kind"
+  ],
+  "type": "object"
+}

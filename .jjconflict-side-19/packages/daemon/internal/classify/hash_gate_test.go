@@ -1,0 +1,351 @@
+package classify
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const (
+	hashGateArtifact   = "00000000-0000-4000-8000-000000000001"
+	currentDigest      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	currentApproved    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	notCurrentDigest   = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	hashGateIssue      = "ACME-7"
+	hashGateProject    = "ACME"
+	hashGateReviewText = "name the rollback path"
+)
+
+var hashGateBase = time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+
+func hashGateMark(n int64) record.EventMark {
+	return record.EventMark{Seq: n, At: hashGateBase.Add(time.Duration(n) * time.Second)}
+}
+
+func hashGateAt(n int64) record.EventMark {
+	return record.EventMark{At: hashGateBase.Add(time.Duration(n) * time.Second)}
+}
+
+func hashGateFact(t *testing.T, name string, seq int64, change func(payload map[string]any)) GateFact {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "hash-gate", name))
+	if err != nil {
+		t.Fatalf("read the hash-gate fixture %s: %v", name, err)
+	}
+	var file map[string]any
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("decode the hash-gate fixture %s: %v", name, err)
+	}
+	eventType, _ := file["type"].(string)
+	payload, ok := file["payload"].(map[string]any)
+	if eventType == "" || !ok || len(file) != 2 {
+		t.Fatalf("the hash-gate fixture %s is %s, want an event's type and payload alone", name, raw)
+	}
+	change(payload)
+	actor := map[string]string{"kind": "session", "id": "session-architect"}
+	if eventType == "artifact.digest" {
+		actor = map[string]string{"kind": "system", "id": "digest-fill"}
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"id": 9000 + seq, "issue_key": hashGateIssue, "artifact_id": nil, "project": hashGateProject, "seq": seq, "type": eventType,
+		"actor": actor, "notify": true, "created_at": hashGateMark(seq).At.Format(time.RFC3339Nano), "payload": payload,
+	})
+	if err != nil {
+		t.Fatalf("encode the event of %s: %v", name, err)
+	}
+	decoded, _, err := intake.DecodeDispatchEvent(hashGateProject, hashGateIssue, encoded)
+	if err != nil {
+		t.Fatalf("decode the event of %s: %v", name, err)
+	}
+	fact, ok := decoded.(intake.DispatchArtifact)
+	if !ok {
+		t.Fatalf("the event of %s decoded to %#v, want an artifact fact", name, decoded)
+	}
+	digest := ""
+	if fact.Kind == intake.DispatchArtifactDigest {
+		digest = fact.ContentSHA256
+	}
+	return GateFact{Kind: DesignGateEventKind(fact.Kind), Version: fact.Version, Mark: fact.Mark, DigestOwed: fact.DigestOwed,
+		Verdict: fact.Verdict, Digest: digest, ApprovedSHA256: fact.ApprovedSHA256}
+}
+
+func assertVerdictAfterReviews(t *testing.T, gate record.DesignGate, fact GateFact, changed bool) {
+	t.Helper()
+	if fact.Kind == DesignGateChangesRequested && changed {
+		gate = RecordChangesTold(gate, fact.Version, hashGateReviewText, fact.Mark)
+	}
+	if gate.Verdict == nil {
+		return
+	}
+	for _, review := range []struct {
+		name    string
+		version *int
+		mark    record.EventMark
+	}{{"approval", gate.ApprovedVersion, gate.ApprovedMark}, {"told changes request", gate.ToldChangesVersion, gate.ToldChangesMark}} {
+		if review.version != nil && review.mark != (record.EventMark{}) && review.mark.After(gate.Verdict.Mark) {
+			t.Errorf("the %s of version %d is marked %#v, after the verdict's mark %#v: a later fact of that version marked before the review would replace the verdict",
+				review.name, *review.version, review.mark, gate.Verdict.Mark)
+		}
+	}
+}
+
+func TestHashGateAppliesFactsInOrder(t *testing.T) {
+	m, at := hashGateMark, hashGateAt
+	owed, notOwed := new(true), new(false)
+	row := func(latest int) record.DesignGate {
+		return record.DesignGate{Issue: hashGateIssue, Step: record.DesignStepSpec, ArtifactID: hashGateArtifact, LatestVersion: latest}
+	}
+	approved := func(gate record.DesignGate, version int, mark record.EventMark) record.DesignGate {
+		gate.ApprovedVersion, gate.ApprovedMark = new(version), mark
+		return gate
+	}
+	changes := func(gate record.DesignGate, version int, mark record.EventMark) record.DesignGate {
+		return RecordChangesTold(gate, version, hashGateReviewText, mark)
+	}
+	hashed := func(gate record.DesignGate, version int, current bool, digest string, mark record.EventMark, told bool) record.DesignGate {
+		gate.Verdict = &record.GateVerdict{Version: version, Current: current, Digest: digest, Mark: mark}
+		gate.ToldOpen = new(told)
+		return gate
+	}
+	withApprovedDigest := func(gate record.DesignGate, digest string) record.DesignGate {
+		gate.ApprovedDigest = digest
+		return gate
+	}
+	version := func(number int, owes *bool, seq int64) GateFact {
+		return hashGateFact(t, "artifact-version.json", seq, func(payload map[string]any) {
+			payload["version"].(map[string]any)["number"] = number
+			if owes == nil {
+				delete(payload, "digest_owed")
+				delete(payload, "content_sha256")
+				return
+			}
+			payload["digest_owed"] = *owes
+		})
+	}
+	current := func(number int, seq int64) GateFact {
+		return hashGateFact(t, "artifact-digest.json", seq, func(payload map[string]any) { payload["version"] = number })
+	}
+	notCurrent := func(number int, seq int64) GateFact {
+		return hashGateFact(t, "artifact-digest.json", seq, func(payload map[string]any) {
+			payload["version"], payload["approval_current"], payload["content_sha256"] = number, false, notCurrentDigest
+			delete(payload, "approved_version")
+			delete(payload, "approved_sha256")
+		})
+	}
+	review := func(kind DesignGateEventKind, number int, mark record.EventMark) GateFact {
+		return GateFact{Kind: kind, Version: number, Mark: mark}
+	}
+	read := func(kind DesignGateEventKind, number int, mark record.EventMark, latest int, owes *bool, verdict *bool, verdictMark record.EventMark) GateFact {
+		fact := GateFact{Kind: kind, Version: number, Mark: mark, Read: true, Latest: latest, DigestOwed: owes, Verdict: verdict, VerdictMark: verdictMark}
+		if owes != nil && !*owes {
+			fact.Digest = currentDigest
+		}
+		return fact
+	}
+
+	basis := record.GateBasis{Issue: "ACME-1", ArtifactID: "artifact-1", Version: 4, Approval: m(5), Approver: "user:person",
+		Reason: "the root's checks serve r1", Session: "ses_architect_7", RegisteredAt: hashGateBase}
+	onBasis := record.OpenOnBasis(approved(row(3), 2, m(9)), basis)
+	basisOwed := onBasis
+	basisOwed.LatestVersion = 4
+	basisOwed = hashed(basisOwed, 3, false, "", m(9), true)
+	basisClosed := hashed(approved(row(4), 2, m(9)), 4, false, notCurrentDigest, m(30), false)
+	basisClosed.RestsOn = []string{"ACME-1"}
+	preMigration := basisOwed
+	preMigration.Basis = new(*basisOwed.Basis)
+	preMigration.Basis.RootVersion = 0
+	basisHashed := hashed(onBasis, 3, true, "", m(9), true)
+	basisFalse := basisHashed
+	basisFalse.Verdict = &record.GateVerdict{Version: 3, Current: false, Digest: notCurrentDigest, Mark: m(30)}
+	reviewedOnBasis := hashed(approved(row(3), 3, m(40)), 3, true, "", m(40), true)
+	reviewedOnBasis.RestsOn = []string{"ACME-1"}
+	pending := record.PendOnBasis(hashed(approved(row(3), 1, m(9)), 2, false, "", m(20), false), basis, "ask-1")
+	pendingOpened := withApprovedDigest(hashed(approved(row(3), 1, m(9)), 3, true, currentDigest, m(30), true), currentApproved)
+	pendingFalse := pending
+	pendingFalse.Verdict = &record.GateVerdict{Version: 3, Current: false, Digest: notCurrentDigest, Mark: m(30)}
+	pendingOld := record.PendOnBasis(approved(row(3), 2, m(9)), basis, "ask-1")
+	pendingOld.Basis = new(*pendingOld.Basis)
+	pendingOld.Basis.RootVersion = 0
+	pendingOldOwed := hashed(pendingOld, 3, false, "", m(9), false)
+	pendingOldOwed.LatestVersion = 4
+	basisAt4 := record.OpenOnBasis(approved(row(4), 2, m(9)), basis)
+	basisAt4None := record.OpenOnBasis(row(4), basis)
+	basisAt4Kept := record.OpenOnBasis(row(4), basis)
+	basisAt4Kept.KeptPerson = &record.PersonApproval{Version: 4, Mark: m(9)}
+
+	owedTwice := hashed(approved(row(8), 6, m(10)), 6, true, "", m(10), true)
+	afterC4 := hashed(approved(row(8), 6, m(10)), 7, false, notCurrentDigest, m(30), true)
+	hashOpen := hashed(approved(row(6), 6, m(10)), 6, true, "", m(10), true)
+	changesAt6 := hashed(changes(row(6), 6, m(50)), 6, false, "", m(50), false)
+
+	for _, tc := range []struct {
+		id               string
+		before           record.DesignGate
+		fact             GateFact
+		want             record.DesignGate
+		open, owed, told bool
+		seed, settled    bool
+		changed          bool
+		closedOpen       *bool
+	}{
+		{id: "C1", before: approved(row(5), 5, m(10)), fact: version(6, owed, 11),
+			want: hashed(approved(row(6), 5, m(10)), 5, true, "", m(10), true), owed: true, told: true, changed: true},
+		{id: "C2", before: approved(row(6), 5, m(10)), fact: current(6, 20),
+			want: withApprovedDigest(hashed(approved(row(6), 5, m(10)), 6, true, currentDigest, m(20), true), currentApproved),
+			open: true, told: true, changed: true},
+		{id: "C2b", before: approved(row(8), 8, m(20)), fact: notCurrent(7, 15),
+			want: hashed(approved(row(8), 8, m(20)), 8, true, "", m(20), true), open: true, told: true, changed: true},
+		{id: "C2c/digest", before: changes(row(8), 8, m(30)), fact: current(8, 25),
+			want: hashed(changes(row(8), 8, m(30)), 8, false, "", m(30), false), changed: true},
+		{id: "C2c/read", before: changes(row(8), 8, m(30)), fact: read(DesignGateApproved, 8, m(25), 8, notOwed, new(true), at(25)),
+			want: hashed(changes(row(8), 8, m(30)), 8, false, "", m(30), false), changed: true},
+		{id: "C2d/digest", before: approved(row(8), 8, m(30)), fact: notCurrent(8, 25),
+			want: hashed(approved(row(8), 8, m(30)), 8, true, "", m(30), true), open: true, told: true, changed: true},
+		{id: "C2d/read", before: approved(row(8), 8, m(30)), fact: read(DesignGateVersion, 8, record.EventMark{}, 8, notOwed, new(false), at(25)),
+			want: hashed(approved(row(8), 8, m(30)), 8, true, "", m(30), true), open: true, told: true, changed: true},
+		{id: "C3", before: approved(row(6), 6, m(10)), fact: read(DesignGateApproved, 6, m(10), 6, notOwed, new(true), at(15)),
+			want: hashed(approved(row(6), 6, m(10)), 6, true, currentDigest, at(15), true), open: true, told: true, changed: true},
+		{id: "C3b/later", before: approved(row(8), 7, m(10)), fact: read(DesignGateApproved, 7, m(10), 8, notOwed, new(true), at(20)),
+			want: hashed(approved(row(8), 7, m(10)), 8, true, currentDigest, at(20), true), open: true, told: true, changed: true},
+		{id: "C3b/equal", before: approved(row(8), 7, m(10)), fact: read(DesignGateApproved, 7, m(10), 8, notOwed, new(true), at(10)),
+			want: hashed(approved(row(8), 7, m(10)), 8, true, currentDigest, at(10), true), open: true, told: true, changed: true},
+		{id: "C3b/unmarked", before: approved(row(8), 7, record.EventMark{}),
+			fact: read(DesignGateApproved, 7, record.EventMark{}, 8, notOwed, new(true), at(20)),
+			want: hashed(approved(row(8), 7, record.EventMark{}), 8, true, currentDigest, at(20), true), open: true, told: true, changed: true},
+		{id: "C3c", before: hashed(approved(row(8), 7, m(10)), 8, false, "", m(20), false),
+			fact: read(DesignGateApproved, 7, m(10), 8, notOwed, new(true), at(15)),
+			want: hashed(approved(row(8), 7, m(10)), 8, false, "", m(20), false)},
+		{id: "C3d", before: hashed(approved(row(8), 7, m(10)), 8, false, "", m(20), false),
+			fact: read(DesignGateApproved, 7, m(10), 8, notOwed, new(true), at(25)),
+			want: hashed(approved(row(8), 7, m(10)), 8, true, currentDigest, at(25), true), open: true, told: true, changed: true},
+		{id: "C3e", before: hashed(approved(row(7), 7, m(20)), 7, true, "", m(20), true),
+			fact: read(DesignGateVersion, 8, record.EventMark{}, 8, notOwed, new(false), at(40)),
+			want: hashed(approved(row(8), 7, m(20)), 8, false, currentDigest, at(40), false), settled: true, changed: true},
+		{id: "C4", before: owedTwice, fact: notCurrent(7, 30), want: afterC4, owed: true, told: true, changed: true},
+		{id: "C5", before: afterC4, fact: current(8, 31),
+			want: withApprovedDigest(hashed(approved(row(8), 6, m(10)), 8, true, currentDigest, m(31), true), currentApproved),
+			open: true, told: true, settled: true, changed: true},
+		{id: "C6", before: hashed(changes(row(6), 6, m(25)), 6, false, "", m(25), false), fact: current(6, 22),
+			want: hashed(changes(row(6), 6, m(25)), 6, false, "", m(25), false)},
+		{id: "C7", before: hashOpen, fact: version(5, nil, 12), want: hashOpen, open: true, told: true},
+		{id: "C8", before: hashOpen, fact: version(7, nil, 12), want: approved(row(7), 6, m(10)), changed: true},
+		{id: "C9", before: hashOpen, fact: current(7, 30),
+			want: withApprovedDigest(hashed(approved(row(7), 6, m(10)), 7, true, currentDigest, m(30), true), currentApproved),
+			open: true, told: true, settled: true, changed: true},
+		{id: "C10", before: hashed(approved(row(6), 5, m(10)), 6, false, notCurrentDigest, m(30), false), fact: review(DesignGateApproved, 6, m(40)),
+			want: hashed(approved(row(6), 6, m(40)), 6, true, "", m(40), true), open: true, told: true, changed: true},
+		{id: "C10b", before: withApprovedDigest(hashed(approved(row(6), 6, m(40)), 6, true, "", m(40), true), currentApproved),
+			fact: review(DesignGateChangesRequested, 6, m(60)), want: hashed(row(6), 6, false, "", m(60), false), changed: true},
+		{id: "C11/changes_requested", before: hashed(approved(row(7), 6, m(10)), 7, true, "", m(20), true),
+			fact: review(DesignGateChangesRequested, 6, m(30)), want: hashed(approved(row(7), 6, m(10)), 7, true, "", m(20), true),
+			open: true, told: true, seed: true},
+		{id: "C11/approved", before: hashed(approved(row(7), 6, m(10)), 7, false, "", m(20), false),
+			fact: review(DesignGateApproved, 6, m(30)), want: hashed(approved(row(7), 6, m(10)), 7, false, "", m(20), false), seed: true},
+		{id: "C12", before: changesAt6, fact: current(6, 55), want: changesAt6},
+		{id: "C12b", before: changesAt6, fact: review(DesignGateApproved, 6, m(60)),
+			want: hashed(approved(row(6), 6, m(60)), 6, true, "", m(60), true), open: true, told: true, changed: true},
+		{id: "C13", before: hashOpen, fact: review(DesignGateApproved, 8, m(40)),
+			want: hashed(approved(row(8), 8, m(40)), 8, true, "", m(40), true), open: true, told: true, changed: true},
+		{id: "C15a", before: hashed(approved(row(6), 6, m(20)), 6, true, "", m(20), true),
+			fact: read(DesignGateApproved, 7, m(40), 8, owed, nil, record.EventMark{}),
+			want: hashed(approved(row(8), 7, m(40)), 6, true, "", m(40), true), owed: true, told: true, changed: true},
+		{id: "C15b", before: hashed(row(8), 8, false, "", m(5), false),
+			fact: read(DesignGateApproved, 8, record.EventMark{Seq: 30}, 8, notOwed, new(true), at(40)),
+			want: hashed(approved(row(8), 8, record.EventMark{Seq: 30}), 8, true, currentDigest, record.EventMark{Seq: 30}, true),
+			open: true, told: true, changed: true},
+		{id: "C15c", before: hashed(row(6), 5, false, "", record.EventMark{}, false),
+			fact: read(DesignGateChangesRequested, 6, m(40), 6, owed, nil, record.EventMark{}),
+			want: hashed(row(6), 5, false, "", m(40), false), owed: true, changed: true},
+		{id: "CB1", before: onBasis, fact: version(4, owed, 20), want: basisOwed, owed: true, told: true, changed: true},
+		{id: "CB2", before: basisOwed, fact: notCurrent(4, 30), want: basisClosed, settled: true, changed: true},
+		{id: "CB2b", before: preMigration, fact: notCurrent(4, 30), want: basisClosed, settled: true, changed: true},
+		{id: "CB3", before: basisHashed, fact: notCurrent(3, 30), want: basisFalse, open: true, told: true, changed: true},
+		{id: "CB4", before: pending, fact: current(3, 30), want: pendingOpened, open: true, told: true, settled: true, changed: true},
+		{id: "CB4b", before: pending, fact: notCurrent(3, 30), want: pendingFalse, settled: true, changed: true},
+		{id: "CB5", before: pendingOld, fact: version(4, owed, 20), want: pendingOldOwed, owed: true, changed: true},
+		{id: "CB5b", before: pendingOldOwed, fact: notCurrent(4, 30),
+			want: hashed(approved(row(4), 2, m(9)), 4, false, notCurrentDigest, m(30), false), settled: true, changed: true},
+		{id: "CB6", before: basisHashed, fact: review(DesignGateApproved, 3, m(40)), want: reviewedOnBasis, open: true, told: true, changed: true},
+		{id: "CB7/kept", before: basisAt4, fact: version(4, notOwed, 20), want: hashed(basisAt4, 4, false, "", m(9), true),
+			open: true, told: true, changed: true, closedOpen: new(false)},
+		{id: "CB7/none", before: basisAt4None, fact: version(4, notOwed, 20), want: hashed(basisAt4None, 4, false, "", record.EventMark{}, true),
+			open: true, told: true, changed: true, closedOpen: new(false)},
+		{id: "CB7b", before: basisAt4Kept, fact: version(4, notOwed, 20), want: hashed(basisAt4Kept, 4, true, "", m(9), true),
+			open: true, told: true, changed: true, closedOpen: new(true)},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			got := ApplyGateFact(tc.before, tc.fact)
+			if !reflect.DeepEqual(got.Gate, tc.want) {
+				t.Fatalf("the row after %#v\n got: %s\nwant: %s", tc.fact, describeGate(got.Gate), describeGate(tc.want))
+			}
+			if open, owes, told := record.GateOpen(got.Gate), record.DigestOwed(got.Gate), record.ToldStanding(got.Gate); open != tc.open || owes != tc.owed || told != tc.told {
+				t.Errorf("the row after reads open %t, owed %t, told open %t; want %t, %t, %t", open, owes, told, tc.open, tc.owed, tc.told)
+			}
+			changed := !reflect.DeepEqual(tc.before, got.Gate)
+			if got.SeedWanted != tc.seed || got.Settled != tc.settled || changed != tc.changed {
+				t.Errorf("the fact asks the gate seed %t, settles the row %t, changes it %t; want %t, %t, %t",
+					got.SeedWanted, got.Settled, changed, tc.seed, tc.settled, tc.changed)
+			}
+			assertVerdictAfterReviews(t, got.Gate, tc.fact, changed)
+			if tc.closedOpen != nil {
+				if closed := record.CloseBasis(got.Gate); closed.Basis != nil || record.GateOpen(closed) != *tc.closedOpen {
+					t.Errorf("the row after, its basis ended, = %s: reads open %t; want it with no basis, open %t",
+						describeGate(closed), record.GateOpen(closed), *tc.closedOpen)
+				}
+			}
+		})
+	}
+
+	t.Run("C14", func(t *testing.T) {
+		replayed := 0
+		for _, path := range fixtureFiles(t) {
+			encoded, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read fixture: %v", err)
+			}
+			var recorded fixture
+			if err := json.Unmarshal(encoded, &recorded); err != nil {
+				t.Fatalf("decode fixture %s: %v", path, err)
+			}
+			if recorded.Function != "reduceDispatchEvent" {
+				continue
+			}
+			var input fixtureDispatchInput
+			if err := json.Unmarshal(recorded.Input, &input); err != nil {
+				t.Fatalf("decode the input of %s: %v", path, err)
+			}
+			held, found := input.State.Gates[input.Event.Key]
+			if !found || input.State.Issues[input.Event.Key] == nil || held.ArtifactID != stringValue(input.Event.Payload, "artifact_id") {
+				continue
+			}
+			before := held.record(input.Event.Key)
+			fact := GateFact{Kind: DesignGateEventKind(strings.TrimPrefix(input.Event.Type, "artifact.")), Version: fixtureVersion(input.Event.Payload)}
+			replayed++
+			t.Run(strings.TrimSuffix(filepath.Base(path), ".json"), func(t *testing.T) {
+				want := ApplyDesignGateEvent(before, fact.Kind, fact.Version, fact.Mark)
+				got := ApplyGateFact(before, fact)
+				if !reflect.DeepEqual(got, GateFactResult{Gate: want}) {
+					t.Fatalf("%s %d with no digest field = %#v, want ApplyDesignGateEvent's %s", fact.Kind, fact.Version, got, describeGate(want))
+				}
+			})
+		}
+		if replayed == 0 {
+			t.Fatal("no classification fixture applies a Dispatch artifact event to a gate, want the cases replayDispatchDecision replays")
+		}
+	})
+}
+
+func describeGate(gate record.DesignGate) string {
+	encoded, err := json.Marshal(gate)
+	if err != nil {
+		return err.Error()
+	}
+	return string(encoded)
+}
