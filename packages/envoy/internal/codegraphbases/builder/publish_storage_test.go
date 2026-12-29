@@ -1,0 +1,377 @@
+package builder
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/storage"
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"google.golang.org/api/option"
+)
+
+const (
+	publicationRepo       = "github.com/example/widget"
+	publicationWest       = "example-bases-west"
+	publicationCentral    = "example-bases-central"
+	publicationEngineJSON = `{"cli":"1.0.0","extraction":9,"schema":8,"search":1,"resolutionInputs":3,"overlay":2,"ambiguousNameCeiling":64,"parseTimeoutMs":1000,"valueReferences":true}`
+)
+
+type publicationKey struct {
+	bucket, name string
+}
+
+type publicationStoredObject struct {
+	generation int64
+	created    time.Time
+	body       []byte
+}
+
+type publicationStorage struct {
+	mu        sync.Mutex
+	clock     time.Time
+	sequence  int64
+	objects   map[publicationKey]publicationStoredObject
+	before    map[string]map[publicationKey]func()
+	refuse    map[publicationKey]bool
+	conflicts map[publicationKey]int
+	lifecycle storage.Lifecycle
+}
+
+func newPublicationStore(t *testing.T) (*publicationStorage, *codegraphbases.Store) {
+	t.Helper()
+	fake := &publicationStorage{
+		clock:     time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		objects:   make(map[publicationKey]publicationStoredObject),
+		before:    map[string]map[publicationKey]func(){http.MethodPost: {}, http.MethodDelete: {}},
+		refuse:    make(map[publicationKey]bool),
+		conflicts: make(map[publicationKey]int),
+		lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{{
+			Action:    storage.LifecycleAction{Type: "Delete"},
+			Condition: storage.LifecycleCondition{AgeInDays: 90, MatchesPrefix: []string{"runs/"}},
+		}}},
+	}
+	server := httptest.NewServer(http.HandlerFunc(fake.serve))
+	t.Cleanup(server.Close)
+	client, err := codegraphbases.NewClient(t.Context(), option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return fake, &codegraphbases.Store{Client: client}
+}
+
+func (f *publicationStorage) serve(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.EscapedPath(), "/upload")
+	bucket, objectPath, _ := strings.Cut(strings.TrimPrefix(path, "/storage/v1/b/"), "/")
+	name, err := url.PathUnescape(strings.TrimPrefix(objectPath, "o/"))
+	if err != nil {
+		publicationStorageError(w, http.StatusBadRequest)
+		return
+	}
+	query := r.URL.Query()
+	var body []byte
+	if r.Method == http.MethodPost {
+		name, body, err = readPublicationUpload(r)
+		if err != nil {
+			publicationStorageError(w, http.StatusBadRequest)
+			return
+		}
+	}
+	key := publicationKey{bucket, name}
+	f.mu.Lock()
+	if hook := f.before[r.Method][key]; hook != nil {
+		delete(f.before[r.Method], key)
+		f.mu.Unlock()
+		hook()
+		f.mu.Lock()
+	}
+	defer f.mu.Unlock()
+	obj, exists := f.objects[key]
+	switch r.Method {
+	case http.MethodPost:
+		if f.refuse[key] {
+			publicationStorageError(w, http.StatusForbidden)
+			return
+		}
+		if query.Has("ifGenerationMatch") && query.Get("ifGenerationMatch") != strconv.FormatInt(obj.generation, 10) {
+			f.conflicts[key]++
+			publicationStorageError(w, http.StatusPreconditionFailed)
+			return
+		}
+		writePublicationJSON(w, publicationAttrs(key, f.putLocked(key, body, f.clock)))
+	case http.MethodGet:
+		if objectPath == "o" {
+			var items []map[string]string
+			for key, obj := range f.objects {
+				if key.bucket == bucket && strings.HasPrefix(key.name, query.Get("prefix")) {
+					items = append(items, publicationAttrs(key, obj))
+				}
+			}
+			writePublicationJSON(w, map[string]any{"items": items})
+			return
+		}
+		if !exists || query.Has("generation") && query.Get("generation") != strconv.FormatInt(obj.generation, 10) {
+			publicationStorageError(w, http.StatusNotFound)
+			return
+		}
+		if query.Get("alt") == "media" {
+			w.Header().Set("X-Goog-Generation", strconv.FormatInt(obj.generation, 10))
+			w.Header().Set("Content-Length", strconv.Itoa(len(obj.body)))
+			_, _ = w.Write(obj.body)
+			return
+		}
+		writePublicationJSON(w, publicationAttrs(key, obj))
+	case http.MethodDelete:
+		if !exists {
+			publicationStorageError(w, http.StatusNotFound)
+			return
+		}
+		if query.Has("ifGenerationMatch") && query.Get("ifGenerationMatch") != strconv.FormatInt(obj.generation, 10) {
+			f.conflicts[key]++
+			publicationStorageError(w, http.StatusPreconditionFailed)
+			return
+		}
+		if query.Has("generation") && query.Get("generation") != strconv.FormatInt(obj.generation, 10) {
+			publicationStorageError(w, http.StatusNotFound)
+			return
+		}
+		delete(f.objects, key)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		publicationStorageError(w, http.StatusBadRequest)
+	}
+}
+
+func publicationStorageError(w http.ResponseWriter, status int) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":%q}}`, status, http.StatusText(status))
+}
+
+func writePublicationJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func publicationAttrs(key publicationKey, obj publicationStoredObject) map[string]string {
+	return map[string]string{
+		"name": key.name, "bucket": key.bucket, "generation": strconv.FormatInt(obj.generation, 10),
+		"size": strconv.Itoa(len(obj.body)), "crc32c": publicationCRC(obj.body), "timeCreated": obj.created.Format(time.RFC3339Nano),
+	}
+}
+
+func readPublicationUpload(r *http.Request) (string, []byte, error) {
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return "", nil, err
+	}
+	parts := multipart.NewReader(r.Body, params["boundary"])
+	metadata, err := parts.NextPart()
+	if err != nil {
+		return "", nil, err
+	}
+	var attrs struct {
+		Name   string `json:"name"`
+		CRC32C string `json:"crc32c"`
+	}
+	if err := json.NewDecoder(metadata).Decode(&attrs); err != nil {
+		return "", nil, err
+	}
+	media, err := parts.NextPart()
+	if err != nil {
+		return "", nil, err
+	}
+	body, err := io.ReadAll(io.LimitReader(media, 1<<20))
+	if err == nil && strings.Contains(attrs.Name, "/generations/") && attrs.CRC32C != publicationCRC(body) {
+		err = fmt.Errorf("missing or mismatched upload CRC32C for %s", attrs.Name)
+	}
+	return attrs.Name, body, err
+}
+
+func publicationCRC(body []byte) string {
+	var crc [4]byte
+	binary.BigEndian.PutUint32(crc[:], crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli)))
+	return base64.StdEncoding.EncodeToString(crc[:])
+}
+
+func (f *publicationStorage) advance(now time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clock = now
+	for key, obj := range f.objects {
+		for _, rule := range f.lifecycle.Rules {
+			if rule.Action.Type != "Delete" || now.Sub(obj.created) < time.Duration(rule.Condition.AgeInDays)*24*time.Hour {
+				continue
+			}
+			for _, prefix := range rule.Condition.MatchesPrefix {
+				if strings.HasPrefix(key.name, prefix) {
+					delete(f.objects, key)
+				}
+			}
+		}
+	}
+}
+
+func (f *publicationStorage) now() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.clock
+}
+
+func (f *publicationStorage) putLocked(key publicationKey, body []byte, at time.Time) publicationStoredObject {
+	f.sequence++
+	obj := publicationStoredObject{generation: f.sequence, created: at, body: body}
+	f.objects[key] = obj
+	return obj
+}
+
+func (f *publicationStorage) put(bucket, name string, body []byte, at time.Time) publicationStoredObject {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.putLocked(publicationKey{bucket, name}, body, at)
+}
+
+func (f *publicationStorage) putJSON(bucket, name string, value any, at time.Time) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	f.put(bucket, name, body, at)
+}
+
+func (f *publicationStorage) object(bucket, name string) (publicationStoredObject, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	obj, exists := f.objects[publicationKey{bucket, name}]
+	return obj, exists
+}
+
+func (f *publicationStorage) preconditions(bucket, name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.conflicts[publicationKey{bucket, name}]
+}
+
+func (f *publicationStorage) refuseWrite(bucket, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refuse[publicationKey{bucket, name}] = true
+}
+
+func (f *publicationStorage) beforeWrite(bucket, name string, hook func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.before[http.MethodPost][publicationKey{bucket, name}] = hook
+}
+
+func (f *publicationStorage) beforeDelete(bucket, name string, hook func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.before[http.MethodDelete][publicationKey{bucket, name}] = hook
+}
+
+func publicationEngine() codegraphbases.Engine {
+	return codegraphbases.Engine{
+		Hash: fmt.Sprintf("%x", sha256.Sum256([]byte(publicationEngineJSON))), Release: "v1.0.0",
+		Settings: map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "1000", "CODEGRAPH_VALUE_REFS": "1"},
+	}
+}
+
+func publicationIndex(engine codegraphbases.Engine) string {
+	return "v1/" + publicationRepo + "/engines/" + engine.Hash + "/index.json"
+}
+
+func publicationObject(engine codegraphbases.Engine, generation, leaf string) string {
+	return "v1/" + publicationRepo + "/engines/" + engine.Hash + "/generations/" + generation + "/" + leaf
+}
+
+func publicationGeneration(id int) string {
+	return fmt.Sprintf("00000000-0000-4000-8000-%012d", id)
+}
+
+func publicationEntry(id, sequence int, created time.Time) codegraphbases.Entry {
+	return codegraphbases.Entry{
+		Generation: publicationGeneration(id), Commit: fmt.Sprintf("%040x", id), Tree: strings.Repeat("b", 40),
+		Created: created, Run: fmt.Sprintf("cgb-full-%d", sequence), RunSequence: int64(sequence), Kind: "full",
+	}
+}
+
+func preparePublicationFixture(t *testing.T, entry codegraphbases.Entry, database string) *codegraphbases.PreparedGeneration {
+	t.Helper()
+	dir := t.TempDir()
+	manifest := fmt.Sprintf(`{"repo":%q,"generation":%q,"parent":null,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
+		publicationRepo, entry.Generation, entry.Commit, entry.Tree, publicationEngineJSON)
+	for name, data := range map[string]string{"manifest.json": manifest, "codegraph.db": database} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepared, err := codegraphbases.PrepareGeneration(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := prepared.Close(); err != nil {
+			t.Errorf("close prepared generation: %v", err)
+		}
+	})
+	return prepared
+}
+
+func publishFixture(t *testing.T, store *codegraphbases.Store, bucket string, entry codegraphbases.Entry, database string) codegraphbases.Entry {
+	t.Helper()
+	result, written, err := store.PublishPreparedGeneration(t.Context(), bucket, publicationRepo, publicationEngine(), entry, preparePublicationFixture(t, entry, database), nil)
+	if err != nil || result != "ok" {
+		t.Fatalf("seed publication = (%q, %v)", result, err)
+	}
+	return written
+}
+
+func (f *publicationStorage) seedEntry(t *testing.T, bucket string, engine codegraphbases.Engine, entry codegraphbases.Entry) {
+	t.Helper()
+	body := []byte("fixture object")
+	sha := fmt.Sprintf("%x", sha256.Sum256(body))
+	newRef := func(leaf string) codegraphbases.ObjectRef {
+		name := publicationObject(engine, entry.Generation, leaf)
+		obj := f.put(bucket, name, body, entry.Created)
+		return codegraphbases.ObjectRef{Object: name, ObjectGeneration: obj.generation, Size: int64(len(body)), SHA256: sha}
+	}
+	entry.Manifest = newRef("manifest.json")
+	entry.Database = newRef("codegraph.db.zst")
+	entry.Raw = codegraphbases.Digest{Size: int64(len(body)), SHA256: sha}
+	f.putJSON(bucket, publicationIndex(engine), codegraphbases.Index{Engine: engine, Entries: []codegraphbases.Entry{entry}}, entry.Created)
+}
+
+func readPublicationIndex(t *testing.T, store *codegraphbases.Store, bucket string, engine codegraphbases.Engine) codegraphbases.Index {
+	t.Helper()
+	index, _, err := store.ReadIndex(t.Context(), bucket, publicationRepo, engine.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
+func publicationIDs(entries []codegraphbases.Entry) []string {
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(ids, entry.Generation)
+	}
+	return ids
+}

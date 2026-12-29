@@ -42,12 +42,19 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                     "packages/envoy/docker/loadtest.Dockerfile": "loadtest-oci-amd64"}
         def reached(run):
             return {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
+
+        def reached_on_older_source(run):
+            jobs_run = reached(run)
+            self.assertEqual(jobs_run.pop("codegraph_builder_build"), "success")
+            self.assertEqual(run.results["codegraph_builder_build"]["outputs"]["digest"], "")
+            self.assertNotIn("codegraph-builder-oci", run.artifacts)
+            return jobs_run
         for name, missing in (("present", ()), ("absent", tuple(optional))):
             with self.subTest(name=name):
                 world.missing = {selected: (*missing, ".github/release-version-args.json")} if missing else {}
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
-                self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
+                self.assertEqual(reached_on_older_source(run), dict.fromkeys(jobs, "success"))
                 self.assertEqual(set(run.artifacts), required | {artifact for path, artifact in optional.items() if path not in missing})
                 self.assertEqual(run.ledger("reserve", "attest", "consume"), [])
                 [worker] = run.ledger("worker-input")
@@ -71,7 +78,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         world.missing = {workflow: (".github/release-version-args.json",)}
         missing_args = WorkflowRun("missing-workflow-version-args", world, event="workflow_dispatch", source_commit=selected)
         missing_args.assert_published()
-        self.assertEqual(reached(missing_args), dict.fromkeys(jobs, "success") | {"worker_image_test": "failure"})
+        self.assertEqual(reached_on_older_source(missing_args), dict.fromkeys(jobs, "success") | {"worker_image_test": "failure"})
         self.assertNotIn("worker-oci", missing_args.artifacts)
         world.missing = {}
         for judge, job, artifact in (("intake", "intake_receiver_docker", "intake-receiver-image-oci-amd64"),
@@ -79,7 +86,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
             with self.subTest(judge=judge):
                 run = WorkflowRun("rejected-" + judge, world, event="workflow_dispatch", source_commit=selected, judge_failure=judge)
                 run.assert_published()
-                self.assertEqual(reached(run), dict.fromkeys(jobs, "success") | {job: "failure"})
+                self.assertEqual(reached_on_older_source(run), dict.fromkeys(jobs, "success") | {job: "failure"})
                 self.assertNotIn(artifact, run.artifacts)
         for name, options in (
             ("missing-source", {}),
