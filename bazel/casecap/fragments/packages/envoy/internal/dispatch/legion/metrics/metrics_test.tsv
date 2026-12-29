@@ -39,7 +39,6 @@
 ["TestAnAdmittedRootHoldingASlotIsDesignAndTheRestIsQueue"]	300
 ["TestAnAskCountsOnlyForTheIssueItWasOpenedOn"]	300
 ["TestAnAskTurnEndsAtTheWaitTheDaemonRecordedAsAnswered"]	300
-["TestAnEmptyLogOwesNoFill"]	300
 ["TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar"]	300
 ["TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents"]	300
 ["TestAnIssueThatClosedWithNoLegionWorkIsNotCounted"]	300
