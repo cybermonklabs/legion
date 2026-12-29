@@ -309,12 +309,20 @@
 -- above hold for it only once that is cleared. The copy branch's (a) suspends every claim and its
 -- (b) stops the daemon before any of them is released, so the dump holds suspended claims. A
 -- suspended claim records no locator, which is why the drain's step 4 passes it: the Sandbox list
--- is empty and the claims query asks only for a claim whose locator names a Sandbox. Before the
--- earlier release admits any work, close each restored claim that is not retired, as the drain's
--- step 1 closes a tree, and count every session the copy reported `missing` as lost: its row is in
--- the database this release ran on, which the restore leaves untouched and the earlier release
--- never reads. This is a condition the procedures require, added here, not recovered from either
--- page.
+-- is empty and the claims query asks only for a claim whose locator names a Sandbox. Clear them in
+-- three states, in this order. First, with every daemon still stopped, hold admission: move each
+-- restored tree's root issue out of the workflow on Dispatch (done, backlog, icebox or triage),
+-- which asks no daemon for anything, so step 5's boot admits nothing. Second, with the earlier
+-- release running after step 5, let it do the work that needs it: a workflow root's tree closes
+-- when its linger expires, and an operator-spawned root is closed with `legion claims close`,
+-- which is a request to that running daemon. Third, before any work is re-admitted, check that
+-- none is left: `select token, state from claims where project = '<project>'` must show every
+-- claim retired and none suspended. Only then hand a tree back as new work. A session the copy
+-- reported `missing` is one the session table holds no row for (`missingSessions` in
+-- packages/daemon/cmd/legion/sessions.go), and its file went with its tree volume, so nothing of
+-- it comes back and that claim's next agent starts fresh; the sessions that did copy are rows in
+-- this release's session tables, which the restore leaves untouched and the earlier release never
+-- reads. This is a condition the procedures require, added here, not recovered from either page.
 --
 -- It carries no way back.
 create table tree_lifecycles (
