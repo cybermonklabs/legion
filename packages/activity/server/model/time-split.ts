@@ -974,12 +974,12 @@ class Session {
     const targets = interval.targets.filter((target) => target.kind === kind);
     if (kind === "envoy")
       return strongest(
-        targets.flatMap((target) =>
-          target.target
-            .split(/\s+/)
-            .filter(Boolean)
-            .map((topic) => this.topic(topic.replace(/^notifications\./, ""), x, "6"))
-        )
+        targets.flatMap(({ target }) => {
+          if (target === "") return [];
+          const topics = target.split(" ");
+          const filters = topics.includes("") ? [target] : topics;
+          return filters.map((topic) => this.topic(topic.replace(/^notifications\./, ""), x, "6"));
+        })
       );
     if (kind === "command") {
       if (this.next) return cause("command_wait", "6", `command (${r6Next} classes builds)`);

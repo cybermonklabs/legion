@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { sessionCalls } from "../sources/time-split-reads";
+import { intervalsFromRow, sessionCalls } from "../sources/time-split-reads";
 import { type ExactWindow, exactWindow, nsOfMs } from "./time-ns";
 import {
   type ApiPart,
@@ -3391,6 +3391,16 @@ const topicCases: readonly TopicCase[] = [
   ["X36", "notifications.github.example.project.pr.9007199254740992.checks", "corrupt"],
   ["X37", `notifications.github.example.project.pr.7.${"x".repeat(3990)}`, "corrupt"],
   ["X38", `notifications.github.example.project.pr.7.${"x".repeat(3991)}`, "corrupt"],
+  ["X39-BOM", "notifications.github.example.project.pr.7.checks\uFEFF", "corrupt"],
+  ["X40-NBSP", "notifications.github.example.project.pr.7.checks\u00A0", "corrupt"],
+  ["X41-ZWSP", "notifications.github.example.project.pr.7.checks\u200B", "corrupt"],
+  ["X42-LF", "notifications.github.example.project.pr.7.checks\n", "corrupt"],
+  ["X43-space", "notifications.github.example.project.pr.7.checks ", "corrupt"],
+  [
+    "X44-tab",
+    "github.example.project.pr.7\tnotifications.github.example.project.pr.7.>",
+    "corrupt",
+  ],
   ["F01", "notifications.notifications.github.example.project.pr.7.>", "idle"],
   ["F02", "GitHub.example.project.pr.7.>", "idle"],
   ["F03", "notifications.GitHub.example.project.pr.7.>", "idle"],
@@ -3420,19 +3430,40 @@ const topicIdle: LegionRecords = {
 const topicSlice = ({ member, startNs, endNs, ruleId, sources }: TimeSplit["slices"][number]) =>
   [member, startNs, endNs, ruleId, sources] as const;
 
+function recordedEnvoyWait(topic: string | null): StateSet {
+  return intervalsFromRow({
+    host: "example-host",
+    session_id: "example-session",
+    set_version: 1,
+    classifier_version: priorTag,
+    classified_from: 0,
+    classified_to: 2000,
+    in_window: [
+      [
+        "message_wait",
+        0,
+        2000,
+        topic === null ? "unknown" : "envoy",
+        topic === null ? [] : [["envoy", topic, "example-call"]],
+      ],
+    ],
+  });
+}
+
 for (const [id, topic, expected, repository = "example/project", pr = 7] of topicCases) {
   for (const path of ["direct", "subscription"] as const) {
     test(`PR topic ${id} ${path}`, () => {
       const direct = path === "direct";
       const envoyCalls = direct ? [] : recordedSubscription(0, topic);
       if (!direct) expect(envoyCalls).toHaveLength(1);
-      const wait = iv("message_wait", 0, 2000, direct ? [["envoy", topic]] : []);
+      const set = recordedEnvoyWait(direct ? topic : null);
       const full = { from: 0, to: 2000 };
       const pullRequests = new Map([[pr, prFacts({ queue: [full] })]]);
       if (id === "P18") pullRequests.set(7, prFacts({ queue: [{ from: 0, to: 1000 }] }));
       if (expected === "ci") pullRequests.set(7, prFacts({ active: [full], ci: [full] }));
       const split = splitSession(
-        recoveryInput([wait], {
+        recoveryInput([...set.intervals], {
+          set,
           kind: expected === "unknown" ? "other" : "worker",
           legion: topicIdle,
           repository,
@@ -3475,6 +3506,22 @@ for (const [id, topic, expected, repository = "example/project", pr = 7] of topi
     });
   }
 }
+
+test("PR topic packed direct target uses the R6 ASCII space separator", () => {
+  const set = recordedEnvoyWait(
+    "notifications.dispatch.issue.EXAMPLE-1.> notifications.github.example.project.pr.7.checks"
+  );
+  const split = splitSession(
+    recoveryInput([...set.intervals], {
+      set,
+      repository: "example/project",
+      pullRequests: new Map([[7, prFacts({ queue: [{ from: 0, to: 2000 }] })]]),
+    }),
+    exact(0, 2000)
+  );
+  expect(split.slices.map(topicSlice)).toEqual([["merge_queue_wait", 0n, 2_000_000_000n, "6", []]]);
+  expect(split.sumsNs.merge_queue_wait).toBe(2_000_000_000n);
+});
 
 test.each([
   [

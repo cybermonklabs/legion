@@ -218,8 +218,9 @@ def topic_key(topic):
 
 def envoy_target_topics(targets):
     for kind, target, _ in targets:
-        if kind == 'envoy':
-            yield from map(topic_key, target.split())
+        if kind == 'envoy' and target:
+            topics = target.split(' ')
+            yield from map(topic_key, [target] if '' in topics else topics)
 
 
 def raw_call(row, disposition, legacy):
