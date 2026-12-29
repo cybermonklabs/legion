@@ -1719,15 +1719,25 @@ describe("architecture source listing and config writes", () => {
     }
   });
 
-  test("a refusal of add keeps the server's code and status, and prints the code before its message", async () => {
+  test("a source configuration response keeps its actual status, detail, and uncertain outcome", async () => {
     const [status, code, error] = [409, "SOURCE_ACCESS", "the GitHub App cannot read acme/infra"];
-    const { result } = run(
+    const { result, requests } = run(
       "dispatch_config",
       { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: "main" },
       () => Response.json({ code, error }, { status })
     );
 
-    await expect(result).rejects.toMatchObject({ code, status, message: `${code}: ${error}` });
+    const caught: unknown = await result.catch((failure: unknown) => failure);
+    expect(caught).toMatchObject({ name: "DispatchWriteUnsettledError", code, status });
+    expect((caught as Error).message).toContain(`HTTP 409 SOURCE_ACCESS: ${error}`);
+    expect((caught as Error).message).toContain("may or may not have taken effect");
+    expect(requests.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual([
+      "PUT /api/v1/projects/CORE/architecture-sources/acme/infra",
+    ]);
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+      branch: "main",
+      actor: { kind: "session", id: "session-1" },
+    });
   });
 
   test("a remove answered 404 SOURCE_NOT_FOUND says that it may have taken effect", async () => {

@@ -15,7 +15,6 @@ import {
   type DispatchRunWait,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
-  stillRunningText,
 } from "../dispatch-http";
 
 const { runWithinMs } = DISPATCH_WRITE_RETRY;
@@ -32,6 +31,14 @@ const posted = routeAnswer<CommentWriteResponse>("POST /api/v1/issues/{key}/comm
 
 function replayed(): Response {
   return Response.json(posted, { status: 201, headers: { "Idempotency-Replayed": "?1" } });
+}
+
+function heldKeyReply(init?: RequestInit): Response {
+  const key = new Headers(init?.headers).get("Idempotency-Key");
+  if (key === null) throw new Error("the held request sent no key");
+  const answer = keyInFlight();
+  answer.headers.set("Idempotency-Key", key);
+  return answer;
 }
 
 function fakePacing() {
@@ -63,7 +70,7 @@ test("collect a receipt after a held-key wait past the default deadline", async 
   const waits: DispatchRunWait[] = [];
   const fetchImpl = keyedLayer(async (_input, init) => {
     keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
-    return elapsed() < 70_000 ? keyInFlight() : replayed();
+    return elapsed() < 70_000 ? heldKeyReply(init) : replayed();
   }) as typeof fetch;
   const dispatch = new DispatchClient(
     "http://dispatch.test",
@@ -97,7 +104,7 @@ test("collect a stored answer past the default deadline after a silent first att
   const fetchImpl = keyedLayer(async (_input, init) => {
     keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
     if (keys.length === 1) return stall(init?.signal);
-    return elapsed() < 70_000 ? keyInFlight() : replayed();
+    return elapsed() < 70_000 ? heldKeyReply(init) : replayed();
   }) as typeof fetch;
   const dispatch = new DispatchClient(
     "http://dispatch.test",
@@ -128,8 +135,8 @@ test.each(["read", "write"] as const)(
     const fetchImpl = keyedLayer(async (_input, init) => {
       init?.signal?.throwIfAborted();
       requests++;
-      if (first) return elapsed() < 70_000 ? keyInFlight() : replayed();
-      if (following === "write") return keyInFlight();
+      if (first) return elapsed() < 70_000 ? heldKeyReply(init) : replayed();
+      if (following === "write") return heldKeyReply(init);
       advance(2 * runWithinMs, init?.signal);
       return hang(init?.signal);
     }) as typeof fetch;
@@ -160,7 +167,7 @@ test.each(["read", "write"] as const)(
     expect(error).toMatchObject(
       following === "read"
         ? { name: "TimeoutError" }
-        : { running: { told: true }, last: { name: "TimeoutError" } }
+        : { status: 409, code: IDEMPOTENCY_KEY_IN_FLIGHT, running: undefined }
     );
     const sent = requests;
     await expect(dispatch.getArtifact("doc-1")).rejects.toMatchObject({ name: "TimeoutError" });
@@ -179,7 +186,7 @@ test.each(["caller signal", "named deadline"] as const)(
     const fetchImpl = keyedLayer(async (_input, init) => {
       init?.signal?.throwIfAborted();
       requests++;
-      return keyInFlight();
+      return heldKeyReply(init);
     }) as typeof fetch;
     const dispatch = new DispatchClient(
       "http://dispatch.test",
@@ -206,7 +213,11 @@ test.each(["caller signal", "named deadline"] as const)(
       expect(error).toMatchObject({ last: cancelled });
       expect(later).toBe(cancelled);
     } else {
-      expect(error).toMatchObject({ running: { told: true } });
+      expect(error).toMatchObject({
+        status: 409,
+        code: IDEMPOTENCY_KEY_IN_FLIGHT,
+        running: undefined,
+      });
       expect(later).toMatchObject({ name: "TimeoutError" });
     }
     expect(requests).toBe(sent);
@@ -234,7 +245,7 @@ test.each([
           { status: 503 }
         );
       }
-      return keyInFlight();
+      return heldKeyReply(init);
     }) as typeof fetch;
     const dispatch = new DispatchClient(
       "http://dispatch.test",
@@ -263,11 +274,11 @@ test.each([
 
 // If this test fails because it is brittle, delete it.
 test.each([
-  { how: "KEY_IN_FLIGHT", silent: (_ask: number) => false, told: true },
-  { how: "silence", silent: (_ask: number) => true, told: false },
-  { how: "silence then KEY_IN_FLIGHT", silent: (ask: number) => ask === 1, told: true },
+  { how: "KEY_IN_FLIGHT", silent: (_ask: number) => false, firstSilent: false },
+  { how: "silence", silent: (_ask: number) => true, firstSilent: true },
+  { how: "silence then KEY_IN_FLIGHT", silent: (ask: number) => ask === 1, firstSilent: true },
 ])(
-  "a named minute ends $how as still running, and the same key collects the outcome",
+  "a named minute ends $how without a confirmed outcome, and the same key collects the receipt",
   async (row) => {
     const { retry, stall, elapsed } = fakePacing();
     const keys: string[] = [];
@@ -278,7 +289,7 @@ test.each([
     const fetchImpl = keyedLayer(async (_input, init) => {
       keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
       if (ended) return Response.json(edited, { headers: { "Idempotency-Replayed": "?1" } });
-      return row.silent(keys.length) ? stall(init?.signal) : keyInFlight();
+      return row.silent(keys.length) ? stall(init?.signal) : heldKeyReply(init);
     }) as typeof fetch;
     const options = { deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS, writeRetry: retry };
     const key = "caller-rec.0123abcd";
@@ -296,9 +307,17 @@ test.each([
     expect(elapsed()).toBe(DISPATCH_IN_PROCESS_DEADLINE_MS);
     expect(new Set(keys)).toEqual(new Set([key]));
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error).toMatchObject({ key, running: { told: row.told } });
-    expect((error as Error).message).toContain(`${stillRunningText(row.told)} on Dispatch`);
-    expect((error as Error).message).toContain(key);
+    expect(error).toMatchObject({
+      key,
+      running: row.firstSilent ? { told: false } : undefined,
+    });
+    const message = (error as Error).message;
+    expect(message).toMatch(/read (?:the write )?back/i);
+    expect(message).not.toMatch(/\bis still running\b/);
+    if (!row.firstSilent) {
+      expect(error).toMatchObject({ code: IDEMPOTENCY_KEY_IN_FLIGHT, status: 409 });
+      expect(message).not.toContain("may still be running");
+    }
 
     ended = true;
     await expect(
@@ -339,7 +358,7 @@ test.each(writingNothing)(
       init?.signal?.throwIfAborted();
       asked.push(elapsed());
       keys.add(new Headers(init?.headers).get("Idempotency-Key") ?? "");
-      return elapsed() < 41_000 ? keyInFlight() : Response.json(row.answer);
+      return elapsed() < 41_000 ? heldKeyReply(init) : Response.json(row.answer);
     }) as typeof fetch;
     const dispatch = new DispatchClient(
       "http://dispatch.test",
@@ -375,7 +394,7 @@ test.each(writingNothing)(
     const fetchImpl = keyedLayer(async (_input, init) => {
       init?.signal?.throwIfAborted();
       asked.push(elapsed());
-      return keyInFlight();
+      return heldKeyReply(init);
     }) as typeof fetch;
     const dispatch = new DispatchClient(
       "http://dispatch.test",

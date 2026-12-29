@@ -136,6 +136,7 @@ import {
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_INVALID_AS_OF,
+  DISPATCH_READ_ONLY_TOKEN,
   everyBuildReadsSearch,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -4832,7 +4833,6 @@ export class DispatchClient {
           requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
         );
       }
-      if (event === "no-route") return new DispatchNoRouteError();
       if (answer.response.ok || terminal) {
         return new DispatchAnswerMissingError(
           answer.response.status,
@@ -4919,6 +4919,7 @@ export class DispatchClient {
       response.status < 400 ||
       terminalMarker(answer) ||
       tokenNotCheckedAnswer(response.status, answer.code) ||
+      (response.status === 409 && safe === IDEMPOTENCY_KEY_IN_FLIGHT) ||
       (response.status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE);
     let detail = "The response did not confirm the write.";
     if (refusal !== undefined && !neutral) {
@@ -4935,6 +4936,8 @@ export class DispatchClient {
           bound === undefined
             ? "Dispatch reported a transaction time limit."
             : `Dispatch reported a transaction bound of ${bound}.`;
+      } else if (response.status === 403 && safe === DISPATCH_READ_ONLY_TOKEN) {
+        detail = printable(scrubbed.trimEnd().replace(/: nothing ran\.?$/, ""));
       } else {
         detail = printable(scrubbed);
       }
@@ -4945,7 +4948,15 @@ export class DispatchClient {
       safe,
       response.status,
       detail,
-      { ...refusal, fromDispatch: response.status >= 400 && refusal !== undefined },
+      {
+        ...refusal,
+        fromDispatch: response.status >= 400 && refusal !== undefined,
+        textRefusal: refusal !== undefined && response.headers.has(TEXT_REFUSAL_HEADER),
+        hint:
+          refusal?.hint === undefined || neutral
+            ? undefined
+            : printable(redactServerText(refusal.hint, tokens)),
+      },
       retryAfterMs(response.headers) || null
     );
   }

@@ -21,7 +21,6 @@ import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { askOnceWithinDryRun } from "../dispatch-commands/context";
 import {
-  AirlockTunnelRefusedError,
   DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
   DispatchAnswerNotKeptError,
@@ -460,21 +459,22 @@ describe("DispatchClient's writes", () => {
     expect(new Set(sent.map((request) => request.headers["Idempotency-Key"])).size).toBe(1);
   });
 
-  test("answer any other refusal at once, KEY_REUSED and other 409s included", async () => {
-    for (const answer of [
-      refusal(422, "KEY_REUSED", "this key was used for another request"),
-      refusal(409, "ISSUE_CLAIMED", "session-2 holds DSP-1"),
-      refusal(400, "INVALID_COMMENT", "body must not be blank"),
-      refusal(404, "ISSUE_NOT_FOUND", "no such issue"),
-      page(404, "Not Found"),
-    ]) {
+  test("stops after one ambiguous refusal and preserves the answering status and code", async () => {
+    for (const [answer, code] of [
+      [refusal(422, "KEY_REUSED", "this key was used for another request"), "KEY_REUSED"],
+      [refusal(409, "ISSUE_CLAIMED", "session-2 holds DSP-1"), "ISSUE_CLAIMED"],
+      [refusal(400, "INVALID_COMMENT", "body must not be blank"), "INVALID_COMMENT"],
+      [refusal(404, "ISSUE_NOT_FOUND", "no such issue"), "ISSUE_NOT_FOUND"],
+      [page(404, "Not Found"), "HTTP_404"],
+    ] as const) {
       const { fetchImpl, sent } = scripted([answer]);
       const { retry, pauses } = pacing();
 
       const error = await failure(client(fetchImpl, retry).comment("DSP-1", comment));
 
-      expect(error).toBeInstanceOf(DispatchServiceError);
-      expect(error).toEqual(expect.objectContaining({ status: answer.status }));
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({ status: answer.status, code });
+      expect(error.message).toContain("read the write back");
       expect(sent).toHaveLength(1);
       expect(pauses).toEqual([]);
     }
@@ -510,26 +510,28 @@ describe("DispatchClient's writes", () => {
     }
   });
 
-  test("a stored 409 after a retry keeps its code and ambiguity candidates", async () => {
+  test("a keyed 409 after a retry keeps its code and ambiguity candidates with an unknown outcome", async () => {
     const candidates = [{ from: 1, to: 2, context: "same" }];
-    const { fetchImpl } = scripted([
+    const { fetchImpl, sent } = scripted([
       page(502, "Bad Gateway"),
       json({ error: "quote is ambiguous", code: "TARGET_AMBIGUOUS", candidates }, 409),
     ]);
 
-    await expect(
+    const error = await failure(
       client(fetchImpl, pacing().retry).docEdit("artifact-1", {
         ops: [{ op: "delete", find: "same" }],
         actor,
       })
-    ).rejects.toEqual(
-      expect.objectContaining({
-        name: "DispatchServiceError",
-        code: "TARGET_AMBIGUOUS",
-        status: 409,
-        candidates,
-      })
     );
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({
+      code: "TARGET_AMBIGUOUS",
+      status: 409,
+      last: { candidates, message: "quote is ambiguous" },
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.headers["Idempotency-Key"]).toBeTruthy();
+    expect(sent[1]?.headers["Idempotency-Key"]).toBe(sent[0]?.headers["Idempotency-Key"]);
   });
 
   test("stop after five attempts and end unsettled, the last attempt's refusal as its cause", async () => {
@@ -544,14 +546,14 @@ describe("DispatchClient's writes", () => {
     expect((error as DispatchWriteUnsettledError).key).toBe(
       sent[0]?.headers["Idempotency-Key"] as string
     );
-    expect((error as DispatchWriteUnsettledError).last).toBeInstanceOf(DispatchGatewayError);
+    expect(error).toMatchObject({ last: { status: 502, code: "HTTP_502", fromDispatch: false } });
   });
 
   test.each([
     ["un-echoed", false],
     ["echoed", true],
   ] as const)(
-    "a silence cut then %s 503s to the end leaves the write unsettled",
+    "a silence cut then an %s broker refusal retains the uncertain outcome",
     async (_, echoes) => {
       const { retry, stall } = stalling();
       const unavailable = () =>
@@ -567,7 +569,8 @@ describe("DispatchClient's writes", () => {
 
       const error = await failure(client(fetchImpl, retry).comment("DSP-1", comment));
 
-      expect(sent.length).toBeGreaterThan(2);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]?.headers["Idempotency-Key"]).toBe(sent[0]?.headers["Idempotency-Key"]);
       expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
       expect((error as DispatchWriteUnsettledError).key).toBe(
         sent[0]?.headers["Idempotency-Key"] as string
@@ -614,11 +617,11 @@ describe("DispatchClient's writes", () => {
   });
 
   test.each([
-    ["HTML 502", () => page(502, "Bad Gateway")],
-    ["uncoded JSON 429", () => Response.json({ error: "slow down" }, { status: 429 })],
+    ["HTML 502", () => page(502, "Bad Gateway"), "BROKER_TOKEN_RATE_LIMITED"],
+    ["uncoded JSON 429", () => Response.json({ error: "slow down" }, { status: 429 }), "HTTP_429"],
   ] as const)(
-    "say a write may have landed after %s when the last refusal says it did not",
-    async (_, firstAnswer) => {
+    "preserve the possible effect after %s and then a typed broker limiter",
+    async (_, firstAnswer, code) => {
       const attempts = scripted([
         firstAnswer,
         ...Array.from({ length: 4 }, () =>
@@ -631,14 +634,14 @@ describe("DispatchClient's writes", () => {
 
       expect(landed).toBeInstanceOf(DispatchWriteUnsettledError);
       expect(landed).not.toBeInstanceOf(DispatchServiceError);
-      expect((landed as DispatchWriteUnsettledError).attempts).toBe(5);
+      expect(landed).toMatchObject({ attempts: 2 });
       const keys = attempts.sent.map(({ headers }) => headers["Idempotency-Key"]);
-      expect(keys).toHaveLength(5);
+      expect(keys).toHaveLength(2);
       expect(keys[0]).toBeTruthy();
       expect(new Set(keys).size).toBe(1);
       expect((landed as DispatchWriteUnsettledError).key).toBe(keys[0]);
       expect((landed as DispatchWriteUnsettledError).last).toMatchObject({
-        code: "BROKER_TOKEN_RATE_LIMITED",
+        code,
         status: 429,
       });
     }
@@ -659,7 +662,7 @@ describe("DispatchClient's writes", () => {
     expect((error as DispatchWriteUnsettledError).key).toBe(keys[0]);
     expect((error as DispatchWriteUnsettledError).last).toMatchObject({
       status: 429,
-      mayHaveReachedDispatch: true,
+      code: "HTTP_429",
     });
   });
 
@@ -672,7 +675,7 @@ describe("DispatchClient's writes", () => {
 
     const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
-    expect(sent).toHaveLength(5);
+    expect(sent).toHaveLength(1);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
     expect(error).toMatchObject({ last: { code: "BROKER_TOKEN_RATE_LIMITED", status: 429 } });
     expect(writeOutcomeUnknown(error)).toBe(true);
@@ -718,7 +721,8 @@ describe("DispatchClient's writes", () => {
       client(cancelled.fetchImpl, paused, controller.signal).comment("DSP-1", comment)
     );
     expect(aborted).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((aborted as DispatchWriteUnsettledError).last.name).toBe("AbortError");
+    expect(aborted).toMatchObject({ status: 502, code: "HTTP_502" });
+    expect(controller.signal.reason).toMatchObject({ name: "AbortError" });
     expect(cancelled.sent).toHaveLength(1);
 
     const early = new AbortController();
@@ -768,7 +772,7 @@ describe("DispatchClient's writes", () => {
     jest.advanceTimersByTime(1);
     await turn();
     expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((ended as DispatchWriteUnsettledError).last.name).toBe("TimeoutError");
+    expect(ended).toMatchObject({ status: 502, code: "HTTP_502" });
     expect(stalled.sent).toHaveLength(1);
     await stopped;
   });
@@ -1203,23 +1207,28 @@ describe("DispatchClient's writes", () => {
 
   const switching = () => {
     let login = "person-a";
+    let renewed = false;
+    const token = () => `${login}-token${renewed ? "-renewed" : ""}`;
     let presented = 0;
     const byHeaders = new WeakMap<object, string>();
     const credential: RequestCredential = {
       scheme: "DPoP",
       headers: () => {
         presented += 1;
-        const headers = { Authorization: `DPoP ${login}-token`, DPoP: "proof" };
+        const headers = { Authorization: `DPoP ${token()}`, DPoP: "proof" };
         byHeaders.set(headers, login);
         return headers;
       },
       identity: (presentedHeaders) => byHeaders.get(presentedHeaders),
-      secret: () => `${login}-token`,
+      secret: token,
     };
     return {
       credential,
       switchTo: (next: string) => {
         login = next;
+      },
+      renew: () => {
+        renewed = true;
       },
       presentations: () => presented,
     };
@@ -1230,16 +1239,19 @@ describe("DispatchClient's writes", () => {
     ["Bun 1.3", refusedBun13, "ConnectionRefused"],
     ["Bun 1.3, a name that does not resolve", unresolvedBun13(), "FailedToOpenSocket"],
   ] as const)(
-    "a refused connection on every attempt (%s) throws the last one, named by its class",
+    "a refused connection reported by a fetch override (%s) preserves uncertainty and its diagnostic",
     async (_, refusal, code) => {
       const { fetchImpl, sent } = scripted(Array.from({ length: 5 }, () => refusal()));
 
       const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
       expect(sent).toHaveLength(5);
-      expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-      expect(error).toBeInstanceOf(DispatchUnreachableError);
-      expect(error).toMatchObject({ reachedNothing: true, failure: code });
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({
+        status: undefined,
+        last: { reachedNothing: false, failure: code },
+      });
+      expect(error.message).toContain("read the write back");
     }
   );
 
@@ -1280,13 +1292,18 @@ describe("DispatchClient's writes", () => {
       new Error("Proxy refused to open a tunnel: 407 Proxy Authentication Required"),
       { code: "ERR_PROXY_TUNNEL" }
     );
-    const tunnel = await follow(scripted([tunnelRefused]).fetchImpl);
+    const viaOverride = scripted([tunnelRefused]);
+    const tunnel = await follow(viaOverride.fetchImpl);
     expect(tunnel).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((tunnel as DispatchWriteUnsettledError).last).toBeInstanceOf(AirlockTunnelRefusedError);
-    expect(tunnel).toMatchObject({ attempts: 1, last: { status: 407 } });
+    expect(tunnel).toMatchObject({
+      attempts: 1,
+      status: undefined,
+      last: { failure: "ERR_PROXY_TUNNEL", reachedNothing: false },
+    });
+    expect(viaOverride.sent.map((request) => `${request.method} ${request.url}`)).toEqual([put]);
     const said = (tunnel as Error).message;
     expect(said).toContain(put);
-    expect(said).toContain("407 Proxy Authentication Required");
+    expect(said).toContain("ERR_PROXY_TUNNEL");
     expect(said).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
     expect(said).not.toContain("nothing was sent");
     const unchecked = await follow(
@@ -1321,10 +1338,7 @@ describe("DispatchClient's writes", () => {
 
     const gateway = await follow(scripted([page(502, "Bad Gateway")]).fetchImpl);
     expect(gateway).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((gateway as DispatchWriteUnsettledError).last).toBeInstanceOf(DispatchGatewayError);
-    expect((gateway as DispatchWriteUnsettledError).last).toMatchObject({
-      mayHaveReachedDispatch: true,
-    });
+    expect(gateway).toMatchObject({ status: 502, code: "HTTP_502", last: { fromDispatch: false } });
     const refusedAsk = await follow(
       scripted([refusal(409, "ASK_RESOLVED", "the ask is resolved")]).fetchImpl
     );
@@ -1342,7 +1356,10 @@ describe("DispatchClient's writes", () => {
         return answer;
       },
     ]);
-    expect((await follow(cancelled.fetchImpl, controller.signal)).name).toBe("AbortError");
+    const interrupted = await follow(cancelled.fetchImpl, controller.signal);
+    expect(interrupted).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(interrupted).toMatchObject({ status: undefined, last: { name: "AbortError" } });
+    expect(cancelled.sent.map((request) => `${request.method} ${request.url}`)).toEqual([put]);
 
     const unread = scripted([new TypeError("fetch failed"), new TypeError("fetch failed")]);
     const read = await failure(client(unread.fetchImpl, pacing().retry).getAsk("ask-1"));
@@ -1350,43 +1367,39 @@ describe("DispatchClient's writes", () => {
   });
 
   test.each([
-    ["reset", () => reset(), true],
-    ["refused", () => refused(), false],
-  ] as const)("a credential that fails after a %s connection", async (_, first, unsettled) => {
-    const { fetchImpl } = scripted([first()]);
-    const error = await failure(
-      new DispatchClient("http://dispatch.test", failingAfterFirst(), fetchImpl, {
-        writeRetry: pacing().retry,
-      }).comment("DSP-1", comment)
-    );
-    if (unsettled) {
+    ["reset", reset],
+    ["refused", refused],
+  ] as const)(
+    "a credential failure after an overridden %s leaves the prior attempt uncertain",
+    async (_, first) => {
+      const { fetchImpl, sent } = scripted([first()]);
+      const error = await failure(
+        new DispatchClient("http://dispatch.test", failingAfterFirst(), fetchImpl, {
+          writeRetry: pacing().retry,
+        }).comment("DSP-1", comment)
+      );
       expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
       expect((error as DispatchWriteUnsettledError).last).toBeInstanceOf(TradeRetryingError);
-    } else {
-      expect(error).toBeInstanceOf(TradeRetryingError);
+      expect(sent).toHaveLength(1);
     }
-  });
+  );
 
   test.each([
-    ["reset", () => reset(), true],
-    ["refused", () => refused(), false],
+    ["reset", reset],
+    ["refused", refused],
   ] as const)(
-    "a credential that waits out the deadline after a %s connection",
-    async (_, first, unsettled) => {
-      const { fetchImpl } = scripted([first()]);
+    "a credential deadline after an overridden %s leaves the prior attempt uncertain",
+    async (_, first) => {
+      const { fetchImpl, sent } = scripted([first()]);
       const error = await failure(
         new DispatchClient("http://dispatch.test", waitingAfterFirst(), fetchImpl, {
           writeRetry: pacing().retry,
           deadlineMs: 300,
         }).comment("DSP-1", comment)
       );
-      if (unsettled) {
-        expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-        expect((error as DispatchWriteUnsettledError).last.name).toBe("TimeoutError");
-      } else {
-        expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-        expect(error.name).toBe("TimeoutError");
-      }
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect((error as DispatchWriteUnsettledError).last.name).toBe("TimeoutError");
+      expect(sent).toHaveLength(1);
     }
   );
 
@@ -1465,7 +1478,7 @@ describe("DispatchClient's writes", () => {
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
   });
 
-  test("a dead token's re-send whose credential fails after a silent attempt leaves the write unsettled", async () => {
+  test("a failed refresh of a keyed edit carries the earlier 401 with the uncertain outcome", async () => {
     const { retry, stall } = stalling();
     const { fetchImpl, sent } = scripted([
       stall,
@@ -1493,12 +1506,14 @@ describe("DispatchClient's writes", () => {
     const error = await failure(
       new DispatchClient("http://dispatch.test", credential, fetchImpl, {
         writeRetry: retry,
-      }).comment("DSP-1", comment)
+      }).docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
     );
 
     expect(sent).toHaveLength(2);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((error as DispatchWriteUnsettledError).last).toBeInstanceOf(TradeRetryingError);
+    expect(stale).toBe(true);
+    expect(sent[1]?.headers["Idempotency-Key"]).toBe(sent[0]?.headers["Idempotency-Key"]);
+    expect(error).toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
   });
 
   test("a no-route retry after a silent attempt sends the write again under its own key", async () => {
@@ -1557,7 +1572,7 @@ describe("DispatchClient's writes", () => {
     }
   );
 
-  test("a keyed handler 403 replayed after a silent attempt stands as Dispatch's refusal", async () => {
+  test("a replayed handler 403 keeps an earlier silent write unsettled", async () => {
     const { retry, stall } = stalling();
     const { fetchImpl, sent } = scripted([
       stall,
@@ -1572,12 +1587,13 @@ describe("DispatchClient's writes", () => {
     const error = await failure(client(fetchImpl, retry).comment("DSP-1", comment));
 
     expect(sent).toHaveLength(2);
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error).toEqual(expect.objectContaining({ status: 403, code: "ACTOR_SESSION_MISMATCH" }));
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ status: 403, code: "ACTOR_SESSION_MISMATCH" });
+    expect(sent[1]?.headers["Idempotency-Key"]).toBe(sent[0]?.headers["Idempotency-Key"]);
+    expect(error.message).toContain("read the write back");
   });
 
-  test("a second dead-token answer after a silent attempt leaves the write unsettled, carrying its key", async () => {
+  test("a second dead-token answer after a silent keyed edit ends unknown with the same key", async () => {
     const { retry, stall } = stalling();
     const notActive = () =>
       refusal(
@@ -1599,27 +1615,32 @@ describe("DispatchClient's writes", () => {
     const error = await failure(
       new DispatchClient("http://dispatch.test", credential, fetchImpl, {
         writeRetry: retry,
-      }).comment("DSP-1", comment)
+      }).docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
     );
 
     expect(stale).toBe(1);
     expect(sent).toHaveLength(3);
     expect(new Set(sent.map((request) => request.headers["Idempotency-Key"])).size).toBe(1);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
     expect((error as DispatchWriteUnsettledError).key).toBe(
       sent[0]?.headers["Idempotency-Key"] as string
     );
   });
 
-  test.each(unjudged)("%s with nothing landed stands as the refusal", async (_, answer, status) => {
-    const { fetchImpl, sent } = scripted([answer()], { namesNoKey: true });
+  test.each(unjudged)(
+    "%s on the first attempt leaves the outcome unknown",
+    async (_, answer, status) => {
+      const { fetchImpl, sent } = scripted([answer()], { namesNoKey: true });
 
-    const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
+      const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
-    expect(sent).toHaveLength(1);
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect((error as DispatchServiceError).status).toBe(status);
-  });
+      expect(sent).toHaveLength(1);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({ status });
+      expect(error.message).toContain("read the write back");
+    }
+  );
 
   test("the deadline during a no-route wait after a silent attempt leaves the write unsettled", async () => {
     const { retry, stall } = stalling();
@@ -1661,7 +1682,7 @@ describe("DispatchClient's writes", () => {
     ["deadline", new DOMException("The operation timed out.", "TimeoutError")],
     ["caller's stop", new DOMException("The operation was aborted.", "AbortError")],
   ] as const)(
-    "a 201 whose body the %s ends after a landing leaves the write unsettled, carrying its key",
+    "a 201 whose body the %s interrupts leaves the write unsettled, carrying its status and key",
     async (_, reason) => {
       const controller = new AbortController();
       const { fetchImpl, sent } = scripted([
@@ -1678,7 +1699,8 @@ describe("DispatchClient's writes", () => {
       expect((error as DispatchWriteUnsettledError).key).toBe(
         sent[0]?.headers["Idempotency-Key"] as string
       );
-      expect((error as DispatchWriteUnsettledError).last.name).toBe(reason.name);
+      expect(error).toMatchObject({ status: 201, code: "ANSWER_INVALID" });
+      expect(controller.signal.reason).toBe(reason);
     }
   );
 
@@ -1997,8 +2019,8 @@ describe("DispatchClient's writes", () => {
     );
   });
 
-  test("before anything may have landed, a repeat as another login goes as that login", async () => {
-    const { credential, switchTo } = switching();
+  test("an override's refused connection cannot unpin the original caller", async () => {
+    const { credential, switchTo, presentations } = switching();
     const { fetchImpl, sent } = scripted([
       () => {
         switchTo("person-b");
@@ -2007,23 +2029,23 @@ describe("DispatchClient's writes", () => {
       json(posted, 201),
     ]);
 
-    await expect(
+    const error = await failure(
       new DispatchClient("http://dispatch.test", credential, fetchImpl, {
         writeRetry: pacing().retry,
       }).comment("DSP-1", comment)
-    ).resolves.toEqual(posted);
+    );
 
-    expect(sent.map((request) => request.headers.Authorization)).toEqual([
-      "DPoP person-a-token",
-      "DPoP person-b-token",
-    ]);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ attempts: 1, status: undefined });
+    expect(presentations()).toBe(2);
+    expect(sent.map((request) => request.headers.Authorization)).toEqual(["DPoP person-a-token"]);
   });
 
-  test("a switch before a landing moves the pin, so a repeat as the new identity after its landing goes on", async () => {
-    const { credential, switchTo } = switching();
+  test("a new credential with the same resolved caller can collect the result under its original key", async () => {
+    const { credential, renew } = switching();
     const { fetchImpl, sent } = scripted([
       () => {
-        switchTo("person-b");
+        renew();
         throw refused();
       },
       refusal(503, "UNAVAILABLE", "the database is restarting"),
@@ -2038,9 +2060,11 @@ describe("DispatchClient's writes", () => {
 
     expect(sent.map((request) => request.headers.Authorization)).toEqual([
       "DPoP person-a-token",
-      "DPoP person-b-token",
-      "DPoP person-b-token",
+      "DPoP person-a-token-renewed",
+      "DPoP person-a-token-renewed",
     ]);
+    expect(sent[0]?.headers["Idempotency-Key"]).toBeTruthy();
+    expect(new Set(sent.map((request) => request.headers["Idempotency-Key"])).size).toBe(1);
   });
 
   test("a stop during a later presentation ends the write with that presentation's own error, not an earlier one", async () => {
@@ -2149,9 +2173,9 @@ describe("DispatchClient's writes", () => {
         error: expect.objectContaining({
           name: "DispatchWriteUnsettledError",
           key,
-          message: expect.stringMatching(
-            /^POST http:\/\/dispatch\.test\/api\/v1\/issues\/DSP-1\/comments answered 201 .*naming no key back/
-          ),
+          status: 201,
+          code: "ANSWER_INVALID",
+          message: expect.stringContaining("read the write back"),
         }),
       }),
     },
@@ -2175,7 +2199,7 @@ describe("DispatchClient's writes", () => {
     expect(settled).toEqual(outcome(key));
   });
 
-  test("a redirect's refusal names the origin it points at", async () => {
+  test("an ambiguous redirect names the origin without showing its path or credential", async () => {
     const { fetchImpl } = scripted([
       new Response("moved", {
         status: 301,
@@ -2186,7 +2210,8 @@ describe("DispatchClient's writes", () => {
 
     const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
-    expect(error).toBeInstanceOf(DispatchGatewayError);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ status: 301, code: "HTTP_301" });
     expect(error.message).toContain("https://elsewhere.test:8443");
     expect(error.message).not.toContain("secret");
     expect(error.message).not.toContain("token=abc");
@@ -2326,7 +2351,9 @@ describe("DispatchClient's writes under contention", () => {
       expect(pauses).toEqual([...listed]);
       expect(startedAt.at(-1)).toBeLessThanOrEqual(30_000);
       expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-      expect(error).toMatchObject({ last: { code: "DATABASE_BUSY", status: 503 } });
+      expect(error).toMatchObject(
+        first === BUSY ? { code: BUSY, status: 429 } : { code: "DATABASE_BUSY", status: 503 }
+      );
     }
   );
 

@@ -49,11 +49,7 @@ import { hostedDispatch } from "../dispatch-commands/host-session";
 import { dispatchSettings } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { readFileText } from "../dispatch-file-text";
-import {
-  DISPATCH_TOOL_DEADLINE_MS,
-  DISPATCH_WRITE_RETRY,
-  stillRunningText,
-} from "../dispatch-http";
+import { DISPATCH_TOOL_DEADLINE_MS, DISPATCH_WRITE_RETRY } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
@@ -921,6 +917,14 @@ const routeAbsent = (answer: string): string =>
 const unasked = (why: string): string =>
   `dispatch: warning: the dry run could not ask Dispatch about the text: ${why}. The call refuses the upload until Dispatch answers.\n`;
 
+function heldKeyReply(request: Request): Response {
+  const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
+  if (key === null) throw new Error("the held request sent no key");
+  const answer = keyInFlight();
+  answer.headers.set(IDEMPOTENCY_KEY_HEADER, key);
+  return answer;
+}
+
 const RESULT_ARGS = {
   issue: "DSP-1",
   check: "k1",
@@ -949,7 +953,7 @@ describe("the dispatch CLI", () => {
           }
           keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
           if (keys.length !== 1) return fetch(request);
-          if (!silent) return keyInFlight();
+          if (!silent) return heldKeyReply(request);
           jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs);
           return hang(init?.signal);
         }) as typeof fetch;
@@ -976,7 +980,8 @@ describe("the dispatch CLI", () => {
         expect(notices).toHaveLength(1);
         const notice = notices[0] ?? "";
         expect(notice).toContain(keys[0] as string);
-        expect(notice).toContain(stillRunningText(!silent));
+        expect(notice).toContain("The server has not confirmed the write");
+        expect(notice).not.toContain("still running");
         const [, minutes = "0", seconds = "0"] =
           /up to (?:(\d+) min)? ?(?:(\d+) s)?/.exec(notice) ?? [];
         const mostMs = (Number(minutes) * 60 + Number(seconds)) * 1_000;
@@ -1012,7 +1017,7 @@ describe("the dispatch CLI", () => {
           if (request.method === "POST" && path === slowPath) {
             firstWriteAt ??= performance.now();
             keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
-            if (performance.now() - firstWriteAt < 70_000) return keyInFlight();
+            if (performance.now() - firstWriteAt < 70_000) return heldKeyReply(request);
             collected = true;
             return Response.json(
               command === "resolve-comment"
@@ -1641,7 +1646,7 @@ describe("the dispatch CLI", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a body with a block over the server's bound is posted and refused in the server's words", async () => {
+  test("a block-cap response keeps its full diagnostic and an uncertain outcome", async () => {
     const body = "x".repeat(DISPATCH_BLOCK_UNITS + 1);
 
     const { code, stdout } = await run(
@@ -1651,7 +1656,8 @@ describe("the dispatch CLI", () => {
     );
 
     expect(code).toBe(1);
-    expect(stdout.trim()).toBe(printedBlockCapRefusal(1, DISPATCH_BLOCK_UNITS + 1));
+    expect(stdout).toContain(`HTTP 400 ${printedBlockCapRefusal(1, DISPATCH_BLOCK_UNITS + 1)}`);
+    expect(stdout).toContain("read the write back");
     const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/comments");
     expect(posted?.body).toMatchObject({ body });
   });
@@ -2885,7 +2891,7 @@ describe("the dispatch CLI", () => {
       shown: "0bbbbbbb-0000-4000-8000-000000000007",
     },
   ]) {
-    test(`dispatch ${argv[0]} prints another call's stored answer, naming no key back, as no answer of its own`, async () => {
+    test(`dispatch ${argv[0]} leaves an answer without its echoed key unconfirmed`, async () => {
       const writes: string[] = [];
       const cache = Bun.serve({
         hostname: "127.0.0.1",
@@ -2920,12 +2926,16 @@ describe("the dispatch CLI", () => {
           DISPATCH_URL: `http://127.0.0.1:${cache.port}`,
         });
         const out = `${stdout}${stderr}`;
-        expect({
-          asked: writes.length > 0,
-          code,
-          printsTheOtherCall: out.includes(shown),
-          unknown: out.includes("may or may not"),
-        }).toEqual({ asked: true, code: 1, printsTheOtherCall: false, unknown: true });
+        expect(writes).toEqual([route]);
+        expect(code).toBe(1);
+        expect(out).not.toContain(shown);
+        if (argv[0] === "issue") {
+          expect(out).toContain("The issue creation may have taken effect.");
+          expect(out).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
+        } else {
+          expect(out).toContain("may or may not have taken effect");
+          expect(out).toContain("read the write back");
+        }
       } finally {
         cache.stop(true);
       }
@@ -3531,7 +3541,7 @@ describe("the dispatch CLI", () => {
     );
   });
 
-  test("a write command under a read-only token prints Dispatch's READ_ONLY_TOKEN refusal and exits 1", async () => {
+  test("a read-only credential response gives the status and scope without a no-write claim", async () => {
     const readToken = fixtureSecret("read");
     const trades: URLSearchParams[] = [];
     const broker = Bun.serve({
@@ -3551,7 +3561,7 @@ describe("the dispatch CLI", () => {
     const projected = join(stateDir, "projected-token");
     writeFileSync(projected, `${fixtureSecret("proj")}\n`);
     const refusal =
-      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran";
+      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads";
     const sent: { method: string; path: string; authorization: string }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
@@ -3561,7 +3571,10 @@ describe("the dispatch CLI", () => {
         authorization: request.headers.get("Authorization") ?? "",
       });
       if (request.method === "GET") return await fetch(request);
-      return Response.json({ code: DISPATCH_READ_ONLY_TOKEN, error: refusal }, { status: 403 });
+      return Response.json(
+        { code: DISPATCH_READ_ONLY_TOKEN, error: `${refusal}: nothing ran` },
+        { status: 403 }
+      );
     }) as typeof fetch;
     let ran: { code: number; stdout: string };
     try {
@@ -3582,7 +3595,9 @@ describe("the dispatch CLI", () => {
       broker.stop(true);
     }
 
-    expect(ran.stdout.split("\n")).toContain(`${DISPATCH_READ_ONLY_TOKEN}: ${refusal}`);
+    expect(ran.stdout).toContain(`HTTP 403 ${DISPATCH_READ_ONLY_TOKEN}: ${refusal}`);
+    expect(ran.stdout).toContain("read the write back");
+    expect(ran.stdout).not.toContain("nothing ran");
     expect(ran.code).toBe(1);
     expect(trades.map((form) => form.get("scope"))).toEqual(["read"]);
     expect(sent.filter((one) => one.method !== "GET").map((one) => one.path)).toEqual([
@@ -3776,7 +3791,7 @@ describe("the dispatch entry as its own process", () => {
     expect(requests).toEqual([]);
   });
 
-  test("exits nonzero on the server's block-cap refusal, printing it and nothing of its own", async () => {
+  test("exits nonzero on an uncertain write and prints the complete block-cap response", async () => {
     const refusal = printedBlockCapRefusal(1, DISPATCH_BLOCK_UNITS + 1);
     const body = "x".repeat(DISPATCH_BLOCK_UNITS + 1);
 
@@ -3789,7 +3804,8 @@ describe("the dispatch entry as its own process", () => {
         body,
       ]);
       expect(code, `${command}: ${stdout}${stderr}`).not.toBe(0);
-      expect(stdout.trim(), command).toBe(refusal);
+      expect(stdout, command).toContain(`HTTP 400 ${refusal}`);
+      expect(stdout, command).toContain("read the write back");
     }
   });
 
@@ -3806,7 +3822,8 @@ describe("the dispatch entry as its own process", () => {
         body,
       ]);
       expect(code, `${command}: ${stdout}${stderr}`).not.toBe(0);
-      expect(stdout.trim(), command).toBe(refusal);
+      expect(stdout, command).toContain(`HTTP 400 ${refusal}`);
+      expect(stdout, command).toContain("read the write back");
       expect(stdout, command).toContain(decisionBlockRefusal(2));
     }
   });
@@ -4466,7 +4483,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(new Set(checkKeys).size).toBe(2);
   });
 
-  test("a create the near-copy gate refuses exits 1, and a create it lets through exits 0", async () => {
+  test("a near-copy response gives read-back and a confirmed create exits 0", async () => {
     const candidates = [
       {
         key: "DSP-9",
@@ -4477,6 +4494,7 @@ describe("the dispatch CLI's subscription note", () => {
         href: "/issues/DSP-9",
       },
     ];
+    const creates: boolean[] = [];
     const creating = (refuse: boolean) =>
       keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
         const { pathname } = new URL(String(input));
@@ -4484,6 +4502,7 @@ describe("the dispatch CLI's subscription note", () => {
           return Response.json({ sources: [] });
         }
         if (pathname === "/api/v1/issues" && init?.method === "POST") {
+          creates.push(refuse);
           return refuse
             ? Response.json(
                 { code: "POSSIBLE_DUPLICATE", error: "possible duplicate of DSP-9", candidates },
@@ -4505,14 +4524,16 @@ describe("the dispatch CLI's subscription note", () => {
 
     const refused = await run(create, omp, "", { fetchImpl: creating(true) });
     expect(refused.code).toBe(1);
-    expect(refused.stdout).toContain(
-      'Not created: "Nightly export retries for ever" is a near copy of an open issue.'
-    );
+    expect(refused.stdout).toContain("HTTP 409 POSSIBLE_DUPLICATE: possible duplicate of DSP-9");
+    expect(refused.stdout).toContain("The issue creation may have taken effect.");
+    expect(refused.stdout).toContain('dispatch api --path "/api/v1/issues?project=DSP"');
+    expect(creates).toEqual([true]);
     expect(refused.stdout).toContain("DSP-9 [in_progress] Nightly export retries for ever");
 
     const made = await run(create, omp, "", { fetchImpl: creating(false) });
     expect(made.code).toBe(0);
     expect(made.stdout).toContain("Created DSP-10");
+    expect(creates).toEqual([true, false]);
   });
 
   test("a read asks no listener", async () => {

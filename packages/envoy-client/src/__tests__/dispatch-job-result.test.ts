@@ -454,9 +454,12 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const argv = record.map((word) => (word === "p-1" ? "p-9" : word));
     const dispatchRefused = await spawnJob(argv, jobEnvironment());
     expect(dispatchRefused.code, dispatchRefused.stdout).toBe(1);
-    expect(dispatchRefused.stdout).toBe(
-      unknown("CHECK_NOT_IN_FILES", 409, readBack.replace("p-1", "p-9"))
-    );
+    expect(JSON.parse(dispatchRefused.stdout)).toMatchObject({
+      write_outcome_unknown: "CHECK_NOT_IN_FILES",
+      status: 409,
+      detail: refusal,
+      read_back: readBack.replace("p-1", "p-9"),
+    });
     namesNoToken(argv, dispatchRefused.stdout, dispatchRefused.stderr);
   }, 30_000);
 
@@ -786,21 +789,29 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ["an empty body", "application/json", ""],
     ["the JSON {}", "application/json", "{}"],
   ] as const) {
-    test(`a 409 whose body is ${name} stays a refusal, exit 1, and no landing`, async () => {
+    test(`a 409 whose body is ${name} gives read-back after one send`, async () => {
       useRowGuard(30_000);
-      const { server } = answeringWhole("409 Conflict", type, body);
+      const { seen, server } = answeringWhole("409 Conflict", type, body);
       try {
         const ran = await onFakeClock(
           record,
           { ...jobEnvironment(), DISPATCH_URL: `http://127.0.0.1:${server.port}` },
           shortBound(1_000, 200)
         );
-        expect({ code: ran.code, landed: ran.stdout.includes("landed_without_answer") }).toEqual({
+        expect({ code: ran.code, stderr: ran.stderr, posts: seen.posts }).toEqual({
           code: 1,
-          landed: false,
+          stderr: "",
+          posts: 1,
         });
-        if (name === "Dispatch's own refusal") {
-          expect(ran.stdout).toBe("CHECK_NOT_IN_FILES: no such check\n");
+        if (type === "application/json" && body.includes("CHECK_NOT_IN_FILES")) {
+          expect(JSON.parse(ran.stdout)).toMatchObject({
+            write_outcome_unknown: "CHECK_NOT_IN_FILES",
+            status: 409,
+            detail: "no such check",
+            read_back: readBack,
+          });
+        } else {
+          expect(ran.stdout).toBe(unknown("HTTP_409", 409));
         }
       } finally {
         server.stop(true);
@@ -1886,9 +1897,30 @@ describe("dispatch result --project, as a CI job writes it", () => {
         stderr: `${text.stderr}${json.stderr}`,
       };
     };
+    function checkRecovery(
+      output: string,
+      code: string,
+      status: number,
+      check: string,
+      commit: string
+    ): void {
+      const answer = JSON.parse(output);
+      expect(answer).toMatchObject({
+        write_outcome_unknown: code,
+        status,
+        detail: expect.any(String),
+      });
+      expect(answer.read_back).toMatch(/^dispatch api --path "[^"]+"$/);
+      const recovered = new URL(answer.read_back.split('"')[1] ?? "", dispatchUrl);
+      expect(recovered.pathname).toBe("/api/v1/projects/ACME/results");
+      expect([...recovered.searchParams.entries()].sort()).toEqual([
+        ["check", check],
+        ["commit", commit],
+      ]);
+    }
     const places: readonly (readonly [
       place: string,
-      shows: "text" | "json" | "excerpted" | "none",
+      shows: "text" | "json" | "excerpted" | "detail" | "none",
       run: (value: string) => Promise<{ code: number; stdout: string; stderr: string }>,
     ])[] = [
       [
@@ -1903,26 +1935,37 @@ describe("dispatch result --project, as a CI job writes it", () => {
       ],
       [
         "the check id, in Dispatch's refusal",
-        "text",
-        (value) => {
+        "none",
+        async (value) => {
+          const before = posts();
           dispatchAnswer = () =>
             refused(
               "CHECK_NOT_THIS_JOBS",
               `check ${sent().check} names the job "lint", and this token's job is "go-checks" (check run 7001, "go-checks"): a job writes results only for the checks that name it`
             );
-          return runJob(withValue("--check", value), jobEnvironment());
+          const answer = await runJob(withValue("--check", value), jobEnvironment());
+          expect(posts() - before).toBe(1);
+          expect(sent().check).toBe(value);
+          checkRecovery(answer.stdout, "CHECK_NOT_THIS_JOBS", 409, value, SPEC_COMMIT);
+          expect(answer.stdout).not.toContain("7001");
+          return answer;
         },
       ],
       [
         "the commit, in Dispatch's refusal",
-        "text",
-        (value) => {
+        "none",
+        async (value) => {
+          const before = posts();
           dispatchAnswer = () =>
             refused(
               "COMMIT_NOT_THE_RUNS",
               `the result is for commit ${sent().commit}, and this token's run tested commit ${SPEC_COMMIT}: a job writes results only for the commit that it tested`
             );
-          return runJob(withValue("--commit", value), jobEnvironment());
+          const answer = await runJob(withValue("--commit", value), jobEnvironment());
+          expect(posts() - before).toBe(1);
+          expect(sent().commit).toBe(value);
+          checkRecovery(answer.stdout, "COMMIT_NOT_THE_RUNS", 403, "p-1", value);
+          return answer;
         },
       ],
       [
@@ -1937,7 +1980,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       ],
       [
         "Dispatch's error text",
-        "text",
+        "detail",
         (value) => {
           dispatchAnswer = () => refused("CHECK_NOT_IN_FILES", value);
           return runJob(record, jobEnvironment());
@@ -1962,7 +2005,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       ],
       [
         "a spec file's name in Dispatch's refusal",
-        "text",
+        "detail",
         (value) => {
           dispatchAnswer = () =>
             refused(
@@ -1974,12 +2017,22 @@ describe("dispatch result --project, as a CI job writes it", () => {
       ],
       [
         "the stored result's observed text",
-        "json",
-        (value) => {
-          const kept = { ...stored.attestation.predicate, observed: value };
-          dispatchAnswer = () =>
-            storedAnswer({ ...stored, attestation: { ...stored.attestation, predicate: kept } });
-          return runJob(record, jobEnvironment());
+        "none",
+        async (value) => {
+          const before = posts();
+          let storedObservation = "";
+          dispatchAnswer = () => {
+            storedObservation = (sent().observed ?? "").replace(/\r\n?/g, "\n");
+            return storedAnswer(storedWith(storedObservation));
+          };
+          const answer = await runJob([...record, "--observed", value], jobEnvironment());
+          expect(posts() - before).toBe(1);
+          expect(answer.code).toBe(0);
+          expect(storedObservation.length).toBeGreaterThan(0);
+          const kept = JSON.parse(answer.stdout);
+          expect(kept.id).toBe(stored.id);
+          expect(kept.attestation.predicate.observed).toBe(storedObservation);
+          return answer;
         },
       ],
       [
@@ -1997,11 +2050,16 @@ describe("dispatch result --project, as a CI job writes it", () => {
         },
       ],
       [
-        "Dispatch's code of a write it may have stored",
-        "json",
-        (value) => {
+        "a write response with an unsafe error code",
+        "none",
+        async (value) => {
+          const before = posts();
           dispatchAnswer = () => Response.json({ code: value, error: "internal" }, { status: 500 });
-          return runJob(record, jobEnvironment(), oneAttempt);
+          const result = await runJob(record, jobEnvironment(), oneAttempt);
+          expect(result.code).toBe(1);
+          expect(posts() - before).toBe(1);
+          expect(result.stdout).toBe(unknown("HTTP_500", 500));
+          return result;
         },
       ],
       [
@@ -2053,7 +2111,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
           .filter((character) => character !== "\n");
         const shown =
           shows === "none" ||
-          out.includes({ text, json, excerpted: JSON.stringify(excerpted).slice(1, -1) }[shows]);
+          (shows === "detail"
+            ? JSON.parse(stdout).detail?.includes(
+                name === "a very long line" ? "y".repeat(120) : text
+              )
+            : out.includes(
+                { text, json, excerpted: JSON.stringify(excerpted).slice(1, -1) }[shows]
+              ));
         if (commands.length > 0 || unescaped.length > 0 || !shown) {
           const characters = unescaped.map((character) => character.codePointAt(0)?.toString(16));
           failed.push(

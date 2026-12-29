@@ -239,12 +239,17 @@ describe("dispatch issue and dispatch issue-update write the due date", () => {
     }
   });
 
-  test("an empty --due-date on dispatch issue is sent as given, and Dispatch's DUE_DATE_INPUT is printed", async () => {
+  test("an empty create due date is sent once and the server detail appears with read-back", async () => {
     const { code, stdout } = await run(current, create("--due-date", ""));
 
     expect(code, stdout).toBe(1);
     expect(sentDueDate(current.sent("POST"))).toBe("");
-    expect(stdout).toBe(`DUE_DATE_INPUT: ${dueDateRefusal("")}\n`);
+    expect(current.calls().filter((call) => call.startsWith("POST "))).toEqual([
+      "POST /api/v1/issues",
+    ]);
+    expect(stdout).toContain(`HTTP 400 DUE_DATE_INPUT: ${dueDateRefusal("")}`);
+    expect(stdout).toContain("The issue creation may have taken effect.");
+    expect(stdout).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
   });
 
   // If this test fails because it is brittle, delete it.

@@ -42,6 +42,31 @@ function outcomeCode(error: unknown): string {
   return last instanceof Error ? last.name : String(last);
 }
 
+function resultFailureDetail(error: DispatchWriteUnsettledError): string | undefined {
+  const { last } = error;
+  if (
+    !(last instanceof DispatchServiceError) ||
+    error.status !== last.status ||
+    error.code !== last.code
+  ) {
+    return undefined;
+  }
+  if (last.status === 403 && last.code === "COMMIT_NOT_THE_RUNS") {
+    return "Dispatch reported that the submitted commit differs from the commit the job tested.";
+  }
+  if (last.status !== 409) return undefined;
+  switch (last.code) {
+    case "SPEC_FILES_REFUSED":
+      return last.message;
+    case "CHECK_NOT_IN_FILES":
+      return last.message.slice(0, 512);
+    case "CHECK_NOT_THIS_JOBS":
+      return "Dispatch reported that the submitted check belongs to a different job.";
+    default:
+      return undefined;
+  }
+}
+
 function airlockRefused(status: number, code: string | undefined, said: string): string {
   return printableJson(
     JSON.stringify({ airlock_refused: { status, code: code ?? null, said: printableLine(said) } })
@@ -148,10 +173,7 @@ export async function jobResultCommand(
           jobResultRecoveryAdvice.render({
             code: error.code,
             status: error.status,
-            detail:
-              error.last instanceof DispatchServiceError && error.last.code === "SPEC_FILES_REFUSED"
-                ? error.last.message
-                : undefined,
+            detail: resultFailureDetail(error),
             readBack,
           }),
           REFUSED,
