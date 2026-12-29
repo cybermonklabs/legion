@@ -45,11 +45,11 @@ func TestARelayWithNoNATSDeliversIntents(t *testing.T) {
 	if holding := holdingProcess(t, rig.database); holding != outbox.instance {
 		t.Fatalf("the publisher hold names %s, want the relay-only loop's own instance %s: it relays under the hold", holding, outbox.instance)
 	}
-	sessionKey := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer")
+	sessionKey := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer", 1)
 	if sends := listener.sendsUnder(sessionKey); len(sends) != 1 || sends[0].session != session || sends[0].answered != sendStored {
 		t.Fatalf("the stand-in took %v under the session mention's key, want one send to %s, stored", sends, session)
 	}
-	roleKey := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer")
+	roleKey := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer", 1)
 	if sends := listener.sendsUnder(roleKey); len(sends) != 1 || sends[0].session != holder || sends[0].role != role || sends[0].answered != sendStored {
 		t.Fatalf("the stand-in took %v under the role mention's key, want one send to %s marked with %s, stored", sends, holder, role)
 	}

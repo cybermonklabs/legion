@@ -119,7 +119,7 @@ func killTheRelay(t *testing.T, test, point string, wantSends []string) {
 	comment := rig.mention(t, "A mention whose relay is killed at "+point+" ("+uuid.NewString()+")", nil, "session:s-kill")
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	rig.requireRelay(t)
-	key := model.CommentMentionIdempotencyKey(comment, "session:s-kill", "steer")
+	key := model.CommentMentionIdempotencyKey(comment, "session:s-kill", "steer", 1)
 	if intent.DedupeID != key {
 		t.Fatalf("the mention's intent carries the dedupe id %q, want the attempt's own key %q (plan v9, D2)", intent.DedupeID, key)
 	}
