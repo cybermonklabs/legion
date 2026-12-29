@@ -1332,6 +1332,13 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		}
 	}
 	d := *m.claim.Pending
+	if d.TaskLaunch != nil && d.SendFailures > 0 && m.claim.Role == claim.RoleArchitect && m.deps.TaskText != nil {
+		task, _, err := m.deps.TaskText(ctx, m.claim, d)
+		if err != nil {
+			return err
+		}
+		d.Task = task
+	}
 	token, generation := m.claim.Token, m.claim.Generation
 	prompted := runtime.NewSend(d.ID)
 	prompted.TaskLaunch = d.TaskLaunch

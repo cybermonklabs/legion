@@ -9,8 +9,10 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -20,6 +22,26 @@ import (
 )
 
 func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
+	if d.TaskLaunch != nil {
+		client := w.dispatch.(dispatch.TaskWorkflowClient)
+		view, err := client.WorkflowSnapshot(ctx, d.TaskLaunch.Issue)
+		if err != nil {
+			return "", nil, err
+		}
+		attempt, found := taskAttemptOf(view, d.TaskLaunch.Attempt)
+		if found {
+			for _, launch := range attempt.Launches {
+				if launch.Number != d.TaskLaunch.Launch || launch.Session != c.Session || launch.Retired ||
+					launch.Placement == nil || launch.ReportWriteRoute != report.DurableWriteRoute {
+					continue
+				}
+				saved := store.SavedTaskLaunch{TaskLaunch: *d.TaskLaunch, TaskLaunchProof: d.TaskLaunchProof}
+				binding := report.Confirmation{Placement: launch.Placement, ReportWriteRoute: launch.ReportWriteRoute}
+				return renderTaskLaunchBrief(view, attempt, saved, binding, false), d.News, nil
+			}
+		}
+		return d.Task, d.News, nil
+	}
 	own := d.Task
 	var carried record.DeliveryNews
 	if len(d.News) > 0 {
