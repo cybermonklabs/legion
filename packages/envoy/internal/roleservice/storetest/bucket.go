@@ -5,6 +5,7 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -17,13 +18,14 @@ type Bucket struct {
 	last     uint64
 	records  map[string]roleservice.Record
 	refusing string
+	lost     int
 }
 
 // Lose empties the bucket and starts its revisions again, as a bucket that was made again does.
 func (b *Bucket) Lose() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.last, b.records = 0, nil
+	b.last, b.records, b.lost = 0, nil, b.lost+1
 }
 
 func (b *Bucket) Read(_ context.Context, key string) (roleservice.Record, error) {
@@ -34,7 +36,14 @@ func (b *Bucket) Read(_ context.Context, key string) (roleservice.Record, error)
 	return record, nil
 }
 
-// Keys matches "*" and ">" as NATS does.
+// Identity changes with each Lose.
+func (b *Bucket) Identity(context.Context) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return fmt.Sprintf("store-%d", b.lost), nil
+}
+
+// Keys matches one trailing ".*" or ">", as the filters of the role service have it.
 func (b *Bucket) Keys(_ context.Context, filter string) ([]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -48,18 +57,12 @@ func (b *Bucket) Keys(_ context.Context, filter string) ([]string, error) {
 }
 
 func matches(filter, key string) bool {
-	want, have := strings.Split(filter, "."), strings.Split(key, ".")
-	for i, token := range want {
-		switch {
-		case i == len(have):
-			return false
-		case token == ">":
-			return true
-		case token != "*" && token != have[i]:
-			return false
-		}
+	if prefix, ok := strings.CutSuffix(filter, ">"); ok {
+		return strings.HasPrefix(key, prefix) && key != prefix
 	}
-	return len(want) == len(have)
+	prefix, wild := strings.CutSuffix(filter, "*")
+	rest, ok := strings.CutPrefix(key, prefix)
+	return ok && (wild && rest != "" && !strings.Contains(rest, ".") || !wild && rest == "")
 }
 
 // All makes the bucket a roleservice.HeldLeases that never lags.

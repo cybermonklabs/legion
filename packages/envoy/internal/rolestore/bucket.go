@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 )
 
 // KeptValues is how many values of each key the leases, the links and the groups keep, so that a good one
@@ -61,6 +63,9 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 // none. That write expects the spoiled revision, so a read that asks again after a lost answer does nothing
 // twice. It puts back nothing that is older than this process has seen, and does not answer with it.
 //
+// An answer to a suspend mark of which no good value is left has an empty value. The engine then goes by the mark, since
+// the owner of the agent would else wait for the end of that answer for good.
+//
 // What was seen is asked first, and anew before each try: a write that came in between would make a right answer
 // look old, and what another call has learned since makes an old one look right.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
@@ -68,6 +73,9 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 		for {
 			seen := b.seen.of(key)
 			last, newest, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
+			if errors.Is(err, bus.ErrNoGoodValue) && b.holdsAnswer(key) {
+				return roleservice.Record{Found: true, Revision: newest}, nil
+			}
 			if err != nil {
 				return roleservice.Record{Revision: newest}, err
 			}
@@ -108,23 +116,30 @@ func hidesNoOther(err error) bool {
 	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, errOlder)
 }
 
+func (b *Bucket) holdsAnswer(key string) bool {
+	return b.kv.Bucket() == bus.RoleSuccessionBucket && strings.HasPrefix(key, native.MarkKindRoles+".")
+}
+
 func (b *Bucket) ours(key string, value []byte) bool {
-	if b.kv.Bucket() == bus.RoleSuccessionBucket {
-		switch {
-		case key == wakeKey:
-			return len(value) == wakeKeyBytes
-		case strings.HasPrefix(key, native.MarkKindRoles+"."):
-			var answer struct {
-				ID    *string `json:"id"`
-				State *string `json:"state"`
-			}
-			return json.Unmarshal(value, &answer) == nil && answer.ID != nil && answer.State != nil
-		}
+	switch {
+	case b.holdsAnswer(key):
+		return marks.AnswerID(value) != ""
+	case key == wakeKey && b.kv.Bucket() == bus.RoleSuccessionBucket:
+		return len(value) == wakeKeyBytes
 	}
 	var record struct {
 		V *int64 `json:"v"`
 	}
 	return json.Unmarshal(value, &record) == nil && record.V != nil
+}
+
+// Identity is when the stream was made, to the nanosecond. A stream that is made again has another time.
+func (b *Bucket) Identity(ctx context.Context) (string, error) {
+	info, err := b.info(ctx)
+	if err != nil {
+		return "", err
+	}
+	return info.Created.UTC().Format(time.RFC3339Nano), nil
 }
 
 func (b *Bucket) listed(ctx context.Context, key string) (bus.SubjectRead, error) {

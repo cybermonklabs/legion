@@ -22,7 +22,7 @@ var sideNames = []string{SideMissing: "missing", SideMoving: "moving", SideListe
 type Signals struct {
 	tidied                  atomic.Int64
 	wholePass, marksRead    *metrics.FloatGauge
-	unreadable              *metrics.FloatGauge
+	unreadable, unmarked    *metrics.FloatGauge
 	oldest, suspended, live *metrics.FloatGauge
 	clock                   *metrics.FloatGauge
 	groupsWhole             *metrics.FloatGauge
@@ -44,6 +44,8 @@ func NewSignals(registry *metrics.Registry, owners ...string) *Signals {
 			"When this replica's last whole minute pass ended, 0 before the first one"),
 		marksRead: registry.NewFloatGauge("envoy_role_service_marks_read",
 			"1 if this replica's last read of the suspend marks worked, else 0"),
+		unmarked: registry.NewFloatGauge("envoy_role_service_answers_without_mark",
+			"Answers in the last minute pass whose suspend mark is not there and is not known to be over"),
 		unreadable: registry.NewFloatGauge("envoy_role_service_unreadable_copies",
 			"Unread role messages that the last minute pass could not read"),
 		oldest: registry.NewFloatGauge("envoy_role_service_oldest_unread_seconds",

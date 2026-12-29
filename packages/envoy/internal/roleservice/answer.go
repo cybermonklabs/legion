@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -28,23 +29,27 @@ type answering struct {
 	over    uint64
 }
 
+// told is what the owner of a mark can go by after an act: answered says that an answer to a mark stands, and mayFreeze
+// that it can be "nothing waits".
+type told struct{ answered, mayFreeze bool }
+
 var errMarkUnread = errors.New("the suspend mark cannot be read again")
 
 type lookForMail = func(ctx context.Context) ([]rolelease.MarkedRole, error)
 
-func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark rolelease.Mark, by answering, look lookForMail) (mayFreeze bool, err error) {
+func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark rolelease.Mark, by answering, look lookForMail) (told, error) {
 	groups, asked, clockOK, err := e.groups.read(ctx)
 	if err != nil {
-		return true, err
+		return told{mayFreeze: true}, err
 	}
 	if !clockOK {
-		return true, errClock
+		return told{mayFreeze: true}, errClock
 	}
 	ctx, end := context.WithTimeout(ctx, actLimit-e.now().Sub(asked))
 	defer end()
 	key, err := native.RolesKey(name.Owner, name.Session)
 	if err != nil {
-		return true, err
+		return told{mayFreeze: true}, err
 	}
 	in := rolelease.AnswerInput{
 		Owner: name.Owner, Mark: mark, Fresh: by.call, Served: groups.stay(),
@@ -53,14 +58,18 @@ func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark r
 	for range writeTries {
 		var revision uint64
 		var unread error
-		if in.Given, revision, err = e.answer(ctx, key); err != nil {
-			return true, err
+		var bad undecodable
+		in.Given, revision, err = e.answer(ctx, key)
+		if in.Undecodable = errors.As(err, &bad); in.Undecodable && bad.id != "" {
+			in.Given = &native.Answer{ID: bad.id}
+		} else if err != nil && !in.Undecodable {
+			return told{mayFreeze: true}, err
 		}
 		if !by.noMarks && (in.Given == nil || in.Mark.Stands != rolelease.Yes || in.Given.ID != in.Mark.ID) {
 			in.Mark = e.mark(ctx, name)
 			in.Whole = by.over != 0 && by.over == revision && in.Mark.ID == mark.ID
 		}
-		if in.Mark.Stands != rolelease.No {
+		if in.Mark.Stands != rolelease.No || in.Given != nil && !in.Mark.Ends(in.Given.ID) {
 			in.Roles, unread = look(ctx)
 		}
 		if mark.Stands == rolelease.Yes && in.Mark.Stands == rolelease.Unknown {
@@ -68,7 +77,11 @@ func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark r
 		}
 		in.Now = e.now()
 		landed, stands := true, in.Given
-		switch next, do := rolelease.AnswerMark(in); do {
+		next, do := rolelease.AnswerMark(in)
+		if in.Undecodable && do == rolelease.Keep {
+			return told{answered: bad.id != "", mayFreeze: true}, errors.Join(bad, unread)
+		}
+		switch do {
 		case rolelease.Write:
 			stands = &next
 			landed, err = e.writeAnswer(ctx, key, next, revision)
@@ -77,13 +90,20 @@ func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark r
 			landed, err = e.stores.Links.Delete(ctx, key, revision)
 		}
 		if err != nil {
-			return true, errors.Join(err, unread)
+			return told{mayFreeze: true}, errors.Join(err, unread)
 		}
 		if landed {
-			return stands != nil && stands.State == native.AnswerStateNone, unread
+			if in.Undecodable && bad.id == "" {
+				e.logger.ErrorContext(ctx, "an answer to a suspend mark named no mark, and the key goes by the mark", "owner", name.Owner, "session", name.Session, "error", bad)
+				e.signals.Foreign()
+			}
+			return told{
+				answered:  stands != nil && stands.ID != rolelease.NoMark,
+				mayFreeze: stands != nil && stands.State == native.AnswerStateNone,
+			}, unread
 		}
 	}
-	return true, errContended
+	return told{mayFreeze: true}, errContended
 }
 
 func (g Groups) stay() bool {
@@ -101,6 +121,35 @@ func (e *Engine) mark(ctx context.Context, name rolelease.MarkName) rolelease.Ma
 
 func markOf(h rolelease.Holder) rolelease.MarkName {
 	return rolelease.MarkName{Owner: h.Owner, Session: h.Session}
+}
+
+// noteAnswers notes that each suspend mark has its answer in the store of the links that is called links. That name and
+// groups were read before the marks. A store that was made since then lacks the answer to a mark that came after them
+// and that another replica answered in the lost one.
+func (e *Engine) noteAnswers(ctx context.Context, groups Groups, links string) error {
+	now, known := groups.answeredIn(links)
+	if !known {
+		return nil
+	}
+	noted, revision, err := e.answered(ctx)
+	if err != nil || noted != nil && noted.Is(now) {
+		return err
+	}
+	value, err := rolelease.EncodeAnswered(now)
+	if err == nil {
+		_, err = e.stores.Links.Write(ctx, rolelease.AnsweredKey, value, revision)
+	}
+	if err != nil {
+		return fmt.Errorf("note that each suspend mark has its answer: %w", err)
+	}
+	return nil
+}
+
+// answeredIn is the note that counts for the store of the links with this identity. Without both records nobody
+// knows of the last restore.
+func (g Groups) answeredIn(store string) (note rolelease.Answered, known bool) {
+	return rolelease.Answered{Store: store, RestoredAt: rolelease.Latest(g.Small.RestoredAt, g.Rest.RestoredAt)},
+		g.Small.Side != SideMissing && g.Rest.Side != SideMissing
 }
 
 func (e *Engine) answersOver(ctx context.Context, marks map[rolelease.MarkName]rolelease.Mark) (map[rolelease.MarkName]uint64, error) {
@@ -122,7 +171,9 @@ func (e *Engine) answersOver(ctx context.Context, marks map[rolelease.MarkName]r
 		if _, err = e.writeAnswer(ctx, key, native.Answer{ID: rolelease.NoMark, State: native.AnswerStateWaits, Since: e.now()}, 0); err != nil {
 			return err
 		}
-		_, revisions[i], err = e.answer(ctx, key)
+		if _, revisions[i], err = e.answer(ctx, key); err == nil && revisions[i] == 0 {
+			err = fmt.Errorf("the suspend mark of session %s has no answer", names[i].Session)
+		}
 		return err
 	})
 	over := map[rolelease.MarkName]uint64{}
@@ -132,25 +183,12 @@ func (e *Engine) answersOver(ctx context.Context, marks map[rolelease.MarkName]r
 	return over, err
 }
 
-func (e *Engine) passAnswers(ctx context.Context, marks map[rolelease.MarkName]rolelease.Mark, over map[rolelease.MarkName]uint64, held []rolelease.Lease, roles []markedRole, whole bool) error {
-	keys, listErr := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.AnswerKeys) })
-	if listErr != nil {
-		listErr = fmt.Errorf("list the answers to the suspend marks: %w", listErr)
-	}
-	names := map[rolelease.MarkName]bool{}
+func (e *Engine) passAnswers(ctx context.Context, answers answerNames, marks map[rolelease.MarkName]rolelease.Mark, over map[rolelease.MarkName]uint64, held []rolelease.Lease, roles []markedRole, whole bool) (unmarked int, err error) {
+	names := maps.Clone(answers.of)
 	for name, mark := range marks {
 		if mark.Stands == rolelease.Yes {
 			names[name] = true
 		}
-	}
-	var foreign []error
-	for _, key := range keys {
-		parsed, ok := native.ParseMarkKey(key)
-		if !ok {
-			foreign = append(foreign, fmt.Errorf("%q is no key of an answer", key))
-			continue
-		}
-		names[rolelease.MarkName{Owner: parsed.Owner, Session: parsed.Session}] = true
 	}
 	all := slices.SortedFunc(maps.Keys(names), func(a, b rolelease.MarkName) int {
 		return strings.Compare(a.Owner+"."+a.Session, b.Owner+"."+b.Session)
@@ -167,16 +205,55 @@ func (e *Engine) passAnswers(ctx context.Context, marks map[rolelease.MarkName]r
 			of[h.Session] = append(of[h.Session], markedRole{role: lease.Role, holder: *h})
 		}
 	}
-	return errors.Join(listErr, errors.Join(foreign...), e.each(ctx, len(all), func(i int) error {
+	var missing atomic.Int64
+	err = e.each(ctx, len(all), func(i int) error {
 		name, by := all[i], answering{noMarks: marks == nil}
 		if whole {
 			by.over = over[name]
 		}
-		if _, err := e.answerMark(ctx, name, marks[name], by, e.lookInto(of[name.Session]...)); err != nil {
+		heard, err := e.answerMark(ctx, name, marks[name], by, e.lookInto(of[name.Session]...))
+		if mark, listed := marks[name]; heard.answered && (!listed || mark.Stands == rolelease.No) {
+			missing.Add(1)
+		}
+		if err != nil {
 			return fmt.Errorf("answer the mark of session %s: %w", name.Session, err)
 		}
 		return nil
-	}))
+	})
+	return int(missing.Load()), err
+}
+
+// answerNames is the marks that have an answer, as far as the list says. all is false if some can be missing.
+type answerNames struct {
+	of  map[rolelease.MarkName]bool
+	all bool
+}
+
+func (e *Engine) answerNames(ctx context.Context) (answerNames, error) {
+	keys, err := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.AnswerKeys) })
+	if err != nil {
+		err = fmt.Errorf("list the answers to the suspend marks: %w", err)
+	}
+	names := map[rolelease.MarkName]bool{}
+	for _, key := range keys {
+		if name, ok := native.ParseMarkKey(key); ok {
+			names[rolelease.MarkName{Owner: name.Owner, Session: name.Session}] = true
+		} else {
+			err = errors.Join(err, fmt.Errorf("%q is no key of an answer", key))
+		}
+	}
+	return answerNames{names, err == nil}, err
+}
+
+// mayStillSleep says whether an answer stands whose mark this one does not end, and yes beside an error: nobody knows
+// then.
+func (e *Engine) mayStillSleep(ctx context.Context, h rolelease.Holder, mark rolelease.Mark) (bool, error) {
+	key, err := native.RolesKey(h.Owner, h.Session)
+	if err != nil {
+		return true, err
+	}
+	answer, _, err := e.answer(ctx, key)
+	return err != nil || answer != nil && answer.ID != rolelease.NoMark && !mark.Ends(answer.ID), err
 }
 
 func (e *Engine) lookInto(roles ...markedRole) lookForMail {
@@ -228,8 +305,8 @@ func (e *Engine) answerClaim(ctx context.Context, group Group, role rolelease.Ro
 	if markOf(marked.holder) != name {
 		return nil
 	}
-	mayFreeze, err := e.answerMark(ctx, name, mark, answering{call: true}, e.lookInto(marked))
-	if !marked.kept && (mayFreeze || mark.Stands == rolelease.Yes) {
+	heard, err := e.answerMark(ctx, name, mark, answering{call: true}, e.lookInto(marked))
+	if !marked.kept && (heard.mayFreeze || mark.Stands == rolelease.Yes) {
 		return errors.Join(errMarkUnread, err)
 	}
 	if err != nil {

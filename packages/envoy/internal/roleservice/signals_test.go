@@ -14,13 +14,17 @@ const (
 	wholePassSeries  = "envoy_role_service_pass_completed_timestamp_seconds"
 	marksReadSeries  = "envoy_role_service_marks_read"
 	unreadableSeries = "envoy_role_service_unreadable_copies"
-	oldestSeries     = "envoy_role_service_oldest_unread_seconds"
-	suspendedSeries  = "envoy_role_service_suspended_oldest_unread_seconds"
-	liveSeries       = "envoy_role_service_live_oldest_unread_seconds"
-	clockSeries      = "envoy_role_service_clock_difference_seconds"
-	sideSeries       = "envoy_role_service_group_side"
-	heldBackSeries   = "envoy_role_service_roles_held_back"
-	endedSeries      = "envoy_role_service_messages_ended_total"
+	unmarkedSeries   = "envoy_role_service_answers_without_mark"
+	foreignSeries    = "envoy_role_service_foreign_messages_total"
+
+	unreadableRecordsSeries = "envoy_role_service_unreadable_records_total"
+	oldestSeries            = "envoy_role_service_oldest_unread_seconds"
+	suspendedSeries         = "envoy_role_service_suspended_oldest_unread_seconds"
+	liveSeries              = "envoy_role_service_live_oldest_unread_seconds"
+	clockSeries             = "envoy_role_service_clock_difference_seconds"
+	sideSeries              = "envoy_role_service_group_side"
+	heldBackSeries          = "envoy_role_service_roles_held_back"
+	endedSeries             = "envoy_role_service_messages_ended_total"
 )
 
 func seconds(at time.Time) float64 { return float64(at.UnixMilli()) / 1000 }
@@ -174,4 +178,36 @@ func TestEveryLabelOfASignalIsFromAFixedList(t *testing.T) {
 			t.Errorf("%s takes its labels from its callers", series.Name)
 		}
 	}
+}
+
+// The list of the marks says whose are missing. So a single read that fails afterwards changes no count, and an owner
+// that has not completed its marks lacks them too. A list with a mark that cannot be read says nothing of the others.
+func TestTheSignalOfAnswersWithoutTheirMark(t *testing.T) {
+	s := newPassScene(t)
+	s.quiet()
+	s.wants(unmarkedSeries, 0)
+	s.world.LoseMarks("owner-1")
+	s.pass()
+	s.wants(unmarkedSeries, 1)
+	for _, silent := range []string{"Marks.Read owner-1.ses_a", "Marks.All", "Links.Keys roles.>"} {
+		_ = s.on(storetest.Around(s.world.Stores(), refuses(silent))).Pass(t.Context())
+		s.wants(unmarkedSeries, 1)
+	}
+	spoilt := rolelease.MarkName{Owner: "owner-1", Session: "ses_c"}
+	s.world.Mark(spoilt, rolelease.Mark{Spoiled: true})
+	s.world.Mark(markOfA, endOfA(s))
+	if err := s.engine.Pass(t.Context()); err == nil {
+		t.Error("a pass with a spoiled mark is whole")
+	}
+	s.wants(unmarkedSeries, 1)
+	s.world.DropMark(spoilt)
+	s.pass()
+	s.wants(unmarkedSeries, 0)
+	s.world.DropMark(markOfA)
+	put(t, &s.world.Links, answerOfA, `{"id":"`+rolelease.NoMark+`","state":"waits","since":"2026-12-27T12:00:00Z"}`)
+	s.pass()
+	if !record(t, &s.world.Links, answerOfA).Found {
+		t.Error("the answer to no mark is gone while nobody knows whether one stands")
+	}
+	s.wants(unmarkedSeries, 0)
 }

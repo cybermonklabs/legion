@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -176,5 +177,57 @@ func TestAPushNeedsNoSecret(t *testing.T) {
 	s.send(sender, "m-2", nil)
 	if err := s.engine.Pass(t.Context()); err == nil || len(s.world.Notices()) != 0 {
 		t.Errorf("a pass without the secret = %v, and stored %+v, want an error and no wake", err, s.world.Notices())
+	}
+}
+
+// The answer to the mark of a holder tells a pass only what to count. Without it the holder still hears of its mail.
+func TestAnAnswerThatNobodyCanReadStopsNoNudge(t *testing.T) {
+	type nudges struct{ wakes, pushes int }
+	const hours = 3
+	passes := func(t *testing.T, runs bool, breaks func(s *passScene)) (*passScene, nudges, bool) {
+		t.Helper()
+		s := newPassScene(t)
+		s.registry = metrics.New()
+		s.signals = roleservice.NewSignals(s.registry, "owner-1")
+		s.engine = s.on(s.world.Stores())
+		s.quiet()
+		s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, ID: randomID("mark-9"), EndedAt: s.world.Now()})
+		s.world.Pass(2 * time.Hour)
+		beats := func() {
+			if runs {
+				s.world.Seen("ses_a", "p")
+			}
+		}
+		beats()
+		s.stores("reviewer", "m1")
+		before := nudges{s.stored(roleWake, "reviewer"), len(s.world.Pushes())}
+		breaks(s)
+		whole := true
+		for range hours {
+			s.world.Pass(time.Hour)
+			beats()
+			whole = s.engine.Pass(t.Context()) == nil && whole
+		}
+		return s, nudges{s.stored(roleWake, "reviewer") - before.wakes, len(s.world.Pushes()) - before.pushes}, whole
+	}
+	for agent, runs := range map[string]bool{"a silent agent": false, "an agent that runs": true} {
+		_, want, whole := passes(t, runs, func(*passScene) {})
+		if !whole || want.wakes+want.pushes < hours {
+			t.Fatalf("%s hears %+v in %d passes, all whole: %v", agent, want, hours, whole)
+		}
+		for what, breaks := range map[string]func(s *passScene){
+			"of a later release": func(s *passScene) { put(s.T, &s.world.Links, answerOfA, `{"id":"`+standing.ID+`","state":"later"}`) },
+			"that the store withholds": func(s *passScene) {
+				s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Links.Read "+answerOfA)))
+			},
+		} {
+			t.Run(agent+" with an answer "+what, func(t *testing.T) {
+				s, got, whole := passes(t, runs, breaks)
+				if got != want || whole {
+					t.Errorf("it hears %+v, want %+v; every pass is whole: %v", got, want, whole)
+				}
+				s.wants(suspendedSeries, hours*3600)
+			})
+		}
 	}
 }

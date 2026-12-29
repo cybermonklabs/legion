@@ -39,6 +39,11 @@ func TestStoreContract(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the links say which store they are", func(t *testing.T) {
+		r.empty(t, linksStream)
+		links := func(t *testing.T) roleservice.LinkStore { return r.open(t, client).Links }
+		storetest.TestIdentity(t, links, func(t *testing.T) { r.lose(t, linksStream) })
+	})
 	t.Run("a spoiled value", func(t *testing.T) { spoiledValues(t, r, client) })
 	t.Run("groups", func(t *testing.T) {
 		storetest.TestGroups(t, func(t *testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {
@@ -70,6 +75,7 @@ func TestStoreContract(t *testing.T) {
 				Drop:     func(name rolelease.MarkName) { r.drop(t, native.MarksBucket, markKey(t, name)) },
 				Lose:     func() { r.lose(t, marksStream) },
 				Complete: func() { owner.Complete(storetest.MarkOwner) },
+				Leave:    func() { owner.Leave(storetest.MarkOwner) },
 				Set: func(name rolelease.MarkName, mark rolelease.Mark) {
 					switch mark.Stands {
 					case rolelease.Yes:

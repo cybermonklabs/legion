@@ -3,8 +3,10 @@ package roleservice
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -41,13 +43,25 @@ func (e *Engine) suspendedRole(ctx context.Context, role rolelease.Role) (*rolel
 	return &key, record.Revision, e.decoded(err)
 }
 
+// undecodable is the error of an answer that nobody can decode. id is that of the mark that it names, empty if it names
+// none.
+type undecodable struct {
+	id  string
+	err error
+}
+
+func (u undecodable) Error() string { return u.err.Error() }
+
 func (e *Engine) answer(ctx context.Context, key string) (*native.Answer, uint64, error) {
 	record, err := e.stores.Links.Read(ctx, key)
 	if err != nil || !record.Found {
 		return nil, record.Revision, err
 	}
 	answer, err := native.DecodeAnswer(record.Value)
-	return &answer, record.Revision, e.decoded(err)
+	if e.decoded(err) != nil {
+		return nil, record.Revision, undecodable{strings.TrimPrefix(marks.AnswerID(record.Value), rolelease.NoMark), fmt.Errorf("the answer at %s: %w", key, err)}
+	}
+	return &answer, record.Revision, nil
 }
 
 func (e *Engine) writeAnswer(ctx context.Context, key string, next native.Answer, read uint64) (bool, error) {
@@ -56,6 +70,15 @@ func (e *Engine) writeAnswer(ctx context.Context, key string, next native.Answer
 		return false, err
 	}
 	return e.stores.Links.Write(ctx, key, value, read)
+}
+
+func (e *Engine) answered(ctx context.Context) (*rolelease.Answered, uint64, error) {
+	record, err := e.stores.Links.Read(ctx, rolelease.AnsweredKey)
+	if err != nil || !record.Found {
+		return nil, record.Revision, err
+	}
+	answered, err := rolelease.DecodeAnswered(record.Value)
+	return &answered, record.Revision, e.decoded(err)
 }
 
 func (e *Engine) writeLink(ctx context.Context, link rolelease.Link) (bool, error) {

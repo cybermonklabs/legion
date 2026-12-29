@@ -27,9 +27,11 @@ type Mark struct {
 }
 
 // Complete is the value of complete.<owner>: the identity of the store of marks in which every
-// mark of the owner is right.
+// mark of the owner is right. IsOwnerGone says that an operator wrote it for an owner that never comes back: the answers
+// to its marks go too, unless a mark stands or cannot be read. An owner that comes back writes the key without it.
 type Complete struct {
-	Store string
+	Store       string
+	IsOwnerGone bool
 }
 
 // MailCopy names one copy: its number, and a digest of the stores under which the answer holds, in 32
@@ -148,8 +150,13 @@ func EncodeMark(m Mark) ([]byte, error) {
 // DecodeComplete decodes the value of complete.<owner>.
 func DecodeComplete(raw []byte) (Complete, error) {
 	r := readRecord("complete", raw, CompleteMaxBytes)
-	r.keys([]string{"store"})
+	r.keys([]string{"store"}, "owner_gone")
 	c := Complete{Store: r.streamIdentity("store")}
+	if r.has("owner_gone") {
+		if c.IsOwnerGone = r.boolean("owner_gone"); !c.IsOwnerGone {
+			r.fail("owner_gone is false: leave it out")
+		}
+	}
 	if err := r.failed(); err != nil {
 		return Complete{}, err
 	}
@@ -158,7 +165,11 @@ func DecodeComplete(raw []byte) (Complete, error) {
 
 // EncodeComplete encodes the value of complete.<owner>.
 func EncodeComplete(c Complete) ([]byte, error) {
-	return checked(append(appendJSONString([]byte(`{"store":`), c.Store), '}'), DecodeComplete)
+	out := appendJSONString([]byte(`{"store":`), c.Store)
+	if c.IsOwnerGone {
+		out = append(out, `,"owner_gone":true`...)
+	}
+	return checked(append(out, '}'), DecodeComplete)
 }
 
 // DecodeAnswer decodes the answer of fan-out or of the role service to a mark.

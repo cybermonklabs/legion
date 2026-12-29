@@ -1,6 +1,7 @@
 package roleservice_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -114,9 +115,10 @@ func TestTheChainFollowsTheSuspendMarkOfAReplacedSession(t *testing.T) {
 
 func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 	const gone, unresponsive = native.RoleChainStateGone, native.RoleChainStateUnresponsive
+	const noMarkAnswer = `{"id":"` + rolelease.NoMark + `","state":"waits","since":"2026-12-27T12:00:00Z"}`
 	other := rolelease.MarkName{Owner: "owner-2", Session: "ses_a"}
 	ended := func(s *passScene) rolelease.Mark {
-		return rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now().Add(-time.Hour)}
+		return rolelease.Mark{Stands: rolelease.No, ID: strings.Repeat("b", 32), EndedAt: s.world.Now().Add(-time.Hour)}
 	}
 	for _, row := range []struct {
 		what  string
@@ -131,7 +133,17 @@ func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 		{"its owner has not, and a mark of another one has ended", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(other, ended(s)) }, ""},
 		{"its owner has not, and a mark of another one stands", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(other, standing) }, unresponsive},
 		{"its owner has not, but has written this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, standing) }, unresponsive},
-		{"its owner has not, but has ended this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, ended(s)) }, gone},
+		{"its owner has not, but has ended this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, endOfA(s)) }, gone},
+		{"its owner has not, but has ended another mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, ended(s)) }, ""},
+		{"its owner has not, and only the answer to no mark is there", func(s *passScene) {
+			s.world.LoseMarks("owner-1")
+			put(s.T, &s.world.Links, answerOfA, noMarkAnswer)
+		}, ""},
+		{"its owner has not, but has ended a mark, and only the answer to no mark is there", func(s *passScene) {
+			s.world.LoseMarks("owner-1")
+			put(s.T, &s.world.Links, answerOfA, noMarkAnswer)
+			s.world.Mark(markOfA, ended(s))
+		}, gone},
 		{"its owner has, with this mark", func(s *passScene) {
 			s.world.LoseMarks("owner-1")
 			s.world.Mark(markOfA, standing)
@@ -142,13 +154,13 @@ func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 			s.world.LoseMarks("owner-1", "owner-2")
 			s.world.CompleteMarks("owner-1")
 			s.pass()
-			if record(s.T, &s.world.Links, answerOfA).Found {
-				s.Error("the answer to a mark that is gone stands after a pass")
+			if !record(s.T, &s.world.Links, answerOfA).Found {
+				s.Error("the answer to a lost mark is gone after a pass")
 			}
 		}, gone},
 		{"its owner has not, and nobody can list the answers", func(s *passScene) {
 			s.world.LoseMarks("owner-1")
-			s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Links.Keys roles.*.ses_a")))
+			s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Links.Keys roles.>")))
 		}, ""},
 	} {
 		t.Run(row.what, func(t *testing.T) {
@@ -168,43 +180,205 @@ func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 	}
 }
 
-// The store of the links holds no answer for the replaced session: no owner ever had one, or the backup that was put
-// back is from before it.
+// The store of the links holds no answer for the replaced session. That says that no mark stood for it only if a pass
+// has noted in this very store, and since its last restore, that each mark had its answer.
 func TestTheChainWithoutAnAnswerAfterALossOfTheSuspendMarks(t *testing.T) {
 	const gone = native.RoleChainStateGone
-	restored := func(after time.Duration) func(s *passScene) {
-		return func(s *passScene) {
-			s.world.Serve(roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideListener, RestoredAt: s.world.Now().Add(after)}})
-		}
+	restored := func(s *passScene) {
+		group := roleservice.Group{Side: roleservice.SideService}
+		s.world.Serve(roleservice.Groups{Small: group, Rest: roleservice.Group{Side: roleservice.SideListener, RestoredAt: s.world.Now()}})
+	}
+	refused := func(what string) func(s *passScene) {
+		return func(s *passScene) { s.pass(); s.engine = s.on(storetest.Around(s.world.Stores(), refuses(what))) }
+	}
+	noted := func(text string) func(s *passScene) {
+		return func(s *passScene) { s.pass(); put(s.T, &s.world.Links, rolelease.AnsweredKey, text) }
 	}
 	for _, row := range []struct {
 		what       string
-		groups     func(s *passScene)
+		before     func(s *passScene)
 		incomplete []string
 		want       string
 	}{
-		{"nothing was restored", func(*passScene) {}, []string{"owner-1"}, gone},
-		{"the link is newer than the restore", restored(-time.Minute), []string{"owner-1"}, gone},
-		{"the link is older than the restore", restored(time.Minute), []string{"owner-1"}, ""},
-		{"the clocks do not say which is older", restored(-5 * time.Second), []string{"owner-1"}, ""},
-		{"the link is older, and each owner has completed its marks", restored(time.Minute), nil, gone},
-		{"a record of a group is missing", func(s *passScene) {
+		{"after a whole pass", func(s *passScene) { s.pass() }, []string{"owner-1"}, gone},
+		{"before the first pass", func(*passScene) {}, []string{"owner-1"}, ""},
+		{"before the first pass, and each owner has completed its marks", func(*passScene) {}, nil, gone},
+		{"in a store that was made after the pass", func(s *passScene) { s.pass(); s.world.Links.Lose() }, []string{"owner-1"}, ""},
+		{"after a restore that no pass has seen", func(s *passScene) { s.pass(); restored(s) }, []string{"owner-1"}, ""},
+		{"after a pass that saw the restore", func(s *passScene) { s.pass(); restored(s); s.pass() }, []string{"owner-1"}, gone},
+		{"while a record of a group is missing", func(s *passScene) {
+			s.pass()
 			s.world.Serve(roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}})
 		}, []string{"owner-1"}, ""},
-		{"nobody can read the records of the groups", func(s *passScene) {
-			s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Groups.Read")))
-		}, []string{"owner-1"}, ""},
+		{"while nobody can read the records of the groups", refused("Groups.Read"), []string{"owner-1"}, ""},
+		{"while nobody can read the note", refused("Links.Read answered"), []string{"owner-1"}, ""},
+		{"while nobody knows which store it is", refused("Links.Identity"), []string{"owner-1"}, ""},
+		{"with a note of a later release", noted(`{"v":2,"store":"store-0","restored_at":null}`), []string{"owner-1"}, ""},
+		{"with a note of another store", noted(`{"v":1,"store":"store-1","restored_at":null}`), []string{"owner-1"}, ""},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s := newPassScene(t)
+			row.before(s)
 			link(t, s, "ses_b", "ses_a", "person-1")
 			s.world.LoseMarks(row.incomplete...)
-			row.groups(s)
 			got := s.chain(chainOf("ses_b"))
 			if row.want == "" && got.Outcome != native.RoleChainOutcomeUnavailable || row.want != "" && (got.Outcome != native.RoleChainOutcomePage || got.Rows[0].State != row.want) {
 				t.Errorf("the chain = %+v, want %q", got, row.want)
 			}
 		})
+	}
+}
+
+// The links are lost, a session takes the role of the one that sleeps, and the marks are lost, all before a pass.
+func TestTheChainAfterALossOfTheLinksAndOfTheSuspendMarks(t *testing.T) {
+	s := newPassScene(t)
+	s.quiet()
+	s.world.Links.Lose()
+	s.world.Seen("ses_b", "p")
+	by := agent("ses_b")
+	by.Context = strings.Repeat("c", 64)
+	answer := s.engine.Claim(t.Context(), by, native.RoleClaimRequest{
+		Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeHard, PreviousSessionID: "ses_a",
+	})
+	if answer.Result != native.RoleClaimResultHeld {
+		t.Fatalf("the hard claim = %+v", answer)
+	}
+	s.world.LoseMarks(markOfA.Owner)
+	for _, when := range []string{"at once", "after a pass"} {
+		if got := s.chain(chainOf("ses_b")); got.Outcome != native.RoleChainOutcomeUnavailable {
+			t.Errorf("%s the chain = %+v, want unavailable", when, got)
+		}
+		s.pass()
+	}
+	s.world.Mark(markOfA, standing)
+	s.world.CompleteMarks(markOfA.Owner)
+	if got := s.chain(chainOf("ses_b")); got.Outcome != native.RoleChainOutcomePage || got.Rows[0].State != native.RoleChainStateUnresponsive {
+		t.Errorf("once its owner has written the mark again, the chain = %+v, want unresponsive", got)
+	}
+}
+
+func TestAPassNotesThatEachSuspendMarkHasItsAnswer(t *testing.T) {
+	stands := func(s *passScene) string {
+		got := record(s.T, &s.world.Links, rolelease.AnsweredKey)
+		return string(got.Value)
+	}
+	const first = `{"v":1,"store":"store-0","restored_at":null}`
+	for _, row := range []struct {
+		what   string
+		marks  func(s *passScene)
+		hook   storetest.Hook
+		want   string
+		broken bool
+	}{
+		{"the marks are whole", func(*passScene) {}, nil, first, false},
+		{"no mail can be read", func(*passScene) {}, refuses("Mail.Subjects"), first, true},
+		{"no lease can be read", func(*passScene) {}, refuses("Held.All"), first, true},
+		{"the key of a role cannot be written", func(*passScene) {}, refuses("Links.Write suspended.ACME.reviewer"), first, true},
+		{"an answer cannot be written", func(*passScene) {}, refuses("Links.Write " + answerOfA), "", true},
+		{"the marks cannot be read", func(*passScene) {}, refuses("Marks.All"), "", true},
+		{"the store does not say which one it is", func(*passScene) {}, refuses("Links.Identity"), "", true},
+		{"an owner has not completed its marks", func(s *passScene) { s.world.LoseMarks("owner-2") }, nil, "", false},
+		{"one mark cannot be read", func(s *passScene) {
+			s.world.Mark(rolelease.MarkName{Owner: "owner-2", Session: "ses_c"}, rolelease.Mark{Spoiled: true})
+		}, nil, "", true},
+		{"nobody can decode the answer to one mark", func(s *passScene) { put(s.T, &s.world.Links, answerOfA, "{}") }, nil, "", true},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := newPassScene(t)
+			s.send("m1")
+			suspendedAgent(s)
+			row.marks(s)
+			stores := s.world.Stores()
+			if row.hook != nil {
+				stores = storetest.Around(stores, row.hook)
+			}
+			if err := s.on(stores).Pass(t.Context()); (err != nil) != row.broken {
+				t.Errorf("the pass = %v", err)
+			}
+			if got := stands(s); got != row.want {
+				t.Errorf("the note is %q, want %q", got, row.want)
+			}
+		})
+	}
+
+	s := newPassScene(t)
+	suspendedAgent(s)
+	link(t, s, "ses_b", "ses_a", "person-1")
+	refused := false
+	err := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if refused || call.Name+" "+call.Key != "Links.Write "+answerOfA {
+			return do()
+		}
+		refused = true
+		put(t, &s.world.Links, answerOfA, "{}")
+		err := do()
+		_, _ = s.world.Links.Delete(t.Context(), answerOfA, record(t, &s.world.Links, answerOfA).Revision)
+		return err
+	})).Pass(t.Context())
+	if got := stands(s); !refused || got != "" || err == nil {
+		t.Errorf("after a refused write (%v) that leaves a mark without its answer the note is %q and the pass %v", refused, got, err)
+	}
+	if _, err := s.world.Links.Delete(t.Context(), answerOfA, record(t, &s.world.Links, answerOfA).Revision); err != nil {
+		t.Fatal(err)
+	}
+	s.world.LoseMarks("owner-1")
+	s.world.Pass(2 * time.Hour)
+	if got := s.chain(chainOf("ses_b")); got.Outcome != native.RoleChainOutcomeUnavailable {
+		t.Errorf("after a loss of the marks the chain of a session whose mark had no answer = %+v", got)
+	}
+
+	// The pass meets a value that names no mark and stops before it replaces it. Once the end of another mark lets the
+	// key go, only a note could make the chain say that no mark ever stood.
+	s = newPassScene(t)
+	suspendedAgent(s)
+	link(t, s, "ses_b", "ses_a", "person-1")
+	put(t, &s.world.Links, answerOfA, "{}")
+	if err := s.on(storetest.Around(s.world.Stores(), refuses("Links.Write "+answerOfA))).Pass(t.Context()); err == nil || stands(s) != "" {
+		t.Errorf("a pass that cannot replace a value without an id notes %q (%v)", stands(s), err)
+	}
+	s.world.LoseMarks("owner-1")
+	s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, ID: strings.Repeat("b", 32), EndedAt: s.world.Now()})
+	_ = s.engine.Pass(t.Context())
+	s.world.Pass(2 * time.Hour)
+	if got := s.chain(chainOf("ses_b")); record(t, &s.world.Links, answerOfA).Found || got.Outcome != native.RoleChainOutcomeUnavailable {
+		t.Errorf("without the key and without a note the chain = %+v", got)
+	}
+
+	s = newPassScene(t)
+	suspendedAgent(s)
+	writes := 0
+	counted := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name+" "+call.Key == "Links.Write "+rolelease.AnsweredKey {
+			writes++
+		}
+		return do()
+	}))
+	for range 3 {
+		if err := counted.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if writes != 1 {
+		t.Errorf("three passes write the note %d times, want once", writes)
+	}
+
+	for _, behind := range []string{"Marks.All", "Links.Write " + answerOfA, "Links.Read " + answerOfA} {
+		s = newPassScene(t)
+		suspendedAgent(s)
+		written, lost := false, false
+		_ = s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+			err := do()
+			at := strings.TrimSpace(call.Name + " " + call.Key)
+			written = written || at == "Marks.All" || at == "Links.Write "+answerOfA
+			if written && !lost && at == behind {
+				lost = true
+				s.world.Links.Lose()
+			}
+			return err
+		})).Pass(t.Context())
+		if got := stands(s); !lost || got != "" && got != first {
+			t.Errorf("a pass whose store was lost behind %s notes %q in the new one", behind, got)
+		}
 	}
 }
 

@@ -4,6 +4,8 @@
 package marks
 
 import (
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -70,11 +72,18 @@ func Judge(owners Owners, owner, store string, complete, mark []byte) (Standing,
 		}
 	}
 	if owners.Has(owner) {
-		if c, err := native.DecodeComplete(complete); err != nil || c.Store != store {
+		if !IsCompleteIn(store, complete) {
 			return Unknown, native.Mark{}
 		}
 	}
 	return Absent, native.Mark{}
+}
+
+// IsCompleteIn reports whether complete, the stored value or nil, says that the owner has put its marks
+// right in the store with this identity.
+func IsCompleteIn(store string, complete []byte) bool {
+	c, err := native.DecodeComplete(complete)
+	return err == nil && c.Store == store
 }
 
 // Copy names one copy: its number, and the identity of the mailbox that numbers it. The zero Copy is
@@ -96,6 +105,54 @@ func Waits(newest, place, firstHeld Copy) bool {
 		}
 	}
 	return newest.Number > place.Number && newest.Number >= firstHeld.Number
+}
+
+// Ends reports whether what the store of marks holds under the key of a session ends the mark with id. complete and mark
+// are the stored values, or nil, and store is the identity of that store.
+//
+// Only an end that names id does, since no id is used twice. Everything else says nothing about it: another mark or its
+// end, or no value at all, which is also what servers show that have lost the last write of a key. So a service keeps
+// its answer to a mark until Ends says that the mark is over. Until then the mark counts as standing for that answer,
+// and mail that comes turns it to "mail waits". A mark with another id gets no answer meanwhile: its owner starts no
+// suspend before both answers to the last one are gone, and one that it writes again after a loss starts its agent
+// without an answer.
+//
+// Where an operator says that the owner is gone (native.Complete.IsOwnerGone), each mark of that owner is over that
+// does not stand. A caller whose server cannot read the value of the key does not ask.
+func Ends(id, store string, complete, mark []byte) bool {
+	if mark != nil {
+		found, err := native.DecodeMark(mark)
+		if err != nil || found.State == native.MarkStateStands {
+			return false
+		}
+		if found.ID == id {
+			return true
+		}
+	}
+	return IsOwnerGoneIn(store, complete)
+}
+
+// AnswerID is the id of the mark that a stored answer is about, empty where it carries none. It asks for nothing else in the
+// value, since a decoder refuses each form that a later release may write: such an answer still goes only with the end of its
+// mark (Ends), also in a service that cannot read it. So each later form keeps its id at the top of the object.
+func AnswerID(stored []byte) string {
+	var fields map[string]json.RawMessage
+	var id string
+	if json.Unmarshal(stored, &fields) != nil || json.Unmarshal(fields["id"], &id) != nil {
+		return ""
+	}
+	if digits, err := hex.DecodeString(id); err != nil || len(digits) != 16 || strings.ToLower(id) != id {
+		return ""
+	}
+	return id
+}
+
+// IsOwnerGoneIn reports whether complete, the stored value or nil, says for this store that the owner never comes back.
+// While it does, a service writes no "nothing waits", so that no agent of an owner that runs after all freezes: the
+// servers can lose its mark, and then both answers go (Ends).
+func IsOwnerGoneIn(store string, complete []byte) bool {
+	written, err := native.DecodeComplete(complete)
+	return err == nil && written.IsOwnerGone && store != "" && written.Store == store
 }
 
 // Owners is the owners that set marks on a stack: the parsed value of ENVOY_MARK_OWNERS.

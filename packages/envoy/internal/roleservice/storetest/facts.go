@@ -3,7 +3,6 @@ package storetest
 import (
 	"context"
 	"log/slog"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -11,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	marksrule "github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -31,6 +32,7 @@ type World struct {
 	native   bool
 	alone    bool
 	marks    roleservice.AllMarks
+	left     map[string]bool
 	public   map[string]rolelease.Answer
 	notices  []Notice
 	pushes   []Notice
@@ -189,13 +191,51 @@ func (w *World) LoseMarks(owners ...string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.marks = roleservice.AllMarks{Marks: map[rolelease.MarkName]rolelease.Mark{}, Incomplete: owners}
+	w.left = nil
 }
 
-// CompleteMarks says that an owner has put its marks right in the store.
+// Leave says that an owner has put its marks right in the store and never comes back.
+func (w *World) Leave(owner string) {
+	w.CompleteMarks(owner)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.left == nil {
+		w.left = map[string]bool{}
+	}
+	w.left[owner] = true
+}
+
+const markStore = "the-store"
+
+// markReading holds the encoded values of the store of marks, nil for a missing one.
+type markReading struct{ complete, mark []byte }
+
+func (r *markReading) Ends(id string) bool { return marksrule.Ends(id, markStore, r.complete, r.mark) }
+
+// read puts the reading behind a mark that does not stand, and what is said of its owner to one that does. An end
+// without an id ends no mark.
+func (w *World) read(name rolelease.MarkName, mark rolelease.Mark) rolelease.Mark {
+	if mark.Stands != rolelease.No {
+		mark.OwnerGone = mark.Stands == rolelease.Yes && w.left[name.Owner]
+		return mark
+	}
+	var by markReading
+	if w.left[name.Owner] {
+		by.complete, _ = native.EncodeComplete(native.Complete{Store: markStore, IsOwnerGone: true})
+	}
+	if mark.ID != "" {
+		by.mark, _ = native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: mark.ID, At: mark.EndedAt.UTC(), Host: "host", Title: "agent", Reason: native.MarkEndResumed})
+	}
+	mark.By = &by
+	return mark
+}
+
+// CompleteMarks says that an owner has put its marks right in the store, and that it is there.
 func (w *World) CompleteMarks(owner string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.marks.Incomplete = slices.DeleteFunc(slices.Clone(w.marks.Incomplete), func(other string) bool { return other == owner })
+	delete(w.left, owner)
 }
 
 // DropMark takes a suspend mark away without a word of its end.
@@ -279,13 +319,17 @@ func (w marks) Read(_ context.Context, name rolelease.MarkName) (rolelease.Mark,
 	if !ok && !slices.Contains(w.marks.Incomplete, name.Owner) {
 		mark.Stands = rolelease.No
 	}
-	return mark, nil
+	return w.read(name, mark), nil
 }
 
 func (w marks) All(context.Context) (roleservice.AllMarks, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return roleservice.AllMarks{Marks: maps.Clone(w.marks.Marks), Incomplete: slices.Clone(w.marks.Incomplete)}, nil
+	listed := make(map[rolelease.MarkName]rolelease.Mark, len(w.marks.Marks))
+	for name, mark := range w.marks.Marks {
+		listed[name] = w.read(name, mark)
+	}
+	return roleservice.AllMarks{Marks: listed, Incomplete: slices.Clone(w.marks.Incomplete)}, nil
 }
 
 type projects struct{ *World }

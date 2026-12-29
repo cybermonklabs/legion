@@ -84,7 +84,11 @@ var markCodecs = map[string]markCodec{
 		return native.Mark{State: w.State, ID: w.ID, At: markTime(t, w.At), Host: w.Host, Title: w.Title, Reason: w.Reason}
 	}),
 	"Complete": codecOf(native.CompleteMaxBytes, native.DecodeComplete, native.EncodeComplete, func(t *testing.T, decoded json.RawMessage) native.Complete {
-		return native.Complete{Store: markValue[struct{ Store string }](t, decoded).Store}
+		w := markValue[struct {
+			Store     string
+			OwnerGone bool `json:"owner_gone"`
+		}](t, decoded)
+		return native.Complete{Store: w.Store, IsOwnerGone: w.OwnerGone}
 	}),
 	"Answer": codecOf(native.AnswerMaxBytes, native.DecodeAnswer, native.EncodeAnswer, func(t *testing.T, decoded json.RawMessage) native.Answer {
 		w := markValue[struct {

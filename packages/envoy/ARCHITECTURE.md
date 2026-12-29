@@ -677,12 +677,23 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The other way round, a role that a session claimed before its mark, or a holder whose leases are lost between two writes, would be missed.
 
 - The role service tells the owner of a suspend mark whether role mail waits, in the key `roles.<owner>.<session>` beside the keys of suspended roles.
-  The owner freezes the agent on `none` and starts it on `waits`, so a doubt gives neither, and `waits` stays as long as its mark.
+  The owner freezes the agent on `none` and starts it on `waits`, so a doubt gives neither, and `waits` stays until the end of its mark is known.
   A mark whose value cannot be read or decoded turns `none` into `waits`: its agent would else sleep on beside an old answer.
   `none` rests on five things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, both groups are on the service's side and not about to leave it, no leases were lost within one live window, and the mark was set at least 10 seconds after the last restore of the mail or the links.
   `waits` rests on the mail of the roles that name this owner alone: the time in it would else tell one owner when mail came for another one's agent.
   So a role that names another owner ends a `none` without a word of mail: nobody else would wake the agent for it.
-  The key of an answer stands before its agent sleeps and until its mark is known to be gone, so after a loss of the marks it is the word that a silent, replaced session may be asleep.
+  The key of an answer stands before its agent sleeps and until the end of the very mark that it names, so it is the proof that this mark once stood.
+  Every service that answers marks asks one rule for that end, `marks.Ends`.
+  A mark that is missing was perhaps lost while its agent sleeps, and an end or a mark with another id says nothing of it: the answer goes on to take mail.
+  Two things end such an answer without that end: an operator's word that the owner is gone (`owner_gone`), and the hourly clean-up once no role, no key of a suspended role and no link names its session.
+  Under that word no agent hears that nothing waits: the owner can be back, and the answer would go with a lost mark.
+  Every form of an answer keeps its `id` at the top, and an answer that a release cannot decode goes by that id (`marks.AnswerID`): an older replica would else delete or overwrite what a later one said.
+
+- An answer decides about mail alone; the mark and `complete.<owner>` decide about roles and the state of a session.
+  With a complete owner a silent, replaced session without a mark is gone, although its answer stands.
+  While its owner is not complete, that answer makes its state unknown.
+  That a key is missing says something only in a store in which a pass has given each mark its key (`rolelease.Answered`): the note names the store and the last restore, since a store that was made again, or a backup, lacks the keys that came later.
+  A pass reads which store it is before it reads the marks, since another replica can answer a later mark in a store that is lost before the note.
 
 - Whoever writes such an answer reads the old one first, then looks for mail, and writes over the revision that it read.
   A send and a claim store their record first and judge the answer again after it.
