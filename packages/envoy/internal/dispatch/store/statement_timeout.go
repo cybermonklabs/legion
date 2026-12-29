@@ -34,6 +34,25 @@ func StatementTimeoutSetting(d time.Duration) string {
 	return "set local statement_timeout = " + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10)
 }
 
+// BeginSet opens a transaction of db with options and sends settings, such as StatementTimeoutSetting's,
+// as its first statement, so each bound they set holds before the caller's first one. Where they fail
+// it rolls the transaction back.
+func BeginSet(ctx context.Context, db interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}, options pgx.TxOptions, settings string) (pgx.Tx, error) {
+	tx, err := db.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, settings); err != nil {
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+		return nil, err
+	}
+	return tx, nil
+}
+
 // StatementTimeoutConfig is StatementTimeoutSetting as set_config writes it, transaction-local as
 // `set local` is. It is the form a pipeline sends: a pipeline that opens no transaction block runs
 // its statements in one implicit transaction, where `set local` takes effect but draws Postgres's

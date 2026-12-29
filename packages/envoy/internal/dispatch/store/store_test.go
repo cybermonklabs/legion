@@ -1470,6 +1470,16 @@ func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql s
 	}
 }
 
+func execScript(t *testing.T, ctx context.Context, database *Store, what, script string) {
+	t.Helper()
+	if err := database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, script)
+		return err
+	}); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
 // where create database and drop database run, and its connect_timeout set to the test binary's
 // deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the

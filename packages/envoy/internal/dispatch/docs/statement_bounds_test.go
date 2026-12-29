@@ -410,7 +410,7 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 	requireWholeVersionInserts(t, "the block-index pass", recorded, queued)
 }
 
-// The index of a whole version in a transaction that wholeVersionBeginQuery did not begin - the
+// The index of a whole version in a transaction that did not begin under its bound - the
 // decisions step's restore, whose writes run at once (joinAtOnce), and a request's write, whose
 // writes are queued for its write phase (Join) - runs its reads and its writes under
 // wholeVersionStatementTimeout and gives the transaction back the bound it had, so the

@@ -74,11 +74,14 @@ func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTa
 // Result is what Inspect reads from a text. SelectInto is a SELECT ... INTO, which creates a table
 // in SQL and assigns a variable in PL/pgSQL: Class leaves it out, since the text does not say which
 // of the two reads it. ControlStart and ControlEnd are the place of the first command that begins or
-// ends a transaction or a savepoint, and both are 0 where the text holds none.
+// ends a transaction or a savepoint, and both are 0 where the text holds none. SetsModes is whether
+// a SET of the text names the modes of a transaction (pgmigrate.LeavesReadOnly), which can make a
+// read-only one writable; SET TRANSACTION SNAPSHOT names none.
 type Result struct {
 	Class                    Class
 	SelectInto               bool
 	ControlStart, ControlEnd int
+	SetsModes                bool
 }
 
 // SentClass is the class of r's text as Postgres reads it in SQL.
@@ -199,6 +202,10 @@ func (r *reader) statement(depth int) {
 	switch {
 	case r.word(head, "select"), r.word(head, "values"), r.word(head, "show"), r.word(head, "reset"):
 	case r.word(head, "set") && !r.word(r.t, "constraints"):
+		snapshot := r.word(r.t, "transaction") && r.word(r.next, "snapshot")
+		if !snapshot && pgmigrate.LeavesReadOnly(r.sql[head.Start:]) != "" {
+			r.result.SetsModes = true
+		}
 	case r.word(head, "insert"), r.word(head, "merge"):
 		r.writeTarget(r.take("into"))
 	case r.word(head, "delete"):

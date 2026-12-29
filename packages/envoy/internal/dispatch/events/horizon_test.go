@@ -709,7 +709,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	if _, err := store.ConnForTest(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
 	}
-	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	t.Cleanup(func() { _ = storetest.RunScript(context.Background(), database.Pool, "rollback prepared '"+gid+"'") })
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatalf("release the gate: %v", err)
 	}
@@ -719,7 +719,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 			open, got.safe, got.err, open, committed)
 	}
 	requireHorizonBelow(ctx, t, horizon, open)
-	if _, err := database.Pool.Exec(ctx, "commit prepared '"+gid+"'"); err != nil {
+	if err := storetest.RunScript(ctx, database.Pool, "commit prepared '"+gid+"'"); err != nil {
 		t.Fatalf("commit the prepared event write: %v", err)
 	}
 	if safe, err := horizon.Await(ctx); err != nil || safe < committed {
@@ -2260,7 +2260,9 @@ func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
 		if _, err := store.ConnForTest(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 			t.Fatalf("prepare the event writer: %v", err)
 		}
-		t.Cleanup(func() { _, _ = rig.database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+		t.Cleanup(func() {
+			_ = storetest.RunScript(context.Background(), rig.database.Pool, "rollback prepared '"+gid+"'")
+		})
 		rig.wantWarning(ctx, t, map[string]any{
 			"holder": "prepared", "pid": uint32(0), "waits_for": "commit prepared or rollback prepared",
 			"wait_event_type": nil, "query_start": nil, "blocked_by": nil,
@@ -3244,7 +3246,7 @@ func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 	if _, err := store.ConnForTest(prepared).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	t.Cleanup(func() { _ = storetest.RunScript(context.Background(), database.Pool, "rollback prepared '"+gid+"'") })
 	id := commitHorizonEvent(ctx, t, database)
 	writer, _ := openEventWriter(ctx, t, database)
 	if _, err := writer.Exec(ctx, `set local application_name = 'actual-event-writer'`); err != nil {

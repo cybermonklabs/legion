@@ -157,38 +157,6 @@ func TestATransactionKnowsWhatItWrote(t *testing.T) {
 	}
 }
 
-func TestATransactionCountsWhatItsBeginSent(t *testing.T) {
-	t.Parallel()
-	pool := store.OpenTestStore(t).Pool
-	ctx := t.Context()
-	for begin, wrote := range map[string]bool{
-		"begin isolation level repeatable read":                                          false,
-		"begin; set local statement_timeout = 5000":                                      false,
-		"begin; create table begun (id int)":                                             true,
-		"begin; set local statement_timeout = 5000; insert into begun_before values (1)": true,
-	} {
-		t.Run(begin, func(t *testing.T) {
-			if _, err := pool.Exec(ctx, `create table if not exists begun_before (id int)`); err != nil {
-				t.Fatal(err)
-			}
-			stepped := false
-			tx, err := pool.BeginTx(store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
-				stepped = true
-				return nil
-			}), pgx.TxOptions{BeginQuery: begin})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if stepped != wrote {
-				t.Errorf("the commit took its step: %t, want %t", stepped, wrote)
-			}
-		})
-	}
-}
-
 func TestATransactionRefusesWhatGoesPastItsRecord(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -196,19 +164,6 @@ func TestATransactionRefusesWhatGoesPastItsRecord(t *testing.T) {
 	pool := storetest.SentStore(t, store.OpenTestStore(t), sent).Pool
 	if _, err := pool.Exec(ctx, `create table tx_items (id bigint generated always as identity, note text not null)`); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := pool.BeginTx(ctx, pgx.TxOptions{CommitQuery: "commit; select 1"}); !refusedMethod(err) {
-		t.Errorf("a transaction with a commit of its caller's own: %v, want it refused", err)
-	}
-	var control *store.TransactionControlError
-	if tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; insert into tx_items (note) values ('lost'); commit; begin"}); !errors.As(err, &control) {
-		t.Errorf("a begin query that commits what it wrote: %v, want a *store.TransactionControlError", err)
-		if err == nil {
-			_ = tx.Rollback(ctx)
-		}
-	}
-	if ran := sent.Statements(); slices.ContainsFunc(ran, func(statement storetest.SentStatement) bool { return strings.HasPrefix(statement.SQL, "begin") }) {
-		t.Errorf("a refused begin was sent: %v", ran)
 	}
 	outer, err := pool.Begin(ctx)
 	if err != nil {

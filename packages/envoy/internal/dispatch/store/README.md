@@ -418,9 +418,8 @@ Each transaction that `Begin`, `BeginTx` or `BeginTxWithAcquireBound` of a `Pool
 A read, a lock and a write of a bookkeeping table leave it as it is.
 The release of a savepoint hands its record to the level outside, and a rollback to it drops the record.
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
-A begin query of a caller's own (`pgx.TxOptions.BeginQuery`) counts by the statements after its first one.
-That first one is `begin` and words in lower case, and any other is refused, since a comment or a quote can hide where it ends.
-The same holds for the begin that `pgx` writes from `IsoLevel`, `AccessMode` and `DeferrableMode`, since it sends their texts as they stand.
+A begin query or a commit query of a caller's own (`pgx.TxOptions`) is refused, and so is an `IsoLevel`, an `AccessMode` or a `DeferrableMode` that is none of `pgx`'s constants, since `pgx` sends each as it stands.
+Begin a transaction that needs a setting before its first statement with `BeginSet`.
 The transaction of a `ReadSnapshot` is not the type: it is read-only, so Postgres refuses a write in it, and its commit takes no step.
 
 At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
@@ -430,11 +429,31 @@ A write beside the request, which must not mark its key, begins under `AsideFrom
 A key that a write left unmarked lets the repeat write a second time, and a key marked for nothing answers the repeat `409 KEY_COMMITTED`: so a statement in doubt counts as a write.
 The mark itself also asks whether Postgres gave the transaction an id, so an update that changed no row marks nothing unless a row lock or another statement took one.
 
-A statement that the type does not see would leave the record wrong, so the type refuses what goes past it: `Conn`, `LargeObjects`, `Prepare` and the `Conn` of its rows, an argument that rewrites the statement (`pgx.QueryRewriter`), a `COMMIT` of a caller's own, and a statement that begins or ends a transaction or a savepoint, in a begin query too.
+A statement that the type does not see would leave the record wrong, so the type refuses what goes past it: `Conn`, `LargeObjects`, `Prepare` and the `Conn` of its rows, an argument that rewrites the statement (`pgx.QueryRewriter`), and a statement that begins or ends a transaction or a savepoint.
+The pool refuses such an argument and such a statement too, alone or in a batch, since a transaction that a text begins keeps no record.
+It takes one form of it: a batch of reads and locks alone whose first statement is `begin` and whose last is `commit`.
 A batch that begins a transaction (`pgx.Batch.BeginTx`) is refused as well, on the pool and in a transaction.
-A transaction sends a batch as copies of its items, so set each callback before the send: one set later is never called.
+A test sends a script that begins or ends a transaction with `storetest.RunScript`.
+The pool and a transaction send a batch as copies of its items, so set each callback before the send: one set later is never called.
 Use `BackendPID`, `TxStatus` and `ConnClosed` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
 A statement on the pool itself, or on a connection that `Acquire` or a separate pool gives, reaches no record and marks no key.
+
+### Where Postgres reads the text otherwise
+
+A class is right only where Postgres reads the text as `ClassOf` did, with `standard_conforming_strings` on and `client_encoding` `UTF8`: under another value a backslash can end a string elsewhere, and the rest of the string runs.
+Before each send, the pool and the transaction compare the values that Postgres last reported for the connection, which takes no round trip, and refuse the statement where one differs (`TextSettingError`).
+The pool closes such a connection.
+
+A setting that a batch itself changes is not reported before the batch is sent.
+So a batch of several statements needs a connection in `pgx`'s query mode `cache_statement`, the default, in which Postgres parses each new text of the batch before it runs the first statement.
+In `cache_describe`, `describe_exec` and `exec` Postgres parses a text after it ran the statements before it, and `simple_protocol` joins the texts to one.
+The store refuses such a batch there, and `PoolConfig` and `ConnConfig` refuse a database URL that sets another mode.
+A mode that is an argument of one statement stays allowed: that statement is a send of its own.
+
+A one-trip batch at a cut keeps no prepared statement (`SendTxBatchUnnamed`), so Postgres parses it text by text.
+It goes only in a transaction that began read-only, where Postgres refuses a write that a text hides, and such a transaction refuses a `SET` of its modes, which could make it writable before its first read.
+
+### How the tests hold the record
 
 The tests hold the record to the database: under the write oracle (`storetest.UnderWriteOracle`), each commit whose record holds no write asks `pg_locks` for a table that it wrote, and a test program that finds one names the transaction's statements and fails.
 `storetest.SentStatements` leaves out the oracle's own statement, so a test that counts what the code sends counts the same with it.

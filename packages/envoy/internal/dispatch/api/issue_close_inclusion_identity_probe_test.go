@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -228,7 +229,7 @@ func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), string(down)); err != nil {
+	if err := storetest.RunScript(t.Context(), rig.database.Pool, string(down)); err != nil {
 		t.Fatalf("restore the schema that predates identity columns: %v", err)
 	}
 	seedExec(t, rig.database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(version))

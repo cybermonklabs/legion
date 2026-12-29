@@ -544,7 +544,7 @@
 //     BacklinkCounts and QueueBacklinkCounts), and the ask's count, whose read holds the live count
 //     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts). The
 //     kept-count worker's reads keep its own transaction's bounds (refs/kept_counts_worker.go,
-//     keptCountBegin).
+//     keptCountSettings).
 //   - 150 s, windowsStatementTimeout: the block windows' write (refs/blocks.go, writeWindows).
 //   - 150 s, versionInsertStatementTimeout: a document version's insert (docs/mutation.go,
 //     versionInsert).
@@ -587,7 +587,7 @@
 // and past 30 s under load.
 //
 //   - 150 s, wholeVersionStatementTimeout, for every statement of the transaction, its reads and
-//     its write phase (docs/reference_excerpts.go, wholeVersionBeginQuery), where no wait of the
+//     its write phase (docs/reference_excerpts.go, wholeVersionStatementTimeout), where no wait of the
 //     transaction must stay unbounded: a document settlement's (docs/settlement.go,
 //     settleRoomWithin) and the block-index reconciliation's pass over an owed document
 //     (docs/block_index.go, indexOwedDocument), which indexes each document whose write left its

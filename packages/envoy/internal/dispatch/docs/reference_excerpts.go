@@ -113,8 +113,6 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 	return blocks
 }
 
-var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
-
 const wholeVersionStatementTimeout = versionInsertStatementTimeout
 
 func withWholeVersionBound(ctx context.Context) context.Context {

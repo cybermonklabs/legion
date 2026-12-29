@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // SendBatchInOneTrip sends the batch in one exchange once its connection has prepared the batch's
@@ -22,6 +21,9 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 		return errBatchResults{err: err}
 	}
 	if err := refuseOneTripOptions(batch); err != nil {
+		return errBatchResults{err: err}
+	}
+	if err := refuseBareBatch(batch); err != nil {
 		return errBatchResults{err: err}
 	}
 	return p.conn.SendBatchInOneTrip(ctx, batch)
@@ -54,30 +56,24 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 }
 
 // SendTxBatchUnnamed sends a batch in one exchange that prepares nothing, for texts a decorator bound
-// to a cut: none stays on its connection as a prepared statement.
+// to a cut: none stays on its connection as a prepared statement. Only a transaction that began
+// read-only sends one.
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	switch opened := tx.(type) {
-	case *classedTx:
-		recorded, err := opened.recordBatch(batch)
-		if err != nil {
-			return errBatchResults{err: err}
-		}
-		return refusingResults(c.sendTxUnnamed(ctx, opened.inner, recorded))
-	case *pgxpool.Tx:
-		return c.sendTxUnnamed(ctx, opened, batch)
-	default:
+	opened, ok := tx.(*classedTx)
+	if !ok {
 		return errBatchResults{err: fmt.Errorf("store: a %T sends no one-trip batch", tx)}
 	}
-}
-
-func (c baseConn) sendTxUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	if err := tx.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
+	recorded, err := opened.recordBatch(batch, true)
+	if err != nil {
 		return errBatchResults{err: err}
 	}
-	if batch.Len() == 0 {
+	if err := opened.inner.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
+		return errBatchResults{err: err}
+	}
+	if recorded.Len() == 0 {
 		return &unnamedResults{}
 	}
-	return sendUnnamed(ctx, batch, c.p.batchTracer, tx.Conn())
+	return refusingResults(sendUnnamed(ctx, recorded, c.p.batchTracer, opened.inner.Conn()))
 }
 
 type preparedResults struct {

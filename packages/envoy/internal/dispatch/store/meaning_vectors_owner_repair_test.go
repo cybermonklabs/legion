@@ -124,7 +124,7 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 	prepared := true
 	t.Cleanup(func() {
 		if prepared {
-			execFixture(t, ctx, db, "roll back prepared transaction", `rollback prepared '`+gid+`'`)
+			execScript(t, ctx, db, "roll back prepared transaction", `rollback prepared '`+gid+`'`)
 		}
 	})
 	var preparedAfterObservation bool
@@ -136,7 +136,7 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 	if n := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); n != 1 {
 		t.Fatalf("prepared transaction lost queue row: %d", n)
 	}
-	execFixture(t, ctx, db, "commit prepared transaction", `commit prepared '`+gid+`'`)
+	execScript(t, ctx, db, "commit prepared transaction", `commit prepared '`+gid+`'`)
 	prepared = false
 	repairRun(t, db, 10, 1)
 }

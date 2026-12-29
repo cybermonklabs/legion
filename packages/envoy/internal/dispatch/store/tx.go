@@ -3,15 +3,12 @@ package store
 import (
 	"context"
 	"errors"
-	"regexp"
+	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 // BeforeCommit is a step that a transaction which wrote takes just before COMMIT, inside that
@@ -96,7 +93,7 @@ func AsideFromRequest(ctx context.Context) context.Context {
 type RefusedMethodError struct{ Method string }
 
 func (e *RefusedMethodError) Error() string {
-	return "store: " + e.Method + " is refused, because the transaction would not know what it sends"
+	return "store: " + e.Method + " is refused, because the store would not know what it sends"
 }
 
 type classedTx struct {
@@ -114,13 +111,12 @@ type transactionState struct {
 	beforeCommit BeforeCommit
 	release      func()
 	releaseConn  func()
+	readOnly     bool
 	savepoints   int
 	statements   []RecordedStatement
 }
 
 var _ pgx.Tx = (*classedTx)(nil)
-
-var plainBegin = regexp.MustCompile(`^begin[a-z ]*$`)
 
 // RecordedStatement is a statement that a transaction sent, with the class that its record took.
 type RecordedStatement struct {
@@ -130,28 +126,29 @@ type RecordedStatement struct {
 
 var writeOracle func(ctx context.Context, conn *pgx.Conn, recorded bool, statements []RecordedStatement) error
 
-func newClassedTx(ctx context.Context, inner pgx.Tx, wrote bool, releaseConn func()) *classedTx {
-	state := &transactionState{beforeCommit: beforeCommitOf(ctx), release: poolguard.Hold(ctx), releaseConn: releaseConn}
-	state.root = classedTx{inner: inner, state: state, wrote: wrote}
+func newClassedTx(inner pgx.Tx, state *transactionState) *classedTx {
+	state.root = classedTx{inner: inner, state: state}
 	state.active = &state.root
 	return &state.root
 }
 
-func beginWrites(options pgx.TxOptions) (bool, error) {
-	if options == (pgx.TxOptions{}) {
-		return false, nil
+func refuseBeginOptions(options pgx.TxOptions) error {
+	refused := ""
+	switch {
+	case options.BeginQuery != "":
+		refused = "BeginTx with a BeginQuery"
+	case options.CommitQuery != "":
+		refused = "BeginTx with a CommitQuery"
+	case !slices.Contains([]pgx.TxIsoLevel{"", pgx.Serializable, pgx.RepeatableRead, pgx.ReadCommitted, pgx.ReadUncommitted}, options.IsoLevel):
+		refused = "BeginTx with an IsoLevel that is none of pgx's"
+	case !slices.Contains([]pgx.TxAccessMode{"", pgx.ReadWrite, pgx.ReadOnly}, options.AccessMode):
+		refused = "BeginTx with an AccessMode that is none of pgx's"
+	case !slices.Contains([]pgx.TxDeferrableMode{"", pgx.Deferrable, pgx.NotDeferrable}, options.DeferrableMode):
+		refused = "BeginTx with a DeferrableMode that is none of pgx's"
+	default:
+		return nil
 	}
-	var sent pgx.Batch
-	sent.BeginTx(options)
-	begin, rest, _ := strings.Cut(sent.QueuedQueries[0].SQL, ";")
-	if !plainBegin.MatchString(begin) {
-		return false, &RefusedMethodError{Method: "a transaction whose begin is not plain"}
-	}
-	after := statementClasses.of(rest)
-	if after.control != "" {
-		return false, &TransactionControlError{Command: after.control}
-	}
-	return writesRows(after.class), nil
+	return &RefusedMethodError{Method: refused}
 }
 
 func (s *transactionState) holdsWrite() bool {
@@ -166,10 +163,7 @@ func (s *transactionState) holdsWrite() bool {
 func (s *transactionState) end() {
 	s.root.closed = true
 	s.release()
-	if s.releaseConn != nil {
-		s.releaseConn()
-		s.releaseConn = nil
-	}
+	s.releaseConn()
 }
 
 func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -275,7 +269,10 @@ func (t *classedTx) record(sql string, args []any) error {
 	if t.closed {
 		return pgx.ErrTxClosed
 	}
-	class, err := admittedClass(sql, args)
+	if err := refuseTextSettings(t.inner.Conn()); err != nil {
+		return err
+	}
+	class, err := t.state.admittedClass(sql, args)
 	if err != nil {
 		return err
 	}
@@ -283,16 +280,27 @@ func (t *classedTx) record(sql string, args []any) error {
 	return nil
 }
 
-func (t *classedTx) recordBatch(batch *pgx.Batch) (*pgx.Batch, error) {
+func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (*pgx.Batch, error) {
 	if t.closed {
 		return nil, pgx.ErrTxClosed
 	}
 	if err := refuseBatchBegin(batch); err != nil {
 		return nil, err
 	}
+	if err := refuseTextSettings(t.inner.Conn()); err != nil {
+		return nil, err
+	}
+	if unnamed && !t.state.readOnly {
+		return nil, &RefusedMethodError{Method: "an unnamed batch in a transaction that did not begin read-only"}
+	}
+	if !unnamed {
+		if err := refuseBatchMode(t.inner.Conn(), batch); err != nil {
+			return nil, err
+		}
+	}
 	classes := make([]Class, len(batch.QueuedQueries))
 	for i, item := range batch.QueuedQueries {
-		class, err := admittedClass(item.SQL, item.Arguments)
+		class, err := t.state.admittedClass(item.SQL, item.Arguments)
 		if err != nil {
 			return nil, err
 		}
@@ -313,6 +321,13 @@ func (s *transactionState) record(sql string, class Class) {
 	if writeOracle != nil {
 		s.statements = append(s.statements, RecordedStatement{SQL: sql, Class: class})
 	}
+}
+
+func (s *transactionState) admittedClass(sql string, args []any) (Class, error) {
+	if s.readOnly && statementClasses.of(sql).setsModes {
+		return Read, &RefusedMethodError{Method: "a SET of the modes of a transaction that began read-only"}
+	}
+	return admittedClass(sql, args)
 }
 
 func admittedClass(sql string, args []any) (Class, error) {
@@ -351,7 +366,7 @@ func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	recorded, err := t.recordBatch(batch)
+	recorded, err := t.recordBatch(batch, false)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}

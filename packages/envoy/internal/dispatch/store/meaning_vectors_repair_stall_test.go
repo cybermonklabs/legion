@@ -49,7 +49,7 @@ func TestMeaningVectorRepairNamesStalledTransactions(t *testing.T) {
 				prepared = true
 				t.Cleanup(func() {
 					if prepared {
-						execFixture(t, ctx, db, "rollback prepared", `rollback prepared '`+gid+`'`)
+						execScript(t, ctx, db, "rollback prepared", `rollback prepared '`+gid+`'`)
 					}
 				})
 			}
@@ -77,7 +77,7 @@ func TestMeaningVectorRepairNamesStalledTransactions(t *testing.T) {
 				t.Fatalf("recent entry warned: %s", out)
 			}
 			if tc.prepared {
-				execFixture(t, ctx, db, "commit prepared", `commit prepared '`+gid+`'`)
+				execScript(t, ctx, db, "commit prepared", `commit prepared '`+gid+`'`)
 				prepared = false
 			} else if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)

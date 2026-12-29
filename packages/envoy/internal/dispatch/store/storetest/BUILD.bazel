@@ -29,6 +29,7 @@ go_library(
         "restore.go",
         "rollback.go",
         "runs.go",
+        "script.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",

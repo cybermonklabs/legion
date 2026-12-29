@@ -118,8 +118,8 @@ type Pool struct {
 
 // Conn is what a Pool sends its statements through. BeginTx opens each transaction as the type that
 // records what it wrote (classedTx), so a decorator that wraps the transaction wraps it outside the
-// record. BeginRead opens a read-only transaction on the pgx pool the Pool wraps, never the delivery
-// relay's, that marks no hold, keeps no record and takes no BeforeCommit step. CheckContext refuses
+// record. BeginRead opens a read-only transaction of the same type on the pgx pool the Pool wraps, never
+// the delivery relay's, that marks no hold and takes no BeforeCommit step. CheckContext refuses
 // method, by which the pool is about to hand out a connection that sends what its holder writes,
 // under a context the decorator does not let such a connection serve.
 type Conn interface {
@@ -161,34 +161,89 @@ func (p *Pool) under(decorators []Decorator) *Pool {
 
 type baseConn struct{ p *Pool }
 
+func (c baseConn) hold(ctx context.Context) (*pgxpool.Conn, error) {
+	conn, err := c.p.pgxFor(ctx).Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := refusePoolConn(ctx, conn.Conn()); err != nil {
+		conn.Release()
+		return nil, err
+	}
+	return conn, nil
+}
+
 func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return c.p.pgxFor(ctx).Query(ctx, sql, args...)
+	conn, err := c.hold(ctx)
+	if err != nil {
+		return failedRows(err), err
+	}
+	rows, err := conn.Query(ctx, sql, args...)
+	if err != nil {
+		conn.Release()
+		return rows, err
+	}
+	return &trackedRows{Rows: rows, release: conn.Release}, nil
 }
 
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return c.p.pgxFor(ctx).QueryRow(ctx, sql, args...)
+	conn, err := c.hold(ctx)
+	if err != nil {
+		return errRow{err: err}
+	}
+	return heldRow{row: conn.QueryRow(ctx, sql, args...), release: conn.Release}
 }
 
 func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return c.p.pgxFor(ctx).Exec(ctx, sql, args...)
+	conn, err := c.hold(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer conn.Release()
+	return conn.Exec(ctx, sql, args...)
 }
 
 func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	return c.p.pgxFor(ctx).SendBatch(ctx, batch)
+	conn, err := c.hold(ctx)
+	if err != nil {
+		return pgx.FailedBatchResults(&pgx.Batch{}, err)
+	}
+	if err := refuseBatchMode(conn.Conn(), batch); err != nil {
+		conn.Release()
+		return pgx.FailedBatchResults(&pgx.Batch{}, err)
+	}
+	return heldResults{BatchResults: conn.SendBatch(ctx, batch), release: conn.Release}
+}
+
+type heldRow struct {
+	row     pgx.Row
+	release func()
+}
+
+func (r heldRow) Scan(dest ...any) error {
+	defer r.release()
+	return r.row.Scan(dest...)
+}
+
+type heldResults struct {
+	pgx.BatchResults
+	release func()
+}
+
+func (r heldResults) Close() error {
+	defer r.release()
+	return r.BatchResults.Close()
 }
 
 func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if options.CommitQuery != "" {
-		return nil, &RefusedMethodError{Method: "BeginTx with a CommitQuery"}
-	}
-	wrote, err := beginWrites(options)
-	if err != nil {
+	if err := refuseBeginOptions(options); err != nil {
 		return nil, err
 	}
 	pool := c.p.pgxFor(ctx)
 	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
 	var tx pgx.Tx
-	var releaseConn func()
+	var err error
+	releaseConn := func() {}
 	if acquireCtx == nil {
 		tx, err = pool.BeginTx(ctx, options)
 	} else {
@@ -197,11 +252,29 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	return newClassedTx(ctx, tx, wrote, releaseConn), nil
+	if err := refusePoolConn(ctx, tx.Conn()); err != nil {
+		_ = tx.Rollback(ctx)
+		releaseConn()
+		return nil, err
+	}
+	return newClassedTx(tx, &transactionState{
+		beforeCommit: beforeCommitOf(ctx),
+		release:      poolguard.Hold(ctx),
+		releaseConn:  releaseConn,
+		readOnly:     options.AccessMode == pgx.ReadOnly,
+	}), nil
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
-	return c.p.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := c.p.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	if err := refusePoolConn(ctx, tx.Conn()); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return newClassedTx(tx, &transactionState{release: func() {}, releaseConn: func() {}, readOnly: true}), nil
 }
 
 func (c baseConn) CheckContext(context.Context, string) error { return nil }
@@ -1906,6 +1979,9 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
+	if _, err := admittedClass(sql, args); err != nil {
+		return nil, err
+	}
 	rows, err := p.conn.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -1959,12 +2035,18 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
+	if _, err := admittedClass(sql, args); err != nil {
+		return errRow{err: err}
+	}
 	return p.conn.QueryRow(ctx, sql, args...)
 }
 
 // Exec runs a statement on a pooled connection.
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if err := p.guard(ctx); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	if _, err := admittedClass(sql, args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
 	return p.conn.Exec(ctx, sql, args...)
@@ -2019,15 +2101,17 @@ func (p *Pool) CopyFrom(
 	return p.pgxFor(ctx).CopyFrom(ctx, table, columns, source)
 }
 
-// SendBatch runs a batch on a pooled connection.
+// SendBatch runs a batch on a pooled connection. It refuses a statement that begins or ends a
+// transaction, but in a batch of reads and locks alone whose first item is begin and whose last is
+// commit.
 func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
 	}
-	if err := refuseBatchBegin(batch); err != nil {
+	if err := refuseBareBatch(batch); err != nil {
 		return errBatchResults{err: err}
 	}
-	return p.conn.SendBatch(ctx, batch)
+	return p.conn.SendBatch(ctx, batchOver(batch, func(results pgx.BatchResults) pgx.BatchResults { return results }))
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone

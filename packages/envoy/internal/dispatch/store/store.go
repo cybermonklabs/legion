@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -204,6 +205,8 @@ var sessionSettings = map[string]string{
 	"intervalstyle":                 "postgres",
 	"bytea_output":                  "hex",
 	"extra_float_digits":            "3",
+	"standard_conforming_strings":   "on",
+	"client_encoding":               "UTF8",
 }
 
 func applySessionSettings(config *pgx.ConnConfig) {
@@ -217,6 +220,9 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	if err := refuseQueryMode(config.ConnConfig); err != nil {
+		return nil, err
+	}
 	config.AfterConnect = scanTimestampsInUTC
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
@@ -228,9 +234,21 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	if err := refuseQueryMode(config); err != nil {
+		return nil, err
+	}
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
+}
+
+func refuseQueryMode(config *pgx.ConnConfig) error {
+	mode := config.DefaultQueryExecMode
+	if mode == pgx.QueryExecModeCacheStatement {
+		return nil
+	}
+	return fmt.Errorf("%s sets default_query_exec_mode=%s, which Dispatch refuses: the store judges each statement of a batch by its text, and only cache_statement, the default, has Postgres parse the whole batch before a statement of it runs. Remove the parameter",
+		DSNSetting, strings.ReplaceAll(mode.String(), " ", "_"))
 }
 
 func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {

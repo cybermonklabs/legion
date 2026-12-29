@@ -8,8 +8,9 @@ import (
 )
 
 type statementClass struct {
-	class   Class
-	control string
+	class     Class
+	control   string
+	setsModes bool
 }
 
 const (
@@ -33,7 +34,7 @@ func (c *classCache) of(sql string) statementClass {
 		return class
 	}
 	read := sqlclass.Inspect(sql, MigrationFunctionClass)
-	class = statementClass{class: read.SentClass(), control: sql[read.ControlStart:read.ControlEnd]}
+	class = statementClass{class: read.SentClass(), control: sql[read.ControlStart:read.ControlEnd], setsModes: read.SetsModes}
 	size := len(sql) + classedTextEntry
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -50,10 +51,10 @@ func (c *classCache) of(sql string) statementClass {
 }
 
 // TransactionControlError is a statement that begins or ends a transaction or a savepoint, sent as
-// text on a transaction of a Pool and refused before it is sent: the transaction would not know that
-// it ended, or what a rollback undid.
+// text on a Pool or on a transaction of one and refused before it is sent: the transaction would not
+// know that it ended, or what a rollback undid, and one that a text begins keeps no record.
 type TransactionControlError struct{ Command string }
 
 func (e *TransactionControlError) Error() string {
-	return fmt.Sprintf("store: %q is refused as text inside a transaction: use Begin, Commit, Rollback or RollbackAndRelease", e.Command)
+	return fmt.Sprintf("store: %q is refused as text: use Begin, Commit, Rollback or RollbackAndRelease", e.Command)
 }

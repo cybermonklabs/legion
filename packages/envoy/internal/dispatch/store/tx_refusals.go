@@ -46,10 +46,6 @@ func (b classedResults) Query() (pgx.Rows, error) {
 
 func (b classedResults) QueryRow() pgx.Row { return classedRow{b.BatchResults.QueryRow()} }
 
-// batchOver is a batch of its own with batch's statements and with each callback given its results
-// through wrap: Close calls a callback with results of the sender's own, which a wrapper around what
-// the sender returns never sees. A callback that the caller sets once the batch is sent is on an item
-// that nobody sends, so it is never called.
 func batchOver(batch *pgx.Batch, wrap func(pgx.BatchResults) pgx.BatchResults) *pgx.Batch {
 	items := make([]pgx.QueuedQuery, len(batch.QueuedQueries))
 	over := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, len(items))}
