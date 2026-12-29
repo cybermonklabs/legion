@@ -13,6 +13,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In a Legion pane, `legion claude-bridge` takes the deliveries instead.
 
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
+  `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.
+  The shared `hooks/hooks.json` is for hooks that can run on a plain install, where there is no `legion` server.
 
 - The Codex plugin is a package of its own: Codex's validator refuses a manifest naming its hooks file, so its hooks sit where Claude Code reads its own, and an npm install takes a package's root.
 
@@ -88,6 +90,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
+
+- Subscribe to the session's relay subject before registering its ID.
+  In Claude Code, read the ID from the shared `SessionIdentity` at each use, since `/clear` opens a new session ID.
+  Pass the original NATS `Msg` to the relay's consumer because an object spread drops its `data`, `headers` and `reply` getters.
 
 - In a Codex pod, Envoy registration, NATS subjects and Dispatch use the pod's recorded session because Cipher trades only for that session.
   The launcher names the Codex process that may register, including when Codex runs its app server in that process instead of using a shared daemon.

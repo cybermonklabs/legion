@@ -37,7 +37,7 @@ var fenceRaiseRoutes = []string{
 }
 
 func fenceOuterRefusal(route apiRoute) string {
-	facts := route.Caller.Kind.facts()
+	facts := callerKindFactsOf(route.Caller.Kind)
 	daemon := model.Actor{Kind: "session", ID: fenceTestDaemon, Proven: true,
 		Credential: &model.Credential{Session: fenceTestDaemon, Scopes: []string{model.ScopeLegionStatus}}}
 	browser := false
