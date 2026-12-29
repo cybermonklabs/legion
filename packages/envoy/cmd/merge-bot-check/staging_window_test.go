@@ -173,11 +173,31 @@ func TestStagingWindowFromFile(t *testing.T) {
 		}, 1, "staging " + windowS2 + " has not settled by the window's end: it pushed " + ref(windowS2, 3) + " at 2026-12-20T12:30:05Z, after 2026-12-20T12:00:00Z"},
 		{"run-lists-job-other-than-ci", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).Jobs[0].Name = "ci-ok" }, 1,
 			"run 9001 lists the jobs [ci-ok], not one job named ci"},
-		{"run-lists-a-job-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
+		{"run-lists-a-job-named-neither-ci-nor-report", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "main-cache", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(2)
-		}, 0, "PASS: staging"},
+		}, 1, "run 9001 lists the jobs [main-cache] beside ci; a staging run lists ci, and may list report, and no other job"},
+		{"run-lists-ci-report-and-a-third-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs,
+				job{ID: 79101, Name: "report", Status: "completed", Conclusion: "success"},
+				job{ID: 79102, Name: "publish", Status: "completed", Conclusion: "success"})
+			r.JobsTotal = new(3)
+		}, 1, "run 9001 lists the jobs [publish] beside ci; a staging run lists ci, and may list report, and no other job"},
+		{"run-lists-two-jobs-named-report", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs,
+				job{ID: 79101, Name: "report", Status: "completed", Conclusion: "success"},
+				job{ID: 79102, Name: "report", Status: "completed", Conclusion: "success"})
+			r.JobsTotal = new(3)
+		}, 1, "run 9001 lists the jobs [report] beside ci; a staging run lists ci, and may list report, and no other job"},
+		{"verdict-from-ci-not-from-report", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "failure", "failure"
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "report", Status: "completed", Conclusion: "success"})
+			r.JobsTotal = new(2)
+		}, 1, "but run 9001's ci job concluded failure, not success"},
 		{"run-lists-ci-beside-a-skipped-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append([]job{{ID: 79101, Name: "report", Status: "completed", Conclusion: "skipped"}}, r.Jobs...)
@@ -197,7 +217,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal, r.Run.Conclusion = new(2), "failure"
-		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's report job concluded failure"},
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001 concluded failure, not success"},
 		{"split-run-with-ci-failed-beside-a-passed-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "success"})
@@ -209,44 +229,29 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure", Steps: reportFailed})
 			r.JobsTotal = new(2)
 		}, 0, "splits 1"},
-		{"split-run-with-ci-passed-beside-a-failed-job-in-a-passed-run", func(t *testing.T, w *stagingWindowRecord) {
+		{"verdict-not-taken-from-a-failed-report", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure", Steps: reportFailed})
 			r.JobsTotal, r.Run.Conclusion = new(2), "success"
-		}, 0, "splits 1"},
-		{"split-run-with-the-exempt-job-failed-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
+		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's ci job concluded success, not a failure"},
+		{"split-run-with-the-exempt-job-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
-		}, 0, "splits 1"},
+		}, 1, "run 9003 lists the jobs [private-names] beside ci; a staging run lists ci, and may list report, and no other job"},
 		{"split-run-with-ci-passed-beside-a-passed-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "success"})
 			r.JobsTotal, r.Run.Conclusion = new(2), "success"
 		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's ci job concluded success, not a failure"},
-		{"passed-run-with-the-exempt-job-failed-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9001)
-			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "failure"})
-			r.JobsTotal, r.Run.Conclusion = new(2), "failure"
-		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001 concluded failure, not success"},
-		{"passed-run-with-the-exempt-job-cancelled-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9001)
-			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
-			r.JobsTotal, r.Run.Conclusion = new(2), "cancelled"
-		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001 concluded cancelled, not success"},
-		{"passed-run-whose-exempt-job-failed-and-the-run-passed", func(t *testing.T, w *stagingWindowRecord) {
+		{"passed-run-with-the-exempt-job-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
-		}, 0, "PASS: staging"},
-		{"passed-run-with-the-exempt-job-cancelled-and-the-run-passed", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9001)
-			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
-			r.JobsTotal = new(2)
-		}, 3, "the journal records staging " + windowS1 + "'s verdict passed, and it depends on whether run 9001's cancelled job private-names reached its time limit; the record holds no check-run annotations of that job to show it"},
+		}, 1, "run 9001 lists the jobs [private-names] beside ci; a staging run lists ci, and may list report, and no other job"},
 		{"split-run-after-ci-was-cancelled", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
@@ -263,23 +268,6 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "timed_out"})
 			r.JobsTotal = new(2)
 		}, 0, "splits 1"},
-		{"split-run-with-the-exempt-job-cancelled-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9003)
-			r.Jobs[0].Conclusion, r.Run.Conclusion = "success", "cancelled"
-			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
-			r.JobsTotal = new(2)
-		}, 3, "the journal records staging " + windowS2 + "'s verdict splits, and it depends on whether run 9003's cancelled job private-names reached its time limit; the record holds no check-run annotations of that job to show it"},
-		{"split-run-with-the-exempt-job-cancelled-beside-a-failed-ci", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9003)
-			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
-			r.JobsTotal = new(2)
-		}, 0, "splits 1"},
-		{"split-run-with-ci-cancelled-beside-the-exempt-job-timed-out", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9003)
-			r.Jobs[0].Conclusion = "cancelled"
-			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "timed_out"})
-			r.JobsTotal = new(2)
-		}, 3, "run 9003's cancelled job ci reached its time limit; the record holds no check-run annotations"},
 		{"split-run-after-ci-reached-its-time-limit", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
@@ -306,36 +294,12 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "cancelled", Annotations: new([]string{})})
 			r.JobsTotal = new(2)
 		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's job report was cancelled before its time limit, and the bot restarts such a run"},
-		{"passed-run-whose-exempt-job-reached-its-time-limit", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9001)
-			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
-			timeLimited(&r.Jobs[1], 45, 45)
-			r.JobsTotal = new(2)
-		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's job private-names reached its time limit, which makes the run red"},
-		{"passed-run-whose-exempt-job-was-cancelled-before-its-time-limit", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9001)
-			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
-			timeLimited(&r.Jobs[1], 44, 45)
-			r.JobsTotal = new(2)
-		}, 0, "PASS: staging"},
-		{"split-run-whose-exempt-job-reached-its-time-limit-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9003)
-			r.Jobs[0].Conclusion, r.Run.Conclusion = "success", "cancelled"
-			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
-			timeLimited(&r.Jobs[1], 45, 45)
-			r.JobsTotal = new(2)
-		}, 0, "splits 1"},
 		{"split-run-with-ci-passed-beside-a-job-that-lost-its-runner", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
 		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's job report lost its runner, and the bot restarts such a run"},
-		{"passed-run-whose-exempt-job-timed-out", func(t *testing.T, w *stagingWindowRecord) {
-			r := windowRunOf(t, w, 9001)
-			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "timed_out"})
-			r.JobsTotal = new(2)
-		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's job private-names reached its time limit, which makes the run red"},
 		{"split-run-with-ci-skipped-beside-a-failed-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion, r.Run.Conclusion = "skipped", "success"

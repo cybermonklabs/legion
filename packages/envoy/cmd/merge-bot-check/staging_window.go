@@ -531,6 +531,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		}
 	default:
 		ci = &r.Jobs[slices.IndexFunc(r.Jobs, func(j job) bool { return j.Name == actions.SingleJob })]
+		checkStagingRunJobs(out, id, r.Jobs, actions)
 		steps := 0
 		for _, step := range ci.Steps {
 			if step.Name == buildStep {
@@ -647,7 +648,10 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 		case !exempt && (c.Class() == cievidence.ClassCancelled || lost(j)):
 			cancelled = cmp.Or(cancelled, j)
 		}
-		if j == ci || exempt {
+		// report's conclusion never gives the verdict (the approved staging rule), so a failure of
+		// it makes the run no redder than the exempt job's does. The run's own conclusion below
+		// still reads every job's, report's too.
+		if j == ci || exempt || j.Name == stagingReportJob {
 			continue
 		}
 		switch c.Class() {

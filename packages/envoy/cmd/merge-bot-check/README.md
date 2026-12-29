@@ -136,11 +136,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
   token. The pull-request workflow must trigger on `pull_request`, and, under every profile but
-  `trigger-removed`, on pushes to `automation/merge-bot/**`, with
-  `branches: ['automation/merge-bot/**']` as the push trigger's whole filter; under
+  `trigger-removed`, on pushes to `automation/merge-bot/**`, with `automation/merge-bot/**` among
+  the push trigger's `branches` and no other filter beside `branches`; under
   `trigger-removed` any push trigger fails. The merge bot tests a group by pushing it to
-  `automation/merge-bot/<staging>/<n>` and judging that push's run, so a workflow with no such
-  trigger fails, and so does a push trigger for any other branch, tag or path. Other jobs
+  `automation/merge-bot/<staging>/<n>` and judging that push's run, so a workflow whose push
+  trigger does not name that pattern fails, and so does a tag or path filter beside the branches.
+  A branch beside `automation/merge-bot/**`, such as `main`, passes. Other jobs
   may run beside `ci`: the bot reads `ci` among a staging run's jobs and counts a failure of
   another job as missing evidence. A workflow with no `ci` job fails, and so does another job
   that takes the check name `ci`, since its run would list `ci` twice. `ci` waits for no job and runs on every staging push and every pull
@@ -183,7 +184,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   configured workflow or a run of another workflow, or when the push moved its ref to another
   commit than its staging's. A run of the configured workflow fails the check when it tests
   another commit, has an event other than `push`, has an actor other than the bot user, or does
-  not list the configured `singleJob` exactly once, or lists the configured `verdictJob`. It also fails when a run ended and no
+  not list the configured `singleJob` exactly once, or lists the configured `verdictJob`.
+  A staging run lists the configured `singleJob`, and may list the job `report`, which the
+  publisher adds to the pull-request workflow and which GitHub lists even where its condition
+  skips it. It lists no other job, and a run that lists one fails. The verdict is the single
+  job's; `report`'s conclusion never gives it. It also fails when a run ended and no
   journal staging pushed its ref; and when the journal names another run for a push, or no run
   for the push a staging ended on. The stagings of the window are those with activity in it:
   they started in it, or a push of them was intended or sent in it, also a first push still

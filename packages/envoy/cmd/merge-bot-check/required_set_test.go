@@ -403,7 +403,7 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 }
 
 // The merge bot judges a staging push's run of ci.yaml by its job ci, which runs on pull requests
-// and on pushes to automation/merge-bot/** alone. Other jobs may run beside ci; none may take its
+// and on pushes whose branches hold automation/merge-bot/**, beside any other branch. Other jobs may run beside ci; none may take its
 // check name, since a run that lists ci twice has no one job ci to read.
 func TestRequiredSetRunsCIOnStagingPushes(t *testing.T) {
 	t.Parallel()
@@ -420,9 +420,10 @@ jobs:
       - run: "true"
 `
 	const (
-		push       = "  push:\n    branches: ['automation/merge-bot/**']\n"
-		mainCache  = "  main-cache:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    runs-on: ubuntu-24.04\n"
-		notStaging = "has a push trigger other than branches: ['automation/merge-bot/**'] alone"
+		push        = "  push:\n    branches: ['automation/merge-bot/**']\n"
+		mainCache   = "  main-cache:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    runs-on: ubuntu-24.04\n"
+		notBranches = "has a push trigger that does not take a branches filter alone"
+		noStaging   = "has no push trigger for automation/merge-bot/**"
 	)
 	for _, tc := range []struct {
 		name, text string
@@ -431,14 +432,15 @@ jobs:
 	}{
 		{"ci runs on pull requests and staging pushes", workflow, 0, ""},
 		{"no staging push trigger", strings.Replace(workflow, push, "", 1), 1, "has no push trigger for automation/merge-bot/**"},
-		{"pushes to main", strings.Replace(workflow, "['automation/merge-bot/**']", "[main]", 1), 1, notStaging},
-		{"pushes to main start no staging run", strings.Replace(workflow, "['automation/merge-bot/**']", "[main]", 1), 1, "has no push trigger for automation/merge-bot/**"},
-		{"pushes to main beside staging pushes", strings.Replace(workflow, "['automation/merge-bot/**']", "[main, 'automation/merge-bot/**']", 1), 1, notStaging},
-		{"pushes to every automation branch", strings.Replace(workflow, "automation/merge-bot/**", "automation/**", 1), 1, notStaging},
-		{"pushes to one level of staging branches", strings.Replace(workflow, "automation/merge-bot/**", "automation/merge-bot/*", 1), 1, notStaging},
-		{"tag pushes", strings.Replace(workflow, push, push+"    tags: ['*']\n", 1), 1, notStaging},
-		{"a path filter on staging pushes", strings.Replace(workflow, push, push+"    paths: ['docs/**']\n", 1), 1, notStaging},
-		{"a push trigger with no filter", strings.Replace(workflow, push, "  push:\n", 1), 1, notStaging},
+		{"pushes to main start no staging run", strings.Replace(workflow, "['automation/merge-bot/**']", "[main]", 1), 1, noStaging},
+		{"pushes to main beside staging pushes", strings.Replace(workflow, "['automation/merge-bot/**']", "[main, 'automation/merge-bot/**']", 1), 0, ""},
+		{"staging pushes beside a release branch", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', 'release/*']", 1), 0, ""},
+		{"staging pushes taken back by an exclusion", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/**']", 1), 1, noStaging},
+		{"pushes to every automation branch", strings.Replace(workflow, "automation/merge-bot/**", "automation/**", 1), 1, noStaging},
+		{"pushes to one level of staging branches", strings.Replace(workflow, "automation/merge-bot/**", "automation/merge-bot/*", 1), 1, noStaging},
+		{"tag pushes", strings.Replace(workflow, push, push+"    tags: ['*']\n", 1), 1, notBranches},
+		{"a path filter on staging pushes", strings.Replace(workflow, push, push+"    paths: ['docs/**']\n", 1), 1, notBranches},
+		{"a push trigger with no filter", strings.Replace(workflow, push, "  push:\n", 1), 1, notBranches},
 		{"main cache job beside ci", workflow + mainCache, 0, ""},
 		{"additional unguarded job", workflow + "  extra: {runs-on: ubuntu-24.04}\n", 0, ""},
 		{"a report job beside ci", workflow + "  report:\n    if: always() && github.event_name == 'push'\n    runs-on: ubuntu-24.04\n", 0, ""},
@@ -478,7 +480,7 @@ func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 		{"with branches-ignore: [main]", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    branches-ignore: [main]\n", 1, "has a branches-ignore filter"},
 		{"with paths: ['docs/**']", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    paths: ['docs/**']\n", 1, "has a paths filter"},
 		{"without the staging push trigger", "  push:\n    branches: ['automation/merge-bot/**']\n", "", 1, "has no push trigger for automation/merge-bot/**"},
-		{"with pushes to main again", "branches: ['automation/merge-bot/**']", "branches: [main]", 1, "has a push trigger other than branches: ['automation/merge-bot/**'] alone"},
+		{"with pushes to main again", "branches: ['automation/merge-bot/**']", "branches: [main]", 1, "has no push trigger for automation/merge-bot/**"},
 		{"with ci kept off staging pushes", "      github.event_name == 'push'\n      || ", "      ", 1, "so it must run with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
