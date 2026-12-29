@@ -28,6 +28,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -77,6 +78,19 @@ def link(path, to):
 
 def also(*steps):
     return lambda one: [step(one) for step in steps]
+
+
+def compiled(path, text):
+    """Puts the `.olean` of this source there, which no package has."""
+
+    def step(one):
+        write(path, "")(one)
+        with tempfile.TemporaryDirectory() as there:
+            source = pathlib.Path(there) / "Seed.lean"
+            source.write_text(text)
+            subprocess.run([one.builds.toolchain / "bin/lean", "-o", one.tree / path, source], check=True, cwd=there, stdout=subprocess.DEVNULL)
+
+    return step
 
 
 def setting(name, value):
@@ -213,7 +227,21 @@ GIVEN = """for name in ["LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT", "LEAN", "L
 """
 SLOW = "import Garden.A\nimport Lean.Elab.Command\n\nrun_cmd IO.sleep 4000\n\ndef Garden.slow : Nat := Garden.a + 1\n#eval Garden.slow\n"
 TOOLS = {"lakefile.toml": 'name = "tools"\n\n[[lean_lib]]\nname = "Tools"\n', "Tools.lean": "def hammer : Nat := 1\n"}
+# a package and the project that have a module each with the same first name
+SHARED = {"lakefile.toml": 'name = "tools"\n\n[[lean_lib]]\nname = "Tools"\nroots = ["Tools.Hammer"]\n', "Tools/Hammer.lean": "def hammer : Nat := 1\n"}
+TOOLED = TOML + '\n[[require]]\nname = "tools"\npath = "tools"\n'
+MORE = '\n[[lean_lib]]\nname = "Tools"\nroots = ["Tools.More"]\n'
+SHARES = "import Tools.Hammer\n\ndef Garden.a : Nat := hammer\n"
 HAMMER = "import Tools\n\ndef Garden.a : Nat := hammer\n#eval Garden.a\n"
+# Compile-time code that looks for a module in one directory after another. An earlier one counts, also when it has only a directory of
+# the first part of the name.
+SEARCH = 'let path : Lean.SearchPath := ["first", "second"]\n  ' + SAY('(← path.findModuleWithExt "olean" `Seed).getD "nowhere"')
+LOAD = """try
+    let env ← Lean.importModules #[{{ module := `{0} }}] {{}}
+    Lean.logInfo m!"there: {{env.contains `one}} {{env.contains `two}} {{env.contains `hammer}}"
+  catch _ => Lean.logInfo "it is gone"
+""".format
+EARLIER = 'let path : Lean.SearchPath := ["first", "second"]\n  Lean.searchPathRef.modify (path ++ ·)\n  '
 LAKEFILE = 'import Lake\nopen Lake DSL\n\npackage garden where\n  version := v!"0.1.0"\n\n@[default_target]\nlean_lib Garden\n'
 two_changes = lambda path, first, second: [(f"{path} is another one", write(path, second)), ("and as it was", write(path, first))]
 
@@ -228,6 +256,39 @@ CASES = {
         "a module reads a file, which goes",
         files(**look(SAY('← IO.FS.readFile "notes.txt"'))) | {"notes.txt": "one\n"},
         [("it goes", remove("notes.txt")), ("and comes", write("notes.txt", "one\n"))],
+    ),
+    "search": Case(
+        "a module searches directories for a file, and an earlier one gets it",
+        files(**look(SEARCH)) | {"second/Seed.olean": "two\n"},
+        [
+            ("the first one has it", write("first/Seed.olean", "one\n")),
+            ("and no longer", remove("first/Seed.olean")),
+            ("the first one has a directory of that name", write("first/Seed/leaf", "")),
+            ("and no longer", also(remove("first/Seed/leaf"), lambda one: (one.tree / "first/Seed").rmdir())),
+            ("no one has it", remove("second/Seed.olean")),
+        ],
+    ),
+    "search-load": Case(
+        "a module loads another one that it finds in one of two directories",
+        files(**look(EARLIER + LOAD("Seed"))),
+        [
+            ("the first one has it", compiled("first/Seed.olean", "def one : Nat := 1\n")),
+            ("and no longer", remove("first/Seed.olean")),
+            ("the second one has another one", compiled("second/Seed.olean", "def one : Nat := 1\ndef two : Nat := 2\n")),
+            ("no one has it", remove("second/Seed.olean")),
+        ],
+        first=[compiled("second/Seed.olean", "def two : Nat := 2\n")],
+    ),
+    "search-packages": Case(
+        "a module loads one of a package by itself, and the project gets a module with the same first name",
+        files()
+        | {"lakefile.toml": TOOLED + LIB, "Garden/A.lean": SHARES, "Garden/B.lean": "import Garden.A\n" + WITH + LOAD("Tools.Hammer")}
+        | {f"tools/{path}": text for path, text in SHARED.items()},
+        [
+            ("the project has one", also(write("lakefile.toml", TOOLED + LIB + MORE), write("Tools/More.lean", "def more : Nat := 1\n"), write("Garden/A.lean", "import Tools.More\n" + SHARES))),
+            ("and no longer", also(write("lakefile.toml", TOOLED + LIB), remove("Tools/More.lean"), write("Garden/A.lean", SHARES))),
+        ],
+        packages=("tools",),
     ),
     "directory": Case(
         "a module counts the files of a directory",
