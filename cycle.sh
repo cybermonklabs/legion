@@ -93,7 +93,9 @@ do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --
 do_lanes() { local k; twice $CAND $CPORT || return 1; for k in 2 4; do lane $k $T-$CAND-at$k ${PASSES:-3} $CAND=$(ports $CPORT); done; down; }
 do_slow() { decided $CAND $CPORT $T-$CAND-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }
-do_hand() { plans; echo "NAMED HANDED $T: $(cd $O && ls plans-*.tar *-records.tsv 2>/dev/null | xargs sha256sum | awk '{print $2"="$1}' | paste -sd' ')"; }  # prints what a round left on the disk and changes nothing
+do_hand() { plans
+  q z_kept_$N -F ' ' -c "select 'NAMED COMPARED $N', kind, model, count(*), count(distinct project_key), min(embedded_at), max(embedded_at) from public.embeddings where kind in ('ask_part', 'issue', 'message_block') and embedding is not null and embedded_at <= clock_timestamp() group by 2, 3 order by 2" -c "select 'NAMED KEYWORD TEXTS $N', kind, count(*) from public.search_text_versions group by 2 order by 2"
+  echo "NAMED HANDED $T: $(cd $O && ls plans-*.tar *-records.tsv 2>/dev/null | xargs sha256sum | awk '{print $2"="$1}' | paste -sd' ')"; }  # prints what a round left on the disk and changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
 for s in load eight one same matrix lanes slow hand; do stage $s; done
