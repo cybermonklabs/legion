@@ -400,10 +400,9 @@ func (s *laneScene) requireCovered(t *testing.T, sizes ...int) {
 
 func (s *laneScene) requireWindowCount(t *testing.T, outcome string, want int) {
 	t.Helper()
-	body := failureReasons(t, s.registry)
-	line := fmt.Sprintf("envoy_dispatch_outbox_windows_total{outcome=%q} %d", outcome, want)
-	if !slices.Contains(strings.Split(body, "\n"), line) {
-		t.Fatalf("/metrics lacks %q:\n%s", line, body)
+	series := fmt.Sprintf("envoy_dispatch_outbox_windows_total{outcome=%q}", outcome)
+	if got := metricValue(t, s.registry, series); got != float64(want) {
+		t.Fatalf("/metrics counts %v for %s, want %d", got, series, want)
 	}
 }
 
