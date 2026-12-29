@@ -1246,7 +1246,7 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := admin.Exec(ctx, original); err != nil {
+		if err := schema.Exec(ctx, original); err != nil {
 			t.Errorf("restore events.public_projects: %v", err)
 		}
 	})
