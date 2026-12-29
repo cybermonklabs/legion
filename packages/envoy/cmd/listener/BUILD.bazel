@@ -191,6 +191,7 @@ go_library(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
@@ -211,6 +212,15 @@ go_binary(
     name = "listener",
     embed = [":listener_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "listener_audited",
+    embed = [":listener_lib"],
+    pure = "on",
+    race = "off",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
 )
 
 # keep
@@ -1244,6 +1254,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/modelreplay",
