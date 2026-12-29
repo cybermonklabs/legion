@@ -232,6 +232,11 @@ function inboxTakenDir(sid) {
   if (!pd || !sid) return "";
   return join(pd, "codex-inbox", encodeURIComponent(sid), "taken");
 }
+function inboxQueuedDir(sid) {
+  const pd = pluginData();
+  if (!pd || !sid) return "";
+  return join(pd, "codex-inbox", encodeURIComponent(sid), "queued");
+}
 function readCanaryName() {
   try { return fs.readFileSync(canaryNameFile, "utf8").trim(); } catch { return ""; }
 }
@@ -254,6 +259,12 @@ function probeTaken(sid) {
   const name = readCanaryName();
   if (!tdir || !name) return false;
   try { fs.accessSync(join(tdir, name)); return true; } catch { return false; }
+}
+function probeQueued(sid) {
+  const qdir = inboxQueuedDir(sid);
+  const name = readCanaryName();
+  if (!qdir || !name) return false;
+  try { fs.accessSync(join(qdir, name)); return true; } catch { return false; }
 }
 
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -293,9 +304,14 @@ if (phase === "pre") {
   const threadFromPath = rolloutThreadId(inp.transcript_path);
   const post = probeInbox(sid);
   const canaryInTaken = probeTaken(sid);
+  const canaryInQueued = probeQueued(sid);
   let stderrClass = "none";
   if (hookStderr.length > 0) {
     if (hookStderr.includes("no current parent role receipt")) stderrClass = "no_role_receipt";
+    else if (hookStderr.includes("thread marker")) stderrClass = "enoent_marker";
+    else if (hookStderr.includes("role receipt") || hookStderr.includes("Codex role receipt")) stderrClass = "enoent_role";
+    else if (hookStderr.includes("hook context") && hookStderr.includes("not kept")) stderrClass = "enoent_context";
+    else if (hookStderr.includes("phase-inputs") || hookStderr.includes("phase_input")) stderrClass = "enoent_phase";
     else if (hookStderr.includes("ENOENT")) stderrClass = "enoent";
     else if (hookStderr.includes("EACCES")) stderrClass = "eacces";
     else if (hookStderr.toLowerCase().includes("error")) stderrClass = "other_error";
@@ -320,6 +336,7 @@ if (phase === "pre") {
     post_canary: post.canary_found,
     post_other: post.other_items,
     canary_in_taken: canaryInTaken,
+    canary_in_queued: canaryInQueued,
     has_plugin_data: pluginData().length > 0,
   };
   process.stdout.write(JSON.stringify(d) + "\n");
@@ -350,6 +367,7 @@ type diagEntry struct {
 	PostCanary         bool   `json:"post_canary"`
 	PostOther          int    `json:"post_other"`
 	CanaryInTaken      bool   `json:"canary_in_taken"`
+	CanaryInQueued     bool   `json:"canary_in_queued"`
 	HasPluginData      bool   `json:"has_plugin_data"`
 }
 
@@ -504,13 +522,21 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	childToolStarted := make(chan struct{}, 1)
 	messageInjected := make(chan struct{})
 	postChildPhase := false
-	helperPayloadCount := 0
-	rootPayloadCount := 0
+	helperPayloadDeliveries := 0
+	rootPayloadDeliveries := 0
 	helperRequests := 0
 	rootPostToolReqs := 0
 	childFollowupHasOutput := false
 	postchildProbeReceived := false
+	helperPrevPayload := 0
+	rootPrevPayload := 0
 
+	// countPayload counts payload occurrences across all input items in a
+	// single model request. Since the conversation accumulates, counting
+	// across requests double-counts: a hook output with the canary appears
+	// in the tool result AND in every subsequent request's history. To count
+	// distinct deliveries, track the previous request's total and increment
+	// only when the current request has more occurrences than the previous.
 	countPayload := func(body fixtureModelRequest) int {
 		count := 0
 		for _, input := range body.Input {
@@ -537,7 +563,11 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			mu.Lock()
 			helperRequests++
 			reqNum := helperRequests
-			helperPayloadCount += countPayload(body)
+			cur := countPayload(body)
+			if cur > helperPrevPayload {
+				helperPayloadDeliveries++
+			}
+			helperPrevPayload = cur
 			mu.Unlock()
 			if reqNum == 1 {
 				select {
@@ -567,7 +597,11 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			mu.Lock()
 			postChildPhase = true
 			rootPostToolReqs++
-			rootPayloadCount += countPayload(body)
+			cur := countPayload(body)
+			if cur > rootPrevPayload {
+				rootPayloadDeliveries++
+			}
+			rootPrevPayload = cur
 			mu.Unlock()
 			// A tool call in the postchild turn triggers PostToolUse after the
 			// canary has been injected. Without this, the hook never runs on a
@@ -756,7 +790,11 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			close(messageInjected)
 			return
 		}
-		item := map[string]string{"content": payload, "eventId": "guard-canary-" + randomHex(4)}
+		// status:true makes the item invisible to the server taker
+		// (takeInbox skips status items for taker "server"), preventing a
+		// race between the envoy-channel background process and the
+		// PostToolUse hook. Only the hook can take this item.
+		item := map[string]any{"content": payload, "eventId": "guard-canary-" + randomHex(4), "status": true}
 		data, _ := json.Marshal(item)
 		mu.Lock()
 		canaryName = inboxItemName()
@@ -789,8 +827,8 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	mu.Lock()
 	gotCanaryName := canaryName
-	gotHelperPayload := helperPayloadCount
-	gotRootPayload := rootPayloadCount
+	gotHelperPayload := helperPayloadDeliveries
+	gotRootPayload := rootPayloadDeliveries
 	gotHelperReqs := helperRequests
 	gotRootPostReqs := rootPostToolReqs
 	gotChildFollowupOutput := childFollowupHasOutput
@@ -836,14 +874,14 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	diag := parseDiag(t, dataProbe)
 	t.Logf("diagEntries=%d", len(diag))
 	for i, e := range diag {
-		t.Logf("diag[%d]: agent_id=%t parent=%t thread=%t:%t canary_out=%t tool=%s exit=%d stderr=%s enc=%t pre=%s:%d:canary=%t:other=%d post=%s:%d:canary=%t:other=%d taken=%t plugin=%t",
+		t.Logf("diag[%d]: agent_id=%t parent=%t thread=%t:%t canary_out=%t tool=%s exit=%d stderr=%s enc=%t pre=%s:%d:canary=%t:other=%d post=%s:%d:canary=%t:other=%d taken=%t queued=%t plugin=%t",
 			i, e.AgentIDNonempty, e.SessionIsParent,
 			e.RolloutThreadMatch, e.RolloutThreadValid,
 			e.CanaryInOutput, e.ToolName, e.Exit, e.StderrClass,
 			e.SidEncodedDiffers,
 			e.PreClass, e.PreCount, e.PreCanary, e.PreOther,
 			e.PostClass, e.PostCount, e.PostCanary, e.PostOther,
-			e.CanaryInTaken, e.HasPluginData)
+			e.CanaryInTaken, e.CanaryInQueued, e.HasPluginData)
 	}
 
 	// Require that a parent Bash (agent_id_nonempty=false) appears AFTER a
@@ -901,10 +939,10 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		// Current hook: both guards present. Only the root's PostToolUse
 		// processes the inbox. The canary appears in the root's model request.
 		if gotRootPayload != 1 {
-			t.Errorf("rootPayloadCount=%d, want exactly 1", gotRootPayload)
+			t.Errorf("rootPayloadDeliveries=%d, want exactly 1", gotRootPayload)
 		}
 		if gotHelperPayload != 0 {
-			t.Errorf("helperPayloadCount=%d, want 0 (helper should not see canary)", gotHelperPayload)
+			t.Errorf("helperPayloadDeliveries=%d, want 0 (helper should not see canary)", gotHelperPayload)
 		}
 		if !canaryTaken {
 			t.Errorf("canary file was not moved to taken/")
