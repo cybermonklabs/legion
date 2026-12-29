@@ -6,7 +6,7 @@ import {
   sessionServiceSubject,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { Callers } from "./callers";
+import { Callers, requestIdOf } from "./callers";
 import { Calls } from "./calls";
 import { Ledger } from "./ledger";
 import type { StoredMessage } from "./mailbox";
@@ -26,7 +26,6 @@ import type {
 } from "./types";
 
 const bytes = new TextEncoder();
-const text = new TextDecoder();
 const VERBS: readonly Verb[] = ["list", "mail", "receipt", "refuse", "heartbeat"];
 
 export class SessionService {
@@ -68,7 +67,7 @@ export class SessionService {
         : structuredClone(state);
     this.#ledger = new Ledger(this.#state, clock);
     this.#callers = new Callers(this.#ledger);
-    this.#calls = new Calls(this.#ledger, this.#callers);
+    this.#calls = new Calls(this.#ledger);
     for (const pending of this.#state.pending) this.#arm(pending);
   }
 
@@ -399,21 +398,8 @@ export class SessionService {
     if (call === undefined) throw new Error("unknown call");
     if (this.settings.isAway) return;
     call.arrivals.push(this.clock.now());
-    let request_id: string;
-    try {
-      const value: unknown = JSON.parse(text.decode(call.request.body));
-      if (
-        value === null ||
-        typeof value !== "object" ||
-        !("request_id" in value) ||
-        typeof value.request_id !== "string" ||
-        !/^[a-f0-9]{32}$/.test(value.request_id)
-      )
-        return;
-      request_id = value.request_id;
-    } catch {
-      return;
-    }
+    const request_id = requestIdOf(call.request.body);
+    if (request_id === undefined) return;
     const answerFault = typeof fault.answer === "object" ? fault.answer : undefined;
     let body: string;
     if (answerFault !== undefined && "tryAgain" in answerFault)

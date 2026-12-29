@@ -1,7 +1,5 @@
 import {
-  type CanonicalScope,
   decodeHeartbeatRequest,
-  decodeRoleRequestAuthority,
   decodeSessionListRequest,
   decodeSessionMailRequest,
   decodeSessionReceiptRequest,
@@ -12,11 +10,9 @@ import {
   encodeSessionReceiptAnswer,
   encodeSessionRefuseAnswer,
   type HeartbeatMail,
-  ROLE_AUTHORITY_HEADER,
   type SessionCallRefusal,
-  tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import type { Callers } from "./callers";
+import { scopeOf } from "./callers";
 import type { Ledger } from "./ledger";
 import { Lists } from "./lists";
 import { Mailbox } from "./mailbox";
@@ -34,10 +30,7 @@ export class Calls {
   readonly lists: Lists;
   readonly mailbox: Mailbox;
 
-  constructor(
-    readonly ledger: Ledger,
-    readonly callers: Callers
-  ) {
+  constructor(readonly ledger: Ledger) {
     this.lists = new Lists(ledger);
     this.mailbox = new Mailbox(ledger);
   }
@@ -70,18 +63,8 @@ export class Calls {
         return fail({ code: "bad_request" });
       }
     }
-    let scope: CanonicalScope;
-    try {
-      const headers = call.request.headers.filter(([name]) => name === ROLE_AUTHORITY_HEADER);
-      if (headers.length !== 1) throw new Error("missing or repeated authority");
-      const authority = decodeRoleRequestAuthority(headers[0]?.[1] ?? "");
-      if (!("scope" in authority)) throw new Error("not a session authority");
-      scope = authority.scope;
-      if (tokenAnswerContextId(scope, session) !== context) throw new Error("unfitting authority");
-    } catch {
-      this.callers.break("authority", call);
-      return fail({ code: "unavailable", retry_after_ms: 60_000 });
-    }
+    const scope = scopeOf(call.request, connection);
+    if (scope === undefined) return fail({ code: "unavailable", retry_after_ms: 60_000 });
     if (this.ledger.state.settings.unavailable !== undefined) {
       return fail({ code: "unavailable", retry_after_ms: this.ledger.state.settings.unavailable });
     }

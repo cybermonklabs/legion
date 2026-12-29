@@ -1475,6 +1475,28 @@ describe("what a caller broke", () => {
     expect(rules(service)).toEqual(["one_at_a_time"]);
   });
 
+  test("an answer with the id of another request changes nothing", async () => {
+    const { service, program, pass } = await opened();
+    const refusal = { code: "unavailable", retry_after_ms: 60_000 };
+    const raw = JSON.stringify({ request_id: "f".repeat(32), refusal });
+    service.plan("mail", { answer: { raw } });
+    program.send("mail", program.mailBody());
+    await pass(4_999);
+    program.send("mail", program.mailBody());
+    expect(rules(service)).toEqual(["one_at_a_time"]);
+    await pass(5_000);
+    program.send("mail", program.mailBody());
+    expect(rules(service)).toEqual(["one_at_a_time"]);
+  });
+
+  test("a call without its rights is a fault also where the request is lost", async () => {
+    const { service, program, pass } = await opened();
+    service.plan("mail", { request: "lost" });
+    program.send("mail", program.mailBody(), { headers: [] });
+    await pass(0);
+    expect(service.broken).toMatchObject([{ rule: "authority", verb: "mail" }]);
+  });
+
   test("lists: a change before the sign-in, `whole` that nobody asked for, `new_session` after `stored`", async () => {
     const { service, clock, program, list } = await opened();
     await program.list({ whole: true, base: list, new_session: true, add: [A] });

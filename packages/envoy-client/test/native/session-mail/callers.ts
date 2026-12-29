@@ -1,5 +1,7 @@
 import {
+  type CanonicalScope,
   decodeHeartbeatAnswer,
+  decodeRoleRequestAuthority,
   decodeSessionListAnswer,
   decodeSessionListRequest,
   decodeSessionLiveCopy,
@@ -9,10 +11,42 @@ import {
   decodeSessionReceiptRequest,
   decodeSessionRefuseAnswer,
   decodeSessionRefuseRequest,
+  ROLE_AUTHORITY_HEADER,
   type SessionMailPage,
+  tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { type Ledger, maySee, sameGap } from "./ledger";
-import type { Call, Connection, Delivery, ProgramState } from "./types";
+import type { Call, Connection, Delivery, Frame, ProgramState } from "./types";
+
+const text = new TextDecoder();
+
+export function requestIdOf(body: Uint8Array): string | undefined {
+  try {
+    const value: unknown = JSON.parse(text.decode(body));
+    if (value === null || typeof value !== "object" || !("request_id" in value)) return undefined;
+    const { request_id } = value;
+    return typeof request_id === "string" && /^[a-f0-9]{32}$/.test(request_id)
+      ? request_id
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function scopeOf(
+  { headers }: Frame,
+  { session, context }: Connection
+): CanonicalScope | undefined {
+  const values = headers.filter(([name]) => name === ROLE_AUTHORITY_HEADER);
+  if (values.length !== 1) return undefined;
+  try {
+    const authority = decodeRoleRequestAuthority(values[0]?.[1] ?? "");
+    if (!("scope" in authority)) return undefined;
+    return tokenAnswerContextId(authority.scope, session) === context ? authority.scope : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export class Callers {
   constructor(readonly ledger: Ledger) {}
@@ -67,6 +101,7 @@ export class Callers {
       program.bad = [];
       return;
     }
+    if (scopeOf(call.request, connection) === undefined) this.break("authority", call);
     try {
       if (verb === "list") {
         const list = decodeSessionListRequest(call.request.body);
@@ -176,6 +211,8 @@ export class Callers {
         return;
       }
       if (call === undefined) return;
+      const answered = requestIdOf(frame.body);
+      if (answered !== undefined && answered !== requestIdOf(call.request.body)) return;
       delete connection.outstanding[call.verb]?.[this.ledger.state.asked.indexOf(call)];
       const answer =
         call.verb === "list"
