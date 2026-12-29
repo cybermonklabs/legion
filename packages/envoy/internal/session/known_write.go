@@ -46,7 +46,7 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSes
 			if held.damaged {
 				unreadAt = held.revision
 			}
-			next.keepExpiry(held.record, w.kind == knownRegistration, unreadAt)
+			next.keepExpiry(held.record, w.kind == knownRegistration, unreadAt, held.unreadTopics || unreadAt > 0)
 		}
 	}()
 	switch {
@@ -136,19 +136,20 @@ func (w knownWrite) sameRegistration(scoped bool, projects []string, held KnownS
 }
 
 type knownHeld struct {
-	kv        bus.KeyValue
-	epoch     uint64
-	record    KnownSession
-	found     bool
-	damaged   bool
-	unknown   map[string]json.RawMessage
-	layout    kvchunk.Layout
-	revision  uint64
-	full      bool
-	rowTopics []string
-	created   time.Time
-	origin    uint64
-	unreadAt  uint64
+	kv           bus.KeyValue
+	epoch        uint64
+	record       KnownSession
+	found        bool
+	damaged      bool
+	unknown      map[string]json.RawMessage
+	layout       kvchunk.Layout
+	revision     uint64
+	full         bool
+	rowTopics    []string
+	created      time.Time
+	origin       uint64
+	unreadAt     uint64
+	unreadTopics bool
 }
 
 var errKnownUndecodable = errors.New("decode it")

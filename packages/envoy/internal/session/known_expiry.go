@@ -176,7 +176,7 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 	return &next
 }
 
-func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64) {
+func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
 	requested := k.Expiry
 	k.Expiry = held.Expiry
 	if registration && requested != nil {
@@ -192,7 +192,7 @@ func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedR
 				next.StreamID, next.RegisteredAfter, next.Follows = requested.StreamID, 0, nil
 			}
 		}
-		if damagedRevision == 0 {
+		if !unreadTopics {
 			for _, topic := range k.Topics {
 				if known && !slices.Contains(held.Topics, topic) {
 					next.Follows = slices.DeleteFunc(next.Follows, func(f ExpiryFollow) bool { return f.Topic == topic })

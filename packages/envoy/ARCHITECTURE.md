@@ -638,6 +638,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Replacing unreadable metadata owes one loss notice under that record's revision; expiry evidence, like topics and newer-build fields, comes only from a verified full copy, never the manifest's view.
   Over a chunked record whose checksum-valid body this build cannot decode, admission and principal clear use the readable manifest's own principal, key thumbprint, key holder and proof hash for key continuity.
   They take no topic, expiry evidence or newer-build field from that body.
+  After a damaged record's principal is cleared, the admission keeps its missing-topic-history fact across same-source expiry-only retries without restoring a loss notice another writer confirmed.
   A record whose manifest cannot be decoded either holds no identity.
   The known bucket's leader confirms its creation time before admission and before these writes.
   The gap between that check and a revision-conditional write assumes the operator does not delete and recreate the bucket while an admitted writer can still finish.

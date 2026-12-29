@@ -614,7 +614,7 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 	held := admission.admitted
 	held.kv, held.epoch = watcher.Handle()
 	merged := record
-	merged.keepExpiry(held.record, true, held.unreadAt)
+	merged.keepExpiry(held.record, true, held.unreadAt, held.unreadTopics || held.unreadAt > 0)
 	confirms := record.Expiry != nil && record.Expiry.Confirming != nil
 	if !admission.wroteRow && !confirms && held.full && !held.damaged &&
 		storedWithinRefresh(held.record, merged, held.unknown, now) &&
@@ -635,6 +635,7 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 			if !admission.standsOn(held) {
 				return admission.writtenSince(record.SessionID)
 			}
+			held.unreadTopics = admission.admitted.unreadAt > 0
 		}
 		written, _, err := s.write(ctx, watcher, record.SessionID, held, knownWrite{kind: knownRegistration, record: record}, sent)
 		if err != nil {

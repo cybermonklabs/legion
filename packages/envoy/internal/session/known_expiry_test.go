@@ -1,12 +1,16 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -925,6 +929,275 @@ func TestAnAdmissionThatFollowsAMovedChunkedHeadKeepsTheExpiryOrigin(t *testing.
 				}
 			} else if after.Revision <= before.Revision || stored.Title != record.Title {
 				t.Errorf("the expiry-only chain refused the delayed registration: revision %d to %d, title %q", before.Revision, after.Revision, stored.Title)
+			}
+		})
+	}
+}
+
+func TestADamagedPrincipalClearKeepsMissingTopicHistoryAcrossExpiryRetries(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID                     = "ses_damaged_clear_expiry_retry"
+		streamID                      = "stream-a"
+		priorPrincipal, nextPrincipal = "person:ada@example.com", "person:grace@example.com"
+		priorKey, nextKey             = "ada-key-thumbprint", "grace-key-thumbprint"
+		oldProof                      = "old-continuity-proof"
+		keptTopic                     = "notifications.team.damaged.kept"
+		addedTopic                    = "notifications.team.damaged.added"
+
+		priorRegisteredAfter uint64 = 10
+		unreadSeq            uint64 = 25
+		retryRegisteredAfter uint64 = 40
+		walkOwedSeq          uint64 = 57
+	)
+	proofSum := sha256.Sum256([]byte(oldProof))
+	oldProofHash := hex.EncodeToString(proofSum[:])
+	baseTopics := append([]string{keptTopic}, kvchunktest.Topics("damaged_clear", 400)...)
+	unread := ExpiryCandidate{StreamID: streamID, Sequence: unreadSeq, AccessFacts: ExpiryAccessFacts{Projects: []string{"PUB"}}}
+	interveningOwed := ExpiryCandidate{StreamID: streamID, Sequence: walkOwedSeq, AccessFacts: ExpiryAccessFacts{Projects: []string{"INFRA"}}}
+
+	for _, row := range []struct {
+		name          string
+		damage        string
+		intervening   string
+		confirmDamage bool
+		wantRefused   bool
+	}{
+		{"incompatible_body_with_expiry_confirm_and_owe", "incompatible_body", "expiry", true, false},
+		{"incompatible_body_with_expiry_owe", "incompatible_body", "expiry", false, false},
+		{"missing_chunk_with_expiry_confirm_and_owe", "missing_chunk", "expiry", true, false},
+		{"control_incompatible_body_without_intervening_write", "incompatible_body", "none", false, false},
+		{"control_undamaged_with_expiry_write", "none", "expiry", false, false},
+		{"control_incompatible_body_with_ordinary_write", "incompatible_body", "ordinary", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			at := time.Now().Truncate(time.Millisecond)
+			conn := kvchunktest.SmallPayloadNATS(t)
+			ctx := testwait.Context(t)
+			seeder := openKnownOn(t, conn, func() time.Time { return at })
+			if err := register(t, seeder, KnownSession{
+				SessionID:     sessionID,
+				Title:         "prior registration",
+				Topics:        baseTopics,
+				Principal:     priorPrincipal,
+				KeyThumbprint: priorKey,
+				ProofHash:     oldProofHash,
+				Scope:         NewKnownScope(priorPrincipal, []string{"PUB"}),
+				Expiry:        &KnownExpiry{StreamID: streamID, RegisteredAfter: priorRegisteredAfter},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := seeder.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
+				expiry := *record.Expiry
+				expiry.Owed = slices.Clone(expiry.Owed)
+				expiry.Owe(unread)
+				record.Expiry = &expiry
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			seederKV := seeder.watch().KV()
+			original, err := seederKV.ReadFromLeader(ctx, sessionID)
+			if err != nil || !kvchunk.IsManifest(original.Value) {
+				t.Fatalf("read the seeded chunked head: %+v, %v", original, err)
+			}
+			prior, err := seeder.priorOf(ctx, seederKV, sessionID, original)
+			beforeDamage := prior.record
+			if err != nil || !prior.found || !prior.full || beforeDamage.Expiry == nil ||
+				!beforeDamage.Expiry.Followed(streamID, keptTopic, unreadSeq) ||
+				!beforeDamage.Expiry.Owes(unread.Key()) {
+				t.Fatalf("the seeded full record does not owe and follow %d on %s before damage: found %t, full %t, expiry %+v, %v",
+					unreadSeq, keptTopic, prior.found, prior.full, beforeDamage.Expiry, err)
+			}
+			damagedRevision := original.Revision
+			switch row.damage {
+			case "incompatible_body":
+				whole, _, _, err := kvchunk.Read(ctx, seederKV, sessionID, original.Value, original.Revision)
+				if err != nil {
+					t.Fatalf("read the seeded chunked body: %v", err)
+				}
+				var body map[string]json.RawMessage
+				if err := json.Unmarshal(whole, &body); err != nil {
+					t.Fatal(err)
+				}
+				body["title"] = json.RawMessage("42")
+				full, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var head KnownSession
+				if err := json.Unmarshal(original.Value, &head); err != nil {
+					t.Fatal(err)
+				}
+				head.Expiry = nil
+				view, err := json.Marshal(head)
+				if err != nil {
+					t.Fatal(err)
+				}
+				written, err := kvchunk.Write(ctx, seederKV, sessionID, full, func(int) ([]byte, error) {
+					return view, nil
+				}, kvchunk.Layout{}, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+					return kv.UpdateWithin(ctx, sessionID, value, original.Revision)
+				}, func() time.Time { return at }, seeder.logger(), knownRecord, nil)
+				if err != nil || !written.Stored || !written.Layout.Chunked() || written.Layout.Chunks < 2 {
+					t.Fatalf("store the checksum-valid incompatible chunked body: %+v, %v", written, err)
+				}
+				damagedRevision = written.Revision
+				afterDamage, err := seederKV.ReadFromLeader(ctx, sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				joined, joinedLayout, rev, err := kvchunk.Read(ctx, seederKV, sessionID, afterDamage.Value, afterDamage.Revision)
+				if err != nil || rev != written.Revision || joinedLayout != written.Layout || !bytes.Equal(joined, full) {
+					t.Fatalf("the incompatible chunks did not join with valid checksum: rev %d, layout %+v, %v", rev, joinedLayout, err)
+				}
+				var decoded KnownSession
+				decodeErr := json.Unmarshal(joined, &decoded)
+				var typed *json.UnmarshalTypeError
+				if !errors.As(decodeErr, &typed) || typed.Field != "title" && !strings.HasSuffix(typed.Field, ".title") {
+					t.Fatalf("the joined body did not fail on its incompatible title: %v", decodeErr)
+				}
+			case "missing_chunk":
+				raw := rawKnown(t, conn)
+				if err := raw.Delete(kvchunktest.HeadLayout(t, raw, sessionID).Keys()[0]); err != nil {
+					t.Fatalf("delete a chunk: %v", err)
+				}
+			}
+
+			clearing := openKnownOn(t, conn, func() time.Time { return at })
+			base := clearing.watch().KV()
+			admission, err := clearing.AdmitRegistration(ctx, sessionID, nextPrincipal, nil, func(admitted Admission) error {
+				key, _, issueProof, rekey := admitted.RegistrationKey(nextKey, oldProof, false)
+				if !issueProof || rekey != RekeyByProof || key != nextKey {
+					return fmt.Errorf("old proof did not authorize rekey: key %q, issueProof %t, rekey %q", key, issueProof, rekey)
+				}
+				return nil
+			})
+			if err != nil || !admission.ClearTried() {
+				t.Fatalf("admit %s with old proof: clearTried %t, %v", nextPrincipal, admission.ClearTried(), err)
+			}
+
+			switch row.intervening {
+			case "expiry":
+				if err := clearing.UpdateExpiry(ctx, sessionID, func(record *KnownSession, revision uint64) error {
+					var expiry KnownExpiry
+					if record.Expiry != nil {
+						expiry = *record.Expiry
+						expiry.Owed = slices.Clone(expiry.Owed)
+						expiry.Notices = slices.Clone(expiry.Notices)
+						expiry.Reports = slices.Clone(expiry.Reports)
+						expiry.Confirmed = slices.Clone(expiry.Confirmed)
+					}
+					if row.confirmDamage {
+						report, _ := expiry.Report(func(ExpiryAccessFacts) bool { return true }, ExpiryReportKey(revision))
+						if report == nil {
+							return errors.New("expected damage notice to report before confirmation")
+						}
+						expiry.Confirm(report.Key)
+					}
+					expiry.Owe(interveningOwed)
+					record.Expiry = &expiry
+					return nil
+				}); err != nil {
+					t.Fatalf("intervening expiry update: %v", err)
+				}
+			case "ordinary":
+				if err := clearing.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
+					record.Title = "intervening ordinary write"
+					return nil
+				}); err != nil {
+					t.Fatalf("intervening ordinary write: %v", err)
+				}
+			}
+
+			beforeReg, err := base.ReadFromLeader(ctx, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.intervening != "none" && beforeReg.Revision <= admission.Revision() {
+				t.Fatalf("the intervening %s write did not move the record past revision %d", row.intervening, admission.Revision())
+			}
+
+			nextRecord := KnownSession{
+				SessionID:     sessionID,
+				Title:         "next registration",
+				Topics:        []string{keptTopic, addedTopic},
+				Principal:     nextPrincipal,
+				KeyThumbprint: nextKey,
+				Scope:         NewKnownScope(nextPrincipal, []string{"PUB"}),
+				Expiry:        &KnownExpiry{StreamID: streamID, RegisteredAfter: retryRegisteredAfter},
+			}
+			err = clearing.RecordRegistrationWithin(ctx, admission, nextRecord, nil)
+			if row.wantRefused {
+				if !errors.Is(err, ErrRecordWrittenSince) {
+					t.Fatalf("registration after ordinary write answered %v; want ErrRecordWrittenSince", err)
+				}
+			} else if err != nil {
+				t.Fatalf("registration answered %v; want nil", err)
+			}
+
+			after, err := base.ReadFromLeader(ctx, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, _, _, err := kvchunk.Read(ctx, base, sessionID, after.Value, after.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored KnownSession
+			if err := json.Unmarshal(value, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if row.wantRefused {
+				if after.Revision != beforeReg.Revision || stored.Title != "intervening ordinary write" || stored.Principal != "" {
+					t.Errorf("the refused registration changed revision %d to %d (%+v)", beforeReg.Revision, after.Revision, stored)
+				}
+				return
+			}
+			if after.Revision <= beforeReg.Revision || stored.Principal != nextPrincipal || stored.KeyThumbprint != nextKey || !slices.Equal(stored.Topics, nextRecord.Topics) {
+				t.Fatalf("registration did not store its record over revision %d: revision %d, stored %+v", beforeReg.Revision, after.Revision, stored)
+			}
+			if stored.Expiry == nil {
+				t.Fatal("stored record lost its expiry state")
+			}
+			if row.damage == "none" {
+				wantFollows := []ExpiryFollow{{Topic: addedTopic, AfterSequence: retryRegisteredAfter}}
+				if !reflect.DeepEqual(stored.Expiry.Follows, wantFollows) {
+					t.Errorf("undamaged control holds follows %+v; want %+v", stored.Expiry.Follows, wantFollows)
+				}
+				if !stored.Expiry.Followed(streamID, keptTopic, unreadSeq) {
+					t.Errorf("undamaged control stopped covering prior message %d on %s: %+v", unreadSeq, keptTopic, *stored.Expiry)
+				}
+				if stored.Expiry.Followed(streamID, addedTopic, unreadSeq) || !stored.Expiry.Followed(streamID, addedTopic, retryRegisteredAfter+1) {
+					t.Errorf("undamaged control did not bound new topic %s at %d: %+v", addedTopic, retryRegisteredAfter, *stored.Expiry)
+				}
+				if !stored.Expiry.Owes(unread.Key()) {
+					t.Errorf("undamaged control lost earlier owed message %+v: %+v", unread.Key(), *stored.Expiry)
+				}
+			} else {
+				if len(stored.Expiry.Follows) != 0 {
+					t.Errorf("damaged clear invented follow boundaries %+v; want none", stored.Expiry.Follows)
+				}
+				if !stored.Expiry.Followed(streamID, keptTopic, unreadSeq) {
+					t.Errorf("message %d on %s is no longer covered after damaged-clear registration: %+v", unreadSeq, keptTopic, *stored.Expiry)
+				}
+				if stored.Expiry.RegisteredAfter != 0 {
+					t.Errorf("damaged clear kept RegisteredAfter %d; want 0", stored.Expiry.RegisteredAfter)
+				}
+			}
+			if row.intervening == "expiry" && !stored.Expiry.Owes(interveningOwed.Key()) {
+				t.Errorf("registration lost intervening expiry state %+v: %+v", interveningOwed.Key(), *stored.Expiry)
+			}
+			var wantNotices []ExpiryKey
+			if row.damage != "none" && !row.confirmDamage {
+				wantNotices = []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: damagedRevision}}
+			}
+			if !slices.Equal(stored.Expiry.Notices, wantNotices) {
+				t.Errorf("stored notices = %+v; want %+v", stored.Expiry.Notices, wantNotices)
+			}
+			if row.confirmDamage && !stored.Expiry.Told {
+				t.Errorf("registration lost Told state from intervening confirmation: %+v", *stored.Expiry)
 			}
 		})
 	}
