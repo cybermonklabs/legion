@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -45,7 +46,7 @@ func (s *server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	workflow, err := readTaskWorkflowForWrite(ctx, tx, issue)
+	workflow, err := workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

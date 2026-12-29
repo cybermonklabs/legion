@@ -223,16 +223,24 @@ func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowsto
 }
 
 func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer issueWriter, input workflowstore.TaskTake) (string, error) {
+	refused := errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
+	project, _, err := issueProject(ctx, tx, input.TeamIssue)
+	if err != nil {
+		return "", err
+	}
+	if !writer.provesProjectDaemon(project) {
+		return "", refused
+	}
 	if err := requireActiveTaskIssue(ctx, tx, input.TeamIssue); err != nil {
 		return "", err
 	}
-	team, err := workflowstore.ReadTaskWorkflow(ctx, tx, input.TeamIssue)
+	team, err := workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTeamPlan, input.TeamIssue)
 	if err != nil {
 		return "", err
 	}
 	slot, definition := team.MatchTask(workflowstore.PlanningTaskKey)
-	if !writer.provesProjectDaemon(team.Project) || slot == nil || definition == nil || !slot.Ready {
-		return "", errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
+	if team.Project != project || slot == nil || definition == nil || !slot.Ready {
+		return "", refused
 	}
 	grant, changed, err := team.Take(ctx, tx, slot.Key, team.Project, workflowstore.TaskTake{
 		TeamRun: input.TeamRun, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,

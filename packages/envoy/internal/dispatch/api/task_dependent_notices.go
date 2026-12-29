@@ -84,7 +84,7 @@ func noticeRevision(revision string, known bool) string {
 }
 
 func (s *server) appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, before workflowstore.TaskNoticeBasis, findings ...taskFixNoticeSource) ([]model.Event, error) {
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	workflow, err := workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, issue)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +321,7 @@ func (s *server) cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue 
 	if err != nil {
 		return nil, err
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	workflow, err := workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, issue)
 	if err != nil {
 		return nil, err
 	}

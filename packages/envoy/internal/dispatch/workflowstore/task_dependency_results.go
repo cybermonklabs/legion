@@ -151,8 +151,13 @@ func (w *TaskWorkflow) TaskDependencyEvidenceVisibility(ctx context.Context, q s
 	for _, task := range tasks {
 		issues = task.AppendReferenceIssues(issues)
 	}
-	owners, err := dependencyEvidenceIssues(ctx, q, tasks)
-	if err != nil {
+	var owners map[string]string
+	// Visible shows evidence without a known owner, so a hidden owner must be read here and then judged.
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsTaskInputs, func(q store.Queryer) error {
+		var err error
+		owners, err = dependencyEvidenceIssues(ctx, q, tasks)
+		return err
+	}); err != nil {
 		return TaskDependencyEvidenceVisibility{}, err
 	}
 	for _, issue := range owners {

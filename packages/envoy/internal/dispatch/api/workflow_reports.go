@@ -720,7 +720,7 @@ func (s *server) releaseMergerCI(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	workflow, err := readTaskWorkflowForWrite(ctx, write.tx, write.issue)
+	workflow, err := workflowstore.ReadTaskWorkflowAs(ctx, write.tx, store.OwnerReadsTaskWorkflow, write.issue)
 	if err != nil {
 		return err
 	}

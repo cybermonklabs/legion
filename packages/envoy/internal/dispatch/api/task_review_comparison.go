@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -63,7 +64,7 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 		if err := taskSourceScope(ctx, tx, write.writer, write.issue); err != nil {
 			return err
 		}
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.issue)
+		workflow, err := workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, write.issue)
 		if err != nil {
 			return err
 		}

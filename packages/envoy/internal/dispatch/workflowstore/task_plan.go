@@ -409,7 +409,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		if err != nil {
 			return err
 		}
-		workflow, err := ReadTaskWorkflow(ctx, tx, issue)
+		workflow, err := ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, issue)
 		if err != nil {
 			return err
 		}
@@ -437,7 +437,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 	for _, key := range cancelled {
 		reopening[key] = true
 	}
-	workflow, err := ReadTaskWorkflow(ctx, tx, issue)
+	workflow, err := ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, issue)
 	if err != nil {
 		return nil, err
 	}

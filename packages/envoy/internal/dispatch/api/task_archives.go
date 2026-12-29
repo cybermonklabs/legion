@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -96,7 +97,7 @@ func (s *server) guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string,
 }
 
 func (s *server) guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, reasons map[string]string, verified map[string]workflowstore.TaskArchive) error {
-	workflow, err := readTaskWorkflowForWrite(ctx, tx, issue)
+	workflow, err := workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, issue)
 	if err != nil {
 		return err
 	}

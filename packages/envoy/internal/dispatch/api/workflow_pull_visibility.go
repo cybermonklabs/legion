@@ -29,8 +29,12 @@ func (s *server) workflowPullCut(ctx context.Context, q store.Queryer, reader mo
 	if err != nil {
 		return workflowstore.PullCut{}, nil, err
 	}
-	observations, err := workflow.ReadAnswerPullObservations(ctx, q, extra...)
-	if err != nil {
+	var observations []workflowstore.PullCutObservation
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsTaskWorkflow, func(q store.Queryer) error {
+		var err error
+		observations, err = workflow.ReadAnswerPullObservations(ctx, q, extra...)
+		return err
+	}); err != nil {
 		return workflowstore.PullCut{}, nil, err
 	}
 	var pulls []workflowstore.PullReference
@@ -90,8 +94,12 @@ func workflowDaemonReader(ctx context.Context, q store.Queryer, writer issueWrit
 		}
 	}
 	if writer.provesProjectDaemon(writer.callerProject) {
-		imported, err := workflow.ReadImportedPulls(ctx, q, writer.callerProject)
-		if err != nil {
+		var imported workflowstore.ImportedPulls
+		if err := store.AsOwnerIn(ctx, q, store.OwnerReadsTaskWorkflow, func(q store.Queryer) error {
+			var err error
+			imported, err = workflow.ReadImportedPulls(ctx, q, writer.callerProject)
+			return err
+		}); err != nil {
 			return cut, nil, err
 		}
 		cut = cut.ForImporter(imported).ForTeam(workflow.Attempts, writer.callerProject)
@@ -230,7 +238,7 @@ func answerPullObservations(answer any) []workflowstore.PullCutObservation {
 func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer issueWriter, issue, attempt string, answer any) (any, error) {
 	reader, _ := viewerFrom(ctx)
 	cut, workflow, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) {
-		return readTaskWorkflowForWrite(ctx, q, issue)
+		return workflowstore.ReadTaskWorkflowAs(ctx, q, store.OwnerReadsTaskWorkflow, issue)
 	}, answerPullObservations(answer)...)
 	if err != nil || cut.Empty() {
 		return answer, err
@@ -349,8 +357,4 @@ func (s *server) taskDependencyMatcher(ctx context.Context, q store.Queryer, wor
 	return workflowstore.WithDependencyInputMatcher(ctx, func(full, sent []report.TaskDependencyResult, replay bool) bool {
 		return cut.MatchesDependencyEcho(full, sent, replay, restricted, visibility.Visible)
 	}), nil
-}
-
-func readTaskWorkflowForWrite(ctx context.Context, q store.Queryer, issue string) (*workflowstore.TaskWorkflow, error) {
-	return workflowstore.ReadTaskWorkflow(ctx, q, issue)
 }

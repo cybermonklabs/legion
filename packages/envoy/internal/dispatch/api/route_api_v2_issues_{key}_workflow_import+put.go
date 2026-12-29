@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -134,7 +135,7 @@ func (s *server) settleImportedRunReports(ctx context.Context, tx pgx.Tx, writer
 	if len(imported) == 0 {
 		return nil
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	workflow, err := workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, issue)
 	if err != nil {
 		return err
 	}

@@ -163,7 +163,7 @@ func (m *messageRelay) validateFixFinding(ctx context.Context, target ResolvedMe
 	}
 	var assigned bool
 	err := pgx.BeginTxFunc(ctx, m.s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *m.message.IssueKey)
+		workflow, err := workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, *m.message.IssueKey)
 		if err != nil || !workflow.Open {
 			return err
 		}

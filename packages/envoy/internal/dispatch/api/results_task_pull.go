@@ -31,7 +31,7 @@ func (s *server) taskAgentPullRepository(ctx context.Context, q store.Queryer, i
 	}
 	reader, _ := viewerFrom(ctx)
 	cut, workflow, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) {
-		return workflowstore.ReadTaskWorkflow(ctx, q, issue)
+		return workflowstore.ReadTaskWorkflowAs(ctx, q, store.OwnerReadsTaskWorkflow, issue)
 	})
 	if err != nil || cut.Empty() {
 		return "", err

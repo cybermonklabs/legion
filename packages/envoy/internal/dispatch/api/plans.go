@@ -1002,7 +1002,7 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 }
 
 func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) (model.PlanRecord, error) {
-	workflow, err := readTaskWorkflowForWrite(ctx, tx, selected.Issue)
+	workflow, err := workflowstore.ReadTaskWorkflowAs(ctx, tx, store.OwnerReadsTaskWorkflow, selected.Issue)
 	if err != nil {
 		return model.PlanRecord{}, err
 	}

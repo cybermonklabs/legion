@@ -226,6 +226,17 @@ func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*Task
 	return readTaskWorkflow(ctx, q, issue, nil)
 }
 
+// ReadTaskWorkflowAs is ReadTaskWorkflow with the rows that rule lets its caller read.
+func ReadTaskWorkflowAs(ctx context.Context, q store.Queryer, rule store.OwnerRule, issue string) (*TaskWorkflow, error) {
+	var workflow *TaskWorkflow
+	err := store.AsOwnerIn(ctx, q, rule, func(q store.Queryer) error {
+		var err error
+		workflow, err = ReadTaskWorkflow(ctx, q, issue)
+		return err
+	})
+	return workflow, err
+}
+
 func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answers map[MergeInclusion]bool) (*TaskWorkflow, error) {
 	var recordInclusions func(*TaskWorkflow) error
 	if len(answers) != 0 {
@@ -266,14 +277,16 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 		if err := w.readMergeInclusions(ctx, q); err != nil {
 			return nil, err
 		}
-		if err := w.ResolveDependencies(ctx, q); err != nil {
-			return nil, err
-		}
-		if w.dependencies == nil {
-			w.dependencies = make(map[string]resolvedTaskDependencies)
-		}
-		w.derive()
-		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
+		if err := store.AsOwnerIn(ctx, q, store.OwnerReadsTaskInputs, func(q store.Queryer) error {
+			if err := w.ResolveDependencies(ctx, q); err != nil {
+				return err
+			}
+			if w.dependencies == nil {
+				w.dependencies = make(map[string]resolvedTaskDependencies)
+			}
+			w.derive()
+			return w.readSelectedDeliveryReadiness(ctx, q)
+		}); err != nil {
 			return nil, err
 		}
 	}

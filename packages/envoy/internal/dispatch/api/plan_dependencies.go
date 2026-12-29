@@ -208,7 +208,12 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 }
 
 func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, caller string, plan *workflowstore.Plan) error {
-	cycle, err := workflowstore.NewDependencyGraph(tx).PlanCycle(ctx, plan)
+	var cycle []workflowstore.DependencyNode
+	err := store.AsOwnerIn(ctx, tx, store.OwnerReadsPlanGraph, func(q store.Queryer) error {
+		var err error
+		cycle, err = workflowstore.NewDependencyGraph(q).PlanCycle(ctx, plan)
+		return err
+	})
 	if err != nil || len(cycle) == 0 {
 		return err
 	}
@@ -296,8 +301,12 @@ func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.
 	if len(removed) == 0 {
 		return nil, nil
 	}
-	plans, err := workflowstore.DependentTaskPlans(ctx, tx, previous.Issue)
-	if err != nil {
+	var plans []workflowstore.Plan
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsPlanGraph, func(q store.Queryer) error {
+		var err error
+		plans, err = workflowstore.DependentTaskPlans(ctx, q, previous.Issue)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	waiting := make(removedTaskWaits)
