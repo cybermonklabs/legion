@@ -30,6 +30,9 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * that its decoder refuses.
  */
 export const ROLE_CALL_PROTOCOL = 1;
+/** The header of every call that states what its caller may see, as `encodeRoleRequestAuthority`
+ *  writes it. A call without it is answered `unavailable`, like one that cannot be read. */
+export const ROLE_AUTHORITY_HEADER = "Envoy-Role-Authority";
 export const ROLE_CLAIM_MODES = ["soft", "hard"] as const;
 export type RoleClaimMode = (typeof ROLE_CLAIM_MODES)[number];
 export const ROLE_CLAIM_RESULTS = ["held", "refused", "unavailable"] as const;
