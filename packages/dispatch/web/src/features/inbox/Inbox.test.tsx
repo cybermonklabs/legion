@@ -3457,7 +3457,7 @@ test("a refused Assign to me keeps its row under the Unassigned filter, with the
     await screen.findByText("Orphan question?");
     await user.click(screen.getByRole("button", { name: "Assign CORE-3 to me" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Assign CORE-3 to me" })).toHaveTextContent(
+      expect(screen.getByRole("button", { name: "Assigning CORE-3 to you…" })).toHaveTextContent(
         "Assigning…"
       )
     );

@@ -314,7 +314,10 @@ export function onChangeAnswer(): boolean {
 }
 
 export function mockIssueReads() {
-  return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
+  return spyOn(api, "getIssue").mockResolvedValue({
+    assignee: null,
+    closed_at: null,
+  } as unknown as IssueDetails);
 }
 
 function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
