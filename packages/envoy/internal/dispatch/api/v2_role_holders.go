@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
@@ -30,20 +33,25 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 
 func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
-	tx, err := s.begin(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
-	var held bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-		return false, zero, fmt.Errorf("read whether the issue exists: %w", err)
+	var storedSession issueRoleHolderSet
+	read := func(q store.Queryer) error {
+		var found bool
+		if storedSession, found, err = readIssueRoleHolderSet(ctx, q, key); err == nil && !found {
+			err = errorf(apicode.IssueNotFound, "no issue %s", key)
+		}
+		return err
 	}
-	if !held {
-		return false, zero, errorf(apicode.IssueNotFound, "no issue %s", key)
+	if admittedIssueWriteProject(ctx) == "" {
+		err = read(tx)
+	} else {
+		err = store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, read)
 	}
-	storedSession, found, err := readIssueRoleHolderSet(ctx, tx, key)
-	if err != nil || !found {
+	if err != nil {
 		return false, zero, err
 	}
 	if !putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") {

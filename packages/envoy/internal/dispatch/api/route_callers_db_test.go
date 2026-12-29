@@ -53,6 +53,8 @@ const (
 		"row security answers an issue that the caller does not see as a missing one"
 	decisionLimitedMember = "decided difference in R1 of dispatch://INFRA-10018/spec#b-r1: " +
 		"a limited member reads the issues of the projects it sees"
+	decisionSessionOfAnotherPerson = "decided difference at dispatch://INFRA-3905/comment/6bb1fdba-62f7-4d72-aa11-0959c8916838: " +
+		"a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person"
 )
 
 type callerOutcome struct {
@@ -130,6 +132,11 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	case "none-unkeyed":
 		if keyed, ok := base("none"); ok && keyed.Status == http.StatusUnauthorized && keyed.reply() != want.reply() {
 			return decisionUnkeyed, want.reply().refusedAs(keyed.reply()), true
+		}
+	case "personal-noscope":
+		refused := got.status == http.StatusForbidden && got.code == mount.codeName(apicode.ActorSessionMismatch)
+		if refused && want.Status == http.StatusOK && slices.Contains(callerSessionAnswersMounts, mount.name()) {
+			return decisionSessionOfAnotherPerson, want.reply().refusedAs(got), true
 		}
 	}
 	if rule.Kind == CallerResultSupersession {
