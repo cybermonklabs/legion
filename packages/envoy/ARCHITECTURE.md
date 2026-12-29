@@ -278,6 +278,12 @@ The three share one module, which pins their dependency versions, and one image;
   None of them grants `EXECUTE` to `PUBLIC`, so no other role calls one with its owner's rights.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
+- The triggers that keep agent activity, the stored roster and unread counts enter with their source tables' owner's rights, so a writer's row security cannot reduce a whole-source value.
+  Their helpers inherit that identity; only the trigger entry points have `SECURITY DEFINER`, a fixed `pg_catalog, public, pg_temp` search path and no `PUBLIC` execution.
+  The four connection-local debt tables must belong to that effective owner before a helper touches them, even when a caller sets the transaction flags, because a caller-owned temporary table can run its own trigger.
+  A deferred settlement with no owed value returns without inspecting the temporary tables.
+  Release and boot fills use the migration login, which owns the source tables.
+
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
   Every event of a member issue writes the three on each of its rows.
   If an index covered one, no such update would be heap-only, and each index of the table whose predicate the new row meets, that one included, would take an entry at each event.
