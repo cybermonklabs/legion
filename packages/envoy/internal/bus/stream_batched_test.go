@@ -122,6 +122,24 @@ func TestAnUpdateOfTheStreamKeepsAllowBatched(t *testing.T) {
 	}
 }
 
+func TestTheOperatorsUpdateKeepsAllowBatched(t *testing.T) {
+	t.Parallel()
+	_, conn, js := ownServer(t)
+	if _, err := EnsureNotificationStream(answeredStart(t), conn, js, NotificationStreamConfig(1, 0, false)); err != nil {
+		t.Fatalf("make the stream as the operator does: %v", err)
+	}
+	setStreamAllowsBatches(t, conn, true)
+
+	if _, err := EnsureNotificationStream(answeredStart(t), conn, js, NotificationStreamConfig(1, keeperByteLimit, false)); err != nil {
+		t.Fatalf("raise the stream's byte limit as the operator does: %v", err)
+	}
+
+	served := requireAllowsBatches(t, conn, "the operator's raise of the byte limit", true)
+	if served.MaxBytes != keeperByteLimit {
+		t.Fatalf("the stream's byte limit is %d after the operator's raise, want %d", served.MaxBytes, keeperByteLimit)
+	}
+}
+
 func TestTheKeeperKeepsAllowBatched(t *testing.T) {
 	t.Parallel()
 	url, conn, _ := ownServer(t)
