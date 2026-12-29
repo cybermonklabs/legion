@@ -122,11 +122,11 @@ function internalCostKeys(value: unknown): string[] {
   return found;
 }
 
-for (const [stored, usd, rate] of [
-  [0.0000005, 0.000001, 20_000_000],
-  [-0.0000005, -0.000001, -20_000_000],
-  [0.000001, 0.000001, 20_000_000],
-  [8_589_934_592, null, null],
+for (const [stored, usd, rate, cause] of [
+  [0.0000005, 0.000001, 20_000_000, null],
+  [-0.0000005, null, null, "a negative model cost in the source"],
+  [0.000001, 0.000001, 20_000_000, null],
+  [8_589_934_592, null, null, "8,589,934,592"],
 ] as const) {
   test(`the Experiment item, the native comparison and the public comparison agree on a stored cost of ${stored} USD`, async () => {
     using model = costModel(stored);
@@ -137,23 +137,37 @@ for (const [stored, usd, rate] of [
     );
     const shown = [usd, usd, 0, 0, 0];
 
-    for (const [index, selection] of [before, after].entries()) {
-      const items = windowsOf(selection).map((window) => readItem(model, window).cost);
-      expect(items.map((cost) => cost?.usd)).toEqual(shown);
-      expect(shownUsd(native, index)).toEqual(shown);
-      expect(shownUsd(published, index)).toEqual(shown);
-      if (usd === null) {
-        expect(items[0]?.usdReason).toContain("8,589,934,592");
-        expect(native.selections[index]?.usd_reason).toContain("8,589,934,592");
-        expect(native.selections[index]?.periods[0]?.usd_reason).toContain("8,589,934,592");
+    const itemReasons = [before, after].map((selection) => {
+      const windows = windowsOf(selection).map(({ from, to }) =>
+        nativeRead(model, selection.ref, from, to)
+      );
+      expect(windows.map(({ item }) => item.cost?.usd)).toEqual(shown);
+      if (cause !== null) {
+        for (const { item, canonicalCost } of windows.slice(0, 2)) {
+          expect(item.tools.state).toBe("costed");
+          expect(canonicalCost.micros).toBeNull();
+          expect(canonicalCost.reason).toContain(cause);
+          expect(item.cost?.usdReason).toBe(canonicalCost.reason);
+        }
       }
-    }
+      return windows.map(({ item }) => item.cost?.usdReason ?? null);
+    });
     for (const answer of [native, published]) {
+      for (const [index, [whole, ...periods]] of itemReasons.entries()) {
+        expect(shownUsd(answer, index)).toEqual(shown);
+        expect(answer.selections[index]?.usd_reason).toBe(whole);
+        expect(answer.selections[index]?.periods.map((period) => period.usd_reason)).toEqual(
+          periods
+        );
+      }
       const measure = proofsPerDollar(answer);
       expect([measure?.baseline, measure?.compared]).toEqual([rate, rate]);
       if (rate === null) {
-        expect(measure?.baseline_reason).toContain("8,589,934,592");
-        expect(measure?.compared_reason).toContain("8,589,934,592");
+        expect(measure).toMatchObject({
+          baseline_reason: itemReasons[0]?.[0],
+          compared_reason: itemReasons[1]?.[0],
+          reason: itemReasons[0]?.[0],
+        });
       } else {
         expect([measure?.baseline_reason, measure?.compared_reason]).toEqual([null, null]);
       }
@@ -203,16 +217,19 @@ test("the native comparison gives the native read's cost reason after the calls 
   expect(internalCostKeys(answer)).toEqual([]);
 });
 
-test("the native comparison keeps a different route reason after the native read's cost reason", async () => {
+test("the native comparison omits a different public cost reason and keeps the calls coverage reason", async () => {
   using model = proofModel();
+  const { item, canonicalCost } = nativeRead(model, before.ref, before.from, before.to);
+  expect(item.sources.calls.observedAt).toBeNull();
+  expect(item.sources.calls.reason).toBeTruthy();
+  expect(canonicalCost.reason).toBeTruthy();
+  const expected = `The model calls are never read: ${item.sources.calls.reason}. ${canonicalCost.reason}`;
   const answer = await readComparison(async (ref, from, to) => {
     const numbers = await nativeItems(model)(ref, from, to);
     return { ...numbers, cost: { ...numbers.cost, usd_unknown: "ROUTE-COST-REASON" } };
   }, request);
   const rate = proofsPerDollar(answer);
 
-  for (const reason of [answer.selections[0].usd_reason, rate?.baseline_reason]) {
-    expectInOrder(reason, "model calls are never read", "not read yet for this window");
-    expectInOrder(reason, "not read yet for this window", "ROUTE-COST-REASON");
-  }
+  expect(answer.selections[0].usd_reason).toBe(expected);
+  expect(rate?.baseline_reason).toBe(expected);
 });

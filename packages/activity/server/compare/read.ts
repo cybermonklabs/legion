@@ -109,8 +109,8 @@ export interface ItemNumbers {
     usd_decimal?: string;
     /**
      * The cost as the native Experiment read computed it, from a reader in the same process. The
-     * item route never sends it. With it, the measures use its micro-dollars, or its reason and
-     * then `usd_unknown` when that differs, and the answer shows `usd` as given.
+     * item route never sends it. The measures use its micro-dollars or its reason, and the answer
+     * shows `usd` as given.
      */
     canonical?: NativeCost;
   };
@@ -278,15 +278,14 @@ function joined(reasons: (string | null)[]): string | null {
 
 /**
  * One window of the item answer, read once: its numbers for the measures and its numbers as the
- * answer shows them. The cost is rounded once for display and comparison; a cost that the native
- * Experiment read computed is compared as that read gives it, its reason first and then the route's
- * reason when that differs, and shown as the route gives it. Other numbers stay as read when they
- * are finite. An unknown number is null with
- * the reason the item route gives (a fixed text when the route gives none, or an empty one, so that
- * no null number goes without a reason), and with the short read of its source: the session records
- * give the agent time open, the parts, the tools and each role's work; the model calls the cost;
- * and the merge facts the delivered proofs. Each part of `requiredParts` is there, and each other
- * part that the route gives as its own member. A note of the item route beside a known number is
+ * answer shows them. The cost is rounded once for display and comparison. The native Experiment
+ * read supplies the amount for the measures or the reason it is unknown. The comparison shows
+ * that cost as the item route gives it. Other finite numbers stay as read. An unknown number is
+ * null with the item's reason, or a fixed explanation when the item gives no reason.
+ * The comparison also gives a reason when a source was read short. Session records give agent
+ * time open, the parts, the tools and each role's work. Model calls give the cost. Merge facts
+ * give the delivered proofs. Each part of `requiredParts` is there, and each other part that the
+ * route gives as its own member. A note of the item route beside a known number is
  * not its reason; the answer still shows the agent time's note in `open_ms_unknown`, as the route
  * sends it. Each tool number that is not a finite number is null, never 0: a null `ms` or `starts`
  * makes the tool list unknown, and a class's unknown tool work leaves the classes' sum unknown, so
@@ -345,9 +344,7 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
       ? canonicalCost(usd.value, cost.usd_decimal)
       : undefined;
   const measuredUsd: RouteNumber =
-    native !== undefined && native.micros === null
-      ? { value: null, unknown: joined([native.reason, given(cost.usd_unknown)]) ?? native.reason }
-      : usd;
+    native !== undefined && native.micros === null ? { value: null, unknown: native.reason } : usd;
   const measured: WindowNumbers = {
     from,
     to,
