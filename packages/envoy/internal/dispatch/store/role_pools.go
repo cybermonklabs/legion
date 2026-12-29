@@ -65,7 +65,7 @@ var poolTable = [poolKindCount]PoolRow{
 	healthRetirement:          {"health retirement", roles.All, false, "", healthRetirementAllowance, 0, "", "", ""},
 	registryPool:              {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "", "dispatch-registry"},
 	horizonPool:               {"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", horizonPoolSize, 1, "horizon", "event_horizon", "dispatch-horizon"},
-	eventWakesPool:            {"event wakes", roles.Set(roles.API | roles.Worker), false, "", eventWakesPoolSize, 0, "eventWakes", "", "dispatch-event-wakes"},
+	eventWakesPool:            {"event wakes", roles.All, false, "", eventWakesPoolSize, 0, "eventWakes", "", "dispatch-event-wakes"},
 	roomsPool:                 {"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", RoomsPoolSize, 1, "rooms", "rooms", roomsApplicationName},
 	roomAppendsPool:           {"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", roomAppendsPoolSize, 1, "roomAppends", "room_appends", roomAppendsApplicationName},
 	compactionPool:            {"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", compactionPoolSize, 1, "compaction", "compaction", compactionApplicationName},

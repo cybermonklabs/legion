@@ -7,11 +7,10 @@ title: Background loops
 Do not block in a handler or callback of a process's shared PostgreSQL listener.
 The goroutine that runs them also reads and pings the listener's connection, so a wait in a handler or in the callback of a new connection delays every notification on every channel of that listener, and a long wait holds off the ping that finds a half-open connection.
 
-Each process with the `api` or `worker` role reads every 50 ms how far the event log has come, and wakes its own readers of the log.
+Each process reads every 50 ms how far the event log has come, and wakes its own readers of the log.
 A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
 Register a new reader of the log on the process's shared listener for `events.LogChannel`, which that wake signals, instead of giving it a timer or a listener of its own.
 The wake also repeats with nothing new to read, for as long as an open write holds the log back or the search queue holds a row, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
-A process with the `rooms` role alone has no reader of the log, so it makes no such read.
 A read that says whether an open write still holds the log back costs PostgreSQL several times what the plain read does, so once a write has held it back for 250 ms, the process makes it every 250 ms only.
 
 A transaction takes an event's id before it commits, so events do not become visible in the order of their ids.

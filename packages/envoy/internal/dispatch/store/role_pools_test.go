@@ -92,29 +92,25 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	for _, tc := range []struct {
 		set          roles.Set
 		leaseCallers int
+		connections  int
 	}{
-		{roles.Of(roles.API), 3},
-		{roles.Of(roles.Rooms), 0},
-		{roles.Of(roles.Worker), 44},
-		{roles.Of(roles.API, roles.Rooms), 3},
-		{roles.Of(roles.API, roles.Worker), 47},
-		{roles.Of(roles.Rooms, roles.Worker), 44},
-		{roles.All, 47},
+		{roles.Of(roles.API), 3, 81},
+		{roles.Of(roles.Rooms), 0, 71},
+		{roles.Of(roles.Worker), 44, 135},
+		{roles.Of(roles.API, roles.Rooms), 3, 81},
+		{roles.Of(roles.API, roles.Worker), 47, 139},
+		{roles.Of(roles.Rooms, roles.Worker), 44, 135},
+		{roles.All, 47, 139},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
 				t.Errorf("LeaseCallersFor = %d, want %d", got, tc.leaseCallers)
 			}
-			connections := tc.leaseCallers
-			for _, row := range PoolTable() {
-				if tc.set&row.Roles != 0 && row.Field != "leases" {
-					connections += row.Default
-				}
-			}
+			connections := tc.connections
 			defaults := DefaultPoolSizes(tc.set)
 			for _, sizes := range []PoolSizes{{}, defaults} {
 				if got := ConnectionsFor(tc.set, sizes); got != connections {
-					t.Errorf("ConnectionsFor = %d, want the %d of its rows", got, connections)
+					t.Errorf("ConnectionsFor = %d, want %d", got, connections)
 				}
 			}
 			for _, change := range []struct {
@@ -346,8 +342,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = roomsPool.Horizon()
 	checkOutsideRoles(t, err, "event horizon", rooms)
 	checkListenerOutsideRoles(t, roomsPool, RelayListenerApplicationName, "listener: event relay", rooms)
-	_, err = roomsPool.EventWakes()
-	checkOutsideRoles(t, err, "event wakes", rooms)
+	openTestPool(t, roomsPool.EventWakes)
 
 	apiPool.Close()
 	if _, err := apiPool.Leases(); !errors.Is(err, ErrPoolClosed) {

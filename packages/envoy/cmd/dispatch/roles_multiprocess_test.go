@@ -144,12 +144,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
 			allowed[name] = true
 		}
-		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", docs.ListenerApplicationPrefix+id)
+		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", tags[i]+"/dispatch-event-wakes", docs.ListenerApplicationPrefix+id)
 		if setting.set&workerRole != 0 {
 			required = append(required, tags[i]+"/dispatch-relay")
-		}
-		if setting.set&(apiRole|workerRole) != 0 {
-			required = append(required, tags[i]+"/dispatch-event-wakes")
 		}
 		delete(fields, "process")
 		switch setting.value {

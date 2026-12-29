@@ -1321,7 +1321,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
 | Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` | `dispatch-horizon` |
-| Event wakes | `api`, `worker` | 1 | — | — | `dispatch-event-wakes` |
+| Event wakes | Every role | 1 | — | — | `dispatch-event-wakes` |
 | Rooms | Every role | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
 | Room appends | Every role | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
 | Compaction | Every role | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
@@ -1344,7 +1344,7 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
-| `rooms` | 70 | 0 |
+| `rooms` | 71 | 0 |
 | `worker` or `rooms,worker` | 135 | 44 |
 | `api,worker` or `all` | 139 | 47 |
 
