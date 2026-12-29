@@ -1028,6 +1028,7 @@ go_test(
         "production_terms_rows_test.go",
         "production_terms_test.go",
         "profile_server_test.go",
+        "project_agent_subject_test.go",
         "prompt_reconnect_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",

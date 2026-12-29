@@ -152,6 +152,7 @@ describe("envoy OMP extension", () => {
         frames: [],
         kind: "history",
         session_id: session,
+        transcriptSources: { kind: "incomplete", sessions: [] },
         v: 1,
       });
       expect(branchReads).toBe(readsAfterReplay);
@@ -176,6 +177,7 @@ describe("envoy OMP extension", () => {
         ],
         kind: "history",
         session_id: session,
+        transcriptSources: { kind: "incomplete", sessions: [] },
         v: 1,
       });
       expect(historyBodyReads).toBe(1);

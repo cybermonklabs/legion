@@ -678,13 +678,7 @@ go_module_cache_repository = use_repo_rule("//bazel/go:module_cache.bzl", "go_mo
 
 go_module_cache_repository(
     name = "legion_release_modules",
-    module = "packages/daemon",
-    module_files = ["@@//:go_work"],
-    packages = [
-        "./cmd/legion",
-        "./cmd/legiond",
-    ],
+    build_file = "//bazel/go:legion_release_modules.BUILD",
     platform_key = "legion",
     platform_manifest = "//:.github/go-release-targets.json",
-    skeleton = "@@//packages/daemon/cmd/legion:release_import_skeleton",
 )
