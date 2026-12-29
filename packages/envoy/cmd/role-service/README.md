@@ -152,6 +152,10 @@ Each group's record (`roles.Group`) names a side:
 
 A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
 
+A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves the role.
+While its group moves, has no record or still has `started_at`, no message ends: its copy can lie on both sides then.
+The end comes with the first pass after that.
+
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
 `holders` lists the roles of the groups that this service serves, and hears `unavailable` while one of the two records is missing.

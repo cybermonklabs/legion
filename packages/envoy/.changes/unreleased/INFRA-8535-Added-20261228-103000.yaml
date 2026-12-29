@@ -7,7 +7,9 @@ body: |-
   have seen in the old bucket. For 30 seconds after the noted time a claim of a role without a lease hears
   `unavailable`, so that its epoch is above every old one. It does not follow an older record of a group either:
   whoever makes `envoy_role_groups` again writes both records with `restored_at` at that time. The guide of
-  the role service says what to do ("An older lease", "An older record of a group").
+  the role service says what to do ("An older lease", "An older record of a group"). A message that the service
+  holds for a role that a listener serves ends after 72 hours too, and its sender is told. While a move of the
+  group is not finished, no message ends.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-8535

@@ -212,6 +212,36 @@ func TestAGapLosesNoOtherWriteOfTheLease(t *testing.T) {
 	}
 }
 
+func TestAnOldMessageEndsWhereTheListenerServes(t *testing.T) {
+	s := plainScene(t)
+	s.send(sender, "m-1", nil)
+	s.world.Pass(72 * time.Hour)
+	began := s.world.Now()
+	for _, row := range []struct {
+		what         string
+		group        roleservice.Group
+		copies, told int
+	}{
+		{"nobody serves", roleservice.Group{}, 1, 0},
+		{"the group moves", roleservice.Group{Side: roleservice.SideMoving, StartedAt: began}, 1, 0},
+		{"the service serves, and the move is not finished", roleservice.Group{Side: roleservice.SideService, StartedAt: began}, 1, 0},
+		{"a listener serves, and the move is not finished", roleservice.Group{Side: roleservice.SideListener, StartedAt: began}, 1, 0},
+		{"a listener serves", roleservice.Group{Side: roleservice.SideListener}, 0, 1},
+		{"the next pass", roleservice.Group{Side: roleservice.SideListener}, 0, 1},
+	} {
+		s.world.Serve(roleservice.Groups{Small: row.group, Rest: row.group})
+		if err := s.world.Engine().Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if copies, told := waiting(t, s), len(notices(s)); copies != row.copies || told != row.told {
+			t.Errorf("%s: %d copies are left and the sender heard %d times, want %d and %d", row.what, copies, told, row.copies, row.told)
+		}
+	}
+	if lease, err := s.world.Leases.Read(t.Context(), "ACME.reviewer"); err != nil || lease.Found {
+		t.Errorf("the end wrote the lease %+v (%v)", lease, err)
+	}
+}
+
 func TestTheSenderOfATextThatThisReleaseRefusesIsTold(t *testing.T) {
 	s := plainScene(t)
 	s.send(sender, "m-1", nil)

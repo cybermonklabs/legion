@@ -520,6 +520,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So each process remembers the newest good lease of each role that it has read or written, over all its connections (`rolestore.Seen`), and an older one is unknown.
   A deletion leaves nothing behind, so a lease that is not there any more counts as deleted only if the last one that was seen shows that it may be (`rolelease.Lease.MayBeGone`).
   It remembers the newest record of each group too (`roles.GroupMemory`), and follows an older one only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
+  A new process has nothing to compare, so it can store a message for a role that a listener serves: an old message ends there too, and its sender is told.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.

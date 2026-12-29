@@ -52,7 +52,7 @@ func (s *scene) everyAct() (string, error) {
 const allDone = "held lease delivered page done done; 1 copies left, 1 senders told, 1 sends charged"
 
 func TestOnlyTheSideThatServesDecides(t *testing.T) {
-	const listeners = "unavailable listener listener unavailable unavailable unavailable; 2 copies left, 0 senders told, 0 sends charged"
+	const listeners = "unavailable listener listener unavailable unavailable unavailable; 1 copies left, 1 senders told, 0 sends charged"
 	const nobodys = "unavailable unavailable unavailable unavailable unavailable unavailable; 2 copies left, 0 senders told, 0 sends charged"
 	side := func(side roleservice.Side) roleservice.Group { return roleservice.Group{Side: side} }
 	service, listener := side(roleservice.SideService), side(roleservice.SideListener)
