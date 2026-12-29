@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
+load("@rules_go//go:def.bzl", "nogo")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files", "go_test")  # keep
@@ -46,7 +46,6 @@ exports_files(
 
 exports_files(
     [
-        "go-vet-tool.sh",
         "go_build_tags.py",
         "go_name_lists.py",
     ],
@@ -188,7 +187,6 @@ sh_test(
     data = [
         "shard-partition-check.sh",
         ":shard_fixture_test_inner",
-        ":test_files",
     ],
 )
 

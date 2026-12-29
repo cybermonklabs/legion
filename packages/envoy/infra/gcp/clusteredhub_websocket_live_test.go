@@ -82,11 +82,7 @@ func websocketServer(t *testing.T, auth string, ws map[string]any, certDir strin
 	for _, configureOptions := range configure {
 		configureOptions(opts)
 	}
-	server, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go server.Start()
-	t.Cleanup(func() { server.Shutdown(); server.WaitForShutdown() })
-	require.True(t, server.ReadyForConnections(testwait.UntilGiveUp(t)), "NATS did not start")
+	server, _ := testnats.StartOptions(t, opts)
 	return server
 }
 

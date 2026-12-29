@@ -17,8 +17,8 @@ Run attributes belong to the public test; the inner also keeps the original user
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
 A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`.
 When `data` is omitted, a part takes the data of its base Go test.
-Explicit `data` replaces it and adds the package's `test_files`, unless `package_test_files = False`.
-Only a non-shared part can replace runfiles from the inner binary.
+Explicit `data` replaces the base's data for a non-shared part or tagged test.
+A shared part runs the base's executable and can add to its runfiles, not replace them.
 Tool activation is per target; each part runs only the tools it names.
 `go_test_by_hand(name, of, tests)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read a database or a server that the shell's environment names, which no input of a test target declares.
 It declares no test target: `<name>_binary` is a `go_test_binary` built from the sources, dependencies, data, `x_defs`, `gc_goopts` and `gotags` of `of`, or of `<of>_inner` where `of` is an `sh_test`, `service_test` or `timed_service_test` whose inner is tagged `ci-inner`, and `name` is an `sh_binary` that runs it with `-test.paniconexit0 -test.v -test.run` and `anchored(tests)`.
@@ -90,12 +90,20 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum` or a module of `TIDY_MODULES_OUTSIDE_WORK`.
   Pull-request CI runs this medium test separately when the affected-target selection includes it.
   An edit below a file's imports does not invalidate its result.
-  It and `go` both set the proxy's variable, so a target names one of them.
+  A target names one source for Go modules.
   `TIDY_MODULES_OUTSIDE_WORK` is a list because Bazel must know the checksum test's and the proxy's input files before any action runs, so the contents of a `go.mod` cannot choose them.
   `bazel test //bazel/go:check_go_modules_listed` keeps that list true to the `go.mod` files.
   It reads each `go.mod` of `//:tree` outside `go.work` and outside a `testdata` directory with `go mod edit -json`, and prints it with the class it derives and the `replace` lines it derives that class from.
   A module that replaces a module with a local directory must be in the list, because a change to that directory can change what `go mod tidy` writes for it; a module in the list must have such a `replace`.
   It also fails on a listed module with no `go.mod`, a module listed twice, a module of `go.work` in the list, and when it finds no `go.mod`.
+
+- `go_legion_release` gives listings a kept module cache through `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`).
+  The wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the declared cache, so a listing fails without a fetch if a module is absent.
+  The tree holds what `go list -deps` of `./cmd/legion` and `./cmd/legiond` in `packages/daemon` reads on each platform in `.github/go-release-targets.json`.
+  One build action makes it over `@go_module_proxy//:proxy` and `//packages/daemon/cmd/legion:release_import_skeleton`, so an edit below a file's imports leaves it as it was, and the action fails unless each listing over the kept tree, read-only and with `GOPROXY=off`, prints what it printed over the full module cache.
+  `legion_dependencies_<os>_<arch>_test` and `legiond_test` name it.
+  A target that names it alongside `go` or `go_module_graph` fails analysis because both tools set the same module input variable.
+  A sandbox links each file of the tree into the test, and go embeds no link (`cannot embed irregular file`), so the wrapper sets `GOMODCACHE` to the directory that the tree's `legion-module-cache` file resolves to, which holds Bazel's own files; a tree without that file fails the test at once.
 
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
   The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also the packages its target names and its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
