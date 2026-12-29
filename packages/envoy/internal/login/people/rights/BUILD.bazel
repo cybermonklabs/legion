@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rights",
+    srcs = ["view.go"],
+    importpath = "github.com/sjawhar/envoy/internal/login/people/rights",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/accesswire",
+        "//packages/envoy/internal/fold",
+    ],
+)
+
+go_test(
+    name = "rights_test",
+    size = "small",  # keep
+    srcs = ["view_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":rights",
+        "//packages/envoy/accesswire",
+    ],
+)
