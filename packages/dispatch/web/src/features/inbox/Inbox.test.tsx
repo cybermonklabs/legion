@@ -3058,6 +3058,86 @@ test.each([
   }
 );
 
+// Both of Done's reads answer with no row for the filter. Where one of them failed, Done cannot
+// say that nothing matches, since the page it did not read may hold a match.
+test.each([
+  {
+    answers: "empty",
+    dismissed: "empty",
+    line: "Nothing matches these filters",
+    narrows: "project=CORE",
+    says: true,
+  },
+  {
+    answers: "refused",
+    dismissed: "empty",
+    line: "Nothing matches these filters",
+    narrows: "project=CORE",
+    says: false,
+  },
+  {
+    answers: "empty",
+    dismissed: "refused",
+    line: "Nothing matches these filters",
+    narrows: "project=CORE",
+    says: false,
+  },
+  {
+    answers: "empty",
+    dismissed: "empty",
+    line: "Nothing matches this text",
+    narrows: "q=missing",
+    says: true,
+  },
+  {
+    answers: "refused",
+    dismissed: "empty",
+    line: "Nothing matches this text",
+    narrows: "q=missing",
+    says: false,
+  },
+] as const)(
+  "an empty Done narrowed by $narrows says nothing matches only when it read both: answers $answers, dismissed $dismissed",
+  async ({ answers, dismissed, line, narrows, says }) => {
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+      if (dismissed === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
+      if (answers === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return answersPage([]);
+    });
+    const { queryClient, unmount } = renderInbox(`/?show=done&${narrows}`);
+    try {
+      const status = (how: "empty" | "refused") => (how === "refused" ? "error" : "success");
+      await waitFor(() =>
+        expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe(
+          status(dismissed)
+        )
+      );
+      await waitFor(() =>
+        expect(queryClient.getQueryState(myAnswersQuery().queryKey)?.status).toBe(status(answers))
+      );
+      const list = await screen.findByTestId("inbox-list");
+      if (says) {
+        await within(list).findByText(line);
+      } else {
+        await screen.findAllByRole("alert");
+        expect(within(list).queryByText(line)).not.toBeInTheDocument();
+        expect(
+          within(list).queryByRole("button", { name: "Clear filters" })
+        ).not.toBeInTheDocument();
+      }
+    } finally {
+      unmount();
+      listMyAnswers.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
 test("a failed people read says so and leaves the assignee filter working from the address", async () => {
   const user = userEvent.setup();
   const rows = filterRows();

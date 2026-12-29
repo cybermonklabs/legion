@@ -885,7 +885,10 @@ function heldRow(
 
 const NOTHING_MATCHES_FILTERS = "Nothing matches these filters";
 
-/** What the Inbox says when no band has a row. Done with a page still to read says only that
+/** What the Inbox says when no band has a row. Where Done's read of the reader's answers failed it
+ *  says nothing: that failure's line stands over the list, and what the read holds is unknown. (A
+ *  failed read of the dismissed threads draws `ThreadsRefused` in place of this line.) Otherwise,
+ *  Done with a page still to read says only that
  *  nothing in what it has loaded matches, whatever narrowed it: **Show more** stands under the
  *  line, and a match can be on the page behind it. Then typed text comes first: a reader who has
  *  narrowed the list is told why it is empty before anything else is, whatever view, filter or
@@ -908,6 +911,7 @@ function emptyStateMessage({
   agent,
   agentTitle,
   answeredBy,
+  answersFailed,
   credentials,
   fields,
   more,
@@ -920,6 +924,7 @@ function emptyStateMessage({
   agentTitle: string | undefined;
   /** Done's **Answered by**, as `?answered_by=` reads: empty is no narrowing. */
   answeredBy: readonly InboxAnsweredBy[];
+  answersFailed: boolean;
   credentials: CredentialRequests;
   fields: boolean;
   /** Whether Done has another page to read (`InboxThreadRows.showMore`). */
@@ -931,6 +936,7 @@ function emptyStateMessage({
   /** What the search box narrows by, as the list reads it: `searchWords` of the capped `?q=`. */
   words: readonly string[];
 }): string | undefined {
+  if (answersFailed) return undefined;
   if (show === "done" && more) return DONE_WORDS.emptyLoaded;
   if (words.length > 0) return "Nothing matches this text";
   if (show === "done") {
@@ -4793,6 +4799,7 @@ function InboxBody({
       agent,
       agentTitle,
       answeredBy: answeredByChosen,
+      answersFailed: threads.answersError !== undefined,
       credentials,
       fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
       more: threads.showMore !== undefined,

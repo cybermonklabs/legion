@@ -550,6 +550,24 @@ test("an explicit show=inbox survives automatic selection and the next login", a
   }
 });
 
+test("a filtered Done whose answers read failed shows that failure and does not say that nothing matches", async ({
+  browser,
+}) => {
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    await page.route("**/api/v1/me/answers**", (route) =>
+      route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 })
+    );
+    await page.goto("/?show=done&project=KEEP");
+    await expect(page.getByRole("alert")).toContainText("Could not load your answers");
+    await expect(page.getByText("Nothing matches these filters")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): remember a filter that hides the reader's only ask, then open the plain Inbox at two widths.
 test("a remembered filter that hides every row says so at the plain Inbox address, and its Clear filters from the keyboard brings the list back, at 1440 and 390 px", async ({
   browser,
