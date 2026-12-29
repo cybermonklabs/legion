@@ -1,4 +1,5 @@
-import { connect, StringCodec } from "nats";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
 import {
   commandText,
@@ -29,7 +30,7 @@ const origin = new URL(dispatchUrl).origin;
 const caseNames = [
   "open-head",
   "former-head",
-  "no-change",
+  "new-result",
   "test-handoff",
   "test-handoff-unsettled",
   "withheld-row",
@@ -78,7 +79,6 @@ const runDispatch = dispatchRunner({ session, token: agentToken, url: dispatchUr
 
 type Json = Record<string, unknown>;
 
-const codec = StringCodec();
 const nats = await connect({ name: "check-states-publish", servers: natsUrl });
 
 interface Seen {
@@ -98,7 +98,7 @@ const subscription = nats.subscribe(`notifications.dispatch.issue.${issue}.>`);
 void (async () => {
   for await (const message of subscription) {
     try {
-      const envelope = JSON.parse(codec.decode(message.data)) as Json;
+      const envelope = message.json<Json>();
       const event = JSON.parse(String(envelope.payload)) as Json;
       const id = Number(event.id);
       if (seenIDs.has(id)) {
@@ -284,19 +284,17 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
   const eventID = `check-states-publish-pr-${pullRequest}-${fields.action}-${String(fields.head_sha).slice(0, 7)}`;
   nats.publish(
     subject,
-    codec.encode(
-      JSON.stringify({
-        dedupe_key: eventID,
-        event_id: eventID,
-        issued_at: Date.now(),
-        payload: JSON.stringify(payload),
-        payload_summary: subject,
-        source: "github",
-        source_event_id: eventID,
-        topic: subject,
-        trace_id: eventID,
-      })
-    )
+    JSON.stringify({
+      dedupe_key: eventID,
+      event_id: eventID,
+      issued_at: Date.now(),
+      payload: JSON.stringify(payload),
+      payload_summary: subject,
+      source: "github",
+      source_event_id: eventID,
+      topic: subject,
+      trace_id: eventID,
+    })
   );
   await nats.flush();
   return subject;
@@ -353,18 +351,6 @@ function statesBefore(after: number, end: Seen): Seen[] {
 
 function windowText(end: Seen): string {
   return `the ${end.type} envelope (event ${end.id}, arrival ${end.arrival + 1}) that ends the window`;
-}
-
-function checkNoStateEnvelope(after: number, end: Seen, what: string): void {
-  const states = statesBefore(after, end);
-  for (const event of states) note(`envelope: ${stateText(event)}`);
-  if (states.length > 0) {
-    failLater(
-      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, up to ${windowText(end)}, want none: it changes no state`
-    );
-    return;
-  }
-  note(`no check.state_changed envelope of ${issue} came after ${what}, up to ${windowText(end)}`);
 }
 
 async function checkStateEvent(
@@ -593,7 +579,13 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
   const body = (await asSession("GET", issuePath("/results"))) as {
     checks: {
       block_id: string;
-      results?: { id: string; commit_sha: string; verdict: string; retracted?: unknown }[];
+      results?: {
+        id: string;
+        commit_sha: string;
+        verdict: string;
+        created_at: string;
+        retracted?: unknown;
+      }[];
     }[];
   };
   const found = (body.checks.find((block) => block.block_id === check)?.results ?? [])
@@ -601,6 +593,7 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
       (result) =>
         result.commit_sha === commit && result.verdict === verdict && result.retracted == null
     )
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
     .map((result) => result.id);
   if (found.length === 0) {
     throw new Error(`${issue} holds no unretracted ${verdict} of ${check} at ${commit}`);
@@ -673,7 +666,7 @@ await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }
 );
 
 {
-  const manager = await nats.jetstreamManager();
+  const manager = await jetstreamManager(nats);
   const deadline = Date.now() + intakeBindWaitMs;
   let state = "not read";
   for (;;) {
@@ -750,7 +743,7 @@ await runCase("former-head", async () => {
   );
 });
 
-await runCase("no-change", async () => {
+await runCase("new-result", async () => {
   await ensurePushed();
   const yes = wanted("yes", "", ["tester"]);
   const after = seen.length;
@@ -758,19 +751,18 @@ await runCase("no-change", async () => {
   const first = await storedWithEnvelope(after, "k2", H2, yes, "the first pass of k2 at H2");
   const again = seen.length;
   await recordResult("k2", "pass", H2);
-  const what = "the same pass of k2 at H2 again";
-  const stored = await awaitStored("k2", H2, yes, what);
-  checkNoStateEnvelope(again, await sentinel(what), what);
-  if (first !== undefined && stored.event_seq !== first) {
+  const what = "a second pass of k2 at H2, whose result is a new reference";
+  const second = await storedWithEnvelope(again, "k2", H2, yes, what);
+  if (first !== undefined && second !== undefined && second <= first) {
     failLater(
-      `k2 at H2 is stored with event_seq ${stored.event_seq} after ${what}, want ${first}, the seq of the first pass's event`
+      `k2 at H2 is stored with event_seq ${second} after ${what}, want one after ${first}, the seq of the first pass's event`
     );
   }
   const retractAfter = seen.length;
   await retract(
     await resultIDs("k2", H2, "pass"),
     "a pass of k2 at H2",
-    "The proof's no-change case leaves k2 at H2 with no result."
+    "The proof's new-result case leaves k2 at H2 with no result."
   );
   await storedWithEnvelope(
     retractAfter,

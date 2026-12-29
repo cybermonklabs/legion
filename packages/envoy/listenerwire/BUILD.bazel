@@ -10,11 +10,15 @@ go_library(
         "legion_project_token_generated.go",
         "listenerwire.go",
         "moveback_sender.go",
+        "role_lane_exception.go",
         "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/httpoutage"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_test(
@@ -22,6 +26,9 @@ go_test(
     size = "small",
     srcs = [
         "dispatch_endpoints_vectors_test.go",
+        "envelope_blank_fields_test.go",
+        "envelope_send_test.go",
+        "envelope_sources_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
         "health_test.go",
@@ -32,6 +39,7 @@ go_test(
         "stored_header_block_test.go",
     ],
     data = glob(["testdata/headerblocks/*.json"]) + [
+        "//packages/contracts:fixtures/envelope-blank-fields.json",
         "//packages/contracts:fixtures/envoy-native/dispatch-endpoints.json",
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",
     ],  # keep

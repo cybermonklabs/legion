@@ -18,6 +18,8 @@ import {
   FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
+  FORM_PATHS,
+  FORM_REPLACES,
   FORM_SCOPE,
   TOKEN_PATH,
 } from "../wire";
@@ -37,6 +39,9 @@ const TOKEN_FIELD_NAMES = {
   credentialExpiresAt: "credential_expires_at",
   scope: "scope",
   approveRequest: "approve_request",
+  path: "envoy_path",
+  pathProblem: "envoy_path_problem",
+  authority: "authority",
 } as const satisfies Record<keyof BrokerToken, string>;
 
 interface CorpusToken {
@@ -310,8 +315,11 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
     } else if (name === "credential_expires_at") {
       if (value === null) continue;
       read[name] = (value as Date).toISOString().replace(/\.\d{3}Z$/, "Z");
-    } else if (name === "scope" && value === "") {
-      continue;
+    } else if (
+      ((name === "scope" || name === "envoy_path" || name === "envoy_path_problem") &&
+        value === "") ||
+      (name === "authority" && value === null)
+    ) {
     } else if (name === "approve_request") {
       const request = token.approveRequest;
       if (request === null) continue;
@@ -354,6 +362,8 @@ test("the wire corpus holds this client", async () => {
       scope: exchange.form[FORM_SCOPE],
       asOf: exchange.form[FORM_AS_OF],
       approveRequest: exchange.form[FORM_APPROVE] === "true",
+      paths: exchange.form[FORM_PATHS]?.split(" "),
+      replaces: exchange.form[FORM_REPLACES]?.split(" "),
       sleep: (_ms: number, signal?: AbortSignal) => {
         caller.abort();
         const { promise, resolve } = Promise.withResolvers<void>();

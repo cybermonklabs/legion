@@ -1,3 +1,4 @@
+# gazelle:build_tags legion_prepush_fixture
 # gazelle:exclude prepush_fixture.go
 
 load("//bazel/go:defs.bzl", "go_library", "go_test")
