@@ -240,34 +240,25 @@ func requireAnswered(t *testing.T, what string, recorder *httptest.ResponseRecor
 type sendCost struct {
 	frameReads, laneReads, lanePublishes atomic.Int64
 
-	agent string
 	reads *natsgo.Subscription
 	mu    sync.Mutex
 	at    []uint64
 }
 
-func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
+func watchSendCost(t *testing.T, rig *crashRig, role string) *sendCost {
 	t.Helper()
-	cost := &sendCost{agent: contracts.LegacyAgentSubject(holder)}
-	agent := strconv.Quote(cost.agent)
+	cost := &sendCost{}
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
 	reads, err := rig.lane.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		seq, exact := readsOneSequence(msg.Data)
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
-		case strings.Contains(string(msg.Data), agent):
-			cost.frameReads.Add(1)
-		case !strings.Contains(string(msg.Data), "_by_subj"):
-			var read struct {
-				Seq uint64 `json:"seq"`
-			}
-			if err := json.Unmarshal(msg.Data, &read); err != nil {
-				t.Errorf("decode the stored-message read %q: %v", msg.Data, err)
-			}
+		case exact:
 			cost.mu.Lock()
-			cost.at = append(cost.at, read.Seq)
+			cost.at = append(cost.at, seq)
 			cost.mu.Unlock()
 		}
 	})
@@ -285,6 +276,15 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		t.Fatal(err)
 	}
 	return cost
+}
+
+func readsOneSequence(request []byte) (seq uint64, exact bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(request, &fields) != nil || len(fields) != 1 {
+		return 0, false
+	}
+	err := json.Unmarshal(fields["seq"], &seq)
+	return seq, err == nil
 }
 
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {
@@ -308,7 +308,7 @@ func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, l
 			t.Fatalf("read which subject holds sequence %d: %v", seq, err)
 		}
 		switch {
-		case stored.Subject == c.agent:
+		case strings.HasPrefix(stored.Subject, contracts.AgentTopicPrefix):
 			c.frameReads.Add(1)
 		case strings.HasPrefix(stored.Subject, bus.KeptTopicPrefix):
 			c.laneReads.Add(1)
