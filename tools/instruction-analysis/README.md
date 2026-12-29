@@ -99,3 +99,25 @@ python3 instruction_analysis.py review-unseen report --directory "$RUN" --limit 
 
 Set the transcript-store configuration and the analysis gateway URL and identity before
 running the review.
+
+### Switch to Message Batches
+
+The batch route uses the Anthropic Python software development kit (SDK). The dependency
+lock is for Python 3.12 on Linux x86-64. Install into a private environment:
+
+```sh
+uv venv --python 3.12 "$BATCH_ENV"
+uv pip sync --python "$BATCH_ENV/bin/python" --require-hashes requirements-batch.txt
+"$BATCH_ENV/bin/python" -B -m unittest -v testdata.batch_sdk_smoke
+```
+
+First verify that the deployed gateway can submit and return an owned batch for both
+review models. Then reserve the live slot without canceling a request:
+
+```sh
+"$BATCH_ENV/bin/python" -B instruction_analysis.py review-unseen pause-for-batch --directory "$RUN"
+```
+
+After the live process exits, run in the same directory with `--mode batch` and the SDK
+environment. The first call submits the remaining stages. Later calls retrieve and collect
+that batch. The run will not submit another batch while a request is unresolved.

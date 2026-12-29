@@ -64,3 +64,37 @@ attribute <round1.json> <round2.json> … <round13.json> --out <summary.json>
 
 - 130 or 143: SIGINT or SIGTERM ended it.
   `pair` and `round` first write their files with the failure when a start was running.
+
+## Worked example: five warm-cache sets
+
+This measurement bounds what the two plugins add to a start at 45 MiB.
+It uses five sets of thirteen alternating pairs: 130 measured starts and five separate priming starts.
+Run one command at a time, from the repository root, with no other job running during a set.
+Pack the plugins once:
+
+```bash
+H=scripts/plugin-start-memory/plugin-start-memory.ts
+W="$TMPDIR/start-memory-<head sha>"
+bun "$H" pack --commit <head sha> --out "$W/plugins"
+```
+
+Run the following block for `SET=1`, then repeat it once each for `SET=2`, `SET=3`, `SET=4` and `SET=5`, changing every cache, pair and summary path through `SET`.
+Each set starts with its own `prime` command before its thirteen pairs:
+
+```bash
+SET=1
+bun "$H" prime --plugins "$W/plugins" --out "$W/cache$SET"
+bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache$SET" --order none-first --out "$W/set$SET-pair1.json"
+bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache$SET" --order both-first --out "$W/set$SET-pair2.json"
+# … one command for each pair up to pair13.json: none-first in odd pairs, both-first in even ones
+bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache$SET" --order none-first --out "$W/set$SET-pair13.json"
+bun "$H" combine "$W"/set"$SET"-pair{1..13}.json --out "$W/set$SET.json"
+```
+
+After all five complete summaries exist, aggregate them once:
+
+```bash
+bun "$H" combine-sets "$W"/set{1..5}.json --out "$W/five-sets.json"
+```
+
+The measurement passes when `combine-sets` prints `bound 45 MiB: pass`.
