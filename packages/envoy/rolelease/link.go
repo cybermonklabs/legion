@@ -33,6 +33,12 @@ func LinksOf(session string) string { return linkPrefix + session + ".*" }
 // longer than any message waits.
 func (l Link) Over(now time.Time) bool { return now.Sub(l.At) >= linkAge }
 
+// MayBeRestored says that the link can come from a backup that was put back at restoredAt: then the records that
+// stood beside it before are not there.
+func (l Link) MayBeRestored(restoredAt time.Time) bool {
+	return l.At.Before(restoredAt.Add(clocksApart))
+}
+
 // Chain follows the links from a session to every one that it replaced, directly or through another,
 // each once. It takes only links of one principal, the one that the newest link of the session names.
 // links reads the links of one session. If one read fails, there is no chain: a part of it would look

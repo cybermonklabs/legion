@@ -57,7 +57,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Different issues reconcile independently.
   The daemon recovers its own launches from runtime records.
 
-- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the role service, the Dispatch server and the secrets broker, four servers released in one image.
+- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the read service, the role service, the Dispatch server and the secrets broker, five servers released in one image.
 
 - [`packages/envoy/infra/ARCHITECTURE.md`](packages/envoy/infra/ARCHITECTURE.md) covers the separately released Pulumi components, the `envoy-infra` command and the pinned AWS provider build.
 
