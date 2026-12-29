@@ -49,6 +49,13 @@ This file owns the interface between those two plugins and the rules both follow
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
   An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
 
+- A message whose person was told of a Stop neither runs nor shows by itself, and Dispatch can hold what the person was told before the host's records do.
+  So a host with a Stop reads the attempt at Dispatch (`src/stop-told.ts`) before it goes on with one that was begun here and has no completion, and after a refused accept that does not itself say that a Stop withdrew it.
+  Dispatch's accept looks for an earlier accept and a later attempt before it looks at whether this attempt failed, so a Retry that the notice asked for hides `ACCEPT_FAILED`, and the read follows each of the three refusals.
+  A direct post is a comment, and its own session may take one attempt of it again, so a host that did not read first would run a stopped post after a restart.
+  A notice is known again only by its words, so both plugins send the texts of that file, and a changed wording adds one to its list.
+  An attempt that failed after a session accepted it is read as failed by that session, whatever its words, and one that no session accepted is a Stop's only by its words, since Dispatch fails such an attempt too.
+
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
 

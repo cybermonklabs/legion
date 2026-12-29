@@ -10,7 +10,8 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
 
 - Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, durable host records and the topic policy the hosts share.
   A host keeps only how it shows a card, warns and persists.
-  No plugin keeps durable host records (`src/host/`) yet: each still answers a repeat from the delivery ledger.
+  The Oh My Pi plugin keeps durable host records (`src/host/`).
+  The Claude Code and Codex plugins do not yet: they still answer a repeat from the delivery ledger.
   With records, a host adapter stores them and finds or confirms exact conversation rows, shared policy decides whether a delivery is handled, and the ledger's saved file or entries are read only to take them over.
 
 - Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
@@ -30,7 +31,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
 
-- A host answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
+- A host without records answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
 
 - A host with durable records makes the effect durable, commits its completion record, then answers the relay `done`.
@@ -47,10 +48,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - One function, `sendDispatchAnswer` (`src/host/dispatch-answer.ts`), sends the answer to a side question and the outcome of a command on every host with records.
   While Dispatch does not answer, or does not accept the session's sign-in, it sends the same text again until the session ends, and the message's frame stays open.
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
-  Two second requests are left to the client: one with a renewed sign-in, and one while Dispatch still works on a request with the same key.
+  Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
   Where Dispatch refuses the answer for good, the agent gets a notice with the text, and the host records the outcome only once a kill cannot lose that notice.
   If an earlier try may have stored the answer, the notice says so and tells the agent to read the conversation first.
+  After a restart the host no longer knows of that try, so its notice gives only the refusal.
+  Oh My Pi writes a notice's row only after it took the notice, so there the plugin first saves the notice as an entry of the journal that also holds the record.
   A notice names the attempt that it is about and its recipient, so a restart finds its row and shows it no second time.
   The notice that an answer waits for the sign-in goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
   A host needs no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
@@ -58,12 +61,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides whether a copy is a message that a host with records already holds: against the records, a delivery in work, a line whose record a crash lost, and a line of an earlier release.
   It compares the names of the two copies (`namesOf`), and an index only finds candidates for it.
-  Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and exact words.
+  Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and the SHA-256 of the exact words.
+  The words themselves stand in the card alone: a host's file can hold the record of a message that was meant for another agent.
   The names of a session's message leave its source out, since its card does not print one.
-  A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words, and so hides no event of the source.
+  A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words' digest, and so hides no event of the source.
   An attempt is named as Dispatch's own key names it, by the message, its recipient and the number, so a copy in another mode is the same attempt.
   The mode counts in one case: an attempt that was passed over, such as a late side question, hides only copies in its own mode, since nobody saw it and it started nothing.
-  A corrected text of an attempt is a message of its own, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
+  A corrected text of an attempt is a message of its own, also under the same key, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
   A different attempt repeats only within 72 hours of the time when the agent saw the first one, which is the line's own time and not the time of its record.
   A copy that only the 72 hours hide gets a record of its own, so that it stays hidden after them.
   A copy that shows to nobody by rule hides only copies that show to nobody too, since the same event can also come by a route that shows it.
@@ -83,8 +87,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
-- A follow that was ended, as a host ends the topics of a role that it no longer holds, keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
+- A follow that was ended, as Oh My Pi ends the topics of a role that it no longer holds, keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
   `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an undrained topic; only an actual follow calls `resumeFollows`.
+  An end holds for the main conversation alone: a host with subagents says with `isForSubagent` that later mail is for one of them, or the relay would answer it `done` before the host sees it.
   Same-stream `consumer_start` clears only refused debts below that start, never frames still in the host; stream recreation clears old debts and requires new-stream time evidence.
   The consumer asks only through `isForMainConversation` (`src/host/follows.ts`) whether mail is for the main conversation: one that asked only for today's follows would answer `done` to what an ended topic is still owed, and never show it.
 

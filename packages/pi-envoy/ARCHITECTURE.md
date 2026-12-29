@@ -25,16 +25,73 @@ claude-envoy is the same design for Claude Code.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
+  A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
-- The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
-  So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
+- The session receives only from its durable consumer's relay subject, and answers `done` only after its durable effect and append-only host record (`envoy-host-record`) are committed in the original journal.
+  The parent session receives a card only through its own relay; a task subagent receives only the topics it follows through that relay.
+  If the relay closes while a parent card is prepared, the frame goes back and a later relay of that session shows it.
+  Once a confirming host has taken the card, the frame is not answered before the card's receipt settles, for at most 30 seconds after the close, within which one try of Oh My Pi to store a row ends: a message that went back earlier could show again while its first card is still on its way into the transcript.
+  A card that Oh My Pi takes back unwritten, at an abort or a switch of the journal, never gets a row, so its failed receipt gives the frame back at once.
+  A card that a confirming host took is never handed to it a second time, since that host passes it on to the agent by itself.
+  A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
+  The plugin takes the next frame as soon as it has handed this one to the records, which keep the frames in order: a frame that waits for the records would otherwise hold the later ones back, where no Stop reaches them.
+  A command can end while the session stops, after its relay closed and before its journal does, so its frame then saves the outcome by itself; the frame of a card that the host took does not, since its delivery outlasts the relay and saves its own.
+  The notice of a message that the session could not be shown is a card with that message's identity, and the message counts as handled only once the card's row is saved, since a kill before that would lose the message and the word of its loss.
+
+- On a host that exposes `sendMessageConfirmed` and `appendEntryConfirmed`, every card and host record waits for confirmed storage before answering `done`, and storage outages keep frames pending with `progress` rather than failing or giving up while the host holds acting model requests and tells the person which store does not answer.
+  The save of an entry that Oh My Pi repeats by itself stays Oh My Pi's, and the plugin's one hold covers the saves and reads that the plugin asks for.
+  Oh My Pi tells of its store only while a request waits behind a card that it took, so the plugin tells the agent itself of a message that waits for the records before that, and of a start that cannot open them, and says nothing while such a card is out.
+  That line is an ordinary message, which holds no request, and it waits for an idle host as every notice does, since a running turn would run one more model turn for it.
+  The records' first entry of a journal is saved before its first card, since the first confirmation of a journal can wait for other sessions' writes, and a card holds the model's requests while it waits.
+  Oh My Pi waits for the plugin's event handlers, so a handler waits for a written message to settle only on a host that confirms nothing, which lists the message at once, and never on a confirming host, whose store can be out.
+  Older hosts without those calls use the same projection and repeat matcher in unconfirmed mode and do not advertise durable gap confirmation.
+  The listener tells such a host of a loss without waiting for its word, so the notice of a named loss is kept under an id made from the loss, and a restart shows it no second time.
+  A notice with such a lasting id, which the notice of an answer that Dispatch did not confirm also has, is saved before the host gets it and counts as shown only once its row is written, since the host writes the row later and a kill can come between.
+  Such a host gives a journal no id, so its records name the session in that place, and they stay the session's own once a later Oh My Pi has given the journal an id.
+
+- Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.
+  The plugin marks its own command receipts with `host_records`, since takeover would otherwise take them for an older plugin's.
+  Takeover confirms only the newest row it imports, since an entry's confirmation covers each entry before it.
+  An imported row keeps the time it was written, since a Retry counts its 72 hours from when the message was shown.
+  An older entry names a person's words by id alone, so takeover imports the id as a message and as a comment, which never share one.
+  Each imported record gets a new id, since a later takeover can compute the same content again and the records refuse a used id on another record.
+  The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
+
+- A Stop also reaches a person's message that waits for the session's records or for a read of Dispatch, so each step after such a wait checks again that no Stop ended the message.
+  It names a message as withdrawn only once the records hold the withdrawal, since the message could otherwise come back and show (`README.md`, "Stop a turn from Dispatch").
+  Only the row of a turn that Oh My Pi was given and no longer queues can show what became of it at a Stop, so the person is told that its outcome is not known only where the journal holds no such row.
+  It names at most `AGENT_STREAM_LIMITS.withdrawnMessages` messages, since Dispatch refuses the whole answer where the list is longer.
+
+- A person's command goes through the shared records like every other message: it is saved as started before it runs, and one whose session leaves before that save is answered as not run.
+  A started command that comes back never runs again: Dispatch is asked first whether its person has an answer, and is told that the result is not known only where there is none.
+  A command that was sent before an upgraded session began its records never runs either, since it may have run already.
+  Between that save and the start, the plugin also writes `envoy-dispatch-command-receipt`, the one entry by which a release without these records sees that the command was started, so a return to it neither runs the command nor shows it as a card.
+  This build decides nothing by its own mark.
+
+- A Stop's notice that Dispatch did not take and did not refuse for good stays owed, and is sent again at a later heartbeat.
+  The answer to a side question, a refusal of a message and a command's outcome are sent again by `sendDispatchAnswer` (`packages/envoy-client/ARCHITECTURE.md`) for as long as the process runs.
+  Such an answer belongs to its session, not to the time that the session is open: it is still sent while the process has another session open, and the message, which comes back once its own session is open again, joins that answer and is neither asked nor run again.
+  Where Dispatch refuses it for good meanwhile, the notice waits for its session, and the message is recorded only after the notice.
+
+- A role's topics stay registered after the role ends until the posts stored before that end have come.
+  The end is saved after the claim that causes it, so a process can die between the two: a start therefore ends, at the time of the last claim, each role topic that the saved position still follows and that no role holds, or the first registration would drop the topic with the posts it was owed.
+
+- The records are entries of the session's own Oh My Pi journal (`src/host-records.ts`), whose behaviour sets how they are read and saved.
+  Oh My Pi gives an extension the confirmed calls only from `session_start` on, so nothing asks for them at load.
+  A copied journal, such as a fork's, also holds the records of the session it was copied from, and the projection passes over those.
+  A save that failed may have left its entry in the journal, so the next try confirms that entry and adds no second one.
+  A typed turn's tag names the message and not the attempt, and an attempt is saved before Dispatch is asked for it, so a refused Retry can stand between a message and its line.
+  Dispatch gives a session one attempt of a message, and the line belongs to that one: the plugin knows it from the answer to its accept, and after a restart from how the other attempts ended.
+  Where two attempts are left, the line belongs to neither until a returning copy of one has asked Dispatch, and to both where Dispatch will never say, so the words show once in each case.
+  A host without the confirmed calls reports a message a moment before it lists the message's entry, so the records look for that row one turn of the event loop later.
+  Oh My Pi copies the whole list of entries for each call, so the records ask for it only once the journal's leaf has moved, and they find a card by the keys in its `details`, which loads no old card's text.
 
 - Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.
   The plugin registers no session reducer, so Oh My Pi reads the whole session before the plugin's hooks run, and the plugin's readers never take the record's copies.
   So the extension declares, where the host offers `registerCarryRule`, that the record carries none of each kind the plugin writes or once wrote (`extensions/envoy.ts`, `src/carry-rules.ts`), and a new kind joins that list.
   If the plugin registers a session reducer, or a host stops reading the whole session for it, these rules must be decided again from what each reader takes back.
 
-- These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+- These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
@@ -45,8 +102,8 @@ claude-envoy is the same design for Claude Code.
   The host's roster or transcript ancestry identifies the owning relay.
   Worker-thread subagents use the main thread's relay through a process-local channel.
   The parent can revive a parked child to deliver a reply.
-  A revived child's dedupe starts empty, so the parent's ledger records each direct message a child took, and the parent drops a copy it holds before any revive.
-  The parent also routes ordinary topics to the main-thread conversations that follow them.
+  A revived child's dedupe starts empty, so the parent writes each direct message a child took into its own host records, and drops a copy that they hold before any revive.
+  The parent also routes ordinary topics to the main-thread conversations that follow them, and still takes the posts that a role's ended topic is owed.
   Subagent interests are not restored as the parent's on resume.
 
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch post to it is first checked against Dispatch's stored copy.
