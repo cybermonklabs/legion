@@ -225,7 +225,7 @@ test("a Safari-style press selects Checker when a direct send lands before mouse
     const heldSend = await holdRequests(
       page,
       "POST",
-      new RegExp(`/api/v1/agents/${builder.session_id}/messages$`)
+      new RegExp(`/api/v1/agents/${builder.session_id}/comments$`)
     );
     const sent = row
       .getByRole("list", { name: `Conversation with ${builder.title}` })
@@ -271,7 +271,7 @@ async function holdBuilderMessage(page: Page): Promise<() => Promise<void>> {
   await row.getByRole("button", { exact: true, name: builder.title }).click();
   const composer = row.getByRole("textbox", { name: "Comment" });
   const message = "Rebuild the cache, please.";
-  const path = `/api/v1/agents/${builder.session_id}/messages`;
+  const path = `/api/v1/agents/${builder.session_id}/comments`;
   const heldSend = await holdRequests(page, "POST", new RegExp(`${path}$`));
   const sent = row
     .getByRole("list", { name: `Conversation with ${builder.title}` })
@@ -485,7 +485,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     const heldSend = await holdRequests(
       page,
       "POST",
-      new RegExp(`/api/v1/agents/${builder.session_id}/messages$`)
+      new RegExp(`/api/v1/agents/${builder.session_id}/comments$`)
     );
     const sent = row
       .getByRole("list", { name: `Conversation with ${builder.title}` })
