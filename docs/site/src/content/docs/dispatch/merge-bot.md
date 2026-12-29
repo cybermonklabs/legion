@@ -149,79 +149,81 @@ request's own copy, which the pull request can edit, and its jobs listing gives 
 In its job `ci`, a step with `continue-on-error` may fail, and a step with a literal name and no
 `if:` other than `always()` must run. The run must list each step that must run as often as the
 rules copy holds it, each a success (GitHub lists a step that ran under `continue-on-error` as a
-success). The bot matches a step of the head's copy to a step of the rules copy by its name (a
-step with no name by its `id`, the action it uses or its script) and by its `if:` text. A name
-alone does not carry a step's script: a pull request could move `name:`, `if:`, `shell:`,
-`working-directory:` and `continue-on-error:` lines between steps, change no script, and run the
-build skipped, tolerated, under a shell that runs nothing or in another directory. So the head's
-copy must keep these, in each job that GitHub could name `ci`:
+success).
 
-- A step of the rules copy that sets `continue-on-error`, or whose `if:` is other than
-  `always()`, with a name or not, stands in the head's copy as the same step: the same YAML node
-  (every key, `run`, `uses`, `with`, `env` and the rest, the same, in the same order, aliases
-  resolved, quoting, tags and comments aside), run under the same shell and in the same working
-  directory. A step without its own `shell:` or `working-directory:` takes them from its job's,
-  else its workflow's, `defaults: run:`, so a changed default changes such a step.
-- A step that must run keeps its name, its `if:` text, its shell and its working directory, its
-  defaults counting as its own, since a shell such as `true {0}` runs no script and another
-  directory runs another script.
-- Any other step of the head's copy with the same `run`, `uses` and `with` as a step that must
-  run runs as that step runs: with no `if:` other than `always()`, under the same shell and in the
-  same working directory, and with no `continue-on-error` that step lacks. So the work of a step
-  that must run cannot go under a condition, a tolerance or another shell while its name moves to
-  another step, and a second copy of a conditional step cannot do it either: only the one step
-  that stands for the rules step is spared.
-- A mapping under the head's steps that sets `continue-on-error`, also where an alias or a merge
-  key gives it, is a tolerance of the rules copy: a step is the same step as one of its tolerated
-  steps, of a key that no step there holds without it, and any other mapping, such as an action's
-  input named `continue-on-error`, is the same YAML node as such a mapping there. A step's
-  tolerance and an input's are never taken for each other.
-- The job sets no `continue-on-error` that the rules job it is compared with does not, and the
-  same `if:` and `needs:` as that job, so it cannot be skipped or made to wait on a job that is
-  skipped.
+The bot cannot tell whether a step's work does what it says, and that work is the one thing a
+pull request may change in job `ci`. The work is a closed list: a step's `run` (its script), `uses`
+(its action), `with` (the action's inputs) and `env`, and the job's `env`, which every step of it
+reads. An honest change of the build changes these, and an honest change and a hostile one look
+alike: a script that now ends in `|| true` is a script change like any other. Everything else in
+the head's copy stands as in the rules copy, in each job that GitHub could name `ci`:
+
+- The workflow's `defaults:`, and every key of the job but `steps` and `env`: `runs-on`,
+  `container`, `services`, `defaults`, `if`, `needs`, `strategy`, `continue-on-error`,
+  `timeout-minutes`, `permissions`, `name` and any other. Each decides whether the job runs, where,
+  under which shell, or whether its failure counts: a `container:` alone makes `sh` the default
+  shell in place of `bash`.
+- Each step of the rules copy, matched by its name (a step with no name by its `id`, the action it
+  uses or its script), with every key but its work the same: `name`, `id`, `if`,
+  `continue-on-error`, `shell`, `working-directory`, `timeout-minutes`, `background` and any
+  other. So an expression that reads a step by its `id` reads the same step, and a step's work
+  cannot go under another condition, tolerance, shell or directory while it keeps its name. A step
+  named by an expression stands as the same YAML node.
+- The steps of the rules copy stand in the same order, and in the same `parallel:` groups, each
+  group with the same keys but its steps: a step that runs beside another does not wait for it, and
+  a step that reads another's outcome sees nothing before it.
+- An added step may not set `continue-on-error`, also where an alias gives it; only the same step
+  as one the rules copy tolerates may, and an action's input named `continue-on-error` counts only
+  as the same YAML node as such an input there. An added step that does the work of a step that
+  must run (the same script, or the same action with the same inputs, as the runner reads them:
+  input names in any case, no inputs and an empty `with:` alike) runs as one such step runs, with
+  every key but its name, `id` and work the same.
+
+A key GitHub adds later is refused until the default branch's copy holds it: the list of what may
+change is the work, not a list of what may not. The rules refuse some edits GitHub would run the
+same way: a key added with the value GitHub assumes, such as `continue-on-error: false`, and a
+`defaults:` moved between the job and the workflow.
 
 A head job that GitHub could name `ci` is judged as job `ci`; a job whose name is an expression
 counts unless the text around the expression rules `ci` out, and a literal name counts as `ci`
 with spaces around it. So a new job whose name expression could form `ci` must hold the steps of
 job `ci`. Such a job is compared with the rules copy's job of the same key instead, and may keep
-that job's tolerances except for the names of steps that must run, only where the two have the
-same name text and the same `strategy:`, whose matrix a name expression may read, and the name
-reads no `needs` output. Otherwise the fact does not pass, with the reason `required_step`,
-`tolerated_job`, `tolerated_step` or `workflow_job`. A step whose `if:` holds on every pull
-request is skipped as easily as any other by a changed `if:`, so the head's copy may not rename,
-remove or recondition a named step at all, and a removed or skipped reporting step that runs
-`always()` breaks the rules, even where it may fail. Where a name is held both by a step that must
-run and by a step with another `if:`, the run must list the name as often, in that order, and only
-a conditional place may be skipped. The steps of a parallel group count as steps of the job. A
-stop at the limit may show the failed step that reached its limit, and, after it, skipped steps
-that have no `if:`. The bot judges the workflow before it reads the stop's annotations and
-artifact.
+that job's tolerances except for the names of steps that must run, only where every key of the
+two but `steps` and `env` is the same and the name reads no `needs` output. The bot checks the
+rules in this order and gives the first that fails as the reason: the run's listing
+(`required_step`), a job that could be named `ci` (`workflow_job`), a tolerated job
+(`tolerated_job`), a tolerated step (`tolerated_step`), then the workflow's and the job's keys and
+the steps (`required_step`). A removed or skipped reporting step that runs `always()` breaks the
+rules, even where it may fail. Where a name is held both by a step that must run and by a step with
+another `if:`, the run must list the name as often, in that order, and only a conditional place
+may be skipped. A stop at the limit may show the failed step that reached its limit, and, after
+it, skipped steps that have no `if:`. The bot judges the workflow before it reads the stop's
+annotations and artifact.
 
 A run that breaks the default branch's rules is judged again against the copy at the head's merge
 base with the default branch, and passes where it keeps that copy's rules. This serves a branch
 that forked before the default branch's copy changed, such as a layer of a stack on an older base:
 its run lacks a step added since. Where the head's copy is the merge base's copy, the branch left
-the file alone, so GitHub ran the copy it merged in, and only the run's listing is judged. So a pull
-request does not pass on its own `ci`, and reaches the default branch only by another route, where
-it renames, removes or reconditions a named step of `ci`; changes the shell or working directory a
-step that must run runs under; changes a conditional step, or a step it lets fail, at all, also
-through a job's or the workflow's `defaults: run:`; lets a step fail through a `continue-on-error`
-that the default branch's copy does not hold; or changes job `ci`'s `if:` or `needs:`. The bot
-reads the head's and the default branch's copies with two calls, and the comparison and the merge
-base's copy with two more only where the first judgment fails, once for each run attempt. A copy
-leaves the fact unread, which never passes, when it cannot be read, is not YAML, or holds more
-than one YAML document; when it holds more than 16,384 YAML nodes once its aliases are resolved,
-each 64 bytes of a node's text counting as one more; or when it repeats a key in a mapping the bot
-reads: the file's own, `jobs:`, a job, a step, a `parallel:` step, or a `defaults:` or
-`defaults: run:`. A repeat in another mapping, such as a step's `env:`, is GitHub's to judge, and
-GitHub runs such a file. A default branch's copy without exactly one job named `ci` is unread too.
-The bot logs such a failed read, does not keep it, and reads again at its next poll.
+the file alone, so GitHub ran the copy it merged in, and only the run's listing is judged. A pull
+request that breaks these rules does not pass on its own `ci`, and reaches the default branch only
+by another route. The bot reads the head's and the default branch's copies with two calls, and the
+comparison and the merge base's copy with two more only where the first judgment fails, once for
+each run attempt. A copy leaves the fact unread, which never passes, when it cannot be read, holds
+more than 256 KiB, is not YAML, or holds more than one YAML document; when it holds a YAML merge key
+(`<<`), which GitHub does not run; when it holds more than 16,384 YAML nodes once its aliases are
+resolved, each 64 bytes of a node's text counting as one more; or when it repeats a key in a
+mapping the bot reads: the file's own, `jobs:`, a job, a step, a `parallel:` step, or a
+`defaults:` or `defaults: run:`. A repeat in another mapping, such as a step's `env:`, is GitHub's
+to judge, and GitHub runs such a file. A default branch's copy without exactly one job named `ci`
+is unread too. The bot logs such a failed read, does not keep it, and reads again at its next poll.
 
-The rules do not refuse a change to what a step that must run does. Its script, the action it
-uses, the action's inputs, its environment and the files it calls may all change, and its work
-may move to another job while a step that does something else keeps its name: a pull request that
-puts `|| true` in the build's script, or empties a script the build calls, still passes. The bot
-cannot tell such a change from an honest edit of the build, which most changes to `ci.yaml` are.
+The rules do not refuse a change to what a step does. Its script, the action it uses, the action's
+inputs, its environment and the files it calls may all change, and its work may move to another
+job while a step that does something else keeps its name: a pull request that puts `|| true` in
+the build's script, empties a script the build calls, or sets `BASH_ENV` in an `env:` so that bash
+runs another file first, still passes. Values another job gives job `ci` through `needs:` are that
+job's work, which the bot does not judge either. The bot cannot tell such a change from an honest
+edit of the build, which most changes to `ci.yaml` are.
 Composite actions and reusable workflows are not followed. The bot judges the head's copy, while
 GitHub runs the copy in its merge commit of the head into the base branch; a tolerance that only
 the base branch's tip held when the run started is not seen.

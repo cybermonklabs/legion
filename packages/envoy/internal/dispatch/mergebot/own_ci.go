@@ -12,12 +12,12 @@ const (
 	// default branch's copy of the run's workflow, or the copy at the head's merge base with the
 	// default branch, names the steps of job ci that may fail and the steps that must run: the job
 	// lists each step that must run as often as that copy holds it, each a success, and the head's
-	// copy lets no job or step fail that that copy does not. The head's steps are matched to that
-	// copy's by name (by id, action or script for a step with no name) and if: text; a step that
-	// may fail, or whose if: is other than always(), must stay the same YAML node under the same
-	// shell and working directory; a step that must run keeps its name, if:, shell and working
-	// directory; and no other step does its work under another if:, shell, directory or tolerance.
-	// What a step that must run does, its script, action, inputs and environment, is not judged.
+	// copy holds job ci as that copy does but for the work of its steps. The reader cannot tell
+	// whether a step's work (its run:, uses:, with: and env:, and job ci's env:) does what it says,
+	// and that work is the one thing a head may change without refusal: the workflow's defaults:,
+	// every other key of job ci and every other key of each of its steps, in the same order and
+	// parallel: groups, stand as in that copy, also a key GitHub adds later. A head step that does
+	// the work of a step that must run runs as one such step runs.
 	OwnCIPassed OwnCIState = "passed"
 	// OwnCIStoppedAtLimit is that run's job ci, of one attempt, failed only because its step Build
 	// and test reached its limit, as the run's own records show, with the record of the event that

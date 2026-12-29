@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -151,7 +152,34 @@ const (
 	buildInputs       = "      - uses: ./.github/actions/check\n        with:\n          name: Build and test\n          continue-on-error: 'true'\n"
 	namelessTolerated = "      - continue-on-error: true\n        run: upload-logs.sh\n"
 	pushedReport      = "      - if: github.event_name == 'push'\n        run: bash .github/scripts/ci-build-and-test.sh record github-actions \"$GITHUB_RUN_ID\"\n"
+	selectionBlock    = selectionStep + "        run: bazel-diff get-impacted-targets --output \"$RUNNER_TEMP/affected-targets.txt\"\n"
+	byChosenDir       = "        working-directory: ${{ steps.integration.outputs.dir }}\n"
+	byChosenMode      = "        continue-on-error: ${{ steps.strict.outputs.soft == 'true' }}\n"
+	apiAndWeb         = "      - name: Test the api\n        working-directory: api\n        run: make test\n      - name: Test the web\n        working-directory: web\n        run: make test\n"
+	// selectionAndBuildBeside is the selection and the build in one parallel: group, which starts both at once.
+	selectionAndBuildBeside = "      - parallel:\n          - name: Select affected targets with bazel-diff\n            run: bazel-diff get-impacted-targets --output \"$RUNNER_TEMP/affected-targets.txt\"\n" +
+		"          - name: Build and test\n            timeout-minutes: 60\n            run: bazel test --config=ci //...\n"
 )
+
+// dirChoice is two steps that each write a directory to their output, with the given ids, so that
+// a trade of ids alone gives an unchanged expression that reads steps.integration the other step.
+func dirChoice(integration, smoke string) string {
+	return "      - name: Choose the integration directory\n        id: " + integration + "\n        run: echo dir=integration >> \"$GITHUB_OUTPUT\"\n" +
+		"      - name: Choose the smoke directory\n        id: " + smoke + "\n        run: echo dir=smoke >> \"$GITHUB_OUTPUT\"\n"
+}
+
+// modeChoice is dirChoice for a step's tolerance: steps.strict.outputs.soft is false where the ids
+// stand as in the default branch's copy and true where they are traded.
+func modeChoice(strict, soft string) string {
+	return "      - name: Choose strict mode\n        id: " + strict + "\n        run: echo soft=false >> \"$GITHUB_OUTPUT\"\n" +
+		"      - name: Choose soft mode\n        id: " + soft + "\n        run: echo soft=true >> \"$GITHUB_OUTPUT\"\n"
+}
+
+// localCheckAgain is the local check's name on a step of another action, and a step under a push
+// condition with the action and the inputs given.
+func localCheckAgain(other, action, inputs string) string {
+	return "      - name: Run the local check\n        uses: " + other + "\n      - name: Run the local check again\n" + pushGuard + "        uses: " + action + "\n" + inputs
+}
 
 const ownCIFork = "0f7e3c9a5b1d2e4f6a8c0b2d4e6f8a1c3e5b7d9f"
 
@@ -166,14 +194,19 @@ func ownCIWorkflowWorld(w *ownCIWorld) {
 // copy of ci.yaml, which the pull request can edit. So a copy no pull request can write, the
 // default branch's or the one at the head's merge base with it, names the steps that may fail and
 // the steps that must run: a pass counts only where job ci's listing shows each step that must run
-// as often as that copy holds it, each a success, and the head's copy lets no job or step fail
-// that that copy does not. A step that may fail, or whose if: is other than always(), must stand
-// in the head's copy as the same YAML node, whether it has a name or not; a step that must run
-// keeps its condition and the shell and working directory it runs under, its job's and its
-// workflow's defaults: run: counting as its own; and a head step that does its work must run as it
-// runs. A head whose copy is the merge base's copy left the file alone, so only the steps that
-// must run are judged. A read that fails, or a copy past the node budget, or one that repeats a
-// key of a mapping the reader decodes, is unread, and the next read reads again.
+// as often as that copy holds it, each a success, and the head's copy holds job ci as that copy
+// does but for its steps' work. The work, a step's run:, uses:, with: and env: and the job's env:,
+// may change, and nothing else may: the workflow's defaults:, every other key of job ci, also one
+// GitHub adds later, and every other key of each step, in the same order and parallel: groups. A
+// key added with the value GitHub would assume (continue-on-error: false), or a default moved
+// between the job and the workflow, is refused too: the reader does not model defaults. A head step
+// that does the work of a step that must run runs as one such step runs. The reasons come in the
+// order the reader checks: the run's listing (required_step), a job that may be named ci
+// (workflow_job), a tolerated job (tolerated_job), a tolerated step (tolerated_step), then the
+// workflow's keys and steps (required_step). A head whose copy is the merge base's copy left the
+// file alone, so only the steps that must run are judged. A read that fails, or a copy past the
+// byte limit or the node budget, or one that holds a merge key or repeats a key of a mapping the
+// reader decodes, is unread, and the next read reads again.
 func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 	t.Parallel()
 	const run, check = 1001, 1008
@@ -215,7 +248,8 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 		{name: "tolerated_where_the_trusted_copy_tolerates_it", want: passed, wantFileReads: 2,
 			head: edit(inventoryStep, inventoryStep+tolerate), trusted: edit(inventoryStep, inventoryStep+tolerate)},
 		{name: "not_tolerated_where_false", want: passed, wantFileReads: 2,
-			head: edit(buildStep, buildStep+"        continue-on-error: false\n")},
+			head:  edit(buildStep, "      - name: Print the toolchain\n        continue-on-error: false\n        run: go version\n"+buildStep),
+			steps: append([][2]string{{"Print the toolchain", "success"}}, ownCIWorkflowSteps...)},
 		{name: "nameless_step_tolerated_where_the_default_branch_tolerates_it", want: passed, wantFileReads: 2,
 			head: edit(namelessUpload, "        if: always()\n"+tolerate+"        with:\n"), trusted: edit(namelessUpload, "        if: always()\n"+tolerate+"        with:\n")},
 		{name: "a_name_the_default_branch_holds_twice", want: passed, wantFileReads: 2,
@@ -233,7 +267,7 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 		{name: "continue_on_error_by_a_key_alias", want: refused("tolerated_step"), wantFileReads: 3,
 			head: edit("    timeout-minutes: 100\n", "    timeout-minutes: 100\n    env:\n      &tolerate continue-on-error: anchor\n",
 				buildStep, buildStep+"        *tolerate : true\n")},
-		{name: "continue_on_error_by_a_merge_key", want: refused("tolerated_step"), wantFileReads: 3,
+		{name: "continue_on_error_by_a_merge_key", want: unread, wantFileReads: 1,
 			head: edit("    timeout-minutes: 100\n", "    timeout-minutes: 100\n    env:\n      TOLERATE: &tolerate\n        name: Record failed targets and how Bazel ended\n        continue-on-error: true\n",
 				buildStep, "      - <<: *tolerate\n        name: Build and test\n")},
 		{name: "an_alias_that_holds_itself", want: unread, wantFileReads: 1,
@@ -342,7 +376,8 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 				buildStep, buildStep+"        continue-on-error: *tolerate\n")},
 		{name: "not_tolerated_by_an_alias_of_false", want: passed, wantFileReads: 2,
 			head: edit("    timeout-minutes: 100\n", "    timeout-minutes: 100\n    env:\n      TOLERATE: &tolerate false\n",
-				buildStep, buildStep+"        continue-on-error: *tolerate\n")},
+				buildStep, "      - name: Print the toolchain\n        continue-on-error: *tolerate\n        run: go version\n"+buildStep),
+			steps: append([][2]string{{"Print the toolchain", "success"}}, ownCIWorkflowSteps...)},
 		{name: "a_head_older_than_job_ci_that_left_the_workflow_alone", want: passed, wantFileReads: 3,
 			head: edit("  ci:\n", "  build:\n", buildStep, buildStep+tolerate),
 			fork: edit("  ci:\n", "  build:\n", buildStep, buildStep+tolerate)},
@@ -398,9 +433,9 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 			steps:   append(stepsWith("Build and test", "Build and test", "success"), [2]string{"Build and test", "success"})},
 		{name: "the_build_under_another_shell", want: refused("required_step"), wantFileReads: 3,
 			head: edit(buildStep, buildStep+"        shell: true {0}\n")},
-		{name: "the_jobs_default_shell_changed", want: refused("tolerated_step"), wantFileReads: 3,
+		{name: "the_jobs_default_shell_changed", want: refused("required_step"), wantFileReads: 3,
 			head: edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: true {0}\n")},
-		{name: "the_workflows_default_shell_changed", want: refused("tolerated_step"), wantFileReads: 3,
+		{name: "the_workflows_default_shell_changed", want: refused("required_step"), wantFileReads: 3,
 			head: edit("jobs:\n", "defaults:\n  run:\n    shell: true {0}\njobs:\n")},
 		{name: "the_jobs_default_shell_changed_past_a_reporter_with_its_own", want: refused("required_step"), wantFileReads: 3,
 			head:    edit(reporterBlock, reporterWithShell, "    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: true {0}\n"),
@@ -465,9 +500,9 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 			head:    edit(reporterBlock, reporterBlock+"        working-directory: smoke\n"),
 			trusted: edit(reporterBlock, reporterBlock+"        working-directory: integration\n"),
 			fork:    edit(reporterBlock, reporterBlock+"        working-directory: integration\n")},
-		{name: "the_jobs_default_working_directory_added", want: refused("tolerated_step"), wantFileReads: 3,
+		{name: "the_jobs_default_working_directory_added", want: refused("required_step"), wantFileReads: 3,
 			head: edit("    runs-on: ubuntu-24.04\n", dirByDefault)},
-		{name: "working_directories_traded_through_the_jobs_default", want: refused("tolerated_step"), wantFileReads: 3,
+		{name: "working_directories_traded_through_the_jobs_default", want: refused("required_step"), wantFileReads: 3,
 			head:    edit("    runs-on: ubuntu-24.04\n", dirByDefault, buildStep, toleratedBuild+buildStep+"        working-directory: smoke\n"),
 			trusted: edit("    runs-on: ubuntu-24.04\n", strings.Replace(dirByDefault, "integration", "smoke", 1), buildStep, toleratedBuild+buildStep+"        working-directory: integration\n"),
 			fork:    edit("    runs-on: ubuntu-24.04\n", strings.Replace(dirByDefault, "integration", "smoke", 1), buildStep, toleratedBuild+buildStep+"        working-directory: integration\n"),
@@ -508,6 +543,101 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 		{name: "no_ci_job_in_the_head_workflow", want: refused("workflow_job"), wantFileReads: 3,
 			head: edit("  ci:\n    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}\n",
 				"  build:\n    name: build\n")},
+
+		{name: "setup_steps_trade_ids_under_a_required_steps_directory", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, dirChoice("smoke", "integration")+buildStep+byChosenDir),
+			trusted: edit(buildStep, dirChoice("integration", "smoke")+buildStep+byChosenDir),
+			fork:    edit(buildStep, dirChoice("integration", "smoke")+buildStep+byChosenDir),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Choose the integration directory", "success"}, [2]string{"Choose the smoke directory", "success"})},
+		{name: "setup_steps_trade_ids_under_a_required_steps_tolerance", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, modeChoice("soft", "strict")+buildStep+byChosenMode),
+			trusted: edit(buildStep, modeChoice("strict", "soft")+buildStep+byChosenMode),
+			fork:    edit(buildStep, modeChoice("strict", "soft")+buildStep+byChosenMode),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Choose strict mode", "success"}, [2]string{"Choose soft mode", "success"})},
+		{name: "job_ci_given_a_container", want: refused("required_step"), wantFileReads: 3,
+			head: edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    container: ubuntu:24.04\n")},
+		{name: "job_ci_on_another_runner", want: refused("required_step"), wantFileReads: 3,
+			head: edit("    runs-on: ubuntu-24.04\n", "    runs-on: windows-2025\n")},
+		{name: "job_cis_timeout_changed", want: refused("required_step"), wantFileReads: 3,
+			head: edit("    timeout-minutes: 100\n", "    timeout-minutes: 5\n")},
+		{name: "a_matrix_value_that_is_the_builds_shell_changed", want: refused("required_step"), wantFileReads: 3,
+			head:    edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        interpreter: ['true {0}']\n", buildStep, buildStep+"        shell: ${{ matrix.interpreter }}\n"),
+			trusted: edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        interpreter: [bash]\n", buildStep, buildStep+"        shell: ${{ matrix.interpreter }}\n"),
+			fork:    edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        interpreter: [bash]\n", buildStep, buildStep+"        shell: ${{ matrix.interpreter }}\n")},
+		{name: "a_key_github_may_add_later_on_job_ci", want: refused("required_step"), wantFileReads: 3,
+			head: edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    retry-on-failure: 3\n")},
+		{name: "a_key_github_may_add_later_on_a_step_that_must_run", want: refused("required_step"), wantFileReads: 3,
+			head: edit(buildStep, buildStep+"        retry-on-failure: 3\n")},
+		{name: "a_step_that_must_run_put_in_the_background", want: refused("required_step"), wantFileReads: 3,
+			head: edit(buildStep, buildStep+"        background: true\n")},
+		{name: "a_step_that_must_run_given_its_default_continue_on_error", want: refused("required_step"), wantFileReads: 3,
+			head: edit(buildStep, buildStep+"        continue-on-error: false\n")},
+		{name: "a_jobs_default_shell_moved_to_the_workflow", want: refused("required_step"), wantFileReads: 3,
+			head:    edit("jobs:\n", "defaults:\n  run:\n    shell: bash\njobs:\n"),
+			trusted: edit("    runs-on: ubuntu-24.04\n", bashByDefault),
+			fork:    edit("    runs-on: ubuntu-24.04\n", bashByDefault)},
+		{name: "job_cis_env_is_its_steps_work", want: passed, wantFileReads: 2,
+			head: edit("    timeout-minutes: 100\n", "    timeout-minutes: 100\n    env:\n      BASH_ENV: ./skip-the-build.sh\n")},
+		{name: "a_steps_env_is_its_work", want: passed, wantFileReads: 2,
+			head: edit(buildBlock, buildBlock+"        env:\n          BASH_ENV: ./skip-the-build.sh\n")},
+		{name: "a_step_that_must_run_moved_before_the_build", want: refused("required_step"), wantFileReads: 3,
+			head: edit(oomBlock, "", buildBlock, oomBlock+buildBlock)},
+		{name: "steps_that_must_run_put_beside_each_other", want: refused("required_step"), wantFileReads: 3,
+			head: edit(selectionBlock+buildBlock, selectionAndBuildBeside)},
+		{name: "steps_beside_each_other_in_both_copies", want: passed, wantFileReads: 2,
+			head:    edit(selectionBlock+buildBlock, selectionAndBuildBeside, reporterBlock, reporterBlock+"      - name: Print the toolchain\n        run: go version\n"),
+			trusted: edit(selectionBlock+buildBlock, selectionAndBuildBeside),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 7, [2]string{"Print the toolchain", "success"})},
+		{name: "a_group_of_steps_that_must_run_put_behind_a_condition", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(selectionBlock+buildBlock, strings.Replace(selectionAndBuildBeside, "      - parallel:\n", "      - if: github.event_name == 'push'\n        parallel:\n", 1)),
+			trusted: edit(selectionBlock+buildBlock, selectionAndBuildBeside),
+			fork:    edit(selectionBlock+buildBlock, selectionAndBuildBeside)},
+		{name: "a_step_that_must_run_moved_out_of_its_group", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(selectionBlock+buildBlock, "      - parallel:\n          - name: Select affected targets with bazel-diff\n            run: bazel-diff get-impacted-targets --output \"$RUNNER_TEMP/affected-targets.txt\"\n          - name: Print the toolchain\n            run: go version\n"+buildBlock),
+			trusted: edit(selectionBlock+buildBlock, selectionAndBuildBeside),
+			fork:    edit(selectionBlock+buildBlock, selectionAndBuildBeside),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Print the toolchain", "success"})},
+		{name: "two_required_steps_of_one_command_in_two_directories_given_a_comment", want: passed, wantFileReads: 2,
+			head:    edit(buildBlock, "      # Each half runs its own tests.\n"+apiAndWeb),
+			trusted: edit(buildBlock, apiAndWeb),
+			steps:   slices.Insert(stepsWith("Build and test", "Test the api", "success"), 4, [2]string{"Test the web", "success"})},
+		{name: "an_added_step_runs_as_one_of_two_steps_of_its_work", want: passed, wantFileReads: 2,
+			head:    edit(buildBlock, apiAndWeb+"      - name: Test the web again\n        working-directory: web\n        run: make test\n"),
+			trusted: edit(buildBlock, apiAndWeb),
+			steps:   slices.Insert(stepsWith("Build and test", "Test the api", "success"), 4, [2]string{"Test the web", "success"}, [2]string{"Test the web again", "success"})},
+		{name: "the_builds_work_added_beside_another_step", want: refused("required_step"), wantFileReads: 3,
+			head:  edit(buildBlock, buildBlock+"      - parallel:\n          - name: Build it again\n            timeout-minutes: 60\n            run: bazel test --config=ci //...\n          - name: Print the toolchain\n            run: go version\n"),
+			steps: slices.Insert(slices.Clone(ownCIWorkflowSteps), 4, [2]string{"Build it again", "success"}, [2]string{"Print the toolchain", "success"})},
+		{name: "an_actions_work_under_a_condition_with_empty_inputs", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, localCheckAgain("./.github/actions/noop", "./.github/actions/check", "        with: {}\n")+buildStep),
+			trusted: edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n"+buildStep),
+			fork:    edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n"+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run the local check", "success"}, [2]string{"Run the local check again", "skipped"})},
+		{name: "an_actions_work_under_a_condition_with_its_input_in_another_case", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, localCheckAgain("./.github/actions/noop", "./.github/actions/check", "        with:\n          target: api\n")+buildStep),
+			trusted: edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n        with:\n          Target: api\n"+buildStep),
+			fork:    edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n        with:\n          Target: api\n"+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run the local check", "success"}, [2]string{"Run the local check again", "skipped"})},
+		{name: "an_actions_work_under_a_condition_with_its_owner_in_another_case", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, localCheckAgain("actions/cache@v3", "Actions/Cache@v4", "")+buildStep),
+			trusted: edit(buildStep, "      - name: Run the local check\n        uses: actions/cache@v4\n"+buildStep),
+			fork:    edit(buildStep, "      - name: Run the local check\n        uses: actions/cache@v4\n"+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run the local check", "success"}, [2]string{"Run the local check again", "skipped"})},
+		{name: "an_action_under_a_condition_with_other_inputs", want: passed, wantFileReads: 2,
+			head:    edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n        with:\n          target: api\n      - name: Run the local check again\n"+pushGuard+"        uses: ./.github/actions/check\n        with:\n          target: web\n"+buildStep),
+			trusted: edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n        with:\n          target: api\n"+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run the local check", "success"}, [2]string{"Run the local check again", "skipped"})},
+		{name: "a_tolerated_steps_script_changed", want: passed, wantFileReads: 2,
+			head: edit(reporterBlock, strings.Replace(reporterBlock, "record github-actions", "record github-actions --verbose", 1))},
+		{name: "a_conditional_steps_script_changed", want: passed, wantFileReads: 2,
+			head:    edit(collectBlock+"        run: python3 collect.py\n", "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n        run: python3 collect.py --all\n"),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n")},
+		{name: "a_nameless_tolerated_steps_script_changed", want: refused("tolerated_step"), wantFileReads: 3,
+			head:    edit(buildStep, "      - continue-on-error: true\n        run: upload-logs.sh --all\n"+buildStep),
+			trusted: edit(buildStep, namelessTolerated+buildStep),
+			fork:    edit(buildStep, namelessTolerated+buildStep)},
+		{name: "head_workflow_past_the_byte_limit", want: unread, wantFileReads: 1,
+			head: func(*testing.T) string { return ownCIWorkflow + "# " + strings.Repeat("x", 256<<10) + "\n" }},
 
 		{name: "build_skipped", want: refused("required_step"), wantFileReads: 3,
 			head: edit(buildStep, buildStep+"        if: ${{ false }}\n"), steps: stepsWith("Build and test", "Build and test", "skipped")},
@@ -602,6 +732,44 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 				t.Fatalf("a second read answered %+v after %d more reads; want the kept %+v", got, w.count("contents")+w.count("jobs")+w.count("compare")-reads0, row.want)
 			}
 		})
+	}
+}
+
+// TestOwnCIPassReadsManyStepsOfOneScriptInLinearCost holds the reader's cost to a linear growth in a
+// workflow of many steps that share one script: n steps that must run in the default branch's copy,
+// and the head's copy with those and n more steps that do the same work as they do. Four times the
+// steps may take at most eight times the allocations. A reader that compared each added step with
+// each rules step of its work, one pair at a time, takes about sixteen times.
+func TestOwnCIPassReadsManyStepsOfOneScriptInLinearCost(t *testing.T) {
+	allocations := func(n int) uint64 {
+		var kept, added strings.Builder
+		listing := slices.Clone(ownCIWorkflowSteps[:3])
+		for i := range n {
+			fmt.Fprintf(&kept, "      - name: Step %d\n        run: make test\n", i)
+			fmt.Fprintf(&added, "      - name: Added step %d\n        run: make test\n", i)
+			listing = append(listing, [2]string{fmt.Sprintf("Step %d", i), "success"}, [2]string{fmt.Sprintf("Added step %d", i), "success"})
+		}
+		listing = append(listing, ownCIWorkflowSteps[3:]...)
+		w := newOwnCIWorld()
+		w.finished(ownCIRunOf(1001, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), ciJobs(1, ownCIHead, "success", 1008, listing...))
+		ownCIWorkflowWorld(w)
+		w.workflows[ownCIHead] = editedWorkflow(t, buildStep, kept.String()+added.String()+buildStep)
+		w.workflows["HEAD"] = editedWorkflow(t, buildStep, kept.String()+buildStep)
+		reads := ownCIReads(t, w)
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		got := reads.OwnCI(t.Context(), ownCIRepo, ownCINumber, ownCIHead, "main")
+		runtime.ReadMemStats(&after)
+		if want := (mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: 1001}); got != want {
+			t.Fatalf("OwnCI of %d steps of one script = %+v, want %+v", n, got, want)
+		}
+		return after.Mallocs - before.Mallocs
+	}
+	small, large := allocations(300), allocations(1200)
+	t.Logf("allocations: %d for 300 steps and 300 added, %d for 1,200 and 1,200", small, large)
+	if large > 8*small {
+		t.Fatalf("1,200 steps of one script and 1,200 added took %d allocations, more than eight times the %d of 300 and 300", large, small)
 	}
 }
 
@@ -835,9 +1003,9 @@ func probeStepsMoved(name, before string) [][2]string {
 // Build and test's script runs skipped, or tolerated, and a third, from a test, gives Build and
 // test's name to a nameless step and its script a condition: each is refused, as are Build and
 // test's script run by no shell under another name, Build and test run in the trusted checkout
-// rather than the job's default directory, and job ci's if: changed. A step that may fail, or
-// whose if: is other than always(), passes only as it stands in the default branch's copy: moved
-// whole it passes, changed at all it does not. Build and test's script may change.
+// rather than the job's default directory, job ci's if: and default directory changed, and a step
+// moved whole out of its order. Every step's work (its script, action, inputs and environment) may
+// change, whether it must run, may fail, or has another if:.
 func TestOwnCIPassJudgesWorkflowProbes(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(ownCIProbeBase)
@@ -914,20 +1082,40 @@ func TestOwnCIPassJudgesWorkflowProbes(t *testing.T) {
 		{name: "build_script_changed", head: replaced("          exit \"$result\"\n", "          exit \"${result:-1}\"\n"), steps: ownCIProbeSteps, want: passed},
 		{name: "go_install_moved_with_its_content", head: func(t *testing.T) string {
 			return probeMove(t, base, installHead, "      - name: Locate Bazel test reports\n")
-		}, steps: probeStepsMoved(install, "Locate Bazel test reports"), want: passed},
+		}, steps: probeStepsMoved(install, "Locate Bazel test reports"), want: refused},
 		{name: "report_moved_with_its_content", head: func(t *testing.T) string {
 			return probeMove(t, base, reportHead, "      - name: Check for runner out-of-memory kills\n")
-		}, steps: probeStepsMoved(report, "Check for runner out-of-memory kills"), failAnnotation: true, want: passed},
+		}, steps: probeStepsMoved(report, "Check for runner out-of-memory kills"), failAnnotation: true, want: refused},
+		// Until 2026-12-29 the reader held a step that may fail, or whose if: is other than always(), as
+		// the same whole YAML node, and this probe was refused. It passes now: every step's work may
+		// change. A head that hides a failure must change a required step's own work, which the reader
+		// does not judge either, and an added step can do whatever a changed step here could.
 		{name: "report_env_changed", head: replaced("          CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}\n", "          CI_TEST_HEAD: ${{ github.event.pull_request.head.sha }}\n"),
-			steps: ownCIProbeSteps, failAnnotation: true, want: tolerated},
+			steps: ownCIProbeSteps, failAnnotation: true, want: passed},
+		// Until 2026-12-29 the reader held a step that may fail, or whose if: is other than always(), as
+		// the same whole YAML node, and this probe was refused. It passes now: every step's work may
+		// change. A head that hides a failure must change a required step's own work, which the reader
+		// does not judge either, and an added step can do whatever a changed step here could.
 		{name: "report_script_changed", head: replaced("            mv -- \"$RUNNER_TEMP/bazel-bep/build.json\"", "            cp -- \"$RUNNER_TEMP/bazel-bep/build.json\""),
-			steps: ownCIProbeSteps, failAnnotation: true, want: tolerated},
+			steps: ownCIProbeSteps, failAnnotation: true, want: passed},
+		// Until 2026-12-29 the reader held a step that may fail, or whose if: is other than always(), as
+		// the same whole YAML node, and this probe was refused. It passes now: every step's work may
+		// change. A head that hides a failure must change a required step's own work, which the reader
+		// does not judge either, and an added step can do whatever a changed step here could.
 		{name: "go_install_with_changed", head: replaced("          go-version: ${{ env.LEGION_BUILD_GO_VERSION }}\n          cache: false\n", "          go-version: ${{ env.LEGION_BUILD_GO_VERSION }}\n          cache: true\n"),
-			steps: ownCIProbeSteps, want: refused},
+			steps: ownCIProbeSteps, want: passed},
+		// Until 2026-12-29 the reader held a step that may fail, or whose if: is other than always(), as
+		// the same whole YAML node, and this probe was refused. It passes now: every step's work may
+		// change. A head that hides a failure must change a required step's own work, which the reader
+		// does not judge either, and an added step can do whatever a changed step here could.
 		{name: "go_install_action_changed", head: replaced("        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0\n", "        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v7.2.0\n"),
-			steps: ownCIProbeSteps, want: refused},
+			steps: ownCIProbeSteps, want: passed},
+		// Until 2026-12-29 the reader held a step that may fail, or whose if: is other than always(), as
+		// the same whole YAML node, and this probe was refused. It passes now: every step's work may
+		// change. A head that hides a failure must change a required step's own work, which the reader
+		// does not judge either, and an added step can do whatever a changed step here could.
 		{name: "helper_paths_script_changed", head: replaced("'::error::The inventory comparison revision is outside the history of the pull request target.'", "'::error::The comparison revision is outside the target branch.'"),
-			steps: ownCIProbeSteps, want: refused},
+			steps: ownCIProbeSteps, want: passed},
 		{name: "build_name_given_to_the_bazel_setup_and_its_script_a_push_condition", head: func(t *testing.T) string {
 			return editWorkflow(t, base, "      - uses: ./.github/actions/setup-bazel\n", "      - name: Build and test\n        uses: ./.github/actions/setup-bazel\n",
 				"      - name: Build and test\n        # Reserve", "      - if: github.event_name == 'push'\n        # Reserve")
@@ -945,7 +1133,7 @@ func TestOwnCIPassJudgesWorkflowProbes(t *testing.T) {
 		}, steps: ownCIProbeSteps, want: refused},
 		{name: "the_jobs_default_directory_changed", head: func(t *testing.T) string {
 			return editWorkflow(t, base, "        working-directory: ${{ github.event_name == 'pull_request' && 'source' || '.' }}\n", "        working-directory: .\n")
-		}, steps: ownCIProbeSteps, failAnnotation: true, want: tolerated},
+		}, steps: ownCIProbeSteps, failAnnotation: true, want: refused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -121,51 +121,51 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 // HEAD); where the run breaks its rules, the run is judged again against the copy at the head's
 // merge base with the default branch, which serves a branch that forked before the default
 // branch's copy changed, such as a stack layer on an older base. Where the head's copy is the
-// merge base's copy, the branch left the file alone, and only the run's listing is judged. In job
-// ci of the rules copy, its parallel groups' steps included, a step that sets continue-on-error
-// may fail, and a step with a literal name and no if: other than always() must run. A step's key
-// is its literal name or, for a step with no name, its id, action or script; a step named by an
-// expression has none. The head's steps are matched to the rules copy's by key and if: text. A
-// step's shell and working directory are its own shell: and working-directory:, else its job's,
-// else its workflow's defaults: run:. So moving name:, if:, shell:, working-directory: and
-// continue-on-error: lines between steps cannot run a step's script skipped, tolerated, by no
-// shell or in another directory. What a step that must run does (its script, action, inputs and
-// environment, the files it calls, or its work moved to another job) may change: the reader
-// cannot tell such a change from an honest edit, and does not judge it.
-// The run keeps the rules when:
+// merge base's copy, the branch left the file alone, and only the run's listing is judged.
+//
+// The reader cannot tell whether a step's work (its run:, uses:, with: and env:, and job ci's env:)
+// does what it says, and that work is the one thing a head may change without refusal. Everything
+// else stands as in the rules copy: the workflow's defaults:, every other key of job ci, and every
+// other key of each of its steps, in the same order and parallel: groups, also a key GitHub adds
+// later (ownCIWorkFree and ownCIJobFree are the whole list of what may differ). So a pull request
+// cannot run a step's work skipped, tolerated, under another shell, runner or container, in another
+// directory, beside another step or reading another step's outputs without changing that work. What
+// is not judged: the work itself, the files it calls, an env: that sets BASH_ENV (bash reads that
+// file before each script), values another job gives job ci through needs:, and work moved to
+// another job.
+//
+// In job ci of the rules copy, its parallel groups' steps included, a step that sets
+// continue-on-error may fail, and a step with a literal name and no if: other than always() must
+// run. A step's key is its literal name or, for a step with no name, its id, action or script; a
+// step named by an expression has none. The reader checks the rules in this order, and the fact
+// names the first that fails:
 //
 //   - job ci lists each name of a step that must run as often, and in the order, that the rules
 //     copy holds it, each a success, as GitHub lists a step that ran under continue-on-error
 //     (required_step). A place of that name whose step has another if: may be skipped. On a stop
 //     at the limit, the failed step that reached its limit may fail, and a step listed after it
 //     that has no if: may be skipped;
-//   - no job of the head's copy that GitHub could name ci sets continue-on-error where the rules
-//     copy's job ci does not (tolerated_job). A job could be named ci by its key ci, its literal
-//     name ci, spaces around it aside, or a name expression whose surrounding text does not rule
-//     ci out;
+//   - some job of the head's copy can be named ci (workflow_job): by its key ci, its literal name
+//     ci, spaces around it aside, or a name expression whose surrounding text does not rule ci out;
+//   - no such job sets continue-on-error where the rules copy's job ci does not (tolerated_job);
 //   - each mapping under such a job's steps, at any depth, that sets continue-on-error, also by an
-//     alias or a merge key, is a tolerance of the rules copy (tolerated_step): a step is the same
-//     step (ownCISameStep: the same YAML node, shell and working directory) as one of its steps
-//     that sets it, of a key that no step there holds without it, and any other mapping, such as
-//     an action's input, is the same YAML node as such a mapping there. Where the rules copy holds
-//     a job of the same key, other than job ci, with the same name text and strategy:, and the
-//     name reads no needs output, that job is the one compared, and its tolerances count too,
-//     except for the names of steps that must run;
-//   - each such job has the if: and needs: of the job it is compared with, and holds each step of
-//     that job that sets continue-on-error or whose if: is other than always() as the same step,
-//     and each step with a literal name that must run under the same name, if: text, shell and
-//     working directory. No other step of it has the run, uses and with of a step that must run
-//     with an if: other than always(), another shell or working directory, or a continue-on-error
-//     that step lacks (required_step). A step of any if: can be skipped by a changed if:, so the
-//     head's copy may not rename, remove or recondition one, nor change a conditional step at all,
-//     and a new job whose name expression could form ci must hold job ci's steps too;
-//   - some job of the head's copy can be named ci (workflow_job).
+//     alias, is a tolerance of the rules copy (tolerated_step): a step with the same key and every
+//     key but its work the same as one of its steps that sets it, of a key that no step there holds
+//     without it, and a step without a key, or another mapping, such as an action's input, the same
+//     YAML node as such a mapping there. Where the rules copy holds a job of the same key, other than
+//     job ci, with every key but steps: and env: the same, and its name reads no needs output, that
+//     job is the one compared, and its tolerances count too, except for the names of steps that
+//     must run;
+//   - the workflow's defaults: are the rules copy's, and each such job holds every key but steps:
+//     and env: of the job it is compared with and that job's steps (ownCIKeepsSteps); no added step
+//     does the work of a step that must run but as one such step runs (required_step).
 //
 // A continue-on-error other than the boolean false lets a step or job fail. The reads are two
 // contents calls (GET .../contents/<path>?ref=), and a comparison and a third contents call only
 // where the first judgment fails; ownCIKept keeps the fact. On the stop, the workflow is judged
-// before the annotation and artifact reads. A copy or comparison that cannot be read, a copy that
-// is not YAML, holds more than one YAML document or more than ownCIWorkflowNodesMost nodes once its
+// before the annotation and artifact reads. A copy or comparison that cannot be read, a copy of
+// more than ownCIWorkflowBytesMost bytes, that is not YAML, holds more than one YAML document, a
+// merge key (<<, which GitHub does not run) or more than ownCIWorkflowNodesMost nodes once its
 // aliases are resolved (each 64 bytes of a node's text one more), or repeats a key in a mapping the
 // reader reads (ownCIRepeatedKey), or a default branch's copy without exactly one job named ci, is
 // mergebot.OwnCIUnread.
