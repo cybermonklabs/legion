@@ -1324,9 +1324,9 @@ bun_script_test(
         "embedder",
     ],
     data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+        "e2e/sealed-browser-run.sh",
         ":e2e_group_command",
         ":layout_postgres_template",
-        "e2e/sealed-browser-run.sh",
     ],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
