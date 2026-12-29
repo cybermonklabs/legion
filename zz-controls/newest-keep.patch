@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry.go
+@@ -416,7 +416,7 @@
+ 			coalesce(e.type = '` + model.ControllerFeedEventType + `', false),
+ 			(select extract(epoch from now() - coalesce(first.first_tried_at, first.kept_at))::float8
+ 			 from outbox_role_copy_expiries first where first.event_id = c.event_id and first.role = c.role
+-			 order by first.keep_attempt limit 1)
++			 order by first.keep_attempt desc limit 1)
+ 		from claimed c left join events e on e.id = c.event_id
+ 		order by c.received_at, c.copy_sequence
+ 	`

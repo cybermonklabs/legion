@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_tries.go
++++ b/packages/envoy/internal/dispatch/outbox/role_tries.go
+@@ -124,7 +124,7 @@
+ func readRoleTries(ctx context.Context, tx pgx.Tx, eventID int64, role string) (first time.Time, doubt bool, reason string, err error) {
+ 	var tried pgtype.Timestamptz
+ 	err = tx.QueryRow(ctx, `
+-		select case when not r.first_try_unknown then coalesce(r.first_tried_at, now()) end, coalesce(r.last_try_reason, '')
++		select case when (select attempt_count from events where id = $1) = 0 then coalesce(r.first_tried_at, now()) end, coalesce(r.last_try_reason, '')
+ 		from `+roleRowSQL, eventID, role).Scan(&tried, &reason)
+ 	return tried.Time, reason == rolesend.MaybeStored, reason, err
+ }

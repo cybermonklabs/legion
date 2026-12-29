@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_service.go
++++ b/packages/envoy/internal/dispatch/outbox/role_service.go
+@@ -82,10 +82,7 @@
+ 
+ func (f *roleForward) keepAgainInTurn(ctx context.Context, deps Deps, held expiredCopy, item contracts.Envelope, after <-chan bool, attrs []any) (answer <-chan error, passed <-chan bool) {
+ 	answered, pass := make(chan error, 1), make(chan bool, 1)
+ 	send := func(item contracts.Envelope) error {
+-		if held.pastRoleLimit(deps.now()) {
+-			return errPastRoleLimit
+-		}
+ 		return <-f.sendThroughRoleService(ctx, deps, item)
+ 	}
+ 	go func() {

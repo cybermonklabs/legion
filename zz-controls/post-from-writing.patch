@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/model/delivery_intent.go
++++ b/packages/envoy/internal/dispatch/model/delivery_intent.go
+@@ -99,7 +99,7 @@
+ // RetryDeadline is when the relay stops trying the intent.
+ func (intent DeliveryIntent) RetryDeadline() time.Time {
+ 	if intent.FirstTriedAt != nil && strings.HasPrefix(intent.Target, "role:") {
+-		return intent.FirstTriedAt.Add(RolePostMaxTryAge)
++		return intent.CreatedAt.Add(RolePostMaxTryAge)
+ 	}
+ 	return intent.CreatedAt.Add(IntentMaxRetryAge)
+ }
+@@ -107,7 +107,7 @@
+ // IntentRetryDeadlineSQL is RetryDeadline of the delivery_intents row named row.
+ func IntentRetryDeadlineSQL(row string) string {
+ 	return fmt.Sprintf(`(case when %[1]s.first_tried_at is not null and %[1]s.target like 'role:%%'
+-		then %[1]s.first_tried_at + interval '%[2]d seconds'
++		then %[1]s.created_at + interval '%[2]d seconds'
+ 		else %[1]s.created_at + interval '%[3]d seconds' end)`,
+ 		row, int64(RolePostMaxTryAge/time.Second), int64(IntentMaxRetryAge/time.Second))
+ }
