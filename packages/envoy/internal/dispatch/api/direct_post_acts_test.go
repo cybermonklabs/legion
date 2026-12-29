@@ -126,7 +126,8 @@ func commentEvents(t *testing.T, database *store.Store, eventType, post string) 
 // every check of a message's take, in its order and with its code, and holds the take to a post
 // written to the session itself (its one mention session:<id>). A refusal records no acceptance and
 // appends no comment.accepted. A frame forged to name a real attempt is answered the post's stored
-// body, accepted once: a repeat by the same session answers the same attempt and writes nothing.
+// body, accepted once: a second take by the same session is refused at each version, 409
+// ACCEPT_ALREADY_ACCEPTED, and writes nothing.
 // Dropping any check fails a row.
 func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T) {
 	t.Parallel()
@@ -263,12 +264,12 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 			t.Errorf("the take appended %+v, want one comment.accepted of S's conversation naming attempt 1", events)
 		}
 		before := acceptedOf(t, rig.database, post)
-		again := rig.take(t, "v1", post, 1, directSession, nil)
-		if again.Code != http.StatusOK || !strings.Contains(again.Body.String(), `"accepted_as":"user_turn"`) {
-			t.Errorf("S's repeat of its take: status=%d body=%s, want 200 the accepted attempt", again.Code, again.Body.String())
-		}
-		if after := acceptedOf(t, rig.database, post); after != before {
-			t.Errorf("the repeat wrote: before %s, after %s", before, after)
+		for _, version := range []string{"v1", "v2"} {
+			requireDirectRefusal(t, "S's second take at "+version, rig.take(t, version, post, 1, directSession, nil),
+				http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
+			if after := acceptedOf(t, rig.database, post); after != before {
+				t.Errorf("the second take at %s wrote: before %s, after %s", version, before, after)
+			}
 		}
 		if other := rig.take(t, "v2", post, 1, strangerSession, nil); refusalCode(other.Body.Bytes()) != "ACCEPT_FORBIDDEN" {
 			t.Errorf("T's take of S's accepted attempt: status=%d body=%s, want 403 ACCEPT_FORBIDDEN", other.Code, other.Body.String())

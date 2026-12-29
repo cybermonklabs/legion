@@ -28,8 +28,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"expire one minute after the delivery request. Dispatch refuses an older attempt without eligible proof (409 " +
 			"ACCEPT_STALE). An attempt a Stop of the session withdrew that passes every check above is 409 " +
 			"ACCEPT_WITHDRAWN. Answers the attempt with accepted_at and accepted_as and the post's stored body under " +
-			"comment_id, and appends comment.accepted. The same session taking an attempt it already took answers the " +
-			"same and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and 404 " +
+			"comment_id, and appends comment.accepted. A second take by the same session is 409 " +
+			"ACCEPT_ALREADY_ACCEPTED too, but for one that repeats the first at /api/v2 under its Idempotency-Key, which " +
+			"gets the first answer. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and 404 " +
 			"DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such route answers it as no route.",
 		Handler:     s.takeCommentDelivery,
 		GoingExempt: goingWriteNoToolYet,

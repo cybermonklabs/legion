@@ -66,8 +66,8 @@ func TestAStopWithdrawsTheLatestDirectPostAttempt(t *testing.T) {
 // /api/v2, the message accept of /api/v1 and the message state of /api/v2) is answered 409
 // ACCEPT_WITHDRAWN, and the attempt keeps its withdrawn_at and no accepted_at, with no
 // comment.accepted. Every earlier refusal keeps its code: S's repeat of a take the Stop followed is
-// answered as a repeat is (200 with nothing written, 409 ACCEPT_ALREADY_ACCEPTED at the message
-// accept of /api/v1), and a withdrawn attempt a Retry superseded is 409 ACCEPT_SUPERSEDED. A take
+// answered as a repeat is (409 ACCEPT_ALREADY_ACCEPTED, but 200 with nothing written at the message
+// state of /api/v2), and a withdrawn attempt a Retry superseded is 409 ACCEPT_SUPERSEDED. A take
 // that does not read withdrawn_at fails the first row of each route; one that reads it before the
 // other checks fails the other two.
 func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
@@ -100,9 +100,9 @@ func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
 		repeat             directAnswer
 	}{
 		{"the comment take of /api/v1", http.MethodPut, "/api/v1/comments/%s/deliveries/%d/state",
-			map[string]any{"state": "accepted", "actor": actor}, directAnswer{http.StatusOK, ""}},
+			map[string]any{"state": "accepted", "actor": actor}, directAnswer{http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED"}},
 		{"the comment take of /api/v2", http.MethodPut, "/api/v2/comments/%s/deliveries/%d/state",
-			map[string]any{"state": "accepted", "actor": actor}, directAnswer{http.StatusOK, ""}},
+			map[string]any{"state": "accepted", "actor": actor}, directAnswer{http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED"}},
 		{"the message accept of /api/v1", http.MethodPost, "/api/v1/messages/%s/deliveries/%d/accept",
 			map[string]any{"actor": actor}, directAnswer{http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED"}},
 		{"the message state of /api/v2", http.MethodPut, "/api/v2/messages/%s/deliveries/%d/state",
