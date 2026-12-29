@@ -18,10 +18,8 @@ import { rightsTo } from "../../test/native/role-bench";
 import { StandInRoleService } from "../../test/native/role-service";
 import { useNatsServerDirectory } from "../../test/nats-server";
 import type { RoleHost } from "../native/host";
-import { openRoleMail } from "../native/role-links";
-import { RoleLinks } from "../native/role-links";
-import { RoleMail as NativeRoleMail } from "../native/role-mail";
-import type { RoleMail } from "../native/role-mail";
+import { openRoleMail, RoleLinks } from "../native/role-links";
+import { RoleMail } from "../native/role-mail";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -183,7 +181,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
     store(1);
     await allConfirmed();
 
-    service.plan("receipt", { request: "lost" }, { request: { lateBy: 300 } });
+    service.planRequests("receipt", "lost", { lateBy: 300 });
     service.asked.length = 0;
     store(1);
     await until("the receipt that is not taken", () => service.seen.includes("receipt"));
@@ -214,7 +212,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
     expect(logged).toEqual([]);
   });
 
-  test("rule 9: a real connection lost during the first receipt gives no second copy from its old page", async () => {
+  test("rule 9: a real receipt disconnect is reported outside send and stops the old page", async () => {
     const service = new StandInRoleService({
       calls: await dial(1, "service"),
       pushes: await dial(2, "storage"),
@@ -228,6 +226,8 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
     let broke = false;
     let insideSend = false;
     let downInsideSend = false;
+    let afterDown = false;
+    const givenWhileDown: string[] = [];
     connection.publish = (subject, body, options) => {
       publish(subject, body, options);
       if (!broke && subject.startsWith("envoy.roles.v1.receipt.")) {
@@ -237,43 +237,73 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
     };
     const given: string[] = [];
     const links = new RoleLinks({
-      session: SESSION, process: PRESENCE.client_instance_id, presence: () => PRESENCE,
+      session: SESSION,
+      process: PRESENCE.client_instance_id,
+      presence: () => PRESENCE,
       log: () => {},
-      signIn: async () => ({ connection, rights: FIRST, current: () => true, follow: () => () => {} }),
+      signIn: async () => ({
+        connection,
+        rights: FIRST,
+        current: () => true,
+        follow: () => () => {},
+      }),
     });
-    const mailOptions = {
-      session: SESSION, process: PRESENCE.client_instance_id, capabilities: links.capabilities,
+    const host: RoleHost = {
+      give: (item) => {
+        if (afterDown) givenWhileDown.push(item.kind);
+        given.push(item.kind === "copy" ? item.envelope.payload_summary : "gap");
+        item.answer("handled");
+      },
+      tell: () => {},
+      tellSession: () => {},
+    };
+    mail = new RoleMail({
+      session: SESSION,
+      process: PRESENCE.client_instance_id,
       wire: {
-        send: ((request, answer) => {
+        send: (request, answer) => {
           insideSend = true;
-          try { return links.send(request, answer); }
-          finally { insideSend = false; }
-        }) as RoleLinks["send"],
-        beat: links.beat, close: links.close,
-      },
-      host: {
-        give: (item: Parameters<RoleHost["give"]>[0]) => {
-          given.push(item.kind === "copy" ? item.envelope.payload_summary : "gap");
-          item.answer("handled");
+          try {
+            return links.send(request, answer);
+          } finally {
+            insideSend = false;
+          }
         },
-        tell: () => {}, tellSession: () => {},
+        beat: links.beat,
+        close: links.close,
       },
+      host,
       log: () => {},
-    };
-    mail = new NativeRoleMail(mailOptions);
+    });
     const running = mail;
-    const down = running.down.bind(running);
-    running.down = () => {
-      downInsideSend ||= insideSend;
-      down();
-    };
-    links.start(running);
+    let downsAfterBreak = 0;
+    links.start({
+      up: () => {
+        afterDown = false;
+        running.up();
+      },
+      heartbeatUp: () => running.heartbeatUp(),
+      down: () => {
+        if (broke) {
+          downsAfterBreak += 1;
+          afterDown = true;
+        }
+        downInsideSend ||= insideSend;
+        running.down();
+      },
+      rightsEnd: () => running.rightsEnd(),
+      rights: () => running.rights(),
+      noRights: () => running.noRights(),
+      push: (role, epoch) => running.push(role, epoch),
+    });
     running.want(REVIEWER);
-    await until("the real connection to break on the first receipt", () => broke);
-    await until("the disconnected connection", () => !connection.protocol.connected);
-    running.crash();
+    await until("the real connection to report its break", () => downsAfterBreak > 0);
+    await until("both copies to have receipts after reconnect", () => service.waiting() === 0);
+    expect(broke).toBe(true);
     expect(downInsideSend).toBe(false);
-    expect(given).toEqual(["first"]);
-    expect(service.asked.filter(({ verb }) => verb === "catchup")).toHaveLength(1);
+    expect(given).toEqual(["first", "second"]);
+    expect(givenWhileDown).toEqual([]);
+    expect(service.receipts).toEqual(["0".repeat(63) + "1", "0".repeat(63) + "2"]);
+    running.crash();
   });
 });
