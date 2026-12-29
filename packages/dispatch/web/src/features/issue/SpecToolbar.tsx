@@ -71,6 +71,7 @@ export function SpecToolbar({
         options={["", ...versions.map((item) => String(item.number))]}
         searchLabel="Search versions"
         triggerClassName={`ds-press h-9 min-w-0 max-w-48 rounded-md border px-2 text-left text-sm md:h-7 ${inputClasses(false)}`}
+        triggerTextClassName="relative"
         value={shown}
       />
       <Button
