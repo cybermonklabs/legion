@@ -1228,10 +1228,8 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 	}
 	loaded, err := loadRoomHistory(ctx, s.persistence, artifactID)
 	if err != nil {
-		if store.ClientLeft(ctx, err) {
-			return nil, nil, clientEndedLoad(ctx, err)
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		err = clientEndedLoad(ctx, err)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, nil, err
 		}
 		s.failRoom(artifactID, err)
@@ -2329,10 +2327,8 @@ func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Nod
 func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
 	loaded, err := s.persistence.LoadDocument(ctx, artifactID)
 	if err != nil {
-		if store.ClientLeft(ctx, err) {
-			return nil, clientEndedLoad(ctx, err)
-		}
-		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.DeadlineExceeded) {
+		err = clientEndedLoad(ctx, err)
+		if errors.Is(err, context.Canceled) || errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)

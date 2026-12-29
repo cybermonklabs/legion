@@ -28,7 +28,7 @@ import (
 //
 // The request's line reads closed by its client from the moment the cancel starts
 // (accesslog.MarkClientEnded), whether the statement then ends on the cancel, on its own bound or
-// with its result. The connection is kept where the server has taken the cancel within the bound
+// with its result. The connection is kept where, within the bound, the server has taken the cancel
 // and the statement has ended, on that cancel, on another one or with its own result. A cancel that
 // the server took while the statement's end was on its way can end no later statement: the process
 // that takes a cancel signals the backend before it closes the cancel's connection, and a backend
@@ -75,15 +75,15 @@ import (
 // own after PoolConfig has no socket to mark, and there a connection whose statement still runs
 // frees its place at once.
 //
-// Where the statement has ended but the server did not take the cancel within the bound, or its
-// connection was refused, the backend is idle and the connection closes at once. The close takes
-// first the transport, which under TLS is the socket below it, so no close_notify write waits on
-// crypto/tls's own five-second deadline, then pgx's own state (pgconn.PgConn.Close with
-// context.Background(), which takes no watcher, and whose Terminate fails at once on the closed
-// transport). pgx then reads the connection as closed, so no later use of it writes, whatever its
-// context and however its transaction was opened: a statement on it fails at once with
-// pgconn.ErrConnClosed, a release destroys it rather than park it for a ping at a later acquire,
-// and no failed write makes pgconn send a second CancelRequest.
+// Where the statement has ended but the server has not taken the cancel, the backend is idle, and
+// the connection closes as soon as that is known: as the cancel's connection is refused or reset, or
+// at the bound. The close takes first the transport, which under TLS is the socket below it, so no
+// close_notify write waits on crypto/tls's own five-second deadline, then pgx's own state
+// (pgconn.PgConn.Close with context.Background(), which takes no watcher, and whose Terminate fails
+// at once on the closed transport). pgx then reads the connection as closed, so no later use of it
+// writes, whatever its context and however its transaction was opened: a statement on it fails at
+// once with pgconn.ErrConnClosed, a release destroys it rather than park it for a ping at a later
+// acquire, and no failed write makes pgconn send a second CancelRequest.
 const AbortedStatementBound = 3 * time.Second
 
 const requestAbortKey = "dispatch.request_abort"

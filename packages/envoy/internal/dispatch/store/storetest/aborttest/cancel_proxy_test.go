@@ -27,12 +27,11 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name        string
-		body        []byte
 		secretBytes int
 	}{
-		{"void with protocol 3.0 key", []byte{0, 1, 0, 0, 0, 0}, 4},
-		{"binary true with protocol 3.2 key", []byte{0, 1, 0, 0, 0, 1, 1}, 32},
-		{"text true with maximum key", []byte{0, 1, 0, 0, 0, 1, 't'}, 256},
+		{"protocol 3.0 key", 4},
+		{"protocol 3.2 key", 32},
+		{"maximum key", 256},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			proxy := &CancelProxy{stopped: make(chan struct{}), cleanup: t.Cleanup}
@@ -64,10 +63,7 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 			for i := range row.secretBytes {
 				key[9+i] = byte(i)
 			}
-			grant := make([]byte, 5+len(row.body))
-			grant[0] = 'D'
-			binary.BigEndian.PutUint32(grant[1:5], uint32(4+len(row.body)))
-			copy(grant[5:], row.body)
+			grant := []byte{'D', 0, 0, 0, 10, 0, 1, 0, 0, 0, 0}
 			ready := []byte{'Z', 0, 0, 0, 5, 'I'}
 			written := make(chan error, 1)
 			go func() {

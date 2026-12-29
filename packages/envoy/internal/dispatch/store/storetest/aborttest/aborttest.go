@@ -98,14 +98,9 @@ func AdvisoryLockHolders(t testing.TB, q Querier) []uint32 {
 	return holders
 }
 
-// Idler is a pool whose idle connections KeptLockHolders reads: a store.Pool or a pgxpool.Pool.
-type Idler interface {
-	AcquireAllIdle(ctx context.Context) []*pgxpool.Conn
-}
-
 // KeptLockHolders lists the backends of the idle connections pool keeps, which its next acquires
 // hand out, that hold a granted advisory lock (AdvisoryLockHolders, read on q).
-func KeptLockHolders(t testing.TB, pool Idler, q Querier) []uint32 {
+func KeptLockHolders(t testing.TB, pool *pgxpool.Pool, q Querier) []uint32 {
 	t.Helper()
 	var kept []uint32
 	for _, conn := range pool.AcquireAllIdle(context.Background()) {
