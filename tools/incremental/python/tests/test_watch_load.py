@@ -236,6 +236,31 @@ def test_without_the_library_the_c_code_of_the_load_is_said(root: pathlib.Path) 
     )
 
 
+def test_what_only_says_that_it_is_a_module_is_none_in_a_load_too(root: pathlib.Path) -> None:
+    (root / "words.txt").write_text("")
+    (root / "project.py").write_text("""
+import sys, types
+
+
+class Says:
+    __class__ = property(lambda self: types.ModuleType)
+
+
+sys.modules["made.lib"] = Says()
+open("words.txt").close()
+""")
+    program = """
+        import os, sys, incremental_watch as watch
+        sys.path.insert(0, os.getcwd())
+        watch.load_begins(os.getcwd(), until=__file__)
+        import project
+        watch.load_is_over()
+        watch.load_missed()
+        print({"file": "words.txt"} in watch.questions()[0])
+    """
+    assert in_a_process(root, program) == "True\n"
+
+
 def test_a_load_without_c_code_says_nothing(root: pathlib.Path) -> None:
     (root / "project.py").write_text("import json, sqlite3\n")
     assert load(root)[1] == []

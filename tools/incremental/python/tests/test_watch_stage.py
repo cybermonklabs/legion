@@ -2225,6 +2225,29 @@ def test_without_the_library_what_ctypes_opens_is_said(opens: str, stage: Finish
     assert any("C code" in one for one in stage(lambda: eval(opens))["missed"])
 
 
+class _SaysItIsAModule:
+    """As the `lib` of a package that `cffi` made, which stands in `sys.modules` too."""
+
+    @property
+    def __class__(self) -> type[types.ModuleType]:
+        return types.ModuleType
+
+
+@pytest.mark.parametrize("comes", ["before the stage", "in it"])
+def test_what_only_says_that_it_is_a_module_is_none(
+    comes: str, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def appears() -> None:
+        monkeypatch.setitem(sys.modules, "made.lib", _SaysItIsAModule())
+
+    if comes == "before the stage":
+        appears()
+        monkeypatch.setattr(_c_code, "_looked_at", _c_code._looked_at - {"made.lib"})
+    open("words.txt", "w").close()
+    record = stage(lambda: (comes == "in it" and appears(), open("words.txt").close()))
+    assert record["files"] == ["words.txt"]
+
+
 def test_without_the_library_c_code_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
     if _stage._held is not None:
         pytest.skip("this process has the library")
