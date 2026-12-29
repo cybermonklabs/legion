@@ -9,7 +9,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -263,6 +262,7 @@ The fixture passes at the tested revision.
 		assertAttempt(read(key), "waiting", false)
 	}
 
+	takePaths := make(map[string]string, 2)
 	for _, row := range []struct{ key, commit string }{{pending, former}, {current, head}} {
 		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+row.key+"/results", map[string]string{
 			"check": "unit", "verdict": "pass", "commit": row.commit, "surface": "cli", "run": "exercise the fixture",
@@ -273,14 +273,16 @@ The fixture passes at the tested revision.
 			snapshot = read(row.key)
 			return checked(snapshot, row.commit, "yes")
 		})
+		follow := slot(snapshot, "follow-up")
+		takePaths[row.key] = "/api/v2/issues/" + row.key + "/tasks/" + url.PathEscape(follow.Key) + "/take"
 		if row.key == pending {
 			assertAttempt(snapshot, "waiting", false)
-			if !checked(snapshot, head, "no") || slot(snapshot, "follow-up").Ready {
+			if !checked(snapshot, head, "no") || follow.Ready || follow.Attempt != "" {
 				t.Fatalf("a pass at %s made %s's follow-up ready at %s: %+v", former, pending, head, snapshot.Checks)
 			}
 		} else {
 			assertAttempt(snapshot, "pass", true)
-			if follow := slot(snapshot, "follow-up"); !follow.Ready || follow.Attempt != "" {
+			if !follow.Ready || follow.Attempt != "" {
 				t.Fatalf("the exact pass must make just the unstarted follow-up ready: %+v", follow)
 			}
 		}
@@ -290,7 +292,6 @@ The fixture passes at the tested revision.
 	if err != nil {
 		t.Fatalf("read the project roster before boot: %v", err)
 	}
-	lifecycleSeq := make(map[string]int64, 2)
 	seedCatchUp(t, r.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for index, key := range []string{current, pending} {
 			i := slices.IndexFunc(listed, func(issue dispatch.IssueSummary) bool { return issue.Key == key })
@@ -301,7 +302,6 @@ The fixture passes at the tested revision.
 			if !row.HandedOver || row.Status != "in_progress" || row.LastSeq <= 0 {
 				return fmt.Errorf("Dispatch's roster shows %s handed over=%t status=%q revision=%d, want an active labelled issue", key, row.HandedOver, row.Status, row.LastSeq)
 			}
-			lifecycleSeq[key] = row.LastSeq
 			issue := record.Issue{Key: key, Tree: key, Project: r.cfg.Project, Title: row.Title, Rank: row.Rank,
 				Generation: 1, OwnState: record.IssueAdmitted, Status: row.Status, DispatchStatus: row.Status,
 				HandedOver: true, LastDispatchSeq: row.LastSeq, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo}
@@ -326,25 +326,33 @@ The fixture passes at the tested revision.
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	toDispatch := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		toDispatch(req)
+		key := issueOfDispatchPath(req.URL.Path)
+		if req.Method == http.MethodGet && (key == current || key == pending) &&
+			(req.URL.Path == "/api/v1/issues/"+key+"/events" || req.URL.Path == "/api/v2/issues/"+key+"/events") {
+			query := req.URL.Query()
+			query.Set("exclude_types", "check.state_changed,result.recorded")
+			req.URL.RawQuery = query.Encode()
+		}
+	}
 	var mu sync.Mutex
 	reads := map[string][]int{}
-	var replay []string
+	takes := map[string][]int{}
 	proxy.ModifyResponse = func(res *http.Response) error {
 		req := res.Request
 		key := issueOfDispatchPath(req.URL.Path)
-		if req.Method == http.MethodGet && (key == current || key == pending) {
-			mu.Lock()
-			switch req.URL.Path {
-			case "/api/v2/issues/" + key + "/workflow":
-				reads[key] = append(reads[key], res.StatusCode)
-			case "/api/v1/issues/" + key + "/events", "/api/v2/issues/" + key + "/events":
-				query := req.URL.Query()
-				after, err := strconv.ParseInt(query.Get("after"), 10, 64)
-				if query.Get("ids") == "" && (err != nil || after < lifecycleSeq[key]) {
-					replay = append(replay, req.URL.RequestURI())
-				}
-			}
-			mu.Unlock()
+		if key != current && key != pending {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+key+"/workflow":
+			reads[key] = append(reads[key], res.StatusCode)
+		case req.Method == http.MethodPost && req.URL.EscapedPath() == takePaths[key]:
+			takes[key] = append(takes[key], res.StatusCode)
 		}
 		return nil
 	}
@@ -352,6 +360,9 @@ The fixture passes at the tested revision.
 	t.Cleanup(front.Close)
 	board.acceptProofsAt(front.URL)
 	r.cfg.DispatchURL = front.URL
+	filtered := typedPlanDispatchClient(t, r.cfg)
+	assertBootCheckHistoryFiltered(t, client, filtered, current, head)
+	assertBootCheckHistoryFiltered(t, client, filtered, pending, former)
 	r.boot()
 	testwait.WithinPolling(t, 20*time.Second, 10*time.Millisecond, "the first boot task roster pass to finish", func() bool {
 		return len(loggedMessages(t, r.logs.String(), bootPassLine)) != 0
@@ -363,28 +374,30 @@ The fixture passes at the tested revision.
 	r.d.stop()
 	front.Close()
 
-	if !slices.Contains(reads[current], http.StatusOK) || !slices.Contains(reads[pending], http.StatusOK) || len(replay) != 0 {
-		t.Fatalf("boot workflow HTTP statuses = %v, reads of pre-boot event pages = %v, want HTTP 200 for both issues and no replay of their pre-boot history", reads, replay)
+	if !slices.Contains(reads[current], http.StatusOK) || !slices.Contains(reads[pending], http.StatusOK) {
+		t.Errorf("boot workflow HTTP statuses = %v, want HTTP 200 for both issues", reads)
 	}
 	t.Logf("boot workflow HTTP statuses = %v, active admission = %v", reads, active)
+	t.Logf("follow-up take HTTP statuses: exact head %s = %v, former head %s = %v", current, takes[current], pending, takes[pending])
 	after := read(current)
 	assertAttempt(after, "pass", true)
 	follow := slot(after, "follow-up")
 	if follow.Attempt == "" {
-		t.Fatalf("boot read the workflows of both admitted issues but did not take %s's follow-up after the exact 64-character pass at %s", current, head)
-	}
-	var followUps []string
-	for _, attempt := range after.Attempts {
-		if attempt.TaskKey == follow.Key {
-			followUps = append(followUps, attempt.ID)
+		t.Errorf("boot did not take %s's follow-up after the exact 64-character pass at %s", current, head)
+	} else {
+		var followUps []string
+		for _, attempt := range after.Attempts {
+			if attempt.TaskKey == follow.Key {
+				followUps = append(followUps, attempt.ID)
+			}
 		}
-	}
-	if !slices.Equal(followUps, []string{follow.Attempt}) {
-		t.Fatalf("%s's follow-up attempts = %q, want its one recovered attempt", current, followUps)
-	}
-	attempt, found := taskAttemptOf(after, follow.Attempt)
-	if !found || !slices.Equal(attempt.Inputs, []dispatch.WorkflowInput{{Attempt: receipts[current].Run}}) {
-		t.Fatalf("%s's recovered follow-up inputs = %+v, want the tester attempt %s at %s", current, attempt.Inputs, receipts[current].Run, head)
+		if !slices.Equal(followUps, []string{follow.Attempt}) {
+			t.Errorf("%s's follow-up attempts = %q, want its one recovered attempt", current, followUps)
+		}
+		attempt, found := taskAttemptOf(after, follow.Attempt)
+		if !found || !slices.Equal(attempt.Inputs, []dispatch.WorkflowInput{{Attempt: receipts[current].Run}}) {
+			t.Errorf("%s's recovered follow-up inputs = %+v, want the tester attempt %s at %s", current, attempt.Inputs, receipts[current].Run, head)
+		}
 	}
 	after = read(pending)
 	assertAttempt(after, "waiting", false)
@@ -392,4 +405,64 @@ The fixture passes at the tested revision.
 		slices.ContainsFunc(after.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.TaskKey == follow.Key }) {
 		t.Fatalf("%s's pending current check released the follow-up: %+v", pending, follow)
 	}
+}
+
+func assertBootCheckHistoryFiltered(t *testing.T, direct, filtered *dispatch.HTTPClient, issue, head string) {
+	t.Helper()
+	type event struct {
+		Seq     int64           `json:"seq"`
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	history := func(client *dispatch.HTTPClient) []event {
+		t.Helper()
+		raw, err := client.EventsAfter(t.Context(), issue, 0)
+		if err != nil {
+			t.Fatalf("read %s's event history: %v", issue, err)
+		}
+		events := make([]event, len(raw))
+		for i, body := range raw {
+			if err := json.Unmarshal(body, &events[i]); err != nil {
+				t.Fatalf("decode %s's event history: %v", issue, err)
+			}
+		}
+		return events
+	}
+	var standing, result int64
+	var want []int64
+	for _, event := range history(direct) {
+		switch event.Type {
+		case "check.state_changed", "result.recorded":
+			var proof struct {
+				Head         string `json:"head"`
+				Check        string `json:"check"`
+				State        string `json:"state"`
+				Commit       string `json:"commit_sha"`
+				CheckBlockID string `json:"check_block_id"`
+				Verdict      string `json:"verdict"`
+			}
+			if err := json.Unmarshal(event.Payload, &proof); err != nil {
+				t.Fatalf("decode %s's check evidence at event %d: %v", issue, event.Seq, err)
+			}
+			if event.Type == "check.state_changed" && proof.Head == head && proof.Check == "unit" && proof.State == "yes" {
+				standing = event.Seq
+			}
+			if event.Type == "result.recorded" && proof.Commit == head && proof.CheckBlockID == "unit" && proof.Verdict == "pass" {
+				result = event.Seq
+			}
+		default:
+			want = append(want, event.Seq)
+		}
+	}
+	if standing == 0 || result == 0 || len(want) == 0 {
+		t.Fatalf("%s's unfiltered event history at %s has passing check event %d, pass result event %d and %d unrelated events, want all three", issue, head, standing, result, len(want))
+	}
+	var got []int64
+	for _, event := range history(filtered) {
+		got = append(got, event.Seq)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s's filtered event sequences = %v, want %v with check and result evidence excluded", issue, got, want)
+	}
+	t.Logf("%s's history at %s excluded passing check event %d and pass result event %d and kept %d unrelated events", issue, head, standing, result, len(got))
 }
