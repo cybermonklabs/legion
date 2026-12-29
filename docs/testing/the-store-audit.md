@@ -112,7 +112,8 @@ On the full hub, production's build must ask for no store that the other build d
 The check passes where the test ends in `--- PASS` and the process needs none of its unnamed stores, which a person judges.
 Where the test fails, each fault of the process is a line of the test's output that names the run, and the report holds it under `problems`.
 [The table for a merge](#when-a-target-fails) says what most of them ask for.
-Three more faults are not in that table:
+Some faults are not in that table.
+Three of them need an explanation:
 
 - Without one store, the process never served or stopped, and named the store in no line.
 
