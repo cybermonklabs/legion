@@ -37,6 +37,11 @@ const ClickHouseUser = "clickhouse"
 // admits only while the hold row reads held, in the system account.
 const HoldCensusUser = "hold-census"
 
+// ConnectionCutUser is the CONNECT user of the auth service's own login that lists and ends the hub's
+// connections, in the system account. The auth service refuses it while the writer hold's row reads
+// held.
+const ConnectionCutUser = "connection-cut"
+
 // OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
 // of the account layout, operator-<account word>, which the auth service admits only while the
 // hold row reads held, in that account.
@@ -75,6 +80,10 @@ func Service(reader TokenReader) (nats.Option, Keeper) {
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, StepDownUser)
+}
+
+func ConnectionCut(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, ConnectionCutUser)
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {

@@ -43,6 +43,7 @@ const (
 	NATSAuditRead         NATSServiceKind = natsgrant.KindAuditRead
 	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
+	NATSConnectionCut     NATSServiceKind = natsgrant.KindConnectionCut
 	NATSSessionMove       NATSServiceKind = natsgrant.KindSessionMove
 )
 

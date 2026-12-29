@@ -54,6 +54,10 @@ func ParseNATSClickHouseIssuer(raw string) (string, error) {
 	return "", fmt.Errorf("%s must be the public key of an account key (A and 55 base32 characters with a valid checksum), never its seed; the value it holds is not printed", NATSClickHouseIssuerVariable)
 }
 
+// NATSServerNamesVariable names every server of the hub, each as it reports its server_name. The cut of
+// a connection whose right has ended counts as done only once each of them has answered.
+const NATSServerNamesVariable = "BROKER_NATS_SERVER_NAMES"
+
 func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATSCallout, error) {
 	services, err := ParseNATSServices(getenv(NATSServicesVariable), identities)
 	if err != nil {
