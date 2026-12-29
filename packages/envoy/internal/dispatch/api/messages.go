@@ -343,18 +343,7 @@ func (s *server) createStoredMessage(
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-<<<<<<< 51ba375f53e64a3adb3783b467a8308defbdacb2
-	parent, err := loadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
-=======
-	var status string
-	if issueKey != nil {
-		status, err = s.lockIssue(ctx, tx, *issueKey)
-		if err != nil {
-			return model.Message{}, nil, err
-		}
-	}
 	plan, err := s.prepareStoredMessage(ctx, tx, status, chosenID, issueKey, input, delivery, connectedOnly, actor)
->>>>>>> 7c1f3f391cef52759040a8899825fdba215805ff
 	if err != nil {
 		return model.Message{}, nil, err
 	}
