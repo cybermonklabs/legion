@@ -131,12 +131,15 @@ func Start(t testing.TB, options Options) *Store {
 	// A reader a test kept (KeepReader) belongs to the store that test left. This store takes
 	// the same NATS durables and the same ClickHouse, and resets them, so that reader stops
 	// here rather than reading beside this store's own.
-	if stopped := stopKeptReaders(); stopped > 0 {
+	if problems, stopped := stopKeptReaders(); stopped > 0 {
 		t.Logf("stopped %d reader(s) a test before kept: this store takes the same servers", stopped)
+		for _, problem := range problems {
+			t.Error(problem)
+		}
 	}
-	files := readerDir(t)
 	reader := readerSetup{binary: options.ReaderBinary,
-		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, dir: files, log: filepath.Join(files, "reader.log")}
+		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, dir: t.TempDir()}
+	reader.log = filepath.Join(reader.dir, "reader.log")
 	servers := []Server{{Name: "clickhouse", URL: clickHouse, Native: options.ClickHouseNative}}
 	if replicated {
 		servers = serviceReplicas(t, options)
@@ -190,15 +193,7 @@ func Start(t testing.TB, options Options) *Store {
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
 		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews}
-	t.Cleanup(func() {
-		// A kept reader goes on writing its log: StopKeptReaders removes the files instead.
-		if store.keepsReader {
-			return
-		}
-		if err := os.RemoveAll(files); err != nil {
-			t.Errorf("remove the store's reader files in %s: %v", files, err)
-		}
-	})
+	storesStarted.Add(1)
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}

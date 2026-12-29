@@ -45,6 +45,10 @@ func TestTheTimelineReadsOneIssueInUnderASecondStoresEveryIssue(t *testing.T) { 
 
 func TestTheTimelineReadsOneIssueInUnderASecondRefreshes(t *testing.T) { runReadsOneIssue(t) }
 
+func TestTheTimelineReadsOneIssueInUnderASecondRefreshesFollowTheViews(t *testing.T) {
+	runReadsOneIssue(t)
+}
+
 func TestTheTimelineReadsOneIssueInUnderASecondReadsIssueViews(t *testing.T) { runReadsOneIssue(t) }
 
 func TestTheTimelineReadsOneIssueInUnderASecondReadsWindowsAndPulls(t *testing.T) {
@@ -72,15 +76,19 @@ var readsOneIssueParts = []struct {
 	{"TestTheTimelineReadsOneIssueInUnderASecondStoresTheFirstBatches", (*readsOneIssue).storesTheFirstBatches},
 	{"TestTheTimelineReadsOneIssueInUnderASecondStoresEveryIssue", (*readsOneIssue).storesEveryIssue},
 	{"TestTheTimelineReadsOneIssueInUnderASecondRefreshes", (*readsOneIssue).refreshesAfterTheFill},
+	{"TestTheTimelineReadsOneIssueInUnderASecondRefreshesFollowTheViews", (*readsOneIssue).refreshesFollowTheViews},
 	{"TestTheTimelineReadsOneIssueInUnderASecondReadsIssueViews", (*readsOneIssue).readsIssueViews},
 	{"TestTheTimelineReadsOneIssueInUnderASecondReadsWindowsAndPulls", (*readsOneIssue).readsWindowsAndPulls},
 }
 
-// readsOneIssueLeft is the part of TestTheTimelineReadsOneIssueInUnderASecond that ran last in this
-// test binary and passed, and the index of the part after it: that part goes on from its store.
+// readsOneIssueLeft is the part of TestTheTimelineReadsOneIssueInUnderASecond that ran last in
+// this test binary and passed, the index of the part after it, and how many stores the binary had
+// started then: that part goes on from its store, unless another test has started a store since,
+// which resets the same servers and takes that store away.
 var readsOneIssueLeft struct {
-	v    *readsOneIssue
-	next int
+	v      *readsOneIssue
+	next   int
+	stores uint64
 }
 
 // runReadsOneIssue runs the part of readsOneIssueParts the test names, and leaves its store to the
@@ -100,17 +108,19 @@ func runReadsOneIssue(t *testing.T) {
 	readsOneIssueParts[at].run(v)
 	if !t.Failed() {
 		readsOneIssueLeft.v, readsOneIssueLeft.next = v, at+1
+		readsOneIssueLeft.stores = telemetrytest.StoresStarted()
 	}
 }
 
-// readsOneIssueAt gives the part at index at of readsOneIssueParts. Where the part before it passed
-// in this test binary, the part goes on from the store that part left. Otherwise, as when a part
-// runs alone, it first runs the parts before it, with their checks.
+// readsOneIssueAt gives the part at index at of readsOneIssueParts. Where the part before it
+// passed in this test binary and no test has started a store since, the part goes on from the
+// store that part left. Otherwise, as when a part runs alone or another case took the servers, it
+// first runs the parts before it, with their checks.
 func readsOneIssueAt(t *testing.T, at int) *readsOneIssue {
 	t.Helper()
 	left := readsOneIssueLeft
 	readsOneIssueLeft.v = nil
-	if left.v != nil && left.next == at {
+	if left.v != nil && left.next == at && left.stores == telemetrytest.StoresStarted() {
 		began := time.Now()
 		left.v.t = t
 		left.v.store.Continue(t)
@@ -224,8 +234,8 @@ func refreshWhileStale(t *testing.T, store *telemetrytest.Store, limit int) int 
 	return refreshes
 }
 
-// refreshesAfterTheFill checks what a refresh reads after the fill: with no new event, over a whole
-// input, and after one new event; and TL's stored rows against the live views.
+// refreshesAfterTheFill checks what a refresh reads after the fill with no new event, and over a
+// whole input as its control.
 func (v *readsOneIssue) refreshesAfterTheFill() {
 	t, store, fill := v.t, v.store, v.fill
 	quietBound := func() int {
@@ -262,7 +272,15 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	if one*100 >= fill {
 		t.Errorf("a refresh after one new event read %d rows, the fill %d: want under a hundredth", one, fill)
 	}
+}
 
+// refreshesFollowTheViews checks TL's stored rows against the live views after the fill, and that
+// a new visit no refresh stored makes them differ.
+func (v *readsOneIssue) refreshesFollowTheViews() {
+	t, store := v.t, v.store
+	// The event numbers go on from those the part before it sent.
+	f := newTimelineFixture(t)
+	f.event = 95001
 	if stored, live := storedAndLive(t, store); stored != live {
 		t.Errorf("TL's stored visits and segments differ from the live views':\nstored %s\n  live %s", stored, live)
 	}

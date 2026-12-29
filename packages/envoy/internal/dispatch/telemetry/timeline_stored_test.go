@@ -182,6 +182,18 @@ func markAllTimelineIssues(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
+// settleTimeline waits for every change to be past the refresh's 10-second margin and refreshes
+// until nothing is stale, so that a step which plants a change behind the refresh's mark starts
+// with a mark past every other change.
+func settleTimeline(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	testwait.Until(t, "the newest change past the refresh's 10-second margin", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(changed_at) + INTERVAL 10 SECOND FROM events.timeline_changes")
+		return got, got == "1"
+	})
+	refreshUntilStored(t, store)
+}
+
 func refreshIssue(t *testing.T, store *telemetrytest.Store, project, issue string) {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) VALUES ('"+project+"', '"+issue+"')"); err != nil {
@@ -307,9 +319,17 @@ func startReads(t *testing.T, store *telemetrytest.Store, statements ...string) 
 // part before it left (followsEachChangeAt), so each step and its checks run once, as in one case.
 func TestTheStoredTimelineFollowsEachChangeOfACredit(t *testing.T) { runFollowsEachChange(t) }
 
+func TestTheStoredTimelineFollowsEachChangeOfLateDeliveries(t *testing.T) { runFollowsEachChange(t) }
+
 func TestTheStoredTimelineFollowsEachChangeOfAMoveBack(t *testing.T) { runFollowsEachChange(t) }
 
+func TestTheStoredTimelineFollowsEachChangeOfRepairedCredits(t *testing.T) { runFollowsEachChange(t) }
+
 func TestTheStoredTimelineFollowsEachChangeOfADeletion(t *testing.T) { runFollowsEachChange(t) }
+
+func TestTheStoredTimelineFollowsEachChangeOfRepairedDeletions(t *testing.T) {
+	runFollowsEachChange(t)
+}
 
 func TestTheStoredTimelineFollowsEachChangeOfADefault(t *testing.T) { runFollowsEachChange(t) }
 
@@ -357,13 +377,16 @@ var followsEachChangeSteps = []func(*followsEachChange){
 // followsEachChangeParts are the parts' first steps and ends in followsEachChangeSteps, by the
 // part's test name. TestFollowsEachChangePartsTileTheSteps checks that they run each step once.
 var followsEachChangeParts = map[string]struct{ first, end int }{
-	"TestTheStoredTimelineFollowsEachChangeOfACredit":          {0, 2},
-	"TestTheStoredTimelineFollowsEachChangeOfAMoveBack":        {2, 6},
-	"TestTheStoredTimelineFollowsEachChangeOfADeletion":        {6, 10},
-	"TestTheStoredTimelineFollowsEachChangeOfADefault":         {10, 14},
-	"TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd": {14, 16},
-	"TestTheStoredTimelineFollowsEachChangeBehindItsMark":      {16, 18},
-	"TestTheStoredTimelineFollowsEachChangeOnItsSchedule":      {18, 19},
+	"TestTheStoredTimelineFollowsEachChangeOfACredit":           {0, 1},
+	"TestTheStoredTimelineFollowsEachChangeOfLateDeliveries":    {1, 3},
+	"TestTheStoredTimelineFollowsEachChangeOfAMoveBack":         {3, 5},
+	"TestTheStoredTimelineFollowsEachChangeOfRepairedCredits":   {5, 7},
+	"TestTheStoredTimelineFollowsEachChangeOfADeletion":         {7, 10},
+	"TestTheStoredTimelineFollowsEachChangeOfRepairedDeletions": {10, 12},
+	"TestTheStoredTimelineFollowsEachChangeOfADefault":          {12, 14},
+	"TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd":  {14, 16},
+	"TestTheStoredTimelineFollowsEachChangeBehindItsMark":       {16, 18},
+	"TestTheStoredTimelineFollowsEachChangeOnItsSchedule":       {18, 19},
 }
 
 // TestFollowsEachChangePartsTileTheSteps checks that followsEachChangeParts run every step of
@@ -373,9 +396,9 @@ func TestFollowsEachChangePartsTileTheSteps(t *testing.T) {
 		t.Error(problem)
 	}
 	gap := maps.Clone(followsEachChangeParts)
-	gap["TestTheStoredTimelineFollowsEachChangeOfAMoveBack"] = struct{ first, end int }{3, 6}
+	gap["TestTheStoredTimelineFollowsEachChangeOfLateDeliveries"] = struct{ first, end int }{2, 3}
 	if followsEachChangeTiling(gap, len(followsEachChangeSteps)) == "" {
-		t.Error("control: parts that skip step 2 tile the steps")
+		t.Error("control: parts that skip step 1 tile the steps")
 	}
 }
 
@@ -396,10 +419,13 @@ func followsEachChangeTiling(parts map[string]struct{ first, end int }, steps in
 }
 
 // followsEachChangeLeft is the part of TestTheStoredTimelineFollowsEachChange that ran last in this
-// test binary and passed, and the step it ended before: the next part goes on from its store.
+// test binary and passed, the step it ended before, and how many stores the binary had started
+// then: the next part goes on from its store, unless another test has started a store since,
+// which resets the same servers and takes that store away.
 var followsEachChangeLeft struct {
-	c   *followsEachChange
-	end int
+	c      *followsEachChange
+	end    int
+	stores uint64
 }
 
 // runFollowsEachChange runs the part of followsEachChangeParts the test names, and leaves its store
@@ -416,19 +442,20 @@ func runFollowsEachChange(t *testing.T) {
 	}
 	if !t.Failed() {
 		followsEachChangeLeft.c, followsEachChangeLeft.end = c, part.end
+		followsEachChangeLeft.stores = telemetrytest.StoresStarted()
 	}
 }
 
 // followsEachChangeAt gives the part whose first step is first. Where the part before it passed in
-// this test binary, the part goes on from the store that part left. Otherwise, as when a part runs
-// alone, it starts from the fixture store and first runs the steps before its own, with their
-// checks.
+// this test binary and no test has started a store since, the part goes on from the store that
+// part left. Otherwise, as when a part runs alone or another case took the servers, it starts from
+// the fixture store and first runs the steps before its own, with their checks.
 func followsEachChangeAt(t *testing.T, first int) *followsEachChange {
 	t.Helper()
 	began := time.Now()
 	left := followsEachChangeLeft
 	followsEachChangeLeft.c = nil
-	if left.c != nil && left.end == first {
+	if left.c != nil && left.end == first && left.stores == telemetrytest.StoresStarted() {
 		c := left.c
 		c.t, c.f.t, c.began = t, t, began
 		c.store.Continue(t)
@@ -690,6 +717,9 @@ func (c *followsEachChange) readOpenEnd() (row string, endsInRead bool) {
 
 func (c *followsEachChange) behindItsMark() {
 	t, f, store := c.t, c.f, c.store
+	// As at main: with the mark past every other change, the control below can only be met by
+	// TL-5's change behind it.
+	settleTimeline(t, store)
 	restore := c.changedFeed("timeline_changes_facts_mv")
 	c.ran("a change of TL-5 behind the refresh's mark")
 	f.publish = nil

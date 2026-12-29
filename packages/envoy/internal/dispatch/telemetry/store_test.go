@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -22,10 +23,16 @@ import (
 var sharedStore telemetrytest.SharedStore
 
 // TestMain stops the readers the timeline parts kept (telemetrytest.Store.KeepReader) after the
-// tests have run, so that no Redpanda Connect outlives the binary, and exits with the tests' code.
+// tests have run, so that no Redpanda Connect outlives the binary. A reader that will not stop
+// fails the run, as it does in the ordinary cleanup.
 func TestMain(m *testing.M) {
 	code := testwait.Run(m)
-	telemetrytest.StopKeptReaders()
+	if err := telemetrytest.StopKeptReaders(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if code == 0 {
+			code = 1
+		}
+	}
 	os.Exit(code)
 }
 

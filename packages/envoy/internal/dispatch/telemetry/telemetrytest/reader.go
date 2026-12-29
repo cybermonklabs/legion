@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -64,8 +65,17 @@ var binaryReaders struct {
 	kept []*Store
 }
 
-// readerDir gives the store its own directory for its reader's files, under the one directory the
-// test binary owns.
+// storesStarted counts the stores Start has made in this test binary. A test that goes on from a
+// store an earlier test left (Continue) reads it to tell that no store has been started since:
+// a new store resets the same servers, so the store the earlier test left is no longer there.
+var storesStarted atomic.Uint64
+
+// StoresStarted answers how many stores Start has made in this test binary.
+func StoresStarted() uint64 { return storesStarted.Load() }
+
+// readerDir gives the store its own directory, under the one directory the test binary owns, for
+// the files of a reader that outlives the test that started it. Only KeepReader asks for one: a
+// store whose reader ends with its test keeps its files in that test's temporary directory.
 func readerDir(t testing.TB) string {
 	t.Helper()
 	binaryReaders.Lock()
@@ -86,7 +96,9 @@ func readerDir(t testing.TB) string {
 
 // KeepReader keeps the store's reader running when the test that started it ends: a later test
 // that goes on from the store (Continue) reads with the same reader, which saves it the reader's
-// start. A failing test still logs the reader's log summary. StopKeptReaders, which the test
+// start. The store's reader files move out of the test's temporary directory, which goes when that
+// test ends, into one the test binary owns, so a kept reader writes a log every test after it can
+// still read. A failing test still logs the reader's log summary. StopKeptReaders, which the test
 // binary's TestMain calls after its tests, ends every reader kept this way.
 func (s *Store) KeepReader(t testing.TB) {
 	t.Helper()
@@ -94,38 +106,52 @@ func (s *Store) KeepReader(t testing.TB) {
 		return
 	}
 	s.keepsReader = true
+	dir := readerDir(t)
+	log := filepath.Join(dir, "reader.log")
+	// A reader that already runs writes to an open file: a rename keeps its writes, and gives the
+	// tests after this one a path they can read.
+	if _, err := os.Stat(s.reader.log); err == nil {
+		if err := os.Rename(s.reader.log, log); err != nil {
+			t.Fatalf("move the reader's log to %s: %v", log, err)
+		}
+	}
+	s.reader.dir, s.reader.log = dir, log
 	binaryReaders.Lock()
 	defer binaryReaders.Unlock()
 	binaryReaders.kept = append(binaryReaders.kept, s)
 }
 
 // StopKeptReaders stops every reader a store kept (KeepReader) and removes the readers' files, so
-// that no Redpanda Connect and no file of one outlives the test binary. A binary whose tests keep a
-// reader calls it in TestMain, after the tests have run and before it exits. It gives each reader
-// readerStopDeadline to end after SIGTERM and then kills it, and writes what went wrong to standard
-// error: no test is running to fail, and an exit is no place to panic.
-func StopKeptReaders() {
-	stopKeptReaders()
+// that no Redpanda Connect and no file of one outlives the test binary. A binary whose tests keep
+// a reader calls it in TestMain, after the tests have run, and fails the run where it answers an
+// error: a reader that runs on after SIGTERM is a fault the ordinary cleanup reports with
+// t.Error, and the kept path must not lose it. It gives each reader readerStopDeadline to end
+// after SIGTERM and then kills it.
+func StopKeptReaders() error {
+	problems, _ := stopKeptReaders()
 	binaryReaders.Lock()
 	dir := binaryReaders.dir
 	binaryReaders.dir = ""
 	binaryReaders.Unlock()
 	if dir != "" {
 		if err := os.RemoveAll(dir); err != nil {
-			fmt.Fprintf(os.Stderr, "remove the readers' files in %s: %v\n", dir, err)
+			problems = append(problems, fmt.Errorf("remove the readers' files in %s: %w", dir, err))
 		}
 	}
+	return errors.Join(problems...)
 }
 
 // stopKeptReaders stops the reader of each store that kept one and removes that store's files, and
-// answers how many readers it stopped. Start calls it as well as StopKeptReaders: a new store
-// takes the same NATS durables and the same ClickHouse as the store a kept reader belongs to, and
-// a part that failed leaves its reader to the part that starts the case again.
-func stopKeptReaders() int {
+// answers what went wrong and how many readers it stopped. Start calls it as well as
+// StopKeptReaders: a new store takes the same NATS durables and the same ClickHouse as the store a
+// kept reader belongs to, and a part that failed leaves its reader to the part that starts the
+// case again.
+func stopKeptReaders() ([]error, int) {
 	binaryReaders.Lock()
 	kept := binaryReaders.kept
 	binaryReaders.kept = nil
 	binaryReaders.Unlock()
+	var problems []error
 	stopped := 0
 	for _, s := range kept {
 		reader := s.running
@@ -135,13 +161,13 @@ func stopKeptReaders() int {
 		s.running = nil
 		stopped++
 		if err := reader.halt(readerStopDeadline); err != nil {
-			fmt.Fprintf(os.Stderr, "stop the reader the tests kept: %v\n", err)
+			problems = append(problems, fmt.Errorf("stop the reader the tests kept: %w", err))
 		}
 		if err := os.RemoveAll(s.reader.dir); err != nil {
-			fmt.Fprintf(os.Stderr, "remove the kept reader's files in %s: %v\n", s.reader.dir, err)
+			problems = append(problems, fmt.Errorf("remove the kept reader's files in %s: %w", s.reader.dir, err))
 		}
 	}
-	return stopped
+	return problems, stopped
 }
 
 func (s *Store) StartReader(t testing.TB) {
@@ -193,8 +219,11 @@ func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 	if s.reader.binary == "" {
 		t.Fatal("start the store's reader: neither TELEMETRY_READER_BIN nor TELEMETRY_READER_RUNFILE names a Redpanda Connect; the nats_event_store service of the test's bazel target gives one")
 	}
-	s.grantWriter(t)
 	s.reader.starts++
+	// A new store may have removed the directory of a reader this store kept (stopKeptReaders).
+	if err := os.MkdirAll(s.reader.dir, 0o750); err != nil {
+		t.Fatalf("make the directory for the reader's files: %v", err)
+	}
 	path := filepath.Join(s.reader.dir, fmt.Sprintf("redpanda-connect-%d.yaml", s.reader.starts))
 	if err := os.WriteFile(path, config, 0o644); err != nil {
 		t.Fatal(err)
@@ -304,6 +333,10 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 	address, reservation := reserveReaderAddress(t)
 	defer func() { _ = syscall.Close(reservation) }()
 	command := exec.Command(s.reader.binary, "run", config)
+	// A kept reader outlives the test that started it, so the kernel, not a cleanup, is what
+	// ends it when the test binary dies without running TestMain's StopKeptReaders: a panic, a
+	// signal, or a kill.
+	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	command.Env = os.Environ()
 	for name, value := range s.readerEnv(t, address, clickHouse) {
 		command.Env = append(command.Env, name+"="+value)
