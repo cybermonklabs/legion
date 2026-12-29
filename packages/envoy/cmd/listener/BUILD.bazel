@@ -3,6 +3,7 @@ load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test,multiprocess
 # gazelle:build_tags natslive
+# gazelle:build_tags notice_delivery_replay
 # gazelle:build_tags odatrace
 # gazelle:build_tags serverchange
 # gazelle:build_tags testhooks
@@ -731,6 +732,7 @@ go_test(
         "deployed_dispatch_compatibility_test.go",
         "dispatch_kept_role_test.go",
         "dispatch_kept_second_mention_test.go",
+        "dispatch_listener_reply_test.go",
         "dispatch_post_keep_test.go",
         "dispatch_principal_test.go",
         "dispatch_queued_handoff_test.go",
@@ -921,6 +923,7 @@ go_test(
         "new_durable_replay_test.go",
         "no_session_consumer_grant_test.go",
         "not_sent_answer_test.go",
+        "notice_delivery_replay_test.go",
         "notice_window_test.go",
         "observation_barriers_test.go",
         "observation_hooks_control_test.go",
@@ -1369,7 +1372,7 @@ go_test(
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/natsconn",
+        "//packages/envoy/modelreplay",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
@@ -1386,7 +1389,42 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_pires_go_proxyproto//:go-proxyproto",
         "@org_golang_x_oauth2//:oauth2",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/natsconn",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/natsconn",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 _NATSLIVE_BINARIES = json.encode({
@@ -1636,6 +1674,26 @@ go_tagged_test(
 )
 
 # keep
+go_tagged_test(
+    name = "notice_delivery_replay_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    check = "//tests/models:notice_delivery_replay_cases",
+    data = [
+        "//:bazel_pins",
+        "//tests/models:notice_delivery_inputs",
+    ],
+    deadline = 59,
+    env = {},
+    images = [],
+    services = [],
+    tag = "notice_delivery_replay",
+    tags = ["block-network"],
+    tools = ["quint"],
+)
+
+# keep
 listener_test_parts(
     name = "listener_group1_test",
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
@@ -1776,11 +1834,29 @@ exports_files(
 
 # keep
 exports_files(
+    ["testdata/stalled-session-read-answer.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
     [
         "api.go",
+        "confirmed.go",
         "merge_state.go",
+        "relay_receipt.go",
         "role_keep.go",
+        "role_takeover.go",
         "send_role.go",
+        "session_relay.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["notice_delivery_replay_test.go"],
+    visibility = ["//tests/models:__pkg__"],
 )
