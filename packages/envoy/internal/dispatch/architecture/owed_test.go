@@ -522,13 +522,13 @@ func TestAReadWhoseClaimEndedAsksGitHubNothingAndStoresNothing(t *testing.T) {
 				`select read_claim_until <= clock_timestamp() from architecture_sources where project_key = 'CORE'`).Scan(&ended)
 			return err == nil && ended
 		})
-		if waited := time.Since(began); waited >= releaseTimeout {
-			t.Fatalf("the claim ended %s after the give-back began, at or past its %s timeout; the give-back gives up before the row is let go, so the test cannot show what it writes then", waited, releaseTimeout)
-		}
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("let the row go: %v", err)
 		}
 		testwait.Receive(t, "the give-back to return", done)
+		if took := time.Since(began); took >= releaseTimeout {
+			t.Fatalf("the give-back returned %s after it began, at or past its %s timeout; it may have given up on the row lock with an error and written nothing, so the row cannot show what a give-back writes once the claim has ended", took, releaseTimeout)
+		}
 		if lastError, failures, retry, claimed := state(t, database); lastError != nil || failures != 0 || retry != nil || !claimed {
 			t.Fatalf("after the give-back that waited past the claim's end the source holds last_error %v, %d failures, retry %v, claimed %v; want the ended claim left as it was, with no failure and no retry time",
 				lastError, failures, retry, claimed)
