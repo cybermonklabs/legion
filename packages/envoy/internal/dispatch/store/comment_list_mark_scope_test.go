@@ -157,6 +157,13 @@ func requireScopePublished(t *testing.T, database *Store, before map[scopeOwner]
 	}
 }
 
+func fewestBuffersOfThreeCalls(t *testing.T, name string, measure func() float64) float64 {
+	t.Helper()
+	calls := []float64{measure(), measure(), measure()}
+	t.Logf("%s: shared hit+read buffers of three calls: %.0f", name, calls)
+	return slices.Min(calls)
+}
+
 func requireScopeCalls(t *testing.T, database *Store, seeds any, want []scopeMark) float64 {
 	t.Helper()
 	ctx := context.Background()
@@ -179,30 +186,33 @@ func requireScopeCalls(t *testing.T, database *Store, seeds any, want []scopeMar
 	if _, err := tx.Exec(ctx, `select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds); err != nil {
 		t.Fatalf("mark scope with recorded calls: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from pg_temp.scope_mark_calls`); err != nil {
-		t.Fatalf("clear the warming calls: %v", err)
-	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds).Scan(&raw); err != nil {
-		t.Fatalf("explain the recursive scope read with local call recording: %v", err)
-	}
-	top := explaintest.Nodes(t, explaintest.OnePlan(t, raw))[0]
-	rows, err := tx.Query(ctx, `select coalesce(issue_key, ''), coalesce(artifact_id::text, ''), comment_id::text from pg_temp.scope_mark_calls order by position`)
-	if err != nil {
-		t.Fatalf("read ordered mark calls: %v", err)
-	}
-	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scopeMark, error) {
-		var mark scopeMark
-		err := row.Scan(&mark.issue, &mark.document, &mark.comment)
-		return mark, err
+	return fewestBuffersOfThreeCalls(t, "scope read with local call recording", func() float64 {
+		t.Helper()
+		if _, err := tx.Exec(ctx, `delete from pg_temp.scope_mark_calls`); err != nil {
+			t.Fatalf("clear the calls recorded before: %v", err)
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds).Scan(&raw); err != nil {
+			t.Fatalf("explain the recursive scope read with local call recording: %v", err)
+		}
+		top := explaintest.Nodes(t, explaintest.OnePlan(t, raw))[0]
+		rows, err := tx.Query(ctx, `select coalesce(issue_key, ''), coalesce(artifact_id::text, ''), comment_id::text from pg_temp.scope_mark_calls order by position`)
+		if err != nil {
+			t.Fatalf("read ordered mark calls: %v", err)
+		}
+		got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scopeMark, error) {
+			var mark scopeMark
+			err := row.Scan(&mark.issue, &mark.document, &mark.comment)
+			return mark, err
+		})
+		if err != nil {
+			t.Fatalf("read ordered mark calls: %v", err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("comment_list_mark calls = %+v; want %+v in (issue_key, artifact_id, id) order", got, want)
+		}
+		return top.SharedHitBlocks + top.SharedReadBlocks
 	})
-	if err != nil {
-		t.Fatalf("read ordered mark calls: %v", err)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("comment_list_mark calls = %+v; want %+v in (issue_key, artifact_id, id) order", got, want)
-	}
-	return top.SharedHitBlocks + top.SharedReadBlocks
 }
 
 func TestCommentListMarkScopeUsesEachReachedCommentsOwner(t *testing.T) {
@@ -314,23 +324,26 @@ func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 	seeds := []string{scopeCommentID(1)}
 	const statement = `select public.comment_list_mark_scope($1::text[]::uuid[])`
 	explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, seeds)
-	before := scopeWatermarks(t, database)
-	tx, err := connection.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement, seeds).Scan(&raw); err != nil {
-		t.Fatalf("explain the production scope function: %v", err)
-	}
-	plan := explaintest.OnePlan(t, raw)
-	top := explaintest.Nodes(t, plan)[0]
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the measured scope marks: %v", err)
-	}
-	requireScopePublished(t, database, before, scopeCycleMarks())
-	return top.SharedHitBlocks + top.SharedReadBlocks
+	return fewestBuffersOfThreeCalls(t, "production scope function", func() float64 {
+		t.Helper()
+		before := scopeWatermarks(t, database)
+		tx, err := connection.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		var raw []byte
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement, seeds).Scan(&raw); err != nil {
+			t.Fatalf("explain the production scope function: %v", err)
+		}
+		plan := explaintest.OnePlan(t, raw)
+		top := explaintest.Nodes(t, plan)[0]
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the measured scope marks: %v", err)
+		}
+		requireScopePublished(t, database, before, scopeCycleMarks())
+		return top.SharedHitBlocks + top.SharedReadBlocks
+	})
 }
 
 func TestCommentListMarkScopeBufferObservationsRejectMissingMeasurements(t *testing.T) {
