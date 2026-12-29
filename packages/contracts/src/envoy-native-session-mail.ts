@@ -10,24 +10,32 @@ import {
 import { RecordReader } from "./envoy-native-record-reader";
 import {
   answerText,
-  checked,
   count,
   type Field,
   isWord,
   list,
   mapText,
   milliseconds,
-  number,
   present,
-  quoted,
   readAnswer,
   requestId,
   type SessionCallAnswer,
   storeId,
   word,
 } from "./envoy-native-session-call";
-import { type AgentInputRefusalCase, isNativeSessionId } from "./envoy-native-subjects";
-import { DIGEST_HEX_LENGTH, isDigestHex, objectText } from "./envoy-native-text";
+import {
+  AGENT_INPUT_REFUSED,
+  type AgentInputRefusalCase,
+  isNativeSessionId,
+} from "./envoy-native-subjects";
+import {
+  checked,
+  DIGEST_HEX_LENGTH,
+  isDigestHex,
+  number,
+  objectText,
+  quoted,
+} from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export {
@@ -60,7 +68,7 @@ export type SessionCallVerb = (typeof SESSION_CALL_VERBS)[number];
 /** What a copy holds: a message, fan-out's word in place of a text that was too large, or the word that the
  * session may no longer see a project. */
 export const SESSION_MAIL_COPY_KINDS = ["message", "too_large", "project_removed"] as const;
-/** The kind of a live copy that stands for mail that may be missing. A page has it in `gaps`. */
+/** The kind of a live copy that stands for mail that may be missing. A page names such mail in `gaps`. */
 export const SESSION_LIVE_GAP = "gap";
 /** The headers of a live copy beside `Nats-Sequence`, which is its `seq`. */
 export const SESSION_LIVE_HEADERS = {
@@ -82,6 +90,16 @@ export const SESSION_REFUSE_STATUSES = ["refused", "not_here"] as const;
 export type SessionRefuseStatus = (typeof SESSION_REFUSE_STATUSES)[number];
 /** The kind of a refusal by a library that is older than the copy. */
 export const SESSION_REFUSE_NEWER_FORMAT = "newer_format";
+/**
+ * Why a session, or the holder of a role, can never take a copy. A service stores another word as it
+ * stands, and the sender hears no reason then.
+ */
+export const REFUSE_KINDS = [
+  SESSION_REFUSE_NEWER_FORMAT,
+  "unreadable",
+  AGENT_INPUT_REFUSED,
+  "host_refused",
+] as const;
 /** The most copies, gaps, copies given again and mailboxes of one page. */
 export const SESSION_MAIL_PAGE_MAX_COPIES = 100;
 export const SESSION_MAIL_PAGE_MAX_GAPS = 32;
@@ -107,7 +125,10 @@ export interface SessionMailRequest {
   readonly reach?: bigint;
 }
 
-/** What a session needs of a copy to refuse it. */
+/**
+ * What a session has to know of a copy to be done with it: `session` and `seq` name it in a refusal, and
+ * the others in a receipt.
+ */
 export interface SessionCopyId {
   readonly session: string;
   readonly seq: bigint;
@@ -181,7 +202,12 @@ export interface SessionLiveGap {
   readonly seq: bigint;
 }
 
-/** A copy as fan-out sends it, in the mailbox `mailbox_id`. */
+/** What fan-out sends of a copy: all but its number, which NATS gives it once it is stored. */
+export type SessionSentCopy =
+  | Omit<SessionMessageCopy, "seq" | "handled_elsewhere">
+  | Omit<SessionProjectRemoved, "seq" | "handled_elsewhere">;
+
+/** A copy as it reaches a session, in the mailbox `mailbox_id`. */
 export interface SessionLiveCopy {
   readonly mailbox_id: string;
   readonly copy: SessionMailCopy | SessionLiveGap;
@@ -440,9 +466,7 @@ function readContent(
   }
   const reader = content();
   const common = {
-    ...(from === "page"
-      ? { handled_elsewhere: readHandledElsewhere(reader) }
-      : {}),
+    ...(from === "page" ? { handled_elsewhere: readHandledElsewhere(reader) } : {}),
     first_at: milliseconds(reader, "first_at"),
   };
   if (kind === "project_removed") {
@@ -484,7 +508,7 @@ function whole(copy: SessionMailCopy): WholeCopy {
   return copy;
 }
 
-function contentText(copy: WholeCopy): Field[] {
+function contentText(copy: WholeCopy | SessionSentCopy): Field[] {
   const message = copy.kind === "project_removed" ? undefined : copy;
   return [
     ["first_at", number(copy.first_at)],
@@ -676,19 +700,17 @@ export function decodeSessionLiveCopy(
 }
 
 /**
- * The headers and the body of a live copy. `Nats-Sequence` is not among them, since NATS writes it. The body
- * of a gap is fan-out's own, so a gap is refused.
+ * The headers and the body of a live copy in the mailbox `mailbox_id`. A copy that a session could not read
+ * is refused, also one with a field that only a page has.
  */
-export function encodeSessionLiveCopy(live: SessionLiveCopy): {
-  readonly headers: NativeHeaders;
-  readonly body: string;
-} {
-  if (live.copy.kind === SESSION_LIVE_GAP) throw new Error("a live copy that is a gap");
-  const copy = whole(live.copy);
-  if (copy.handled_elsewhere !== undefined) throw new Error("handled_elsewhere in a live copy");
+export function encodeSessionLiveCopy(
+  mailbox_id: string,
+  copy: SessionSentCopy
+): { readonly headers: NativeHeaders; readonly body: string } {
+  if ("handled_elsewhere" in copy) throw new Error("handled_elsewhere in a live copy");
   const names = SESSION_LIVE_HEADERS;
   const headers: NativeHeaders = [
-    [names.mailbox_id, live.mailbox_id],
+    [names.mailbox_id, mailbox_id],
     [names.before, number(copy.before)],
     [names.log_id, copy.log_id],
     [names.log_seq, number(copy.log_seq)],
@@ -697,8 +719,8 @@ export function encodeSessionLiveCopy(live: SessionLiveCopy): {
     [names.kind, copy.kind],
   ];
   const body = objectText(contentText(copy));
-  const sent: NativeHeaders = [...headers, [NATS_SEQUENCE_HEADER, number(copy.seq)]];
-  const read = decodeSessionLiveCopy(copy.session, sent, body).copy;
+  const stored: NativeHeaders = [...headers, [NATS_SEQUENCE_HEADER, number(copy.before + 1n)]];
+  const read = decodeSessionLiveCopy(copy.session, stored, body).copy;
   if (read.kind !== SESSION_LIVE_GAP) whole(read);
   return { headers, body };
 }

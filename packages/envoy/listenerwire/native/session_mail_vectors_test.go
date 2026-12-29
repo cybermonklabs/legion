@@ -152,7 +152,7 @@ func plainSessionCopy(c native.SessionMailCopy) map[string]any {
 		fields["publication_digest"], fields["publisher"], fields["mention_dedupe_keys"] = c.PublicationDigest, c.Publisher, c.MentionDedupeKeys
 		fields["origin_subject"], fields["body"] = c.OriginSubject, c.Body
 	case c.Kind != native.SessionMailCopyKindProjectRemoved:
-		fields["kind"], fields["word"] = native.SessionRefuseNewerFormat, c.Kind
+		fields["kind"], fields["word"] = native.RefuseKindNewerFormat, c.Kind
 		return fields
 	}
 	fields["first_at"], fields["origin_project"] = c.FirstAt, c.OriginProject
@@ -184,6 +184,7 @@ func runLiveCopy(t *testing.T, v sessionMailVector) {
 		fields = plainSessionCopy(live.SessionMailCopy)
 	}
 	v.wantDecoded(t, map[string]any{"mailbox_id": live.MailboxID, "copy": fields})
+	live.Seq = 0
 	headers, body, err := native.EncodeSessionLiveCopy(live)
 	if v.ReadOnly {
 		if err == nil {
@@ -216,11 +217,11 @@ func plainMailRequest(c native.SessionMailRequest) map[string]any {
 	return fields
 }
 
-func plainMailAnswer(a native.SessionMailAnswer) map[string]any {
-	if a.Page == nil {
+func plainMailAnswer(a native.SessionCallAnswer[native.SessionMailPage]) map[string]any {
+	if a.Result == nil {
 		return plainSessionAnswer(a.RequestID, a.Refusal, nil)
 	}
-	p := a.Page
+	p := a.Result
 	fields := map[string]any{
 		"mailbox_id": p.MailboxID, "log_id": p.LogID, "through": plainPlaces(p.Through), "more": p.More,
 		"gaps": plainGaps(p.Gaps), "given_again": plainSessionCopies(p.GivenAgain), "copies": plainSessionCopies(p.Copies),
@@ -243,7 +244,7 @@ func plainSessionReceipt(c native.SessionReceiptRequest) map[string]any {
 	return fields
 }
 
-func plainReceiptAnswer(a native.SessionReceiptAnswer) map[string]any {
+func plainReceiptAnswer(a native.SessionCallAnswer[native.SessionPlaces]) map[string]any {
 	if a.Result == nil {
 		return plainSessionAnswer(a.RequestID, a.Refusal, nil)
 	}
@@ -267,8 +268,11 @@ func TestSessionMailVectors(t *testing.T) {
 		"receipt_answers":  sessionMailCodec(native.DecodeSessionReceiptAnswer, native.EncodeSessionReceiptAnswer, plainReceiptAnswer),
 		"refuse_requests":  sessionMailCodec(native.DecodeSessionRefuseRequest, native.EncodeSessionRefuseRequest, plainSessionRefuse),
 		"live_copies":      runLiveCopy,
-		"refuse_answers": sessionMailCodec(native.DecodeSessionRefuseAnswer, native.EncodeSessionRefuseAnswer, func(a native.SessionRefuseAnswer) map[string]any {
-			return plainSessionAnswer(a.RequestID, a.Refusal, map[string]any{"status": a.Status})
+		"refuse_answers": sessionMailCodec(native.DecodeSessionRefuseAnswer, native.EncodeSessionRefuseAnswer, func(a native.SessionCallAnswer[native.SessionRefuseResult]) map[string]any {
+			if a.Result == nil {
+				return plainSessionAnswer(a.RequestID, a.Refusal, nil)
+			}
+			return plainSessionAnswer(a.RequestID, a.Refusal, map[string]any{"status": a.Result.Status})
 		}),
 	}
 	var tables map[string]json.RawMessage
@@ -328,7 +332,7 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		return err
 	}
 	refusal := func(r native.SessionCallRefusal) error {
-		_, err := native.EncodeSessionRefuseAnswer(native.SessionRefuseAnswer{RequestID: sessionCallID, Refusal: &r})
+		_, err := native.EncodeSessionRefuseAnswer(native.SessionCallAnswer[native.SessionRefuseResult]{RequestID: sessionCallID, Refusal: &r})
 		return err
 	}
 	if err := receipt(func(*native.SessionReceiptRequest) {}); err != nil {
@@ -337,10 +341,10 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	if err := refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 1}); err != nil {
 		t.Fatal(err)
 	}
-	_, both := native.EncodeSessionRefuseAnswer(native.SessionRefuseAnswer{
-		RequestID: sessionCallID, Status: native.SessionRefuseStatusRefused, Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalNoList},
+	_, both := native.EncodeSessionRefuseAnswer(native.SessionCallAnswer[native.SessionRefuseResult]{
+		RequestID: sessionCallID, Result: &native.SessionRefuseResult{Status: native.SessionRefuseStatusRefused}, Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalNoList},
 	})
-	_, neither := native.EncodeSessionMailAnswer(native.SessionMailAnswer{RequestID: sessionCallID})
+	_, neither := native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: sessionCallID})
 	message := native.SessionMailCopy{
 		Session: "ses_a", Seq: 1, LogID: "l", LogSeq: 1, ListSeq: 1, MessageID: strings.Repeat("a", 64), Kind: native.SessionMailCopyKindMessage,
 		FirstAt: 1, PublicationDigest: strings.Repeat("b", 64), Publisher: "dispatch", OriginSubject: "notifications.dispatch", Body: "{}",
@@ -355,7 +359,7 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		c := message
 		c.HandledElsewhere = native.SessionHandledElsewhereNo
 		change(&c)
-		_, err := native.EncodeSessionMailAnswer(native.SessionMailAnswer{RequestID: sessionCallID, Page: &native.SessionMailPage{
+		_, err := native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: sessionCallID, Result: &native.SessionMailPage{
 			MailboxID: "m", LogID: "l", Through: map[string]native.SessionPlace{"ses_a": {Seq: 1, LogID: "l", LogSeq: 1}}, Copies: []native.SessionMailCopy{c},
 		}})
 		return err

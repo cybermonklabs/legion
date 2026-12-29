@@ -108,11 +108,9 @@ describe("live_copies", () => {
       const decoded = mail.decodeSessionLiveCopy(session, headers, body);
       expectDecoded(vector, decoded);
       expect(mail.decodeSessionLiveCopy(session, headers, textBytes(body))).toEqual(decoded);
-      if (vector.read_only) {
-        expect(() => mail.encodeSessionLiveCopy(decoded)).toThrow();
-        return;
-      }
-      expect(mail.encodeSessionLiveCopy(decoded)).toEqual(vector.written as never);
+      if (vector.read_only) return;
+      const { seq: _seq, ...sent } = decoded.copy as mail.SessionMessageCopy;
+      expect(mail.encodeSessionLiveCopy(decoded.mailbox_id, sent)).toEqual(vector.written as never);
     });
   }
 });
@@ -194,23 +192,23 @@ test("an encoder refuses a copy that its decoder could not read", () => {
     return refusalOf(() => mail.encodeSessionMailAnswer({ request_id, result }));
   };
   const live = (copy: Partial<mail.SessionMessageCopy>) => {
-    const { handled_elsewhere: _handled, ...sent } = message;
-    return refusalOf(() =>
-      mail.encodeSessionLiveCopy({ mailbox_id: "m", copy: { ...sent, ...copy } })
-    );
+    const { seq: _seq, handled_elsewhere: _handled, ...sent } = message;
+    return refusalOf(() => mail.encodeSessionLiveCopy("m", { ...sent, ...copy }));
   };
   expect(page({})).toBeUndefined();
   expect(live({})).toBeUndefined();
   expect(page({ publication_digest: "4" })).toEndWith("64 lowercase hexadecimal characters");
   expect(live({ publication_digest: "4" })).toEndWith("64 lowercase hexadecimal characters");
-  expect(live({ before: 1n })).toEndWith("before is not below seq");
+  expect(live({ before: 2n ** 53n - 1n })).toContain("9007199254740992 is not a whole number");
   expect(live({ message_id: "4" })).toEndWith("64 lowercase hexadecimal characters");
   expect(live({ handled_elsewhere: "no" })).toContain("handled_elsewhere");
+  expect(page({ kind: "digest" as "message" })).toContain("which this release does not know");
+  expect(live({ kind: "digest" as "message" })).toContain("which this release does not know");
 });
 
 test("a live copy is written without the number that NATS gives it", () => {
-  const { handled_elsewhere: _handled, ...copy } = message;
-  const { headers } = mail.encodeSessionLiveCopy({ mailbox_id: "m", copy });
+  const { seq: _seq, handled_elsewhere: _handled, ...copy } = message;
+  const { headers } = mail.encodeSessionLiveCopy("m", copy);
   expect(headers.map(([name]) => name)).not.toContain(NATS_SEQUENCE_HEADER);
 });
 
@@ -221,4 +219,6 @@ test("a refusal carries the fields of its own code alone", () => {
   expect(refused({ code: "no_list", retry_after_ms: 1 })).toContain("retry_after_ms beside");
   expect(refused({ code: "no_list", mailbox_id: "m" })).toContain("mailbox_id beside");
   expect(refused({ code: "other_mailbox" })).toContain("mailbox_id");
+  const both = { request_id, refusal: { code: "no_list" }, result: { status: "refused" } } as const;
+  expect(refusalOf(() => mail.encodeSessionRefuseAnswer(both))).toContain("beside a refusal");
 });

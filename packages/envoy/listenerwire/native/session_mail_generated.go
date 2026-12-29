@@ -24,9 +24,18 @@ const (
 	HeaderKind          = "Envoy-Kind"
 )
 
-// SessionLiveGap is the kind of a live copy that stands for mail that may be missing. A page has it in its
-// gaps. Generated from SESSION_LIVE_GAP.
+// SessionLiveGap is the kind of a live copy that stands for mail that may be missing. A page names such mail in
+// its gaps, and has no copy of this kind. Generated from SESSION_LIVE_GAP.
 const SessionLiveGap = "gap"
+
+// Why a session, or the holder of a role, can never take a copy. A service stores another word as it stands, and
+// the sender hears no reason then. Generated from REFUSE_KINDS.
+const (
+	RefuseKindNewerFormat       = "newer_format"
+	RefuseKindUnreadable        = "unreadable"
+	RefuseKindAgentInputRefused = "agent_input_refused"
+	RefuseKindHostRefused       = "host_refused"
+)
 
 // Why mail may be missing. Generated from SESSION_MAIL_GAP_KINDS.
 const (
@@ -34,17 +43,15 @@ const (
 	SessionMailGapKindWentBack = "went_back"
 )
 
-// The most copies, gaps, copies given again and mailboxes of one page, the most bytes of a mailbox_id or a
-// log_id, and the kind of a refusal by a library that is older than the copy. Generated from
-// SESSION_MAIL_PAGE_MAX_COPIES, SESSION_MAIL_PAGE_MAX_GAPS, SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN,
-// SESSION_MAIL_PAGE_MAX_MAILBOXES, SESSION_STORE_ID_MAX_BYTES and SESSION_REFUSE_NEWER_FORMAT.
+// The most copies, gaps, copies given again and mailboxes of one page, and the most bytes of a mailbox_id or
+// a log_id. Generated from SESSION_MAIL_PAGE_MAX_COPIES, SESSION_MAIL_PAGE_MAX_GAPS,
+// SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN, SESSION_MAIL_PAGE_MAX_MAILBOXES and SESSION_STORE_ID_MAX_BYTES.
 const (
 	SessionMailPageMaxCopies     = 100
 	SessionMailPageMaxGaps       = 32
 	SessionMailPageMaxGivenAgain = 16
 	SessionMailPageMaxMailboxes  = 64
 	SessionStoreIDMaxBytes       = 97
-	SessionRefuseNewerFormat     = "newer_format"
 )
 
 var (

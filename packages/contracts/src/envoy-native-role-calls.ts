@@ -10,13 +10,15 @@ import {
 } from "./envoy-native-roles";
 import { type AgentInputRefusalCase, roleMailboxSubject } from "./envoy-native-subjects";
 import {
+  checked,
   compareBytes,
   DIGEST_HEX_LENGTH,
   isDigestHex,
+  number,
   objectText,
   pageTake,
+  quoted,
   textBytes,
-  wholeNumberText,
 } from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
@@ -174,9 +176,6 @@ const PAGE_FIELDS = ["next", "more", "gap_at", "copies"] as const;
 const HOLDER_FIELDS = ["project", "role", "session", "client_instance_id", "holder_epoch"] as const;
 const DIGEST = `${DIGEST_HEX_LENGTH} lowercase hexadecimal characters`;
 
-const quoted = (value: string): string => JSON.stringify(value);
-const number = (value: bigint | number): string => wholeNumberText(value, JSON_SEQUENCE_MAX);
-
 const PROTOCOL = ["protocol", String(ROLE_CALL_PROTOCOL)] as const;
 
 function nameTexts(name: RoleName) {
@@ -199,11 +198,6 @@ function unavailableText(answer: RoleCallUnavailable): string {
     ...resultTexts(answer.result),
     ["retry_after_ms", number(answer.retry_after_ms)],
   ]);
-}
-
-function checked(text: string, decode: (body: string) => unknown): string {
-  decode(text);
-  return text;
 }
 
 function readRequest(
@@ -473,7 +467,10 @@ export function encodeRoleReceiptRequest(request: RoleReceiptRequest): string {
 
 export function decodeRoleRefuseRequest(body: string | Uint8Array): RoleRefuseRequest {
   const reader = readRequest("role refusal", body, [...RECEIPT_FIELDS, "reason"]);
-  return { ...readReceipt(reader), reason: readDeadLetterReason(reader.object("reason").keys(["kind"], ["case"])) };
+  return {
+    ...readReceipt(reader),
+    reason: readDeadLetterReason(reader.object("reason").keys(["kind"], ["case"])),
+  };
 }
 
 export function encodeRoleRefuseRequest(request: RoleRefuseRequest): string {

@@ -1,12 +1,14 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { oneForm, RecordReader } from "./envoy-native-record-reader";
+import { HEARTBEAT_REFUSAL_CODE_PATTERN } from "./envoy-native-heartbeat";
 import {
   compareBytes,
   isRandomId,
+  number,
   objectText,
+  quoted,
   RANDOM_ID_HEX_LENGTH,
   textBytes,
-  wholeNumberText,
 } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
@@ -21,7 +23,7 @@ export const SESSION_STORE_ID_PATTERN = new RegExp(
   `^[A-Za-z0-9._-]{1,${SESSION_STORE_ID_MAX_BYTES}}$`
 );
 /** A refusal's code and a copy's kind, also those of a later release. */
-export const SESSION_WORD_PATTERN = /^[a-z0-9_-]{1,64}$/;
+export const SESSION_WORD_PATTERN = HEARTBEAT_REFUSAL_CODE_PATTERN;
 
 /**
  * Why a call has no result. `unavailable` has `retry_after_ms`, and `other_mailbox` the `mailbox_id` of
@@ -43,8 +45,6 @@ export const REQUEST_ID = `${RANDOM_ID_HEX_LENGTH} lowercase hexadecimal charact
 export const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
 export const WORD = "one lowercase word of at most 64 bytes";
 
-export const quoted = (value: string): string => JSON.stringify(value);
-export const number = (value: bigint | number): string => wholeNumberText(value, JSON_SEQUENCE_MAX);
 export const list = (texts: readonly string[]): string => `[${texts.join(",")}]`;
 
 export type Field = readonly [name: string, text: string];
@@ -61,11 +61,6 @@ export function mapText<T>(map: ReadonlyMap<string, T>, text: (value: T) => stri
   const names = [...map].map(([name, value]) => ({ name, value, bytes: textBytes(name) }));
   names.sort((a, b) => compareBytes(a.bytes, b.bytes));
   return objectText(names.map(({ name, value }) => [name, text(value)]));
-}
-
-export function checked(text: string, decode: (body: string) => unknown): string {
-  decode(text);
-  return text;
 }
 
 export function count(reader: RecordReader, key: string, least = 1): bigint {
@@ -140,6 +135,7 @@ export function answerText<Result>(
   answer: SessionCallAnswer<Result>,
   text: (result: Result) => string
 ): string {
+  if ("refusal" in answer && "result" in answer) throw new Error("a result beside a refusal");
   return objectText([
     ["request_id", quoted(answer.request_id)],
     "refusal" in answer

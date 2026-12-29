@@ -266,3 +266,12 @@ export function pageTake(
   }
   return taken;
 }
+
+export const JSON_SEQUENCE_MAX = 2 ** 53 - 1;
+export const quoted = (value: string): string => JSON.stringify(value);
+export const number = (value: bigint | number): string => wholeNumberText(value, JSON_SEQUENCE_MAX);
+
+export function checked(text: string, decode: (body: string) => unknown): string {
+  decode(text);
+  return text;
+}
