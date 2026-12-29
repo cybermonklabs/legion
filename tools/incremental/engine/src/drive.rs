@@ -4,7 +4,7 @@ use crate::engine::{Engine, Heard};
 use crate::message::{Ended, Kept, Observer, Question, Unit, Verdict, Why};
 use crate::plan::Plan;
 use crate::store::Record;
-use crate::{Error, Result};
+use crate::{Early, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -52,8 +52,8 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
 /// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
 /// they are where a unit made something anew that the load had read, and where the project can't be loaded again the run
-/// ends with an error ([`Engine::made_anew`]). A unit that ran in an earlier pass and is kept in a later one, on the record
-/// of that run, ran.
+/// ends with an error ([`Engine::made_anew`]). A unit that ran or was restored in an earlier pass and is kept in a later one
+/// is told as in the earlier one.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let mut before = BTreeMap::new();
     let ends = loop {
@@ -63,8 +63,8 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
             let _ = engine.rescue();
         })?;
         for (unit, end) in ends.iter_mut().filter(|(_, end)| matches!(end, End::Kept(_))) {
-            if let Some(ran) = before.remove(unit) {
-                *end = ran;
+            if let Some(did) = before.remove(unit) {
+                *end = did;
             }
         }
         // What the pass did is written before the load is confirmed, which can take long.
@@ -72,13 +72,17 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
         if engine.confirm_load()? && engine.store().withdrawn()?.number == number {
             match engine.made_anew() {
                 None => break ends,
-                Some(why) if !engine.loads_again(&why)? => {
-                    return Err(Error::read_too_early(format!("{why}. Run again: this run may have used the old one")));
+                Some(why) if !engine.loads_again(&why.to_string())? => {
+                    let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
+                    return Err(Error::read_too_early(Early {
+                        restored: restored.map(|(unit, _)| unit).collect(),
+                        ..why
+                    }));
                 }
                 Some(_) => {}
             }
         }
-        before = ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..))).collect();
+        before = ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))).collect();
     };
     Ok(ends)
 }

@@ -17,7 +17,7 @@ use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
 use crate::world::{Moment, Since, Stamps, World};
-use crate::{Error, On, Result};
+use crate::{Early, Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -406,7 +406,7 @@ impl<'a> Engine<'a> {
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
     /// had read it ([`Engine::note_loaded`]). What nobody of the run made counts in the next run, as each edit after a look.
-    pub fn made_anew(&mut self) -> Option<String> {
+    pub fn made_anew(&mut self) -> Option<Early> {
         // The same looks: no unit ran, and the engine put nothing in its place.
         if self.loaded.is_empty() || self.loaded_with.is_some() && self.loaded_with == self.world.looks_number() {
             return None;
@@ -416,7 +416,13 @@ impl<'a> Engine<'a> {
         let others: Vec<Question> = self.loaded.iter().filter(is_other).map(|(question, _)| question.clone()).collect();
         others.iter().find_map(|question| {
             let unit = self.maker_of(question)?;
-            Some(format!("{unit} made {} anew after the load of the project had read it", text(question)))
+            let read = match question {
+                Question::File(path) | Question::Link(path) | Question::Dir(path) | Question::Tree(path) => {
+                    path.clone()
+                }
+                _ => text(question),
+            };
+            Some(Early { unit, read, restored: Vec::new() })
         })
     }
 

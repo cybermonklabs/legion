@@ -402,7 +402,7 @@ fn whole(
 ///
 /// `loaded` holds questions about what the host read of the project before this call and answers from, and `loaded_since`
 /// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
-/// this raises `ReadTooEarly` ([`Plugin::loaded`]).
+/// this raises `ReadTooEarly` ([`Plugin::loaded`]), with its text, that unit, what it made and the units that were restored.
 #[pyfunction]
 #[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since))]
 #[expect(
@@ -455,9 +455,14 @@ fn settle(
     if profile::is_on() {
         profile::write(began);
     }
-    told.map_err(|error| match error.is_early() {
-        true => ReadTooEarly::new_err(error.to_string()),
-        false => PyRuntimeError::new_err(error.to_string()),
+    told.map_err(|error| match error.early() {
+        Some(early) => ReadTooEarly::new_err((
+            error.to_string(),
+            early.unit.clone(),
+            early.read.clone(),
+            early.restored.clone(),
+        )),
+        None => PyRuntimeError::new_err(error.to_string()),
     })
 }
 

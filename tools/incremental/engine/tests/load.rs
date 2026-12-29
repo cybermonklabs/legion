@@ -556,6 +556,6 @@ fn a_unit_that_makes_anew_in_each_pass_what_the_load_read_ends_the_run_with_an_e
     let ran = project.engine(&[]);
     let errors = String::from_utf8_lossy(&ran.stderr);
     assert_eq!(ran.status.code(), Some(2), "{errors}");
-    assert!(errors.contains("count_u made {\"file\":\"given/u.txt\"} anew after the load"), "{errors}");
+    assert!(errors.contains("count_u made given/u.txt anew after the load"), "{errors}");
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "", "it told of a unit as if the run had ended well");
 }

@@ -320,7 +320,11 @@ fn a_run_ends_with_an_error_where_a_unit_made_anew_what_the_load_of_the_host_had
     };
     let nothing = || {};
     let error = run_with(&nothing).expect_err("`u` has no value of `given`, and the run ended well");
-    assert!(error.is_early() && error.to_string().starts_with("m made"), "{error}");
+    let early = |error: &incremental::Error| {
+        let early = error.early().unwrap_or_else(|| panic!("{error}"));
+        (early.unit.clone(), early.read.clone(), early.restored.clone())
+    };
+    assert_eq!(early(&error), ("m".to_owned(), "given".to_owned(), Vec::new()));
     assert!(!scratch.path("u.out").exists(), "`u` started after `m` had made what it is given");
     let ran = |ends: Result<std::collections::BTreeMap<String, End>, incremental::Error>| {
         let ends = ends.unwrap_or_else(|error| panic!("{error}"));
@@ -331,7 +335,8 @@ fn a_run_ends_with_an_error_where_a_unit_made_anew_what_the_load_of_the_host_had
     assert!(ran(run_with(&nothing)).is_empty());
     // `m` runs again and makes the same.
     scratch.write("given", "0");
-    assert!(run_with(&nothing).is_err(), "`given` came back from the store after the load had read another one");
+    let error = run_with(&nothing).expect_err("`given` came back from the store after the load had read another one");
+    assert_eq!(early(&error).2, ["m"], "a run that goes on from this one has to know what was put back");
     // Somebody else edits what no unit makes, after the load read it: that counts in the next run.
     assert!(ran(run_with(&nothing)).iter().all(|unit| unit == "u"));
     assert!(ran(run_with(&|| scratch.write("other", "edited"))).is_empty());
@@ -361,7 +366,7 @@ fn what_the_load_of_the_host_did_not_find_and_a_unit_then_made_ends_the_run_with
             plugin.loaded = Some((since.0, since.1, vec![Question::Link(asked.to_owned())]));
             let mut engine = scratch.engine(&mut plugin);
             let ends = drive(&mut engine, &[], 1);
-            (ends.map(|_| ()).map_err(|error| error.is_early()), engine.looked_again())
+            (ends.map(|_| ()).map_err(|error| error.early().is_some()), engine.looked_again())
         };
         assert_eq!(run_again().0, if is_early { Err(true) } else { Ok(()) }, "{asked}");
         assert_eq!(run_again(), (Ok(()), 0), "{asked}: nothing ran, so nothing is looked at a second time");

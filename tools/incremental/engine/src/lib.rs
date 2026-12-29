@@ -29,8 +29,24 @@ use std::fmt;
 #[derive(Debug)]
 pub struct Error {
     what: String,
-    /// Whether a run ended because a unit made something anew that was read before it ([`Error::read_too_early`]).
-    is_early: bool,
+    early: Option<Box<Early>>,
+}
+
+/// Why a run ended whose results may come from what a unit of the same run made anew after it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Early {
+    /// The unit that made it.
+    pub unit: String,
+    /// What was read before, as a path in the root where it is one.
+    pub read: String,
+    /// The units whose outputs the run had put back. A run that goes on from this one finds them in their places.
+    pub restored: Vec<String>,
+}
+
+impl fmt::Display for Early {
+    fn fmt(&self, to: &mut fmt::Formatter) -> fmt::Result {
+        write!(to, "{} made {} anew after the load of the project had read it", self.unit, self.read)
+    }
 }
 
 /// What the engine's own functions give.
@@ -39,18 +55,18 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// An error that says this.
     pub fn new(what: impl Into<String>) -> Self {
-        Self { what: what.into(), is_early: false }
+        Self { what: what.into(), early: None }
     }
 
-    /// The error of a run whose results may come from what a unit of the same run made anew after it was read. Another run
-    /// repairs that.
-    pub fn read_too_early(what: impl Into<String>) -> Self {
-        Self { what: what.into(), is_early: true }
+    /// The error of a run that read something too early. Another run repairs that.
+    pub fn read_too_early(early: Early) -> Self {
+        let what = format!("{early}. Run again: this run may have used the old one");
+        Self { what, early: Some(Box::new(early)) }
     }
 
-    /// Whether it is one of [`Error::read_too_early`].
-    pub fn is_early(&self) -> bool {
-        self.is_early
+    /// What was read too early, where it is one of [`Error::read_too_early`].
+    pub fn early(&self) -> Option<&Early> {
+        self.early.as_deref()
     }
 }
 
