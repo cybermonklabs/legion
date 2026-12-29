@@ -9,10 +9,12 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 writer = sys.argv.pop(1)
 
@@ -359,7 +361,7 @@ class FailedTargets(unittest.TestCase):
                 kept = ('missing_xml', None) if status == 'FAILED' and wrote_xml else ('reported_cases', path)
                 self.assertEqual((row['case_evidence'], row['xml_path']), kept)
 
-    def test_late_report_uri_the_collector_cannot_copy_does_not_claim_the_path(self):
+    def test_a_report_uri_the_collector_cannot_copy_does_not_claim_the_path(self):
         retry_label = '//demo:x'
         nested_label = '//demo:x/run-1-shard-1-attempt-2'
         retry_uri = cas_uri(XML)
@@ -379,6 +381,89 @@ class FailedTargets(unittest.TestCase):
                 row, = record['test_attempts']
                 self.assertEqual((row['label'], row['case_evidence'], row['xml_path']),
                                  (retry_label, 'reported_cases', path))
+                nested['testResult']['status'] = 'PASSED'
+                passed_path = 'test-reports/demo/x/run-1-shard-1-attempt-2/test.xml'
+                self.assertEqual(self.hosted_attempts([prefix[1], nested], {passed_path: XML}),
+                                 [(retry_label, 2, 'reported_cases', passed_path),
+                                  (nested_label, 1, 'missing_xml', None)])
+
+    def test_a_late_archive_claim_survives_an_unrelated_incomplete_attempt_identity(self):
+        retry_label = '//demo:x'
+        nested_label = '//demo:x/run-1-shard-1-attempt-2'
+        uri = cas_uri(XML)
+        prefix = [start('test'), test_attempt(retry_label, uri, attempt=2),
+                  event('testSummary', {'overallStatus': 'FAILED'}, retry_label)]
+        cutoff = sum(len(json.dumps(row)) + 1 for row in prefix)
+        path = 'failed-tests/demo/x/run-1-shard-1-attempt-2/test.xml'
+        nested = test_attempt(nested_label, 'file:///out/bin/testlogs/demo/x/run-1-shard-1-attempt-2/test.xml')
+        for unrelated in (test_attempt('//demo:other', uri, configuration=None), test_attempt(None, uri)):
+            with self.subTest(unrelated=unrelated):
+                events = [*prefix, unrelated, nested, event('testSummary', {'overallStatus': 'FAILED'}, nested_label)]
+                record = self.record('test', 'timed_out', 124, events, stopped_at=cutoff,
+                                     producer='github-actions', archived={path: XML}, report_index={uri: path})
+                row, = record['test_attempts']
+                self.assertEqual((row['label'], row['case_evidence'], row['xml_path']), (retry_label, 'missing_xml', None))
+                self.assertEqual(record['exit_code'], 124)
+                self.assertEqual([row['label'] for row in record['failed_targets']], [retry_label])
+
+    def test_exited_incomplete_event_file_can_have_a_later_archive_claimant(self):
+        retry_label = '//demo:x'
+        nested_label = '//demo:x/run-1-shard-1-attempt-2'
+        uri = cas_uri(XML)
+        events = [
+            start('test'), test_attempt(retry_label, uri, attempt=2),
+            event('testSummary', {'overallStatus': 'FAILED'}, retry_label),
+            test_attempt('//demo:other', uri, configuration=None),
+            test_attempt(nested_label, uri),
+            event('testSummary', {'overallStatus': 'FAILED'}, nested_label),
+            finish('TESTS_FAILED', 3),
+        ]
+        path = 'failed-tests/demo/x/run-1-shard-1-attempt-2/test.xml'
+        record = self.record('test', 'exited', 3, events, producer='github-actions',
+                             archived={path: XML}, report_index={uri: path})
+        row, = record['test_attempts']
+        self.assertEqual((row['label'], row['case_evidence'], row['xml_path']), (retry_label, 'missing_xml', None))
+        self.assertEqual(record['event_file'], 'incomplete')
+        self.assertEqual([row['label'] for row in record['failed_targets']], [retry_label])
+
+    def test_a_unique_legacy_attempt_with_null_configuration_id_keeps_its_report(self):
+        label = '//demo:x'
+        uri = cas_uri(XML)
+        events = [start('test'), test_attempt(label, uri, configuration={'id': None})]
+        cutoff = sum(len(json.dumps(row)) + 1 for row in events)
+        path = 'test-reports/demo/x/test.xml'
+        record = self.record('test', 'timed_out', 124, events, stopped_at=cutoff, producer='github-actions',
+                             archived={path: XML}, report_index={uri: path})
+        row, = record['test_attempts']
+        self.assertEqual((row['label'], row['configuration'], row['case_evidence'], row['xml_path']),
+                         (label, None, 'reported_cases', path))
+
+    def test_unreadable_report_ownership_does_not_override_the_saved_verdict(self):
+        reader = runpy.run_path(writer)
+        retry_label = '//demo:x'
+        uri = cas_uri(XML)
+        prefix = [start('test'), test_attempt(retry_label, uri, attempt=2),
+                  event('testSummary', {'overallStatus': 'FAILED'}, retry_label)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bep = root / 'bep.json'
+            payload = ''.join(json.dumps(row) + '\n' for row in prefix).encode()
+            bep.write_bytes(payload)
+            evidence = reader['read_events'](bep, 'test', 124, 'a' * 40, len(payload))
+            path = root / 'failed-tests/demo/x/run-1-shard-1-attempt-2/test.xml'
+            path.parent.mkdir(parents=True)
+            path.write_text(XML)
+            real_open = Path.open
+
+            def unreadable_event_file(file, *args, **kwargs):
+                if file == bep:
+                    raise OSError('ownership scan could not read the event file')
+                return real_open(file, *args, **kwargs)
+
+            with patch.object(Path, 'open', unreadable_event_file):
+                row, = reader['test_attempts'](evidence, None, bep, len(payload))
+            self.assertEqual((row['label'], row['case_evidence'], row['xml_path']), (retry_label, 'missing_xml', None))
+            self.assertEqual(evidence.failures, {(retry_label, '', 'test_failure', 'FAILED')})
 
     def test_stopped_archive_keeps_retry_and_passed_neighbor_in_distinct_roots(self):
         retry_label = '//demo:x'
@@ -423,6 +508,35 @@ class FailedTargets(unittest.TestCase):
                 row, = record['test_attempts']
                 self.assertEqual((row['label'], row['attempt']), (retry_label, 2))
                 self.assertEqual((row['case_evidence'], row['xml_path']), expected)
+
+    def test_verified_bytes_can_narrow_collection_even_when_a_path_always_has_a_claimant(self):
+        retry_label = '//demo:x'
+        witness_label = '//demo:w'
+        witness_uri = cas_uri(OTHER_XML)
+        retry_uri = cas_uri(XML)
+        prefix = [start('test'), test_attempt(retry_label, retry_uri, attempt=2),
+                  event('testSummary', {'overallStatus': 'FAILED'}, retry_label),
+                  test_attempt(witness_label, witness_uri, attempt=2),
+                  test_attempt('//demo:other', witness_uri)]
+        cutoff = sum(len(json.dumps(row)) + 1 for row in prefix)
+        nested_retry = '//demo:x/run-1-shard-1-attempt-2'
+        events = [*prefix, test_attempt('//demo:w/run-1-shard-1-attempt-2', retry_uri),
+                  event('testSummary', {'overallStatus': 'FAILED'}, witness_label),
+                  test_attempt(nested_retry, retry_uri),
+                  event('testSummary', {'overallStatus': 'FAILED'}, nested_retry)]
+        retry_path = 'failed-tests/demo/x/run-1-shard-1-attempt-2/test.xml'
+        witness_path = 'test-reports/demo/w/run-1-shard-1-attempt-2/test.xml'
+        other_path = 'test-reports/demo/other/test.xml'
+        record = self.record('test', 'timed_out', 124, events, stopped_at=cutoff, producer='github-actions',
+                             archived={retry_path: XML, witness_path: OTHER_XML, other_path: OTHER_XML},
+                             report_index={retry_uri: retry_path, witness_uri: other_path})
+        rows = {row['label']: (row['case_evidence'], row['xml_path']) for row in record['test_attempts']}
+        self.assertEqual(rows, {
+            '//demo:other': ('reported_cases', other_path),
+            witness_label: ('reported_cases', None),
+            retry_label: ('reported_cases', retry_path),
+        })
+        self.assertEqual([row['label'] for row in record['failed_targets']], [retry_label])
 
     def test_reports_remain_ambiguous_if_an_attempt_moves_after_collection(self):
         retry_label = '//demo:x'

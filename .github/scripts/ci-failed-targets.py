@@ -220,11 +220,13 @@ def read_hosted_report_layout(archive_root):
         return b''
 
 
-def xml_uris(result):
+def hosted_xml_uris(result):
     outputs = result.get('testActionOutput') if isinstance(result, dict) else None
+    if not isinstance(outputs, list):
+        return ()
     return tuple(output['uri'] for output in outputs
                  if isinstance(output, dict) and output.get('name') == 'test.xml'
-                 and isinstance(output.get('uri'), str) and output['uri']) if isinstance(outputs, list) else ()
+                 and isinstance(output.get('uri'), str) and hosted_xml_source(output['uri']))
 
 
 def hosted_xml_source(uri):
@@ -249,7 +251,7 @@ def hosted_report_candidates(evidence, namespaced):
     repeated = Counter((raw_label, *key[2:]) for key, (raw_label, _) in evidence.attempts.items())
     paths = {}
     for key, (raw_label, result) in evidence.attempts.items():
-        if not xml_uris(result):
+        if not hosted_xml_uris(result):
             continue
         target = report_target(raw_label)
         if target is None:
@@ -292,9 +294,9 @@ class ReportClaim:
     end: int | float
 
 
-def stopped_report_claims(bep, stopped_at, namespaced):
-    # Collection can finish reading at any event boundary after Bazel stops. A summary
-    # or a repeated result can move a report, so the last layout alone cannot identify it.
+def collector_report_claims(bep, stopped_at, namespaced):
+    # An exited invocation has one collector snapshot. After a stop, the
+    # collector may also see events that Bazel wrote while finishing shutdown.
     failed_at, repeated_at = {}, {}
     seen = set()
     attempts = []
@@ -317,35 +319,59 @@ def stopped_report_claims(bep, stopped_at, namespaced):
                 if group in seen:
                     repeated_at.setdefault(group, position)
                 seen.add(group)
-                uris = tuple(uri for uri in xml_uris(result) if hosted_xml_source(uri))
-                if uris and all(isinstance(n, int) and n >= 1 for n in coordinate):
-                    configuration = identity.get('configuration', {}).get('id') or ''
+                uris = hosted_xml_uris(result)
+                if uris and isinstance(label, str) and all(isinstance(n, int) and n >= 1 for n in coordinate):
+                    configuration = identity.get('configuration', {})
+                    if namespaced and not isinstance(configuration, dict):
+                        continue
+                    configuration = configuration.get('id', '') if isinstance(configuration, dict) else None
+                    if namespaced:
+                        configuration = configuration or ''
                     attempts.append((position, group, configuration, result.get('status') != 'PASSED', uris))
-    except (OSError, KeyError, ValueError, AttributeError, TypeError):
+    except OSError:
+        return None
+    except (KeyError, ValueError, AttributeError, TypeError):
         # The collector might have read a valid prefix before this tail was written.
         pass
+    collection_start = position if stopped_at is None else stopped_at
+    if position < collection_start:
+        return None
 
     claims = {}
     for position, group, configuration, failed, uris in attempts:
         label, run, shard, attempt = group
         target = report_target(label)
-        if target is None or not isinstance(configuration, str):
+        if target is None:
             continue
-        qualified = namespaced_report_directory(label, target, configuration, run, shard, attempt) if namespaced else None
+        # An unqualified legacy path needs no configuration ID. Match the
+        # saved attempt's empty key even when the collector cannot hash its ID.
+        configuration_key = configuration or ''
+        if not isinstance(configuration_key, str):
+            configuration_key = None
+        configuration = configuration if isinstance(configuration, str) else None
+        qualified = (namespaced_report_directory(label, target, configuration or '', run, shard, attempt)
+                     if namespaced else None)
         legacy = legacy_report_directory(target, run, shard, attempt)
         failure = position if failed else failed_at.get(label)
         repetition = repeated_at.get(group)
-        start = max(position, stopped_at)
+        start = max(position, collection_start)
         boundaries = sorted({start, *(p for p in (failure, repetition) if p is not None and p > start)})
         for boundary, end in zip(boundaries, [*boundaries[1:], float('inf')]):
             folder = 'failed-tests' if failure is not None and failure <= boundary else 'test-reports'
-            directory = qualified if qualified is not None else legacy
-            if qualified is None and repetition is not None and repetition <= boundary:
-                directory /= sha256(configuration.encode()).hexdigest()
+            if qualified is not None:
+                if configuration is None:
+                    continue
+                directory = qualified
+            elif repetition is not None and repetition <= boundary:
+                if configuration is None:
+                    continue
+                directory = legacy / sha256(configuration.encode()).hexdigest()
+            else:
+                directory = legacy
             path = (folder / directory / 'test.xml').as_posix()
-            identity = (label, configuration, run, shard, attempt)
+            identity = (label, configuration_key, run, shard, attempt)
             claims.setdefault(path, []).append(ReportClaim(identity, uris, boundary, end))
-    return claims
+    return claims, collection_start
 
 
 def intersect_windows(windows, candidates):
@@ -379,9 +405,9 @@ def archive_collection_windows(root, claims, index, stopped_at):
                 by_uri.setdefault(uri, []).append((entry.start, entry.end))
         blobs = {uri: match for uri in by_uri if (match := HOSTED_CAS_XML.fullmatch(uri))}
         indexed = [uri for uri in blobs if index.get(uri) == path]
-        presence = [(entry.start, entry.end) for entry in entries]
-        if not blobs or (intersect_windows(windows, presence) == windows
-                         and all(intersect_windows(windows, by_uri[uri]) == windows for uri in indexed)):
+        # Every URI that can write throughout the remaining window gives the
+        # same timing evidence. When writers change, the bytes can distinguish them.
+        if not blobs or all(intersect_windows(windows, spans) == windows for spans in by_uri.values()):
             continue
         xml, error = read_report(root, path, None, True)
         if error:
@@ -404,12 +430,14 @@ def archive_collection_windows(root, claims, index, stopped_at):
 def hosted_report_paths(evidence, namespaced, archive_bep, stopped_at, files):
     paths = hosted_report_candidates(evidence, namespaced)
     owners = report_path_owners(paths)
-    if stopped_at is not None:
-        claims = stopped_report_claims(archive_bep, stopped_at, namespaced)
-        windows = archive_collection_windows(archive_bep.parent.resolve(), claims, files, stopped_at)
-        for path, entries in claims.items():
-            owners[path] = {entry.attempt for entry in entries
-                            if any(start < entry.end and entry.start < end for start, end in windows)}
+    scan = collector_report_claims(archive_bep, stopped_at, namespaced)
+    if scan is None:
+        return {}
+    claims, collection_start = scan
+    windows = archive_collection_windows(archive_bep.parent.resolve(), claims, files, collection_start)
+    for path, entries in claims.items():
+        owners[path] = {entry.attempt for entry in entries
+                        if any(start < entry.end and entry.start < end for start, end in windows)}
     return {key: tuple(path for path in candidates if owners[path] == {key}) for key, candidates in paths.items()}
 
 
