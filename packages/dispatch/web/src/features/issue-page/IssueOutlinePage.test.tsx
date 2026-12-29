@@ -14,6 +14,7 @@ import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import {
+  answerArtifactReviews,
   answerAskAnswers,
   answerAskDeclines,
   answerIssueComments,
@@ -130,6 +131,104 @@ async function pressIn(card: HTMLElement, user: UserEvent, name: string): Promis
   act(() => button.focus());
   await user.keyboard("{Enter}");
 }
+
+test.each(["Retry", "a live event of the issue"])(
+  "a question answered as an outage begins leaves the Dashboard once %s brings the page back",
+  async (by) => {
+    const user = userEvent.setup();
+    const page = openOutlinePage();
+    const [ask] = asksOpenBody.filter(
+      ({ waiting_on, waiting_on_person }) => waiting_on === "human" && waiting_on_person === "alice"
+    );
+    if (ask === undefined) throw new Error("the fixture holds no question for alice");
+    let asks = async () => [{ ...ask, issue_key: "CORE-1", options: [] }];
+    const reads = [
+      spyOn(api, "listIssueAsks").mockImplementation(async () => (await asks()) as never),
+      spyOn(api, "getAsk").mockImplementation(() => new Promise(() => undefined)),
+    ];
+    answerAskAnswers().mockImplementation(async () => {
+      asks = () => Promise.reject(noAnswer());
+      page.getIssue.mockRejectedValue(noAnswer());
+      return { ...ask, state: "answered" } as unknown as Ask;
+    });
+    try {
+      await act(() => page.queryClient.invalidateQueries({ queryKey: ["asks"] }));
+      const item = `dashboard-item-question-${ask.id}`;
+      await ENDS_OF_A_QUESTION.Answer?.(await screen.findByTestId(item), user);
+      await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
+      const line = await screen.findByText(
+        "Could not refresh this issue. Showing what was last loaded."
+      );
+      expect(screen.getByTestId(item)).toBeInTheDocument();
+
+      asks = async () => [];
+      page.getIssue.mockResolvedValue(issue);
+      if (by === "Retry") {
+        const alert = line.closest<HTMLElement>('[role="alert"]');
+        if (alert === null) throw new Error("the line stands in no alert");
+        await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      } else await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
+      await waitFor(() => expect(screen.queryByTestId(item)).toBeNull());
+      expect(line).not.toBeInTheDocument();
+    } finally {
+      for (const read of reads) read.mockRestore();
+      page.restore();
+    }
+  }
+);
+
+test.each([
+  ["gets no answer", noAnswer, "Could not refresh this issue. Showing what was last loaded."],
+  ["is refused", refusal, "Couldn't load this issue."],
+] as const)(
+  "Approve of a stale document on the Dashboard sends nothing once a read of the issue %s, and is free again once Retry has answered",
+  async (_how, failure, words) => {
+    const user = userEvent.setup();
+    const [document] = issueDetails().artifacts ?? [];
+    if (document === undefined) throw new Error("the fixture's issue has no document");
+    const approval = {
+      at: "2026-11-25T10:00:00Z",
+      by: { id: "alice", kind: "user" as const },
+      carries_version: null,
+      latest_version: 2,
+      state: "stale" as const,
+      version: 1,
+    };
+    const of = {
+      ...issue,
+      artifacts: [{ ...document, approval }],
+      primary_artifact_id: document.id,
+    };
+    const review = answerArtifactReviews();
+    const page = openOutlinePage({ of });
+    try {
+      const item = `dashboard-item-stale-${document.id}`;
+      const card = () => screen.getByTestId(item);
+      await screen.findByTestId(item);
+      const approve = () => within(card()).getByRole("button", { name: "Approve v2" });
+      expect(approve()).not.toHaveAttribute("aria-disabled");
+
+      page.getIssue.mockRejectedValue(failure());
+      await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
+      const line = await screen.findByText(words);
+      if (failure === noAnswer) expect(approve()).toHaveAttribute("aria-disabled", "true");
+      else expect(screen.queryByTestId(item)).toBeNull();
+
+      page.getIssue.mockResolvedValue(of);
+      const alert = line.closest<HTMLElement>('[role="alert"]');
+      if (alert === null) throw new Error("the line stands in no alert");
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(line).not.toBeInTheDocument());
+      await screen.findByTestId(item);
+      expect(approve()).not.toHaveAttribute("aria-disabled");
+      await user.click(approve());
+      await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    } finally {
+      page.restore();
+      review.mockRestore();
+    }
+  }
+);
 
 const CHOICES = [{ label: "Newest first" }, { label: "Oldest first" }];
 
@@ -744,7 +843,7 @@ async function pressRetryWithNoNetwork(retry: HTMLElement, reads: () => number):
 }
 
 test.each([
-  ["answers", async () => issue, "Dashboard"],
+  ["answers", async () => issue, "a control of the page"],
   ["is refused with a 403", () => Promise.reject(refusal()), "Retry"],
   [
     "is refused with a 404",
@@ -759,13 +858,12 @@ test.each([
     try {
       const retry = await screen.findByRole("button", { name: "Retry" });
       page.getIssue.mockImplementation(answer);
-      await pressRetryWithNoNetwork(
-        retry,
-        () => page.getIssue.mock.calls.filter(([, query]) => query?.versions === undefined).length
-      );
+      await pressRetryWithNoNetwork(retry, () => page.getIssue.mock.calls.length);
       await waitFor(() => expect(screen.queryByText("Retrying…")).toBeNull());
       await afterFrameAndTasks();
-      expect(focusedWords()).toBe(landing);
+      if (landing === "a control of the page") {
+        expect(document.activeElement?.matches("main a[href], main button")).toBe(true);
+      } else expect(focusedWords()).toBe(landing);
     } finally {
       onlineManager.setOnline(true);
       page.restore();

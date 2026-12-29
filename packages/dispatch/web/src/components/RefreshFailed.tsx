@@ -1,7 +1,21 @@
-import type { ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useRef } from "react";
 
-import type { PageRead } from "../api/page-error";
+import { type PageRead, readOldAgain } from "../api/page-error";
 import { QueryError } from "./QueryError";
+
+function useReadAgainOnceBack(reads: readonly PageRead[]): void {
+  const client = useQueryClient();
+  const old = useRef<readonly string[]>([]);
+  useEffect(() => {
+    const before = old.current;
+    old.current = reads.filter(({ kind }) => kind === "old").map(({ hash }) => hash);
+    if (before.length === 0 || old.current.length > 0) return;
+    const back = (hash: string) =>
+      reads.some((read) => read.hash === hash && read.kind === "current");
+    if (before.every(back)) readOldAgain(client);
+  });
+}
 
 export function RefreshFailed({
   className,
@@ -12,6 +26,7 @@ export function RefreshFailed({
   readonly reads: readonly PageRead[];
   readonly what: string;
 }): ReactNode {
+  useReadAgainOnceBack(reads);
   const failed = reads.filter((read) => read.kind === "old");
   const [first] = failed;
   if (first === undefined) return null;

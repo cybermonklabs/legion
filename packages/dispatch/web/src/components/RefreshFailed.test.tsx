@@ -1,13 +1,17 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
+import { realClock, tick } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
+import { noAnswer, refusal } from "../__tests__/kept-page";
 import { usePageReads } from "../api/page-error";
+import { GITHUB } from "../api/queries";
+import { DispatchQueryClient } from "../api/query-client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { RefreshFailed } from "./RefreshFailed";
 
@@ -167,3 +171,113 @@ test("Retry hands the focus to a control that stays when its read succeeds", asy
     page.close();
   }
 });
+
+const PARTS = ["quick", "slow", "still down", "refused", "never loaded", "of GitHub"] as const;
+
+type Part = (typeof PARTS)[number];
+
+interface Outage {
+  readonly client: DispatchQueryClient;
+  readonly open: (id: string) => void;
+}
+
+const ENDS: Record<string, { asked: Record<Part, number>; end: (page: Outage) => Promise<void> }> =
+  {
+    "the page's own read answers again": {
+      asked: { quick: 1, slow: 1, "still down": 1, refused: 0, "never loaded": 0, "of GitHub": 0 },
+      end: ({ client }) => client.invalidateQueries({ queryKey: ["page", "one"] }),
+    },
+    "a second line goes in the same draw": {
+      asked: { quick: 1, slow: 1, "still down": 2, refused: 0, "never loaded": 0, "of GitHub": 0 },
+      end: ({ client }) => client.invalidateQueries({ queryKey: ["page"] }),
+    },
+    "an event reads all again, some parts slower than the page": {
+      asked: { quick: 1, slow: 1, "still down": 2, refused: 1, "never loaded": 1, "of GitHub": 1 },
+      end: ({ client }) => client.invalidateQueries(),
+    },
+    "the reader opens another page while the line stands": {
+      asked: { quick: 0, slow: 0, "still down": 0, refused: 0, "never loaded": 0, "of GitHub": 0 },
+      end: async ({ open }) => open("two"),
+    },
+  };
+
+test.each(Object.keys(ENDS))(
+  "after an outage, each part that still shows an old answer is asked again, and once more only where it failed again: %s",
+  async (how) => {
+    const row = ENDS[how];
+    if (row === undefined) throw new Error(`no row "${how}"`);
+    jest.useFakeTimers();
+    let down = false;
+    const asked = Object.fromEntries(PARTS.map((name) => [name, 0]));
+    const answer = async (failure: (() => Error) | undefined, ms = 20) => {
+      await new Promise((ended) => setTimeout(ended, ms));
+      if (failure !== undefined) throw failure();
+      return "Loaded";
+    };
+    const failureOf: Record<Part, () => (() => Error) | undefined> = {
+      quick: () => (down ? noAnswer : undefined),
+      slow: () => (down ? noAnswer : undefined),
+      "still down": () => (outage ? noAnswer : undefined),
+      refused: () => (outage ? refusal : undefined),
+      "never loaded": () => noAnswer,
+      "of GitHub": () => (down ? noAnswer : undefined),
+    };
+    let outage = false;
+    function Beside({ name }: { readonly name: Part }): ReactNode {
+      useQuery({
+        ...(name === "of GitHub" ? { ...GITHUB, refetchInterval: false as const } : {}),
+        queryFn: () => {
+          asked[name] = (asked[name] ?? 0) + 1;
+          return answer(failureOf[name](), name === "slow" ? 200 : 20);
+        },
+        queryKey: ["part", name],
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      return null;
+    }
+    function Line({ id }: { readonly id: string }): ReactNode {
+      const queryKey = ["page", id];
+      const queryFn = () => answer(down && id !== "two" ? noAnswer : undefined);
+      const query = useQuery({ queryFn, queryKey, staleTime: Number.POSITIVE_INFINITY });
+      return <RefreshFailed reads={usePageReads([queryKey], [query])} what="this page" />;
+    }
+    let open: (id: string) => void = () => undefined;
+    function Pages(): ReactNode {
+      const [id, setId] = useState("one");
+      open = (next) => act(() => setId(next));
+      return (
+        <main>
+          <Line id={id} />
+          {how.startsWith("a second line") ? <Line id="beside" /> : null}
+          {PARTS.map((name) => (
+            <Beside key={name} name={name} />
+          ))}
+        </main>
+      );
+    }
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Pages />
+      </QueryClientProvider>
+    );
+    try {
+      await tick(400, 50);
+      down = outage = true;
+      await act(async () => void client.invalidateQueries());
+      await tick(400, 50);
+      expect(screen.getAllByText(LINE).length).toBeGreaterThan(0);
+      const before = { ...asked };
+      down = false;
+      await act(async () => void row.end({ client, open }));
+      await tick(1_000, 50);
+      expect(
+        Object.fromEntries(PARTS.map((name) => [name, (asked[name] ?? 0) - (before[name] ?? 0)]))
+      ).toEqual(row.asked);
+    } finally {
+      view.unmount();
+      client.clear();
+      realClock();
+    }
+  }
+);

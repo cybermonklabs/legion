@@ -80,7 +80,7 @@ test.each(Object.keys(WAYS))(
       await act(() => new Promise((done) => setTimeout(done, 50)));
       const goes = focusGoesWithPlace();
       control.replaceWith(retry);
-      takeFocusOfReplaced(retry, goes);
+      takeFocusOfReplaced(retry, { goes });
       expect(document.activeElement).toBe(retry);
     } finally {
       cleanup();

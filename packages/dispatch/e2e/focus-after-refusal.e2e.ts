@@ -16,7 +16,7 @@ import { expectFocus } from "./held-press";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const WINDOW_WIDTH = 1280;
 
@@ -321,7 +321,12 @@ for (const which of ["new", "old"] as const) {
 
 const AFTER_A_SAVE: Record<
   string,
-  { readonly at?: string; readonly moves: boolean; readonly goesOn: (page: Page) => Promise<void> }
+  {
+    readonly at?: string;
+    readonly goesOn: (page: Page) => Promise<void>;
+    readonly moves: boolean;
+    readonly newPage?: boolean;
+  }
 > = {
   "opened another tab of the issue": {
     moves: true,
@@ -362,6 +367,18 @@ const AFTER_A_SAVE: Record<
       await page.keyboard.type("more");
     },
   },
+  "typed the month and the day of a due date": {
+    moves: false,
+    newPage: true,
+    goesOn: async (page) => {
+      await openDetails(page);
+      await page.getByRole("button", { name: /^None, Due date of/ }).press("Enter");
+      const box = page.getByLabel(/^Due date of/).and(page.locator("input"));
+      await expect(box).toBeFocused();
+      await page.keyboard.type("0304");
+      await expect(box, "the browser reports no date before it is whole").toHaveValue("");
+    },
+  },
   "left for the Inbox by its link and come back": {
     moves: false,
     goesOn: async (page) => {
@@ -378,7 +395,7 @@ const AFTER_A_SAVE: Record<
   },
 };
 
-for (const [what, { at = "", goesOn, moves }] of Object.entries(AFTER_A_SAVE)) {
+for (const [what, { at = "", goesOn, moves, newPage }] of Object.entries(AFTER_A_SAVE)) {
   // SLOW(>=2s): Open the issue page, save, go on, and wait for the read that a second save elsewhere starts.
   test(`a reader who saved a priority and then ${what} ${moves ? "gets the focus on the error's Back to inbox" : "gets no focus"} when Dispatch refuses a later read of the issue`, async ({
     page,
@@ -393,6 +410,7 @@ for (const [what, { at = "", goesOn, moves }] of Object.entries(AFTER_A_SAVE)) {
           ? route.fulfill({ json: { code: "FORBIDDEN", error: "not your project" }, status: 403 })
           : route.fallback()
     );
+    if (newPage) await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${key}${at}`);
     await expect(page.getByRole("button", { exact: true, name: "Edit title" })).toBeVisible();
     const saved = page.waitForResponse((answer) => answer.request().method() === "PATCH");
@@ -589,10 +607,12 @@ test("the last Retry of Settings hands its focus on when the sections above it f
   reads.answer();
   await expect(retry).toHaveCount(0);
   await expect
-    .poll(() => page.evaluate(() => document.activeElement === document.body), {
-      message: "the focus is on a control, not on BODY",
-    })
-    .toBe(false);
+    .poll(
+      () =>
+        page.evaluate(() => document.activeElement?.matches("a[href], button, input, textarea")),
+      { message: "the focus is on a control, not on BODY or the page's main area" }
+    )
+    .toBe(true);
 });
 
 for (const [how, scroll] of [
@@ -649,3 +669,115 @@ for (const [how, scroll] of [
     expect(await topOf(), "what the reader reads stays where it is").toBe(before);
   });
 }
+
+const DELIVERY_SETTINGS = {
+  deploy_repo: "acme/widgets",
+  deploy_workflow_path: ".github/workflows/deploy.yml",
+  excluded_repos: [],
+  last_error: null,
+  last_event_at: null,
+  last_reconcile_at: null,
+  population_authors: ["octocat"],
+  pr_checks_rollup_job_name: null,
+  pr_checks_workflow_path: ".github/workflows/pr-checks.yml",
+  production_apply_step_name: null,
+  production_job_names: ["release / release"],
+  staging_apply_job_name: null,
+  staging_e2e_job_name: null,
+  updated_at: "2026-10-07T12:00:00Z",
+  updated_by: { id: "alice@example.com", kind: "user" },
+};
+
+async function wheelOutOfSight(page: Page, control: Locator): Promise<void> {
+  await page.mouse.move(WINDOW_WIDTH / 2, 250);
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, 700);
+      return control.evaluate((node) => node.getBoundingClientRect().bottom < 0);
+    })
+    .toBe(true);
+  let at = Number.NaN;
+  await expect
+    .poll(
+      async () => {
+        const last = at;
+        at = await page.evaluate(() => window.scrollY);
+        return at === last;
+      },
+      { intervals: [200], message: "the scroll has come to rest" }
+    )
+    .toBe(true);
+}
+
+for (const scrolled of [false, true]) {
+  // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
+  test(`a reader who saved the delivery settings ${scrolled ? "and scrolled on keeps what they read in place" : "sees Retry"} as Retry takes the focus when Dispatch refuses the read after the save`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
+    const reread = Promise.withResolvers<void>();
+    let saved = false;
+    let asked = false;
+    await page.route("**/api/v1/settings/delivery", async (route) => {
+      if (route.request().method() === "GET" && saved) {
+        asked = true;
+        await reread.promise;
+        return route.fulfill({ json: { code: "FORBIDDEN", error: "not yours" }, status: 403 });
+      }
+      saved ||= route.request().method() !== "GET";
+      return route.fulfill({ json: DELIVERY_SETTINGS });
+    });
+    await page.goto("/settings");
+    const box = page.getByLabel("Deploy workflow");
+    await box.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => asked, { message: "the settings are read after the save" }).toBe(true);
+    if (scrolled) await wheelOutOfSight(page, box);
+    const before = await page.evaluate(() => window.scrollY);
+    reread.resolve();
+    const error = page
+      .getByRole("alert")
+      .filter({ hasText: "Couldn't load the delivery settings." });
+    const retry = error.getByRole("button", { exact: true, name: "Retry" });
+    await expectFocus(retry, { message: "Retry has the focus", timeout: 5000 });
+    if (scrolled) expect(await page.evaluate(() => window.scrollY)).toBe(before);
+    else await expect(retry).toBeInViewport({ ratio: 1 });
+  });
+}
+
+// SLOW(>=2s): Open the issue page, save, scroll through a long spec, and wait for the refused read.
+test("a reader who saved an issue's title and scrolled on gets the focus on the error's Back to inbox when Dispatch refuses the read after the save", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const spec = Array.from({ length: 60 }, (_, line) => `Lantern ${line} hangs here.`).join("\n\n");
+  const { key } = await createIssue({ project: "CORE", spec, title: TITLE });
+  const reread = Promise.withResolvers<void>();
+  let saved = false;
+  await page.route(
+    ({ pathname }) => pathname === `/api/v1/issues/${key}`,
+    async (route) => {
+      if (route.request().method() !== "GET") {
+        const response = await route.fetch();
+        saved = true;
+        return route.fulfill({ response });
+      }
+      if (!saved) return route.fallback();
+      await reread.promise;
+      return route.fulfill({ json: { code: "FORBIDDEN", error: "not yours" }, status: 403 });
+    }
+  );
+  await page.goto(`/issues/${key}/spec`);
+  await expect(page.getByText("Lantern 59 hangs here.")).toBeAttached();
+  const edit = page.getByRole("button", { exact: true, name: "Edit title" });
+  await edit.press("Enter");
+  await page.getByLabel("Issue title", { exact: true }).fill("Hang more lanterns");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => saved).toBe(true);
+  await expect(edit).toBeFocused();
+  await wheelOutOfSight(page, edit);
+  reread.resolve();
+  const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
+  await expectFocus(back, { message: "focus goes to Back to inbox", timeout: 5000 });
+  await expect(back).toBeInViewport();
+});

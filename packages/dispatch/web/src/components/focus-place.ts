@@ -1034,15 +1034,28 @@ export function focusGoesWithPlace(): boolean {
   return savesOfPage.out > 0 || savesOfPage.lost === lastFocused;
 }
 
-export function useFocusOfReplaced(): RefObject<boolean> {
-  const goes = useRef(false);
-  goes.current = focusGoesWithPlace();
-  return goes;
+export interface FocusOfReplaced {
+  readonly goes: boolean;
+  readonly outOfSight?: boolean;
+}
+
+function focusLeftBehind(): boolean {
+  const focused = document.activeElement;
+  return focused !== null && !focusLost() && !inSightNow(focused, new Map());
+}
+
+export function useFocusOfReplaced(failed = false): RefObject<FocusOfReplaced> {
+  const replaced = useRef<FocusOfReplaced>({ goes: false });
+  replaced.current = {
+    goes: focusGoesWithPlace(),
+    outOfSight: failed && focusLeftBehind(),
+  };
+  return replaced;
 }
 
 let owedFocus: { readonly acts: number; readonly from: FocusedControl } | null = null;
 
-export function oweFocusOfReplaced(goes: boolean): void {
+export function oweFocusOfReplaced({ goes }: FocusOfReplaced): void {
   if (goes && lastFocused !== null && focusLost()) {
     owedFocus = { acts: readerActCount, from: lastFocused };
   }
@@ -1452,9 +1465,13 @@ if (typeof window !== "undefined") {
   );
   document.addEventListener(
     "keydown",
-    ({ key, target }) => {
-      if (key === "Enter" && target instanceof Element && takesText(target)) {
+    ({ altKey, ctrlKey, key, metaKey, target }) => {
+      if (!(target instanceof Element && takesText(target))) return;
+      if (key === "Enter") {
         enteredSinceTyping = true;
+      } else if (key.length === 1 && !(altKey || ctrlKey || metaKey)) {
+        typedSinceSave.add(target);
+        enteredSinceTyping = false;
       }
     },
     listen
@@ -1866,19 +1883,20 @@ function pressOfLostFocus(): ArmedPress | null {
   return causedByReader(lost) ? armed : null;
 }
 
-export function takeFocusOfReplaced(control: HTMLElement, goes: boolean): void {
+export function takeFocusOfReplaced(control: HTMLElement, replaced: FocusOfReplaced): void {
   if (lastFocused !== null && typedSinceSave.has(lastFocused.control)) {
     if (focusLost()) armed?.end();
     return;
   }
+  const landOn = replaced.outOfSight ? focusNoScroll : landWhole;
   const press = pressOfLostFocus();
   if (press !== null) {
-    if (landWhole(control)) press.follow(control);
+    if (landOn(control)) press.follow(control);
     return;
   }
   const saves = savesOfPage;
-  if (!(goes || focusOwed()) || !focusLost() || Date.now() > savesHoldUntil(saves)) return;
-  if (landWhole(control)) noteFocusGiven(control, () => savesHoldUntil(saves));
+  if (!(replaced.goes || focusOwed()) || !focusLost() || Date.now() > savesHoldUntil(saves)) return;
+  if (landOn(control)) noteFocusGiven(control, () => savesHoldUntil(saves));
 }
 
 export function handFocusOn(

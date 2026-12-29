@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a press beside every control, which user-event has no form for
 import { act, fireEvent, render, screen } from "@testing-library/react";
@@ -9,6 +9,7 @@ import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { ReplacingError } from "../../__tests__/replacing-error";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -1195,6 +1196,7 @@ function Unarmed({
         }}
       />
       <input aria-label="Route" onBlur={() => save.mutate("route")} />
+      <input aria-label="Day" type="date" />
       <button onClick={() => run("straight", "indicator")} type="button">
         Straight
       </button>
@@ -1416,6 +1418,19 @@ const UNARMED_WRITES: Record<
       await user.keyboard("more");
     },
   },
+  "after the reader typed the day of a date, which its box does not report before the date is whole":
+    {
+      lands: "the page",
+      happens: async ({ answer, user }) => {
+        await answer();
+        const box = screen.getByLabelText("Day");
+        act(() => box.focus());
+        const reported = jest.fn();
+        box.addEventListener("input", reported);
+        await user.keyboard("13");
+        expect(reported).not.toHaveBeenCalled();
+      },
+    },
   "after the reader typed in a box, where a write that had waited then started": {
     lands: "the page",
     happens: async ({ answer, user }) => {
@@ -1611,6 +1626,44 @@ test.each(Object.keys(UNARMED_WRITES))(
       view.unmount();
       view.client.clear();
       realClock();
+    }
+  }
+);
+
+test.each([
+  ["stood in sight", 100, true],
+  ["was scrolled out of sight", -900, false],
+] as const)(
+  "an error after a save takes the focus of a control that %s, and scrolls to its Retry only where the reader was looking there",
+  async (_where, top, scrolls) => {
+    jest.useFakeTimers();
+    const view = drawn(<Unarmed attempt={async () => ({ id: "saved" })} failed={false} />);
+    const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      if (this.textContent === "Close issue") return new DOMRect(0, top, 100, 40);
+      if (this.textContent === "Retry") return new DOMRect(0, -500, 100, 40);
+      return new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+    });
+    let scrolled = false;
+    const stopWatching = watchScrolls(() => {
+      scrolled = true;
+    });
+    try {
+      focusOn("Close issue");
+      await userOnFakeClock().keyboard("{Enter}");
+      await tick(100, 100);
+      expect(scrolled).toBe(false);
+      view.rerender(<Unarmed attempt={async () => ({ id: "saved" })} failed />);
+      await tick(0);
+      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+      expect(scrolled).toBe(scrolls);
+    } finally {
+      stopWatching();
+      box.mockRestore();
+      disarm();
+      endPressOnLeaving();
+      view.unmount();
     }
   }
 );

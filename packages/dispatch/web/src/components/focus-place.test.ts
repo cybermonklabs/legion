@@ -1086,7 +1086,7 @@ test.each<[string, string, Refocus]>([
       for (const _ of [0, 1, 2]) await frameAndTasks();
       const goes = focusGoesWithPlace();
       lose(focused, () => focused.remove());
-      takeFocusOfReplaced(buttonIn(main, "Retry"), goes);
+      takeFocusOfReplaced(buttonIn(main, "Retry"), { goes });
       answered();
       return landing();
     });
@@ -1148,7 +1148,7 @@ test.each(Object.keys(ACTS_AFTER_A_SAVE))(
         does?.(main);
         const goes = focusGoesWithPlace();
         lose(edit, () => edit.remove());
-        takeFocusOfReplaced(buttonIn(main, "Retry"), goes);
+        takeFocusOfReplaced(buttonIn(main, "Retry"), { goes });
         return landing();
       });
       expect(landed).toBe(expected as string);
@@ -1172,7 +1172,7 @@ test("once a press has ended with its write, a control that somebody else takes 
       lose(edit, () => edit.remove());
       await tick(1_000);
       const taken = landing();
-      takeFocusOfReplaced(buttonIn(main, "Retry"), focusGoesWithPlace());
+      takeFocusOfReplaced(buttonIn(main, "Retry"), { goes: focusGoesWithPlace() });
       return { replaced: landing(), taken };
     });
     expect(landed).toEqual({ replaced: "the page", taken: "the page" });
@@ -1199,7 +1199,7 @@ test("where a site keeps the focus to its own press, an error after the press le
       await tick(1_000);
       const goes = focusGoesWithPlace();
       lose(edit, () => edit.remove());
-      takeFocusOfReplaced(buttonIn(main, "Retry"), goes);
+      takeFocusOfReplaced(buttonIn(main, "Retry"), { goes });
       return landing();
     });
     expect(landed).toBe("the page");
@@ -1226,7 +1226,7 @@ test.each([
         expect(pressArmed()).toBe(false);
         const goes = focusGoesWithPlace();
         lose(edit, () => edit.remove());
-        takeFocusOfReplaced(buttonIn(main, "Retry"), goes);
+        takeFocusOfReplaced(buttonIn(main, "Retry"), { goes });
         return landing();
       });
       expect(landed).toBe("the page");
@@ -1249,7 +1249,7 @@ test("a landing whose site says that somebody else took it away leaves the focus
     keepFocusThroughRedraw(press, next);
     lose(next, () => next.remove());
     stopFollowing(press);
-    takeFocusOfReplaced(buttonIn(main, "Retry"), focusGoesWithPlace());
+    takeFocusOfReplaced(buttonIn(main, "Retry"), { goes: focusGoesWithPlace() });
     answered();
     return landing();
   });
