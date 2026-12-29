@@ -69,6 +69,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { AskCard } from "../inbox/AskCard";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -1486,9 +1487,19 @@ export function ProofDocument({
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
                 host={host}
+                hostedCard={(ask) => (
+                  <AskCard
+                    ask={ask}
+                    frame="block"
+                    markRead
+                    onAnswered={blockAnswered}
+                    owner={blockOwner}
+                    thread="collapsed"
+                    variant="compact"
+                  />
+                )}
                 inBody={false}
                 key={host.key}
-                onAnswered={blockAnswered}
                 owner={blockOwner}
                 readOnly={blocksReadOnly}
                 rowResolution={isClosed}
