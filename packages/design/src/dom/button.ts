@@ -43,11 +43,11 @@ export type DomButtonOptions = DomButtonType &
   );
 
 function createIcon(doc: Document, name: IconName): SVGSVGElement {
-  const solid = SOLID_ICONS.has(name);
   const svg = doc.createElementNS(SVG, "svg");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("class", "size-4 shrink-0");
   svg.setAttribute("data-icon", name);
+  const solid = SOLID_ICONS.has(name);
   svg.setAttribute("fill", solid ? "currentColor" : "none");
   svg.setAttribute("stroke", solid ? "none" : "currentColor");
   svg.setAttribute("stroke-linecap", "round");
