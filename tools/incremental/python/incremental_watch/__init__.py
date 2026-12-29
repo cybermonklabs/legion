@@ -34,7 +34,12 @@ Nothing names these:
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
 - the size of a file that a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
-- a look past `os`: `posix.stat("maybe.txt")`;
+- a look past `os`, or by a name that was taken from it before `install`: `posix.stat("maybe.txt")`;
+- the rights of a file or directory: `os.access("tool", os.X_OK)`, when a `chmod` follows;
+- the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
+- the content of a module that was imported before the stage and that a library or a pickle takes by
+  its name: `pickle.load(file)`; an import statement of the project is up to the host;
+- a module that is added to an archive on `sys.path`: `code.zip`;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;
 - a call of the kernel whose number C code computes, or that is another one than `openat`:
   `syscall(SYS_openat2, ...)`;

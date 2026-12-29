@@ -7,10 +7,13 @@ parameter which functions of the library it needs, so that taking one out fails 
 from __future__ import annotations
 
 import ctypes
+import dataclasses
+import fnmatch
 import importlib.util
 import mmap
 import os
 import pathlib
+import re
 import resource
 import shlex
 import shutil
@@ -1112,12 +1115,88 @@ def test_a_look_at_a_file_that_os_scandir_listed_is_a_read(library: str, tmp_pat
     assert [n for n in notes if n[0] == "r"] == []
 
 
+@pytest.mark.parametrize("count", [100, 1100])
+@uses("stat", "opendir")
+def test_a_look_through_os_scandir_is_a_read_in_each_of_many_directories(
+    count: int, library: str, tmp_path: pathlib.Path
+):
+    """More directories than the set of listed ones holds (1100): each look counts."""
+    for i in range(count):
+        (tmp_path / f"d{i}").mkdir()
+        (tmp_path / f"d{i}/f").write_text("f")
+    stage = f"""
+        entries = [e for i in range({count}) for e in os.scandir(f"d{{i}}")]
+        [e.stat() for e in entries]
+        """
+    (notes, _), _ = host(library, tmp_path, stage)
+    read = {text for kind, text in notes if kind == "r"}
+    assert [i for i in range(count) if str(tmp_path / f"d{i}/f") not in read] == []
+
+
+@uses("stat", "opendir")
+def test_an_entry_of_os_scandir_that_a_later_stage_looks_at_is_a_read_there(library: str, tmp_path: pathlib.Path):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d/kept.txt").write_text("kept")
+    stage = f"""
+        entries = list(os.scandir("d"))
+        lib.watch_end()
+        assert lib.watch_begin({os.fsencode(tmp_path / "later.notes")!r}) == 0
+        [e.stat() for e in entries]
+        """
+    host(library, tmp_path, stage)
+    assert ("r", str(tmp_path / "d/kept.txt")) in read(tmp_path / "later.notes")[0]
+
+
+@uses("lstat", "opendir", "watch_own_listing")
+def test_what_the_watch_lists_itself_leaves_a_look_a_look(library: str, tmp_path: pathlib.Path):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d/there").write_text("there")
+    stage = """
+        lib.watch_own_listing.argtypes = [ctypes.c_int]
+        lib.watch_own_listing(1)
+        list(os.scandir("d"))
+        lib.watch_own_listing(0)
+        os.lstat("d/there")
+        """
+    (notes, _), _ = host(library, tmp_path, stage)
+    assert ("r", str(tmp_path / "d/there")) not in notes
+    (notes, _), _ = host(library, tmp_path, stage.replace("lib.watch_own_listing(1)", "pass"))
+    assert ("r", str(tmp_path / "d/there")) in notes
+
+
+@uses("mkdir", "opendir", "watch_own_listing")
+def test_what_the_watch_lists_in_an_audit_hook_leaves_the_call_that_python_announced_out(
+    library: str, tmp_path: pathlib.Path
+):
+    (tmp_path / "d").mkdir()
+    stage = """
+        lib.watch_own_listing.argtypes = [ctypes.c_int]
+        def names(event, args):
+            if event == "os.mkdir":
+                lib.watch_own_listing(1)
+                list(os.scandir("d"))
+                lib.watch_own_listing(0)
+        sys.addaudithook(names)
+        os.mkdir("new")
+        """
+    (notes, _), _ = host(library, tmp_path, stage)
+    assert [text for kind, text in notes if kind == "m"] == []
+
+
 POOL = (
     "import multiprocessing, sys\nsys.path.insert(0, '.')\nimport {module}\n"
     "if __name__ == '__main__':\n"
     "    with multiprocessing.get_context('spawn').Pool(1) as pool:\n"
     "        pool.map({module}.same, [1])\n"
 )
+
+# As a library asks for its version, and one that looks for its plug-ins: importlib.metadata lists each place of sys.path.
+PACKAGES = """import importlib.metadata
+try:
+    importlib.metadata.version("a-package-that-is-not-there")
+except importlib.metadata.PackageNotFoundError:
+    list(importlib.metadata.distributions())
+"""
 
 # case: (the program's file, its code, the directory of the project that it lists, the module that it reads)
 STARTED_PYTHON = {
@@ -1139,6 +1218,9 @@ STARTED_PYTHON = {
         ".",
         None,
     ),
+    "installed-packages": ("tool.py", "import helper\n" + PACKAGES, None, "helper.py"),
+    "installed-packages-of-the-backport": ("tool.py", "import importlib_metadata\n", None, None),
+    "listdir-after-installed-packages": ("tool.py", PACKAGES + "import os\nos.listdir('.')\n", ".", None),
 }
 
 
@@ -1154,6 +1236,8 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     (root / "lib/__init__.py").write_text("")
     (root / "lib/helpers.py").write_text("def same(x):\n    return x\n")
     (root / "lister.py").write_text(f"__import__('os').listdir({str(root)!r})\n")
+    (root / "importlib_metadata").mkdir()
+    (root / "importlib_metadata/__init__.py").write_text("__import__('os').listdir('.')\n")
     (root / name).write_text(code.format(root=str(root)))
     stage.run(sys.executable, name, cwd=root)
     project = [
@@ -1161,6 +1245,20 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     ]
     assert project == ([] if listed is None else [os.path.normpath(root / listed)])
     assert read is None or str(root / read) in stage.kinds("r")
+
+
+@pytest.mark.parametrize("code", [PACKAGES, "import importlib_metadata\n"], ids=["stdlib", "backport"])
+@uses("opendir")
+def test_a_started_python_that_looks_for_the_installed_packages_notes_each_place(
+    code: str, stage: Stage, tmp_path: pathlib.Path
+):
+    """The reader compares what looks like a package there, and nothing else of the listing."""
+    (tmp_path / "importlib_metadata").mkdir()
+    (tmp_path / "importlib_metadata/__init__.py").write_text("__import__('os').listdir('.')\n")
+    (tmp_path / "tool.py").write_text(code)
+    stage.run(sys.executable, "tool.py", cwd=tmp_path)
+    assert f"{tmp_path}/importlib.metadata" in stage.kinds("i")
+    assert str(tmp_path) not in stage.kinds("d")
 
 
 STAGE_WITH_A_PYTHON = """
@@ -1571,3 +1669,354 @@ def test_a_writer_that_was_killed_is_stepped_over(stage: Stage, programs, tmp_pa
     closed_all(stage, programs, tmp_path, 10)
     notes, lost = stage.read()
     assert (after_close(notes), lost) == (10, 1)
+
+
+# The table: each call of tests/programs/cells.c with each answer, a row. With the library, the program gets the answer,
+# the errno and the variables that it gets without it, and the call leaves what its cell wants.
+
+ROW = re.compile(r'^\s*(LOOK|CELL)\((\w+), "([^"]*)"(?:, (yes|no|error))?', re.M)
+
+
+def rows() -> list[str]:
+    found = []
+    for kind, function, variant, answer in ROW.findall((PROGRAMS / "cells.c").read_text()):
+        answers = ("yes", "no", "error") if kind == "LOOK" else (answer,)
+        found += [f"{function}{variant} {one}" for one in answers]
+    return found
+
+
+@dataclasses.dataclass(frozen=True)
+class Note:
+    """A note of one of `kinds` whose path, from the directory of the cell, matches `path` (fnmatch)."""
+
+    kinds: str
+    path: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Limit:
+    """What the reader cannot compare. The limits of the package say so in these words."""
+
+    words: str
+
+
+def asks(path: str) -> Note:
+    """A note that the reader compares as there or not: s and l ask, r and b read, d lists."""
+    return Note("slrbd", path)
+
+
+RIGHTS = Limit("the rights of a file or directory")
+ATTRIBUTES = Limit("the extended attributes of a file")
+TIME = Limit("the time of a file")
+NO_FILE = Limit("what is no file, directory, variable or program")
+SYSTEM = Limit("a file of the system or of what is installed")
+LIMITS = " ".join((CRATE / "incremental_watch/__init__.py").read_text().split())
+
+# The findings whose repairs are to fill the cells that fail.
+SOL10 = "sol 10: a look that found something notes nothing"
+SOL11 = "sol 11: a search along PATH notes no place where the program was not"
+SOL12 = "sol 12: a program that is not there notes nothing where it is started"
+SOL13 = "sol 13: the library does not stand in for this function"
+FINDING2 = "finding 2: syscall() with this number notes nothing"
+FINDING3 = "finding 3: a call that failed to make, change or take away a name notes nothing"
+WALK = "a walk from a path that is not there notes nothing"
+CHDIR = "chdir notes nothing"
+DLOPEN = "a dlopen that failed notes nothing"
+DLMOPEN = "dlmopen is not named"
+UNLISTED = "a limit that incremental_watch/__init__.py does not list"
+
+
+@dataclasses.dataclass(frozen=True)
+class Cell:
+    wants: tuple[Note | Limit, ...]
+    to_come: tuple[str, ...]
+
+
+TABLE: dict[str, Cell] = {}
+
+
+def cell(names: str, answer: str, *wants: Note | Limit, to_come: str = "") -> None:
+    unlisted = (UNLISTED,) if any(isinstance(w, Limit) and w.words not in LIMITS for w in wants) else ()
+    for name in names.split():
+        assert f"{name} {answer}" not in TABLE, name
+        TABLE[f"{name} {answer}"] = Cell(wants, (to_come,) * bool(to_come) + unlisted)
+
+
+def syscalls(names: str) -> str:
+    return " ".join(f"syscall-{name}" for name in names.split())
+
+
+def looks(names: str, *yes: Note | Limit, to_come: str = "") -> None:
+    """A LOOK of a path: `file` is there, `absent` is not, and `closed/file` is in a directory without the right to look
+    into it."""
+    cell(names, "yes", asks("file"), *yes, to_come=to_come)
+    cell(names, "no", asks("absent"), to_come=to_come)
+    cell(names, "error", RIGHTS)
+
+
+STATS = "stat stat64 lstat lstat64 fstatat fstatat64 statx __xstat __xstat64 __lxstat __lxstat64 __fxstatat"
+STATS += " __fxstatat64"
+ACCESS = "access faccessat euidaccess eaccess"
+for names in (f"{STATS} {ACCESS}", syscalls("stat lstat newfstatat statx access faccessat faccessat2")):
+    cell(names, "yes", asks("file"), to_come=SOL10)
+    cell(names, "no", asks("absent"))
+    cell(names, "error", RIGHTS)
+looks("realpath old_realpath __realpath_chk canonicalize_file_name")
+looks("statfs statfs64 statvfs statvfs64 pathconf name_to_handle_at", NO_FILE, to_come=SOL13)
+looks(syscalls("statfs name_to_handle_at"), NO_FILE, to_come=FINDING2)
+looks("inotify_add_watch", to_come=SOL13)
+looks("chmod fchmodat chown lchown fchownat", RIGHTS, to_come=SOL13)
+looks(syscalls("chmod fchmodat chown lchown fchownat"), RIGHTS, to_come=FINDING2)
+looks("utime utimes lutimes futimesat utimensat", TIME, to_come=SOL13)
+looks(syscalls("utime utimes futimesat utimensat"), TIME, to_come=FINDING2)
+XATTRS = "getxattr lgetxattr listxattr llistxattr setxattr lsetxattr removexattr lremovexattr"
+looks(XATTRS, ATTRIBUTES, to_come=SOL13)
+looks(syscalls(XATTRS), ATTRIBUTES, to_come=FINDING2)
+for names, to_come in (
+    ("readlink readlinkat syscall-readlink syscall-readlinkat", ""),
+    ("__readlink_chk __readlinkat_chk", SOL13),
+):
+    cell(names, "yes", asks("link"), to_come=to_come)
+    cell(names, "no", asks("absent"), to_come=to_come)
+    cell(names, "error", asks("file"), to_come=to_come or SOL10)
+
+READS = "open open64 openat openat64 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
+READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap posix_spawn_file_actions_addopen"
+cell(READS, "yes", Note("rb", "file"))
+cell(READS, "no", asks("absent"))
+cell(READS, "error", RIGHTS)
+cell("open-write creat creat64 syscall-creat fopen-w", "yes", Note("w", "file"))
+cell("open-write creat creat64 syscall-creat fopen-w", "no", asks("absent/new"), to_come=FINDING3)
+cell("open-write creat creat64 syscall-creat fopen-w", "error", asks("dir"), to_come=FINDING3)
+cell("open-new fopen-x", "yes", Note("w", "new"))
+cell("open-new fopen-x", "no", asks("absent/new"), to_come=FINDING3)
+cell("open-new fopen-x", "error", asks("file"), to_come=FINDING3)
+cell("open-both open-append fopen-a open-change fopen-r+", "yes", Note("b", "file"))
+cell("open-both open-append fopen-a", "no", asks("absent/new"))
+cell("open-change fopen-r+", "no", asks("absent"))
+cell("open-both open-append fopen-a open-change fopen-r+", "error", asks("dir"))
+cell("open-directory", "yes", Note("rd", "dir"))
+cell("open-directory", "no", asks("absent"))
+cell("open-directory", "error", asks("file"))
+cell("open-tmpfile", "yes", asks("dir"), to_come=SOL10)
+cell("open-tmpfile", "no", asks("absent"), to_come=FINDING3)
+cell("open-tmpfile", "error", asks("file"), to_come=FINDING3)
+MKSTEMPS = "mkstemp mkstemp64 mkostemp mkostemp64 mkstemps mkstemps64 mkostemps mkostemps64"
+cell(MKSTEMPS, "yes", Note("w", "dir/t*"), to_come=SOL13)
+cell("mkstemp mkdtemp", "no", asks("absent*"), to_come=SOL13)
+cell("mkstemp mkdtemp", "error", asks("file*"), to_come=SOL13)
+cell("mkdtemp", "yes", Note("m", "dir/t*"), to_come=SOL13)
+cell("mktemp", "yes", asks("dir/t*"), to_come=SOL13)
+cell("tmpfile tmpfile64", "yes", SYSTEM)
+
+cell("opendir scandir fdopendir scandir64 scandirat glob glob64 old_glob old_glob64", "yes", Note("d", "dir"))
+cell("opendir scandir glob", "no", asks("absent"))
+cell("opendir scandir", "error", asks("file"))
+cell("scandirat64", "yes", Note("d", "dir"), to_come=SOL13)
+cell("scandirat64", "no", asks("absent"), to_come=SOL13)
+cell("ftw ftw64 nftw nftw64 old_nftw old_nftw64 fts_read fts64_read", "yes", Note("d", "dir"), Note("d", "dir/sub"))
+cell("ftw fts_read", "no", asks("absent"), to_come=WALK)
+cell("getdents64 syscall-getdents64", "yes", Note("d", "dir"))
+cell("syscall-getdents", "yes", Note("d", "dir"), to_come=FINDING2)
+cell("getdirentries getdirentries64", "yes", Note("d", "dir"), to_come=SOL13)
+
+cell("mkdir mkdirat syscall-mkdir syscall-mkdirat", "yes", Note("m", "new"))
+cell("mkdir mkdirat syscall-mkdir", "no", asks("absent/new"), to_come=FINDING3)
+cell("mkdir mkdirat syscall-mkdir", "error", asks("file"), to_come=FINDING3)
+cell("mkfifo mkfifoat mknod mknodat", "yes", Note("w", "new"), to_come=SOL13)
+cell("syscall-mknod syscall-mknodat", "yes", Note("w", "new"), to_come=FINDING2)
+cell("mkfifo mknod", "no", asks("absent/new"), to_come=SOL13)
+cell("mkfifo mknod", "error", asks("file"), to_come=SOL13)
+cell("rename renameat renameat2 syscall-rename", "yes", Note("w", "new"), Note("g", "file"))
+cell("rename renameat renameat2 syscall-rename", "no", asks("absent"), to_come=FINDING3)
+cell("rename renameat syscall-rename", "error", asks("dir"), to_come=FINDING3)
+cell("renameat2", "error", asks("link"), to_come=FINDING3)
+LINKS = "link linkat syscall-link syscall-linkat symlink symlinkat syscall-symlink syscall-symlinkat"
+cell(LINKS, "yes", Note("w", "new"))
+cell("link linkat syscall-link", "no", asks("absent"), to_come=FINDING3)
+cell("symlink symlinkat syscall-symlink", "no", asks("absent/new"), to_come=FINDING3)
+cell("link linkat syscall-link symlink symlinkat", "error", asks("dir"), to_come=FINDING3)
+cell("unlink unlinkat remove syscall-unlink syscall-unlinkat", "yes", Note("g", "file"))
+cell("rmdir syscall-rmdir", "yes", Note("g", "empty"))
+cell("unlink unlinkat remove syscall-unlink rmdir syscall-rmdir", "no", asks("absent"), to_come=FINDING3)
+cell("unlink syscall-unlink", "error", asks("dir"), to_come=FINDING3)
+cell("unlinkat remove rmdir syscall-rmdir", "error", Note("d", "dir"), to_come=FINDING3)
+cell("truncate truncate64", "yes", Note("w", "file"), to_come=SOL13)
+cell("truncate-keep", "yes", Note("b", "file"), to_come=SOL13)
+cell("truncate", "no", asks("absent"), to_come=SOL13)
+cell("truncate", "error", asks("dir"), to_come=SOL13)
+cell("syscall-truncate", "yes", Note("w", "file"), to_come=FINDING2)
+cell("syscall-truncate", "no", asks("absent"), to_come=FINDING2)
+cell("chdir syscall-chdir", "yes", asks("dir"), to_come=CHDIR)
+cell("chdir syscall-chdir", "no", asks("absent"), to_come=CHDIR)
+cell("chdir", "error", asks("file"), to_come=CHDIR)
+cell("fchdir", "yes", asks("dir"))
+cell("chroot", "error", NO_FILE)
+
+cell("execve execv execl execle execveat syscall-execve syscall-execveat fexecve execvp", "yes", Note("XS", "prog"))
+cell("execve execv execl execveat syscall-execve execvp", "no", asks("absent"), to_come=SOL12)
+cell("execve posix_spawn", "error", RIGHTS)
+cell("execvp-path execvpe-path execlp-path", "yes", Note("XS", "bin2/prog2"), asks("bin1/prog2"), to_come=SOL11)
+cell("posix_spawnp-path old_posix_spawnp-path", "yes", Note("S", "bin2/prog2"), asks("bin1/prog2"), to_come=SOL11)
+cell("execvp-path posix_spawnp-path", "no", Note("p", "absent"))
+cell("posix_spawn old_posix_spawn", "yes", Note("S", "prog"))
+cell("posix_spawn old_posix_spawn", "no", asks("absent"), to_come=SOL12)
+cell("system popen", "yes", Note("C", "/bin/sh"), Note("XS", "prog"))
+cell("system popen", "no", asks("absent"), to_come=SOL12)
+cell("dlopen", "yes", Note("rb", "lib.so"))
+cell("dlopen", "no", asks("absent.so"), to_come=DLOPEN)
+cell("dlopen", "error", Note("rb", "plain"), to_come=DLOPEN)
+cell("dlmopen", "yes", Note("U", "*"), to_come=DLMOPEN)
+cell("getenv secure_getenv", "yes", Note("v", "WATCH_SET"))
+cell("getenv secure_getenv", "no", Note("v", "WATCH_ABSENT"))
+cell("__secure_getenv", "yes", Note("v", "WATCH_SET"), to_come=SOL13)
+cell("__secure_getenv", "no", Note("v", "WATCH_ABSENT"), to_come=SOL13)
+cell("syscall-io_uring_setup", "yes", Note("UL", "*"), to_come=FINDING2)
+
+# Functions that a row uses beside its own, for tests/leave_out.py.
+ALSO = {
+    **dict.fromkeys(
+        ("fdopendir yes", "getdents64 yes", "fchdir yes", "fexecve yes", "mmap yes", "mmap no", "mmap error"), "open"
+    ),
+    **dict.fromkeys(
+        ("syscall-getdents64 yes", "syscall-getdents yes", "getdirentries yes", "getdirentries64 yes"), "open"
+    ),
+    **dict.fromkeys(("system yes", "system no", "popen yes", "popen no"), "execve"),
+    **{f"posix_spawn_file_actions_addopen {answer}": "posix_spawn" for answer in ("yes", "no", "error")},
+}
+
+
+def test_each_row_of_the_table_has_a_cell_and_each_cell_a_row():
+    found = rows()
+    assert sorted(one for one in found if found.count(one) > 1) == []
+    assert sorted(set(found) - TABLE.keys()) == [], "rows of cells.c without a cell in TABLE"
+    assert sorted(TABLE.keys() - set(found)) == [], "cells in TABLE without a row in cells.c"
+
+
+def test_each_function_that_the_library_stands_in_for_has_a_row():
+    source = (CRATE / "watch/watch.c").read_text()
+    stood_in = set(re.findall(r"STAND\((\w+),", source))
+    assert stood_in, "no STAND( in watch.c"
+    assert sorted(stood_in - {row.split(" ")[0].split("-")[0] for row in rows()}) == []
+
+
+@pytest.fixture(scope="session")
+def cells(tmp_path_factory: pytest.TempPathFactory) -> dict[str, pathlib.Path]:
+    at = tmp_path_factory.mktemp("cells")
+    (at / "lib.c").write_text("int lib_value(void) { return 1; }\n")
+    return {
+        "cells": compile_c(at / "cells", PROGRAMS / "cells.c"),
+        "lib.so": compile_c(at / "lib.so", "-shared", "-fPIC", at / "lib.c"),
+    }
+
+
+def cell_directory(place: pathlib.Path, cells: dict[str, pathlib.Path]) -> None:
+    """What the calls of cells.c find: `file`, `dir` with a file and a directory, `empty`, `closed` (no right to look
+    into it), `link` to `file`, the program `prog`, the text `plain`, `bin1` empty and `bin2` with `prog2`, and
+    `lib.so`."""
+    if place.exists():
+        (place / "closed").chmod(0o755)
+        shutil.rmtree(place)
+    place.mkdir()
+    (place / "file").write_text("text")
+    os.setxattr(place / "file", "user.watch", b"1")
+    (place / "dir/sub").mkdir(parents=True)
+    (place / "dir/a").write_text("a")
+    (place / "empty").mkdir()
+    (place / "closed").mkdir()
+    (place / "closed/file").write_text("closed")
+    (place / "closed").chmod(0)
+    (place / "link").symlink_to("file")
+    shutil.copy(cells["cells"], place / "prog")
+    (place / "plain").write_text("plain")
+    (place / "bin1").mkdir()
+    (place / "bin2").mkdir()
+    shutil.copy(cells["cells"], place / "bin2/prog2")
+    shutil.copy(cells["lib.so"], place / "lib.so")
+
+
+VARIABLE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*) ([0-9a-f]{16})")
+HANDED_ON = {"LD_PRELOAD", "INCREMENTAL_WATCH"}
+
+
+def got(found: subprocess.CompletedProcess) -> tuple[list[str], set[tuple[int, str, str]]]:
+    """What a run of cells printed: its answers, and each variable as the answer that it follows, its name and the hash
+    of its value."""
+    answers, variables = [], set()
+    for line in found.stdout.splitlines():
+        if (variable := VARIABLE.fullmatch(line)) and variable[1] not in HANDED_ON:
+            variables.add((len(answers), variable[1], variable[2]))
+        elif not variable:
+            answers.append(line)
+    return [*answers, f"exit {found.returncode}"], variables
+
+
+def as_found(notes: list[tuple[str, str]], place: pathlib.Path) -> set[tuple[str, str]]:
+    """The notes, each with its path from `place` where it is in it."""
+    root, found = str(place.resolve()), set()
+    for kind, text in notes:
+        if kind in "XxSC":
+            text = text.partition(" ")[2]
+        elif kind == "U":
+            text = text.partition(": ")[0]
+        elif kind == "n":
+            text = text.split("\0", 1)[0]
+        if text.startswith("/"):
+            text = os.path.normpath(text)
+            if text.startswith(root + "/"):
+                text = text[len(root) + 1 :]
+        found.add((kind, text))
+    return found
+
+
+class NotNoted(Exception):
+    """The call of a cell did not leave what its cell wants."""
+
+
+@pytest.mark.parametrize(
+    ("row", "function", "also"),
+    [pytest.param(row, row.split(" ")[0].split("-")[0], ALSO.get(row, ""), id=row) for row in rows()],
+)
+def test_a_cell_of_the_table(
+    row: str, function: str, also: str, request, watcher: Watcher, library: str, cells, tmp_path: pathlib.Path
+):
+    """`function` and `also` are for tests/leave_out.py. A cell that waits for a finding fails as expected only where
+    its notes are not yet as it wants (NotNoted), never where the program got another answer."""
+    wanted = TABLE[row]
+    if wanted.to_come:
+        request.applymarker(pytest.mark.xfail(reason="; ".join(wanted.to_come), raises=NotNoted, strict=True))
+    place, argv = tmp_path / "cell", [cells["cells"], *row.split(" ")]
+    try:
+        cell_directory(place, cells)
+        bare = subprocess.run(
+            argv,
+            check=False,
+            cwd=place,
+            env=os.environ | {"WATCH_SET": "1"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        cell_directory(place, cells)
+        stage = Stage(watcher, library, tmp_path)
+        try:
+            heard = stage.run(*argv, check=False, cwd=place, env={"WATCH_SET": "1"})
+        finally:
+            notes, lost = stage.read()
+    finally:
+        if (place / "closed").exists():
+            (place / "closed").chmod(0o755)
+    (answers, variables), (heard_answers, heard_variables) = got(bare), got(heard)
+    assert heard_answers == answers
+    assert sorted({name for _, name, _ in variables ^ heard_variables}) == [], "variables that differ with the library"
+    assert lost == 0
+    found = as_found(notes, place)
+    missing = [
+        want
+        for want in wanted.wants
+        if isinstance(want, Note)
+        and not any(kind in want.kinds and fnmatch.fnmatchcase(text, want.path) for kind, text in found)
+    ]
+    unlisted = [want.words for want in wanted.wants if isinstance(want, Limit) and want.words not in LIMITS]
+    if missing or unlisted:
+        raise NotNoted(f"missing {missing}, limits not listed {unlisted}; noted {sorted(found)}")

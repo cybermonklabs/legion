@@ -36,6 +36,9 @@ PACKAGES = "importlib.metadata"
 _OF_A_PACKAGE = re.compile(r"\.(dist-info|egg-info|egg-link|egg)$", re.IGNORECASE)
 
 
+type _Look = tuple[str, str]
+
+
 class Places:
     """What is installed, and what the host keeps for itself. The rest counts.
 
@@ -80,7 +83,8 @@ class Places:
 
 
 def places(root: str, own: Iterable[str] = ()) -> Places:
-    entries = tuple(os.path.abspath(entry) for entry in sys.path if entry)
+    given = (entry for entry in sys.path if entry and isinstance(entry, str))
+    entries = tuple(map(os.path.abspath, given))
     return _places(root, tuple(own), entries)
 
 
@@ -134,15 +138,16 @@ def on_path(program: str) -> str | None:
     return None
 
 
-def places_of_modules(looks: Iterable[tuple[str, str]]) -> Iterator[str]:
-    """Where Python looks for modules, each given as a directory and its whole name, up to the
-    place where it is. None for a module of Python itself."""
+def names_of_modules(looks: Iterable[_Look]) -> Iterator[tuple[_Look, str]]:
+    """What Python looks for in a directory for a module, each given as the directory and its whole
+    name: the names, up to the one where it is. None for a module of Python itself."""
     names = functools.cache(_names)
-    for folder, module in looks:
+    for look in looks:
+        folder, module = look
         if module in sys.stdlib_module_names:
             continue
         name = module.rpartition(".")[2]
-        yield f"{folder}/{name}"
+        yield look, name
         if (
             name in names(folder)
             and (found := there(f"{folder}/{name}"))
@@ -150,10 +155,10 @@ def places_of_modules(looks: Iterable[tuple[str, str]]) -> Iterator[str]:
         ):
             inside = names(f"{folder}/{name}")
             forms = _forms("__init__", inside)
-            yield from (f"{folder}/{name}/{form}" for form in forms)
+            yield from ((look, f"{name}/{form}") for form in forms)
             if forms[-1] in inside:
                 continue
-        yield from (f"{folder}/{form}" for form in _forms(name, names(folder)))
+        yield from ((look, form) for form in _forms(name, names(folder)))
 
 
 def modules_like_pythons(folder: str) -> list[str]:
