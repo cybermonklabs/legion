@@ -153,7 +153,7 @@ func TestAClaimWithNoResultIsOwedAgain(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if want := map[int64]string{71: ResultClean, 72: "", 73: ResultClean, 74: ResultClean}; !maps.Equal(results, want) {
+	if want := map[int64]string{71: ResultLogAlone, 72: "", 73: ResultClean, 74: ResultLogAlone}; !maps.Equal(results, want) {
 		t.Errorf("results %v, want %v (each with its done time exactly when it has a result)", results, want)
 	}
 }
@@ -345,9 +345,11 @@ func TestAPassMakesTheCallsTheBodyCounts(t *testing.T) {
 // completeness is the receipt's, never the scan's. A receipt that counts more refusals than the
 // log's records, one that says lost or unknown, and a receipt step that gave no receipt (missing)
 // each read marks_lost, which the census reads as unknown, with the records the log holds written.
-// A job with no receipt step (no script of it marks) is read by its log alone. Mutant m-RULE1 (the
-// claim does not carry the receipt to the scan): job 122's "1 whole" with no record reads clean;
-// fails.
+// A job with no receipt step (no script of it marks) is read by its log alone: with no record it
+// reads log_alone, which a census counts apart from clean, never as a complete zero (POLL
+// 958a1420). Mutants: m-RULE1 (the claim does not carry the receipt to the scan): job 122's
+// "1 whole" with no record reads clean; fails. m-LOGALONE (a job with no receipt step and no record
+// reads clean): job 128 reads clean; fails.
 func TestALogReadsCleanOnlyWhereItsReceiptCountsNoRefusal(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -384,7 +386,7 @@ func TestALogReadsCleanOnlyWhereItsReceiptCountsNoRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[int64]string{121: ResultClean, 122: ResultMarksLost, 123: ResultMarksLost, 124: ResultMarksLost,
-		125: ResultMarksLost, 126: ResultMarksLost, 127: ResultRefused, 128: ResultClean}
+		125: ResultMarksLost, 126: ResultMarksLost, 127: ResultRefused, 128: ResultLogAlone}
 	if !maps.Equal(results, want) {
 		t.Errorf("results %v, want %v", results, want)
 	}
@@ -471,8 +473,8 @@ func TestAClaimItsWorkerLeftIsTakenAgainAtItsExpiryWithNoNotice(t *testing.T) {
 		t.Errorf("the pass at the expiry asked for the logs of %v, want job 131's", github.asked)
 	}
 	var result string
-	if err := pool.QueryRow(t.Context(), `select coalesce(result, '') from ci_job_logs_owed where job_id = 131`).Scan(&result); err != nil || result != ResultClean {
-		t.Errorf("job 131's result is %q (%v), want %s", result, err, ResultClean)
+	if err := pool.QueryRow(t.Context(), `select coalesce(result, '') from ci_job_logs_owed where job_id = 131`).Scan(&result); err != nil || result != ResultLogAlone {
+		t.Errorf("job 131's result is %q (%v), want %s (no receipt step, no record)", result, err, ResultLogAlone)
 	}
 	if second.ok {
 		t.Errorf("with no row left the loop armed its timer for %s, want it at rest", second.at)

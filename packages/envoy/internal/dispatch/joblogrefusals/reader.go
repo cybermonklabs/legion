@@ -93,6 +93,10 @@ const (
 	// a step ran with no receipt, or one that did not fail whose receipt is missing. Its log is not
 	// downloaded, and its refusals are unknown.
 	ResultNoReceipt = "no_receipt"
+	// ResultLogAlone is a log read whole, holding no record, of a job with no refusal receipt step
+	// (no script of it marks): its zero is its log's alone, which no receipt confirms, so a census
+	// counts it apart from ResultClean and never reads it as a complete zero.
+	ResultLogAlone = "log_alone"
 )
 
 // ReceiptMissing is the receipt of a job whose receipt step gave none (its name GitHub did not

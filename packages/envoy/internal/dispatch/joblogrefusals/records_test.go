@@ -97,6 +97,52 @@ func TestOneRefusedAnswerIsOneRecordWhateverItsPrints(t *testing.T) {
 	}
 }
 
+// Rule (A) decides a mark too, before its class: a mark whose words= quote a 403 whose own message
+// is one of GitHub's six documented messages that are no rate limit's is no refusal, as GitHub's own
+// print of that answer is, whatever class the mark names (POLL 958a1420: a gh-read.sh before
+// #13698's producer marked such an answer secondary by its Retry-After). A mark of a 429 is a
+// refusal whatever message it quotes, and a message among gh's prints of a GraphQL answer's errors
+// is never the answer's own. Mutants: m-MARKWORDS (rule (A) reads GitHub's prints only, not the
+// mark's words=): the file mark alone reads secondary; fails. m-MARKOWN (a mark's words= read whole
+// for the message): the GraphQL mark reads no record; fails. m-MARK429 (a mark's message decides no
+// refusal on a 429 too): the 429 mark reads no record; fails.
+func TestAMarkIsDecidedByRuleAOfTheMessageItQuotes(t *testing.T) {
+	const permission = "gh: Resource not accessible by integration (HTTP 403)"
+	read := runStep("bash .github/scripts/read-runs.sh")
+	for _, c := range []struct {
+		name        string
+		step, marks []string
+		want        []string
+	}{{
+		name:  "a copy and its file mark quoting a 403 whose own message is a documented message",
+		step:  stamped("03:00:01", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+permission, permission),
+		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+permission),
+	}, {
+		name:  "a file mark alone quoting such a 403",
+		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+permission),
+	}, {
+		name:  "a file mark quoting a documented message on a 429",
+		marks: stamped("03:00:09", "github-rate-refusal class=unclassified credential=installation:7 answer=1 words=gh: Resource not accessible by integration (HTTP 429)"),
+		want:  []string{"unclassified installation:7  mark"},
+	}, {
+		name: "a file mark quoting gh's print of a GraphQL answer's errors",
+		marks: stamped("03:00:09", "github-rate-refusal class=primary credential=installation:7 answer=1 "+
+			"words=GraphQL: API rate limit already exceeded for user ID 12345., Resource not accessible by integration (repository)"),
+		want: []string{"primary installation:7  mark"},
+	}} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := slices.Concat(read, c.step, markStep, c.marks)
+			got, err := recordsOf(t, lines...)
+			if err != nil {
+				t.Fatalf("Scan answered %v", err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("records %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // A refusal GitHub's words name is a record whatever happened to the marks: a copy whose mark the
 // mark step does not print, a mark step that found no marks file, a copy in a job whose mark step
 // never ran, and a script's loss token each leave the records the log holds and answer
