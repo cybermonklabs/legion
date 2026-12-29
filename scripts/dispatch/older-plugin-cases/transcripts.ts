@@ -2,6 +2,7 @@ import { z } from "zod";
 import { CARD_ROLES, type Card, cardsOf } from "./cards.ts";
 import { DATABASE_VARIABLE } from "./dispatch-records.ts";
 import { grouped } from "./grouped.ts";
+import { type PersonTurn, personTurnsOf, TURN_ROLES } from "./person-turns.ts";
 import type { StoredSession } from "./rule.ts";
 import type { ConversationRow } from "./turns.ts";
 
@@ -22,6 +23,7 @@ export interface StoredDelivery {
 export interface TranscriptSource {
   heads(sessionIds: readonly string[]): Promise<SessionHead[]>;
   deliveries(sessionIds: readonly string[], from: string): AsyncIterable<StoredDelivery>;
+  prompts(sessionIds: readonly string[], from: string): AsyncIterable<StoredDelivery>;
   conversations(
     sessionIds: readonly string[],
     from: string
@@ -29,6 +31,7 @@ export interface TranscriptSource {
 }
 
 const SESSIONS_A_QUERY = 200;
+export const SESSIONS_AT_A_TIME = 20;
 
 const Head = z.object({
   id: z.string(),
@@ -73,7 +76,7 @@ async function* tqLines(statement: string): AsyncGenerator<string> {
   if (rest !== "") throw new Error("tq sql ended inside a row");
 }
 
-const copyWithoutTheRow = (card: Card): Card => structuredClone(card);
+const copyWithoutTheRow = <Part>(part: Part): Part => structuredClone(part);
 
 const quoted = (value: string): string =>
   `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
@@ -81,7 +84,8 @@ const utc = (column: string): string =>
   `concat(replaceOne(toString(toTimeZone(${column}, 'UTC')), ' ', 'T'), 'Z')`;
 const since = (from: string): string => `parseDateTime64BestEffort(${quoted(from)}, 3, 'UTC')`;
 
-const HOLDS_A_CARD = `role IN (${CARD_ROLES.map(quoted).join(", ")}) AND position(text, 'envoy:') > 0`;
+const inRoles = (roles: readonly string[]): string => `role IN (${roles.map(quoted).join(", ")})`;
+const HOLDS_A_CARD = `${inRoles(CARD_ROLES)} AND position(text, 'envoy:') > 0`;
 const OF_THE_CONVERSATION = `(kind IN ('user', 'assistant', 'tool_result', 'thinking', 'error')
   OR role IN ('custom:envoy-message', 'custom:async-result', 'user:meta'))`;
 
@@ -98,6 +102,15 @@ export function transcriptStore(): TranscriptSource {
       }
     }
   }
+  const texts = (sessionIds: readonly string[], from: string, which: string) =>
+    rows(
+      Delivery,
+      sessionIds,
+      (sessions) => `
+          SELECT session_id AS sessionId, ${utc("ts")} AS at, role, text FROM messages
+          WHERE session_id IN (${sessions}) AND ts >= ${since(from)} AND ${which}
+          ORDER BY session_id, seq`
+    );
   return {
     heads: (sessionIds) =>
       Array.fromAsync(
@@ -115,15 +128,8 @@ export function transcriptStore(): TranscriptSource {
           WHERE s.session_id IN (${sessions})`
         )
       ),
-    deliveries: (sessionIds, from) =>
-      rows(
-        Delivery,
-        sessionIds,
-        (sessions) => `
-          SELECT session_id AS sessionId, ${utc("ts")} AS at, role, text FROM messages
-          WHERE session_id IN (${sessions}) AND ts >= ${since(from)} AND ${HOLDS_A_CARD}
-          ORDER BY session_id, seq`
-      ),
+    deliveries: (sessionIds, from) => texts(sessionIds, from, HOLDS_A_CARD),
+    prompts: (sessionIds, from) => texts(sessionIds, from, inRoles(TURN_ROLES)),
     async conversations(sessionIds, from) {
       const read = await Array.fromAsync(
         rows(
@@ -146,23 +152,49 @@ export function transcriptStore(): TranscriptSource {
   };
 }
 
-async function readCards(
+async function rowsOfPosts<Part>(
+  rows: AsyncIterable<StoredDelivery>,
+  heads: ReadonlyMap<string, SessionHead>,
+  known: ReadonlyMap<string, ReadonlySet<string>>,
+  partsOf: (format: string, row: StoredDelivery) => readonly Part[],
+  namesOf: (part: Part) => readonly (string | undefined)[]
+): Promise<Map<string, Part[]>> {
+  const kept = new Map<string, Part[]>([...heads.keys()].map((id) => [id, []]));
+  for await (const row of rows) {
+    const own = known.get(row.sessionId);
+    for (const part of partsOf(heads.get(row.sessionId)?.format ?? "", row)) {
+      if (namesOf(part).some((name) => name !== undefined && own?.has(name))) {
+        kept.get(row.sessionId)?.push(copyWithoutTheRow(part));
+      }
+    }
+  }
+  return kept;
+}
+
+const readCards = (
   source: TranscriptSource,
   heads: ReadonlyMap<string, SessionHead>,
   names: ReadonlyMap<string, ReadonlySet<string>>,
   from: string
-): Promise<Map<string, Card[]>> {
-  const cards = new Map<string, Card[]>([...heads.keys()].map((id) => [id, []]));
-  for await (const row of source.deliveries([...heads.keys()], from)) {
-    const known = names.get(row.sessionId);
-    for (const card of cardsOf(heads.get(row.sessionId)?.format ?? "", row)) {
-      const named = [card.commentId, card.eventId, card.askId].some(
-        (name) => name !== undefined && known?.has(name)
-      );
-      if (named) cards.get(row.sessionId)?.push(copyWithoutTheRow(card));
-    }
-  }
-  return cards;
+): Promise<Map<string, Card[]>> =>
+  rowsOfPosts(source.deliveries([...heads.keys()], from), heads, names, cardsOf, (card) => [
+    card.commentId,
+    card.eventId,
+    card.askId,
+  ]);
+
+export function readTurns(
+  source: TranscriptSource,
+  sessions: readonly SessionHead[],
+  idsAndDigests: ReadonlyMap<string, ReadonlySet<string>>,
+  from: string
+): Promise<Map<string, PersonTurn[]>> {
+  const heads = new Map(sessions.map((session) => [session.id, session]));
+  const rows = source.prompts([...heads.keys()], from);
+  return rowsOfPosts(rows, heads, idsAndDigests, personTurnsOf, (turn) => [
+    turn.postId,
+    turn.words,
+  ]);
 }
 
 export async function readSessions(
