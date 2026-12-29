@@ -1035,10 +1035,36 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
   });
 });
 
+interface ComponentSchema {
+  $ref?: string;
+  items?: ComponentSchema;
+  properties?: Record<string, ComponentSchema>;
+}
+
+function workflowQuestionPairs(document: OpenApiDocument): string[] {
+  function componentName(node: unknown, at: string): string {
+    const ref = (node as ComponentSchema | undefined)?.$ref;
+    const name = ref?.match(/^#\/components\/schemas\/([^/]+)$/)?.[1];
+    if (name === undefined) throw new Error(`${at} must refer to a component schema`);
+    return name;
+  }
+
+  const route = "/api/v2/issues/{key}/workflow";
+  const answer = document.paths[route]?.get?.responses?.["200"]?.content?.["application/json"];
+  const schemas = document.components?.schemas as Record<string, ComponentSchema> | undefined;
+  const workflow = schemas?.[componentName(answer?.schema, route)];
+  const people = schemas?.[componentName(workflow?.properties?.people, `${route} people`)];
+  const peopleAsk = componentName(people?.properties?.asks?.items, `${route} people.asks[]`);
+  const issueAsk = componentName(workflow?.properties?.asks?.items, `${route} asks[]`);
+  return [`${peopleAsk}.question`, `${issueAsk}.question`];
+}
+
 describe("every committed recording answers the display tree of every stored text", () => {
   for (const { contract, pairs } of treeChecks.demandsByContract) {
     test(`${contract.prefix} declares which stored texts carry a tree`, () => {
-      expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
+      const expected = TREE_PAIRS[contract.id];
+      const workflowQuestions = contract === v2 ? workflowQuestionPairs(contract.document) : [];
+      expect([...pairs].sort()).toEqual([...expected, ...workflowQuestions].sort());
     });
   }
 

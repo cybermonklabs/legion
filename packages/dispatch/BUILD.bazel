@@ -550,6 +550,7 @@ filegroup(
         "e2e/fake-envoy-publish.ts",
         "e2e/fake-github.ts",
         "e2e/fake-github-helpers.ts",
+        "e2e/fake-github-ids.ts",
         "e2e/fake-github-oauth.ts",
         "e2e/fake-listener-account-token",
         "e2e/fake-model.ts",
@@ -1493,7 +1494,9 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
+        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}) | ({
+            "DISPATCH_E2E_STORE_PROBE_SCOPE": "read-write",
+        } if phase.startswith("dashboard_") else {}),
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
@@ -1732,7 +1735,7 @@ _CROSS_BUILD_PHASES = [
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        },
+        } | ({"DISPATCH_E2E_STORE_PROBE_SCOPE": "readonly"} if suffix == "_store" else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
@@ -1743,6 +1746,39 @@ _CROSS_BUILD_PHASES = [
     )
     for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
 ]
+
+bun_script_test(
+    name = "e2e_cross_build_roster",
+    size = "small",
+    command = [
+        "bun",
+        "e2e/cross-build-roster.ts",
+    ],
+    data = _MULTIPROCESS_DASHBOARD_SPECS + [
+        "e2e/cross-build-roster.ts",
+        "e2e/multiprocess-shard-weights.json",
+        ":e2e_harness_data",
+        "//packages/contracts:dist",
+    ],
+    directory = "packages/dispatch",
+    env = {
+        "DISPATCH_E2E_CROSS_BUILD_PHASES": json.encode([
+            (
+                "e2e_cross_build_previous" + suffix,
+                flag,
+                pattern,
+            )
+            for suffix, flag, pattern in _CROSS_BUILD_PHASES
+        ]),
+        "DISPATCH_E2E_DASHBOARD_SHARDS": str(_MULTIPROCESS_DASHBOARD_SHARDS),
+    },
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    tools = ["node"],
+)
 
 bun_script_test(
     name = "e2e_github_bodies",
@@ -1924,12 +1960,14 @@ e2e_import_closure(
     name = "pi_legion_rig_inputs",
     testonly = True,
     srcs = [
+        "e2e/build-retirement.ts",
         "e2e/configurations.ts",
         "e2e/fake-broker-account-token",
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-launcher.ts",
         "e2e/fake-broker-pane.ts",
         "e2e/fake-broker-token.ts",
+        "e2e/fake-github-helpers.ts",
         "e2e/fake-listener-account-token",
         "e2e/harness-broker.ts",
         "e2e/harness-embedder.ts",
@@ -1941,7 +1979,9 @@ e2e_import_closure(
         "e2e/one-pixel-png.ts",
         "e2e/package.json",
         "e2e/playwright-argv.ts",
+        "e2e/psql.ts",
         "e2e/run-server.sh",
+        "e2e/seed.ts",
         "e2e/verified-identity.ts",
         "package.json",
         "tsconfig.json",
@@ -2028,6 +2068,15 @@ filegroup(
     srcs = [
         "e2e/package.json",
         "e2e/pg-url.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "fake_github_ids",
+    srcs = [
+        "e2e/fake-github-ids.ts",
+        "e2e/package.json",
     ],
     visibility = ["//scripts:__pkg__"],
 )
