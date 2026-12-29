@@ -525,8 +525,9 @@ If the selected commit requires the PostgreSQL fixture, the publisher checks its
 The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, separate from the NATS hub's `ci` package.
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
 Production releases run only on a push to `main`, and one whole run finishes, publication included, before the next one starts.
-While a run is under way, GitHub keeps only the newest push run that waits and cancels the one it replaces before any of its jobs starts.
-The run that starts next carries the changes of every run that was replaced, so a push run cancelled while it waited needs no retry.
+While a run is under way, GitHub keeps only the push run that arrived last and cancels the one it replaces before any of its jobs starts.
+The run that starts next carries the changes of each replaced run at an older commit, so those need no retry.
+Pushes can arrive out of order: a change that it does not hold is released with the next push.
 Retry only the newest push-triggered release, with `gh run rerun <run-id> --failed`: a rerun waits in the same group and replaces the run that waits there.
 A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
 Within a run, each signer publishes in a queue of its own, so a slow publisher holds up no other signer, but the next release waits for it.

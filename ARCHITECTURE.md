@@ -125,7 +125,8 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
   Automatic runs of `release.yaml` go one after another, and no newer push stops one that has started.
-  Only the newest push run waits; it carries the changes of the waiting runs it replaced, and it can wait for the whole run before it.
+  Only the push run that arrived last waits, for as long as the whole run before it takes.
+  It carries the changes of the replaced runs at older commits; a change that it does not hold is released with the next push.
   Each manual test-image run is in a concurrency group of its own, apart from the automatic releases.
   `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while a read-only job freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
   Builds run concurrently outside that lock.

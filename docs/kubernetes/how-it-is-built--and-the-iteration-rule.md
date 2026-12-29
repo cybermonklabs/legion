@@ -4,7 +4,8 @@ Production builds run in `release.yaml` on pushes to `main`.
 Every push run is in the concurrency group `release-packages-main`, with `cancel-in-progress: false` and no `queue: max`.
 So a newer push never stops a run that has started, and one whole run finishes, publication included, before the next one starts.
 Only one run waits: GitHub keeps the push run that arrived last and cancels the one it replaces before any of its jobs starts.
-The waiting run is at a newer commit of `main`, so it carries the changes of every run it replaced.
+The waiting run is mostly at a newer commit of `main` than the runs it replaced, and then it carries their changes.
+Pushes can arrive out of order: a change that the waiting run does not hold is released with the next push.
 The price is time: releases go one after another, and a change waits for the whole run under way before its own release starts.
 Each manual chosen-commit build is in a group of its own, named by its run id, so it neither waits for a release nor replaces one.
 A push run calls the reusable `release-plan-reserve.yaml` workflow, which holds `release-production` with `queue: max` and `cancel-in-progress: false`; the AWS provider's reservation waits in the same queue.
