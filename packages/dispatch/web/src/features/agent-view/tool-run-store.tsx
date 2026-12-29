@@ -12,16 +12,17 @@ import {
 import type { ToolFields } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 
-export const RUN_WORDS: Readonly<Partial<Record<AgentStreamToolKind, (count: number) => string>>> =
-  {
-    edit: (count) => `Made ${count} edits`,
-    execute: (count) => `Ran ${count} commands`,
-    fetch: (count) => `Fetched ${count} times`,
-    other: (count) => `Made ${count} tool calls`,
-    plan: (count) => `Updated the to-do list ${count} times`,
-    read: (count) => `Read files ${count} times`,
-    search: (count) => `Searched ${count} times`,
-  };
+export const RUN_WORDS: Readonly<Record<AgentStreamToolKind, (count: number) => string>> = {
+  edit: (count) => `Made ${count} edits`,
+  execute: (count) => `Ran ${count} commands`,
+  fetch: (count) => `Fetched ${count} times`,
+  other: (count) => `Made ${count} tool calls`,
+  plan: (count) => `Updated the to-do list ${count} times`,
+  question: (count) => `Asked questions ${count} times`,
+  read: (count) => `Read files ${count} times`,
+  search: (count) => `Searched ${count} times`,
+  subagent: (count) => `Started subagents ${count} times`,
+};
 
 export const RUN_PREFIX = "group-run-";
 
@@ -72,7 +73,6 @@ function foldableTool(part: LaidPart): KindedTool | undefined {
   const { tool } = part;
   const kind = tool?.kind;
   if (part.type !== "tool-call" || tool === undefined || kind === undefined) return undefined;
-  if (RUN_WORDS[kind] === undefined) return undefined;
   return tool.status === "pending" || tool.status === "in_progress" ? undefined : { ...tool, kind };
 }
 
