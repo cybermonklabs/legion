@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -91,10 +92,10 @@ const (
 )
 
 // No 60 minutes hold more than CommitPullReadsPerHour commit-pulls reads of one installation, across
-// a clock hour's turn too: the budget counts the minutes up to each read, not the clock hour's
-// (INFRA-3663). Another installation's reads draw on their own budget. The database's minute of each
-// take is given here as a literal (takeCommitPullReadAt), where production reads the database's
-// clock.
+// a clock hour's turn too: the budget counts the minutes up to each read, not the clock hour's, and
+// one minute more, as a permit's send can go in the minute after the permit's (INFRA-3663). Another
+// installation's reads draw on their own budget. The database's minute of each take is given here
+// as a literal (takeCommitPullReadAt), where production reads the database's clock.
 func TestCommitPullReadsStayInTheBudgetInEveryRollingHour(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -122,14 +123,14 @@ func TestCommitPullReadsStayInTheBudgetInEveryRollingHour(t *testing.T) {
 	if !take(otherInstallation, start) {
 		t.Fatal("another installation's read was refused, want its own budget")
 	}
-	for _, after := range []time.Duration{time.Minute, 59*time.Minute + 30*time.Second} {
+	for _, after := range []time.Duration{time.Minute, 59*time.Minute + 30*time.Second, 61*time.Minute + 30*time.Second} {
 		if take(cybermonklabsInstallation, start.Add(after)) {
-			t.Fatalf("a read %s after %d reads was taken, want refused: the budget bounds every 60 minutes, not the clock hour", after, CommitPullReadsPerHour)
+			t.Fatalf("a read %s after %d reads was taken, want refused: the budget counts the 61 minutes before each read's minute, not the clock hour", after, CommitPullReadsPerHour)
 		}
 	}
 	for read := range 10 {
-		if !take(cybermonklabsInstallation, start.Add(61*time.Minute)) {
-			t.Fatalf("read %d 61 minutes after the spent minute was refused, want taken", read+1)
+		if !take(cybermonklabsInstallation, start.Add(62*time.Minute)) {
+			t.Fatalf("read %d 62 minutes after the spent minute was refused, want taken", read+1)
 		}
 	}
 	for index, from := range granted {
@@ -660,5 +661,221 @@ func TestASendAgainOnASpentBudgetIsNotSent(t *testing.T) {
 	}
 	if sent := nextSends.Load(); sent != 0 {
 		t.Fatalf("the paced read sent %d requests, want 0", sent)
+	}
+}
+
+// A send can go in the minute after its permit's, and no 60 minutes of sends hold more than
+// CommitPullReadsPerHour still: a request whose permit is taken 100 ms before a minute ends and
+// whose send goes 500 ms after it, with the hour's other 1,999 sends a second after it, leaves no
+// permit for a read 100 ms past the hour from that minute's end, while the first send is still in
+// the last 60 minutes; a read a minute later is taken (INFRA-3663). The test's clock stands in for
+// the database's (takeCommitPullReadAt) and for the moment GitHub receives each send.
+func TestASendInTheMinuteAfterItsPermitStaysInTheBudget(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	boundary := time.Date(2026, 12, 26, 7, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var now time.Time
+	var late time.Duration
+	var sent []time.Time
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		sent = append(sent, now.Add(late))
+		mu.Unlock()
+		mustEncode(t, w, []any{})
+	})
+	client := fake.newTestClient()
+	permits := githubapp.WithRESTInstallationPermit(ctx, func(ctx context.Context, installation int64) error {
+		mu.Lock()
+		at := now
+		mu.Unlock()
+		taken, err := takeCommitPullReadAt(ctx, pool, installation, at)
+		if err != nil {
+			return err
+		}
+		if !taken {
+			return ErrCommitPullPaced
+		}
+		return nil
+	})
+	read := func(sha string, at time.Time, delay time.Duration) error {
+		mu.Lock()
+		now, late = at, delay
+		mu.Unlock()
+		return client.ListCommitPullRequests(permits, "acme", "widgets", sha, 1, nil, func([]byte) error { return nil })
+	}
+	if err := read("a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9", boundary.Add(-100*time.Millisecond), 600*time.Millisecond); err != nil {
+		t.Fatalf("the read whose permit is taken 100 ms before %s: %v", boundary.Format(time.TimeOnly), err)
+	}
+	if _, err := pool.Exec(ctx, `insert into commit_pull_read_minutes values (1, $1, $2)`, boundary, CommitPullReadsPerHour-1); err != nil {
+		t.Fatalf("take the hour's other permits: %v", err)
+	}
+	mu.Lock()
+	for range CommitPullReadsPerHour - 1 {
+		sent = append(sent, boundary.Add(time.Second))
+	}
+	mu.Unlock()
+	early := read("b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9", boundary.Add(time.Hour+100*time.Millisecond), 0)
+	later := read("c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9", boundary.Add(time.Hour+time.Minute+100*time.Millisecond), 0)
+	mu.Lock()
+	defer mu.Unlock()
+	for index, from := range sent {
+		within := 0
+		for _, at := range sent {
+			if !at.Before(from) && at.Sub(from) < time.Hour {
+				within++
+			}
+		}
+		if within > CommitPullReadsPerHour {
+			t.Fatalf("the 60 minutes from send %d at %s hold %d sends, want at most %d", index+1, from.Format(time.RFC3339Nano), within, CommitPullReadsPerHour)
+		}
+	}
+	if early == nil {
+		t.Errorf("the read 100 ms past the hour from %s was sent, want refused: the send at %s is still in its last 60 minutes", boundary.Format(time.TimeOnly), boundary.Add(500*time.Millisecond).Format(time.TimeOnly))
+	}
+	if later != nil {
+		t.Errorf("the read a minute later answered %v, want it sent", later)
+	}
+}
+
+// sendDeadlines is a transport that keeps the end of the context each commit-pulls request goes to
+// it with, then sends the request on its own copy of net/http's transport, where a send again
+// keeps the context of the first send.
+type sendDeadlines struct {
+	base *http.Transport
+	mu   sync.Mutex
+	ends []attemptEnd
+}
+
+type attemptEnd struct {
+	end     time.Time
+	bounded bool
+}
+
+func (s *sendDeadlines) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.URL.Path, "/pulls") {
+		end, bounded := r.Context().Deadline()
+		s.mu.Lock()
+		s.ends = append(s.ends, attemptEnd{end, bounded})
+		s.mu.Unlock()
+	}
+	return s.base.RoundTrip(r)
+}
+
+// Each send of a commit-pulls request goes under a minute after each permit it took, also where the
+// client bounds a call at two hours: the attempt's end is set before its first permit is asked for,
+// and each permit it asks for, the one before the transport sends the request again included, and
+// each send it makes are bound by that end, so a permit's minute and the one after it hold each of
+// its sends (INFRA-3663).
+func TestEachSendGoesUnderAMinuteAfterItsPermit(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const warm = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+	const sha = "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"
+	var sends atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("sha") == sha && sends.Add(1) == 1 {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("take the connection of the first send: %v", err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		mustEncode(t, w, []any{})
+	})
+	transport := &sendDeadlines{base: http.DefaultTransport.(*http.Transport).Clone()}
+	t.Cleanup(transport.base.CloseIdleConnections)
+	client := fake.newTestClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}), githubapp.WithRequestTimeout(2*time.Hour))
+	var mu sync.Mutex
+	var asked []time.Time
+	var permitEnds []attemptEnd
+	permits := githubapp.WithRESTInstallationPermit(ctx, func(ctx context.Context, installation int64) error {
+		end, bounded := ctx.Deadline()
+		mu.Lock()
+		asked = append(asked, time.Now())
+		permitEnds = append(permitEnds, attemptEnd{end, bounded})
+		mu.Unlock()
+		taken, err := TakeCommitPullRead(ctx, pool, installation)
+		if err != nil {
+			return err
+		}
+		if !taken {
+			return ErrCommitPullPaced
+		}
+		return nil
+	})
+	list := func(sha string) error {
+		return client.ListCommitPullRequests(permits, "acme", "widgets", sha, 1, nil, func([]byte) error { return nil })
+	}
+	if err := list(warm); err != nil {
+		t.Fatalf("read the commit whose answer leaves a kept-alive connection: %v", err)
+	}
+	mu.Lock()
+	asked, permitEnds = nil, nil
+	mu.Unlock()
+	transport.mu.Lock()
+	transport.ends = nil
+	transport.mu.Unlock()
+	if err := list(sha); err != nil {
+		t.Fatalf("read the commit whose first send loses its connection: %v", err)
+	}
+	if sent := sends.Load(); sent != 2 {
+		t.Fatalf("GitHub received the request %d times, want 2: the first send and the transport's send again", sent)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	if len(asked) != 2 || len(transport.ends) == 0 {
+		t.Fatalf("the read asked for %d permits and gave the transport %d attempts, want 2 permits and an attempt", len(asked), len(transport.ends))
+	}
+	within := asked[0].Add(time.Minute)
+	for index, end := range permitEnds {
+		if !end.bounded || !end.end.Before(within) {
+			t.Errorf("permit %d was asked for with an end at %s (bounded %v), want one before %s, a minute after the first permit was asked for", index+1, end.end.Format(time.RFC3339Nano), end.bounded, within.Format(time.RFC3339Nano))
+		}
+	}
+	for index, end := range transport.ends {
+		if !end.bounded || !end.end.Before(within) {
+			t.Errorf("attempt %d went to the transport with an end at %s (bounded %v), want one before %s, a minute after the first permit was asked for", index+1, end.end.Format(time.RFC3339Nano), end.bounded, within.Format(time.RFC3339Nano))
+		}
+	}
+}
+
+// A request whose permit comes past the attempt's end is not sent: where the client bounds a call at
+// a second and the permit is granted two seconds after it was asked for, GitHub receives nothing,
+// as the end is set before the permit is asked for (INFRA-3663).
+func TestARequestWhosePermitComesPastItsEndIsNotSent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const sha = "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3"
+	var sends atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		sends.Add(1)
+		mustEncode(t, w, []any{})
+	})
+	client := fake.newTestClient(githubapp.WithRequestTimeout(time.Second))
+	permits := githubapp.WithRESTInstallationPermit(ctx, func(ctx context.Context, installation int64) error {
+		taken, err := TakeCommitPullRead(ctx, pool, installation)
+		if err != nil {
+			return err
+		}
+		if !taken {
+			return ErrCommitPullPaced
+		}
+		time.Sleep(2 * time.Second)
+		return nil
+	})
+	err := client.ListCommitPullRequests(permits, "acme", "widgets", sha, 1, nil, func([]byte) error { return nil })
+	if sent := sends.Load(); sent != 0 {
+		t.Fatalf("GitHub received %d sends of a request whose permit came a second past the attempt's end, want 0", sent)
+	}
+	if err == nil {
+		t.Fatal("the read whose permit came past its end answered no error, want the end's")
 	}
 }
