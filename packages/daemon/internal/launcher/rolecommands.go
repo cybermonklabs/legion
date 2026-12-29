@@ -7,10 +7,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type roleCommand struct {
@@ -23,10 +27,35 @@ type roleCommand struct {
 const roleCommandDrain = 2 * time.Second
 
 var (
-	errNoRoleCommand = errors.New("launcher: a command of the role is named by no argv")
-	errNoRoleProgram = errors.New("launcher: no generation of the role runs, so nothing runs beside one")
-	errCommandLeft   = errors.New("launcher: the role's command still ran after the launcher ended it")
+	errNoRoleCommand     = errors.New("launcher: a command of the role is named by no argv")
+	errNoRoleProgram     = errors.New("launcher: no generation of the role runs, so nothing runs beside one")
+	errCommandLeft       = errors.New("launcher: the role's command still ran after the launcher ended it")
+	errCommandUnreported = errors.New("launcher: the role-init of a command ended without saying how the command itself ended")
 )
+
+const roleCommandsDir = "commands"
+
+func commandEnvironment(env []string) []string {
+	kept := make([]string, 0, len(env))
+	for _, line := range env {
+		switch name, _, _ := strings.Cut(line, "="); name {
+		case workspace.TaskRepositoryVariable, workspace.ReviewHeadEnv:
+		default:
+			kept = append(kept, line)
+		}
+	}
+	return kept
+}
+
+func (m *manager) clearCommandHomes() {
+	m.mu.Lock()
+	held := len(m.roleCommands)
+	m.mu.Unlock()
+	if held > 1 || m.cfg.RolesDir == "" {
+		return
+	}
+	_ = rolefile.RemoveTree(filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, roleCommandsDir))
+}
 
 func (m *manager) Run(ctx context.Context, command roleCommand) error {
 	return m.runForRole(ctx, command, false)
@@ -70,6 +99,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	if env == nil {
 		env = os.Environ()
 	}
+	env = commandEnvironment(env)
 	if !m.namespaced {
 		cmd := exec.Command(command.Argv[0], command.Argv[1:]...)
 		cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, stderr
@@ -92,6 +122,8 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	if err != nil {
 		return err
 	}
+	process.output = []io.Writer{stdout, stderr}
+	defer m.clearCommandHomes()
 	process.cmd.WaitDelay = roleCommandDrain
 	started, err := m.startHeld(process.cmd)
 	_ = process.write.Close()
@@ -116,13 +148,19 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		_ = process.status.Close()
 		reported := parseStatus(raw)
 		waitErr := process.cmd.Wait()
+		flushRoleOutput(process.output)
+		if user != nil {
+			if swept := sweepUserNamespace(user); swept != nil {
+				return fmt.Errorf("end what %s left of the role: %w", command.Argv[0], swept)
+			}
+		}
 		switch {
 		case reported != nil:
 			return exitedRoleCommand(command, exitOfStatus(*reported, generation))
 		case waitErr != nil:
 			return fmt.Errorf("%s for role %s: %w", command.Argv[0], m.role, waitErr)
 		}
-		return nil
+		return fmt.Errorf("%w: %s for role %s", errCommandUnreported, command.Argv[0], m.role)
 	}
 	return awaitRoleCommand(ctx, command, wait, func() {
 		_ = roleInit.Kill()
@@ -173,10 +211,13 @@ func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() erro
 	}
 }
 
-type roleCommandHold struct{ cancel context.CancelFunc }
+type roleCommandHold struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
 
 func (m *manager) holdRoleCommand(cancel context.CancelFunc) *roleCommandHold {
-	hold := &roleCommandHold{cancel: cancel}
+	hold := &roleCommandHold{cancel: cancel, done: make(chan struct{})}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.roleCommands == nil {
@@ -188,8 +229,9 @@ func (m *manager) holdRoleCommand(cancel context.CancelFunc) *roleCommandHold {
 
 func (m *manager) releaseRoleCommand(hold *roleCommandHold) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	delete(m.roleCommands, hold)
+	m.mu.Unlock()
+	close(hold.done)
 }
 
 func (m *manager) endRoleCommands() {
@@ -201,5 +243,8 @@ func (m *manager) endRoleCommands() {
 	m.mu.Unlock()
 	for _, hold := range holds {
 		hold.cancel()
+	}
+	for _, hold := range holds {
+		<-hold.done
 	}
 }

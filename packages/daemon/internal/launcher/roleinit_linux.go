@@ -186,8 +186,6 @@ func coverReviews(root string) error {
 	return nil
 }
 
-const roleCommandsDir = "commands"
-
 func commandsOwnHomes(cfg RoleInitConfig, homes string) (string, error) {
 	if !cfg.OwnHome {
 		return homes, nil
