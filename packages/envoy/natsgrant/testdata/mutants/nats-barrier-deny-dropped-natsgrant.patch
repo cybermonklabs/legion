@@ -3,11 +3,11 @@
 # must fail: TestEveryOtherGrantIsDeniedTheBarriers
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -64,7 +64,6 @@
+@@ -63,7 +63,6 @@
  		family(bus.RoleDeadLetterSubjects, writerRoleService),
  		family(native.CatchupVisibilitySubject, writerCatchupStore),
  		family(envoyLane+"catchup.witness", writerCatchupStore),
--		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
+-		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator, writerClosedStore),
  		family(envoyLane+"brokerwake.>", writerBrokerWake),
  		family(envoyLane+"mark.owner.>", writerOwner),
  		family(envoyLane + "mark.*.*"),
