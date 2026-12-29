@@ -1,0 +1,115 @@
+package refs
+
+import (
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+)
+
+const firstLineRunes = 160
+
+const excerptRunes = 240
+
+const BlockExcerptRunes = 480
+
+func FirstLine(body string, origins text.Origins) (line string, piece bool) {
+	return FirstLineWithin(body, origins, firstLineRunes)
+}
+
+func FirstLineWithin(body string, origins text.Origins, runes int) (line string, piece bool) {
+	rest, mark := text.WithoutLeadingMark(body)
+	line = contracts.FirstNonEmptyLine(rest)
+	if !strings.HasPrefix(rest, line) {
+		return mentions.HeadRefsOfPiece(line, runes, "…", origins), true
+	}
+	return mentions.HeadRefs(body[:mark+len(line)], runes, "…", origins), false
+}
+
+func firstLineOfPiece(piece string, origins text.Origins) string {
+	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
+}
+
+func ItemExcerpt(body string, origins text.Origins) string {
+	return measuredExcerpt(false, body, origins)
+}
+
+func BlockExcerpt(markdown string, origins text.Origins) string {
+	return mentions.HeadRefsOfPiece(markdown, BlockExcerptRunes, "", origins)
+}
+
+func findingExcerpt(body string, origins text.Origins) string {
+	return measuredExcerpt(true, body, origins)
+}
+
+func measuredExcerptOf(finding bool, body string, origins text.Origins) string {
+	if finding {
+		return mentions.HeadRefs(body, BlockExcerptRunes, "", origins)
+	}
+	return mentions.HeadRefs(body, excerptRunes, "", origins)
+}
+
+type measuredNameKey struct {
+	finding       bool
+	body, origins string
+}
+
+var measuredNames struct {
+	on           atomic.Bool
+	mu           sync.Mutex
+	kept         map[measuredNameKey]string
+	hits, misses int64
+}
+
+func measuredExcerpt(finding bool, body string, origins text.Origins) string {
+	if !measuredNames.on.Load() {
+		return measuredExcerptOf(finding, body, origins)
+	}
+	key := measuredNameKey{finding: finding, body: body, origins: origins.Key()}
+	measuredNames.mu.Lock()
+	name, kept := measuredNames.kept[key]
+	if kept {
+		measuredNames.hits++
+	} else {
+		measuredNames.misses++
+	}
+	measuredNames.mu.Unlock()
+	if kept {
+		return name
+	}
+	name = measuredExcerptOf(finding, body, origins)
+	measuredNames.mu.Lock()
+	if measuredNames.kept != nil {
+		measuredNames.kept[key] = name
+	}
+	measuredNames.mu.Unlock()
+	return name
+}
+
+// MeasureNameCache serves each item's and finding's name from one cache keyed by its text and
+// origins, filled at the first read of each text, until stop is called. take answers the hits and
+// misses since its last call. It exists only in the measurement overlay.
+func MeasureNameCache() (take func() (hits, misses int64), stop func()) {
+	measuredNames.mu.Lock()
+	measuredNames.kept = map[measuredNameKey]string{}
+	measuredNames.hits, measuredNames.misses = 0, 0
+	measuredNames.mu.Unlock()
+	measuredNames.on.Store(true)
+	take = func() (int64, int64) {
+		measuredNames.mu.Lock()
+		defer measuredNames.mu.Unlock()
+		hits, misses := measuredNames.hits, measuredNames.misses
+		measuredNames.hits, measuredNames.misses = 0, 0
+		return hits, misses
+	}
+	stop = func() {
+		measuredNames.on.Store(false)
+		measuredNames.mu.Lock()
+		measuredNames.kept = nil
+		measuredNames.mu.Unlock()
+	}
+	return take, stop
+}
