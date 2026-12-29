@@ -98,6 +98,7 @@ func turnsOf(ends []End) []string {
 func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
+	r.must(r.NewRun("run-1"))
 	r.must(r.SetLaunch(launch(3)))
 	begun, err := r.BeginTurn(KindWork, "message-1")
 	r.must(err)
@@ -112,8 +113,8 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	if got, has := r.Launch(); !has || got != launch(3) {
 		t.Errorf("Launch = %+v, %v", got, has)
 	}
-	want := Turn{ID: begun.ID, Conversation: "conversation-1", Started: start, Kind: KindWork, Message: "message-1",
-		Busy: []string{"message-2"}, Saved: []string{"report-1"}}
+	want := Turn{ID: begun.ID, Conversation: "conversation-1", Run: "run-1", Started: start, Kind: KindWork,
+		Message: "message-1", Busy: []string{"message-2"}, Saved: []string{"report-1"}}
 	if got, open := r.OpenTurn(); !open || !reflect.DeepEqual(got, want) {
 		t.Errorf("OpenTurn = %+v, %v, want %+v", got, open, want)
 	}
@@ -133,7 +134,8 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	if _, has := r.Launch(); has {
 		t.Error("the agent has a launch after ClearLaunch")
 	}
-	wantEnd := End{Turn: begun.ID, Number: 1, Ending: ending, At: r.at, Launch: launch(3), Saved: []string{"report-1"}}
+	wantEnd := End{Turn: begun.ID, Number: 1, Conversation: "conversation-1", Run: "run-1", Ending: ending, At: r.at,
+		Launch: launch(3), Saved: []string{"report-1"}}
 	if got, known := r.LastEnd(); !known || !reflect.DeepEqual(got, wantEnd) {
 		t.Errorf("LastEnd = %+v, %v, want %+v", got, known, wantEnd)
 	}
@@ -142,6 +144,7 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
+	before := r.end(r.begin(""), launcherwire.EndReasonCompleted)
 	turn := r.begin("")
 	r.busy("message-1")
 	r.must(r.Saved("report-1"))
@@ -154,14 +157,18 @@ func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
 	if got, _ := r.OpenTurn(); !slices.Equal(got.Busy, []string{"message-1"}) || !slices.Equal(got.Saved, []string{"report-1"}) {
 		t.Errorf("the open turn has busy %q and saved %q", got.Busy, got.Saved)
 	}
-	last := r.end(turn, launcherwire.EndReasonCompleted)
-	for _, end := range append(r.Unconfirmed(), last) {
-		for i := range end.Saved {
-			end.Saved[i] = "changed"
-		}
+	retryable := true
+	last, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Retryable: &retryable}})
+	r.must(err)
+	r.reopen()
+	newest, _ := r.LastEnd()
+	later, _ := r.EndsAfter(before.Turn)
+	for _, end := range append(later, last, newest, r.Unconfirmed()[1]) {
+		end.Saved[0] = "changed"
+		*end.Error.Retryable = false
 	}
-	if ends := r.Unconfirmed(); len(ends) != 1 || !slices.Equal(ends[0].Saved, []string{"report-1"}) {
-		t.Errorf("the ends are %+v", ends)
+	if end := r.Unconfirmed()[1]; !slices.Equal(end.Saved, []string{"report-1"}) || !*end.Error.Retryable {
+		t.Errorf("the end has saved %q and retryable %v", end.Saved, *end.Error.Retryable)
 	}
 }
 
@@ -476,8 +483,125 @@ func TestANewRunDropsTheConfirmedEndsOfOtherLaunches(t *testing.T) {
 	r.must(r.ClearLaunch())
 	r.must(r.Confirm(open))
 	r.must(r.NewRun("run-3"))
+	if last, known := r.LastEnd(); !known || last.Turn != open {
+		t.Errorf("LastEnd = %+v, %v, want the newest end, of %s", last, known, open)
+	}
+	if later, known := r.EndsAfter(kept); known {
+		t.Errorf("EndsAfter a dropped end = %q, want a gap", turnsOf(later))
+	}
+}
+
+type numbered struct {
+	Conversation string
+	Number       uint64
+}
+
+func TestEachConversationCountsItsOwnEnds(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turns := []string{
+		r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn,
+		r.end(r.begin(""), launcherwire.EndReasonFailed).Turn,
+		r.begin(""),
+	}
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.end(turns[2], launcherwire.EndReasonInterrupted)
+	turns = append(turns, r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn, r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn)
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/other"}))
+	turns = append(turns, r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn)
+	check := func(when string) {
+		t.Helper()
+		var got []numbered
+		for _, end := range r.Unconfirmed() {
+			got = append(got, numbered{end.Conversation, end.Number})
+		}
+		want := []numbered{{"conversation-1", 1}, {"conversation-1", 2}, {"conversation-1", 3}, {"conversation-2", 1}, {"conversation-2", 2}, {"conversation-2", 3}}
+		if !slices.Equal(got, want) || !slices.Equal(turnsOf(r.Unconfirmed()), turns) {
+			t.Errorf("%s: the ends are %v of %q, want %v of %q", when, got, turnsOf(r.Unconfirmed()), want, turns)
+		}
+		if last, known := r.LastEnd(); !known || last.Turn != turns[5] {
+			t.Errorf("%s: LastEnd = %+v, %v, want %s", when, last, known, turns[5])
+		}
+		if later, known := r.EndsAfter(turns[3]); !known || !slices.Equal(turnsOf(later), turns[4:]) {
+			t.Errorf("%s: EndsAfter = %q, %v, want %q", when, turnsOf(later), known, turns[4:])
+		}
+		for _, turn := range turns[:3] {
+			if later, known := r.EndsAfter(turn); known {
+				t.Errorf("%s: EndsAfter a turn of the earlier conversation = %q, want a gap", when, turnsOf(later))
+			}
+		}
+	}
+	check("after the change of the conversation")
+	r.reopen()
+	check("opened again")
+
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	if last, known := r.LastEnd(); !known || last.Turn != turns[2] {
+		t.Errorf("back in the first conversation: LastEnd = %+v, %v, want %s", last, known, turns[2])
+	}
+	if later, known := r.EndsAfter(turns[0]); !known || !slices.Equal(turnsOf(later), turns[1:3]) {
+		t.Errorf("back in the first conversation: EndsAfter = %q, %v, want %q", turnsOf(later), known, turns[1:3])
+	}
+	if end := r.end(r.begin(""), launcherwire.EndReasonCompleted); (numbered{end.Conversation, end.Number} != numbered{"conversation-1", 4}) {
+		t.Errorf("the next end in the first conversation is %+v, want number 4", end)
+	}
+}
+
+func TestAnEndKeepsTheRunAndTheConversationOfItsTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.NewRun("run-1"))
+	old := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	open := r.begin("")
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.must(r.NewRun("run-2"))
+	r.end(open, launcherwire.EndReasonInterrupted)
+	r.reopen()
+	newer := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	r.reopen()
+	type origin struct{ Turn, Conversation, Run string }
+	var got []origin
+	for _, end := range r.Unconfirmed() {
+		got = append(got, origin{end.Turn, end.Conversation, end.Run})
+	}
+	want := []origin{{old, "conversation-1", "run-1"}, {open, "conversation-1", "run-1"}, {newer, "conversation-2", "run-2"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("the ends are %+v, want %+v", got, want)
+	}
+}
+
+func TestTheNewestEndOfTheConversationStays(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	older := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	interrupted := r.end(r.begin(""), launcherwire.EndReasonInterrupted)
+	r.must(r.Confirm(interrupted.Turn))
+	interrupted.Confirmed = true
+	r.must(r.NewRun("run-1"))
+	r.reopen()
+	r.must(r.NewRun("run-2"))
+	if last, known := r.LastEnd(); !known || !reflect.DeepEqual(last, interrupted) {
+		t.Errorf("after two new runs: LastEnd = %+v, %v, want %+v", last, known, interrupted)
+	}
+
+	newer := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	r.must(r.Confirm(newer))
+	r.must(r.NewRun("run-3"))
+	if later, known := r.EndsAfter(interrupted.Turn); known {
+		t.Errorf("after a newer end and a new run: EndsAfter the older end = %q, want a gap", turnsOf(later))
+	}
+	if last, known := r.LastEnd(); !known || last.Turn != newer {
+		t.Errorf("after a newer end and a new run: LastEnd = %+v, %v, want %s", last, known, newer)
+	}
+
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.must(r.NewRun("run-4"))
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	if got := turnsOf(r.Unconfirmed()); !slices.Equal(got, []string{older}) {
+		t.Errorf("Unconfirmed = %q, want the end that nobody confirmed, %s", got, older)
+	}
 	if last, known := r.LastEnd(); known {
-		t.Errorf("LastEnd = %+v, but the newest end is dropped", last)
+		t.Errorf("after another conversation and a new run: LastEnd = %+v, want none", last)
 	}
 }
 
@@ -487,9 +611,9 @@ func TestAThousandConfirmedEndsAreKept(t *testing.T) {
 	turn := func(number int) string { return fmt.Sprintf("turn-%d", number) }
 	r.must(r.change(func(s *state, _ time.Time) error {
 		for number := 1; number <= 1002; number++ {
-			s.Ended++
-			s.Ends = append(s.Ends, End{Turn: turn(number), Number: s.Ended, At: start, Confirmed: number != 1 && number != 1002,
-				Ending: Ending{Reason: launcherwire.EndReasonCompleted}})
+			s.Ended["conversation-1"]++
+			s.Ends = append(s.Ends, End{Turn: turn(number), Number: s.Ended["conversation-1"], Conversation: "conversation-1",
+				At: start, Confirmed: number != 1 && number != 1002, Ending: Ending{Reason: launcherwire.EndReasonCompleted}})
 		}
 		return nil
 	}))
