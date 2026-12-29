@@ -68,18 +68,6 @@ func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number 
 	return tester2
 }
 
-func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
-	t.Helper()
-	rig, tester2 := twoTestingTasks(t)
-	rig.mergeRoot()
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() || !check.LookOpen {
-		t.Fatalf("the check after the first read in verifying = %+v, want it open at its first look", check)
-	}
-	return rig, tester2
-}
-
 func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	t.Helper()
 	looks := rig.lookStarts(issue)
@@ -89,6 +77,16 @@ func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	if got, err := looks[len(looks)-1].ClaimOf("legion", issue); err != nil || got != token {
 		t.Fatalf("the newest look of %s starts on %q (%v), want %s", issue, got, err, token)
 	}
+}
+
+func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
+	t.Helper()
+	rig, tester2 := twoTestingTasks(t)
+	takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
+	if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() || !check.LookOpen {
+		t.Fatalf("the check after the stored merge opens its check = %+v, want it open at its first look", check)
+	}
+	return rig, tester2
 }
 
 func TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester(t *testing.T) {
@@ -138,8 +136,7 @@ func TestTheRetrosEndSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 func TestTheLeaveSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := twoTestingTasksUnder(t)
-	rig.mergeChild()
-	rig.stands(waitChild, phase.Verifying, "testing")
+	takeMergeAndOpenCheck(t, rig, waitChild, waitChildNumber, waitChildMerge, headTwo)
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V"})
 	if check := productionCheck(t, rig.pool, waitChild); check == nil || !check.Open() || check.Task != "a" {
 		t.Fatalf("the check after the child's close = %+v, want it open on task a", check)
