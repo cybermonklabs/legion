@@ -1599,6 +1599,7 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
     exclude = [
         "e2e/concurrent-witness.multiprocess.e2e.ts",
+        "e2e/cross-build-safe-delete.multiprocess.e2e.ts",
         "e2e/define-lost-answer.multiprocess.e2e.ts",
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-bodies.multiprocess.e2e.ts",
