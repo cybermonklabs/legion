@@ -960,16 +960,6 @@ func restartRows() []restartRow {
 				t.Fatalf("the delete ended %v, want the consumer deleted", done)
 			}
 		}},
-		{name: "a repair after a repeated delete makes the consumer, and the ended session is due to be forgotten while others are deleted before it", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
-			r.endsAndReturnsUnderItsDelete(t, func() {})
-			r.deps.consumers.beforeConsumerDelete = func(string) { r.pruneLate() }
-			for i := range 20 {
-				r.deps.consumers.failed.keep(fmt.Sprintf("%s_other_%d", landedCreateSession, i))
-			}
-			r.deps.consumers.failed.keep(landedCreateSession)
-			r.deps.consumers.retryFailedDeletes(testwait.Context(t), r.deps)
-			r.deps.consumers.beforeConsumerDelete = nil
-		}},
 		{name: "a delete finds the consumer that another process made", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.ends(t); r.deletes(t) }},
 		{name: "a delete reads the consumer and fails, and its retry finds none", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) {
 			r.replacedElsewhere(t)
@@ -1360,6 +1350,44 @@ func docsRestartWindows(t *testing.T) []string {
 
 // The cases in which docs/architecture.md says the restart count is wrong are the ones a row
 // plays. Control: the docs list with one left out fails, naming it.
+func TestABatchOfRepeatedDeletesForgetsNoSessionThatWaitsForItsTurn(t *testing.T) {
+	t.Parallel()
+	r := newRestartRig(t, consumernames.ModeFixed)
+	const second = "ses_second_of_the_batch"
+	r.register(t, second)
+	r.ends(t)
+	if err := r.harness.sessions.Delete(testwait.Context(t), second); err != nil {
+		t.Fatalf("delete the second session's record: %v", err)
+	}
+	looks := &r.relays.looks
+	for _, sessionID := range []string{landedCreateSession, second} {
+		testwait.Eventually(t, "the listener to mark "+sessionID+" ended", func() bool {
+			looks.mu.Lock()
+			defer looks.mu.Unlock()
+			seen := looks.seen[sessionID]
+			return seen != nil && !seen.ended.IsZero()
+		})
+		r.deps.consumers.failed.keep(sessionID)
+	}
+	var turns []string
+	r.deps.consumers.beforeConsumerDelete = func(sessionID string) {
+		if turns = append(turns, sessionID); !looks.remembers(sessionID) {
+			t.Errorf("the listener forgot %s while it waited for its turn, %d of its batch", sessionID, len(turns))
+		}
+		r.pruneLate()
+	}
+	r.deps.consumers.retryFailedDeletes(testwait.Context(t), r.deps)
+	if slices.Sort(turns); !slices.Equal(turns, []string{landedCreateSession, second}) {
+		t.Fatalf("the batch deleted %v, want both sessions", turns)
+	}
+	r.pruneLate()
+	for _, sessionID := range turns {
+		if looks.remembers(sessionID) {
+			t.Errorf("the listener still remembers %s after its delete and a prune", sessionID)
+		}
+	}
+}
+
 func TestTheRestartCountsWrongCasesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	var played []string
