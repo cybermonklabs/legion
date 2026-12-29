@@ -875,6 +875,7 @@ _PACK_CONTENT_DATA = [
     "//packages/pi-envoy:tree",
     "//packages/pi-legion:tree",
     "//packages/pi-shared:tree",
+    "//patches:tree",
     "//plugins/claude-code-cipher:tree",
     "//plugins/codex-cipher:tree",
     "//plugins/pi-cipher:tree",

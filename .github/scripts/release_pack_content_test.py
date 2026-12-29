@@ -74,6 +74,7 @@ _STAGE_DIRS = [
     "packages/pi-envoy",
     "packages/pi-legion",
     "packages/pi-shared",
+    "patches",
     "plugins/claude-code-cipher",
     "plugins/codex-cipher",
     "plugins/pi-cipher",
