@@ -23,6 +23,7 @@ import (
 type heldClaimGuardRead struct {
 	bus.Requester
 	application context.Context
+	tries       context.Context
 	held        atomic.Bool
 	entered     chan context.Context
 	release     chan struct{}
@@ -34,7 +35,7 @@ func (r *heldClaimGuardRead) RequestWithContext(ctx context.Context, subject str
 	if err != nil || !r.held.CompareAndSwap(false, true) {
 		return answer, err
 	}
-	r.entered <- ctx
+	r.entered <- r.tries
 	select {
 	case <-r.release:
 	case <-r.application.Done():
@@ -155,6 +156,8 @@ func claimWithoutPublication(t *testing.T, boundary string, conditional, samePro
 					return status.String(), status == natsgo.RECONNECTING
 				})
 				entered <- tries
+			case "abandoned guard before publish":
+				guard.tries = tries
 			case "below send margin":
 				entered <- tries
 				select {
