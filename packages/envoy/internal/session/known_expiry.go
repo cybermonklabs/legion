@@ -99,11 +99,12 @@ func (a *ExpiryAsks) equal(other *ExpiryAsks) bool {
 }
 
 type ExpiryCandidate struct {
-	StreamID    string            `json:"stream_id"`
-	Sequence    uint64            `json:"sequence"`
-	StoredAt    int64             `json:"stored_at,omitempty"`
-	DueAt       int64             `json:"due_at,omitempty"`
-	AccessFacts ExpiryAccessFacts `json:"access_facts"`
+	StreamID      string            `json:"stream_id"`
+	Sequence      uint64            `json:"sequence"`
+	StoredAt      int64             `json:"stored_at,omitempty"`
+	DueAt         int64             `json:"due_at,omitempty"`
+	AccessFacts   ExpiryAccessFacts `json:"access_facts"`
+	RecipientRead bool              `json:"recipient_read,omitempty"`
 }
 
 func (c ExpiryCandidate) Key() ExpiryKey {

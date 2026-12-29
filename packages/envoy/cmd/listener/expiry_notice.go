@@ -101,6 +101,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 	var notice *expiryNotice
 	var told *session.ExpiryReport
 	var read *session.ExpiryRead
+	var recipients map[session.ExpiryKey]expiryRecipientInspection
 	framed, answered := ask.gone != nil && ask.start != nil, false
 	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, revision uint64) error {
 		notice, told = nil, nil
@@ -122,8 +123,9 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 					return err
 				}
 				read = &taken
+				recipients = make(map[session.ExpiryKey]expiryRecipientInspection)
 			}
-			if err := m.fillExpiryRecipients(ctx, sessionID, *read, expiry); err != nil {
+			if err := m.fillExpiryRecipients(ctx, sessionID, *read, expiry, recipients); err != nil {
 				return err
 			}
 			expiry.Reconcile(m.writtenExpiry(*read))

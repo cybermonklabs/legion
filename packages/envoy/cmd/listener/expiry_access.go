@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -12,38 +15,39 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
+func (m *sessionRelays) expiryFactsAndRecipient(sessionID string, stored bus.StoredMessage) (session.ExpiryAccessFacts, bool) {
 	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
 	named, text, err := privateFrameProjects(scope)
 	event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
 	facts := session.ExpiryAccessFacts{
 		Projects: slices.Compact(slices.Sorted(slices.Values(named))), EdgeRules: slices.Concat(event, place), Asks: &session.ExpiryAsks{},
 	}
-	m.recordExpiryRecipient(stored.Subject, text, &facts)
+	recipientRead := m.recordExpiryRecipient(stored.Subject, text, &facts)
 	read, edge := readEventAsks(sessionID, text)
 	facts.EdgeRules = append(facts.EdgeRules, edge...)
 	if err != nil {
 		facts.Unread = frameUnread(err).reason
-		return facts
+		return facts, recipientRead
 	}
 	facts.Referenced, facts.Asks, facts.ReferencesUnread = read.referenced, &read.asks, read.unread
-	return facts
+	return facts, recipientRead
 }
 
-func (m *sessionRelays) recordExpiryRecipient(subject string, text frameprojects.Text, facts *session.ExpiryAccessFacts) {
+func (m *sessionRelays) recordExpiryRecipient(subject string, text frameprojects.Text, facts *session.ExpiryAccessFacts) bool {
 	if m.cfg.sessionAccess == nil || m.cfg.privacy.current() == bus.PrivacyAnswerOpen {
-		return
+		return false
 	}
 	var item contracts.Envelope
 	if json.Unmarshal(text.Data, &item) != nil || item.Source != "dispatch" {
-		return
+		return true
 	}
 	facts.Source = item.Source
 	if issue := ordinaryExpiryIssue(subject, text, item); issue != "" {
 		facts.IssueKey = issue
-		return
+		return true
 	}
 	facts.EventID, facts.SourceEventID, facts.Topic, facts.Role = item.EventID, item.SourceEventID, item.Topic, item.Role
+	return true
 }
 
 func ordinaryExpiryIssue(subject string, text frameprojects.Text, item contracts.Envelope) string {
@@ -253,20 +257,39 @@ func (m *sessionRelays) judgeExpiredRecipients(ctx context.Context, sessionID st
 	return func(facts session.ExpiryAccessFacts) bool { return judge(facts).action == framePass }
 }
 
-func (m *sessionRelays) fillExpiryRecipients(ctx context.Context, sessionID string, read session.ExpiryRead, expiry *session.KnownExpiry) error {
+type expiryRecipientInspection struct {
+	facts     session.ExpiryAccessFacts
+	inspected bool
+}
+
+func (m *sessionRelays) fillExpiryRecipients(ctx context.Context, sessionID string, read session.ExpiryRead, expiry *session.KnownExpiry, recipients map[session.ExpiryKey]expiryRecipientInspection) error {
 	if m.cfg.sessionAccess == nil || m.cfg.privacy.current() == bus.PrivacyAnswerOpen {
 		return nil
 	}
 	for i := range expiry.Owed {
 		owed := &expiry.Owed[i]
-		if owed.AccessFacts.Source != "" || owed.StreamID != read.StreamID || owed.Sequence < read.First {
+		if owed.RecipientRead || owed.StreamID != read.StreamID || owed.Sequence < read.First {
 			continue
 		}
-		stored, err := m.cfg.client.StoredMessageAt(ctx, owed.Sequence)
-		if err != nil {
-			return err
+		recipient, found := recipients[owed.Key()]
+		if !found {
+			stored, err := m.cfg.client.StoredMessageAt(ctx, owed.Sequence)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				recipients[owed.Key()] = expiryRecipientInspection{}
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			_, text, _ := privateFrameProjects(copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data))
+			recipient.inspected = m.recordExpiryRecipient(stored.Subject, text, &recipient.facts)
+			recipients[owed.Key()] = recipient
 		}
-		facts := m.expiryAccessFacts(sessionID, stored)
+		if !recipient.inspected {
+			continue
+		}
+		owed.RecipientRead = true
+		facts := recipient.facts
 		owed.AccessFacts.Source, owed.AccessFacts.IssueKey = facts.Source, facts.IssueKey
 		owed.AccessFacts.EventID, owed.AccessFacts.SourceEventID = facts.EventID, facts.SourceEventID
 		owed.AccessFacts.Topic, owed.AccessFacts.Role = facts.Topic, facts.Role

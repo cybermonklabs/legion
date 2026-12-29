@@ -556,7 +556,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While privacy is restricted or unknown, an ordinary issue event keeps its issue identity; an event with its own parties or an uncertain rule keeps its envelope's event id, source event id, topic and role.
   A known-open answer adds none of these fields.
   A clear refusal ends a recorded identity's loss; an unanswered check leaves it pending.
-  An older identity-less message still held by the stream is read again to fill its identity; once gone it is judged by the existing facts and current private-project list.
+  An older message still held by the stream is read for its identity once under restricted or unknown privacy.
+  The mark that it was inspected stands outside the facts that group messages, so an empty source or an undecodable message is not read again and equal non-Dispatch facts stay together.
+  A write conflict reuses that inspection.
+  A missing sequence preserves the entry's facts and does not suppress another loss's notice; every other read error ends the judgment without a write.
+  Once the message is gone it is judged by the existing facts and current private-project list.
   They say that the event names another session but not which one, since a set for each session would grow the record with every agent that writes, so the walk reads them again for a recipient that the message names.
   An earlier build writes no such part and drops it from each record that it rewrites: without it, the listener waits while it cannot read which projects are private, or while a project is private and nothing recorded the session's own, and otherwise tells as that build does.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.

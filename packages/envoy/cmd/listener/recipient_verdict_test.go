@@ -27,6 +27,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
+	facts, _ := m.expiryFactsAndRecipient(sessionID, stored)
+	return facts
+}
+
 func listenerCredentialToken(t *testing.T, rig *privateRig, sessionID, person string, projects ...string) string {
 	t.Helper()
 	token := sessionID + ":" + person + ":" + strings.Join(projects, ",")
@@ -805,7 +810,7 @@ func TestAnOlderExpiryRecordFillsItsIdentityOnlyWhileTheMessageIsStored(t *testi
 		AccessFacts: session.ExpiryAccessFacts{Projects: []string{"INFRA"}, Asks: &session.ExpiryAsks{}},
 	}
 	expiry := &session.KnownExpiry{Owed: []session.ExpiryCandidate{legacy}}
-	if err := rig.relays.fillExpiryRecipients(testwait.Context(t), privIntruder, session.ExpiryRead{StreamID: streamID, First: stored.Sequence}, expiry); err != nil {
+	if err := rig.relays.fillExpiryRecipients(testwait.Context(t), privIntruder, session.ExpiryRead{StreamID: streamID, First: stored.Sequence}, expiry, make(map[session.ExpiryKey]expiryRecipientInspection)); err != nil {
 		t.Fatal(err)
 	}
 	if facts := expiry.Owed[0].AccessFacts; facts.Source != "dispatch" || facts.IssueKey != "INFRA-1" {
@@ -818,5 +823,48 @@ func TestAnOlderExpiryRecordFillsItsIdentityOnlyWhileTheMessageIsStored(t *testi
 	permits := rig.relays.judgeExpiredRecipients(testwait.Context(t), privIntruder, expiry)
 	if report, _ := expiry.Report(permits, session.ExpiryReportKey(7)); report == nil || len(report.Losses) != 1 {
 		t.Fatalf("an older loss whose source is gone waited for an identity it cannot read: %+v", report)
+	}
+}
+
+func TestAnExpiredItemRefusalWithoutAReceivingCredentialKeepsTheLoss(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	var questions atomic.Int32
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item != nil {
+			questions.Add(1)
+		}
+		return bus.DispatchSessionAccessAnswer{}, nil
+	})
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the receiving registration")
+	awaitReceivingReports(t, rig)
+	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
+	if err != nil || !found {
+		t.Fatalf("read the receiving registration: found %t, error %v", found, err)
+	}
+	entry.Receiving = nil
+	bucket, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bucket.Put(privIntruder, mustJSON(t, entry)); err != nil {
+		t.Fatal(err)
+	}
+	data := routed(t, issueEvent("INFRA", "plan.recorded", map[string]string{"issue": "INFRA-1"}), infraEvent, "")
+	facts := rig.relays.expiryAccessFacts(privIntruder, bus.StoredMessage{Subject: infraEvent, Data: data})
+	key := session.ExpiryKey{StreamID: "stream", Sequence: 1}
+	expiry := &session.KnownExpiry{
+		Lost:    []session.ExpiryCandidate{{StreamID: key.StreamID, Sequence: key.Sequence, AccessFacts: facts}},
+		Reports: []session.ExpiryReport{{Key: session.ExpiryReportKey(7), Losses: []session.ExpiryKey{key}}},
+	}
+	permits := rig.relays.judgeExpiredRecipients(testwait.Context(t), privIntruder, expiry)
+	if report, _ := expiry.Report(permits, session.ExpiryReportKey(8)); report != nil {
+		t.Fatalf("a refusal without a receiving credential authorized a notice: %+v", report)
+	}
+	if len(expiry.Lost) != 1 || len(expiry.Reports) != 1 || !slices.Equal(expiry.Reports[0].Losses, []session.ExpiryKey{key}) {
+		t.Fatalf("a refusal without a receiving credential cleared the loss or its report: %+v", expiry)
+	}
+	if got := questions.Load(); got != 1 {
+		t.Fatalf("the expiry judgment asked %d questions, want one", got)
 	}
 }

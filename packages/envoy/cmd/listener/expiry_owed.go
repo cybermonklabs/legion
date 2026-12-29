@@ -43,7 +43,11 @@ func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, maxAge time.Du
 }
 
 func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.StoredMessage) session.ExpiryCandidate {
-	return session.ExpiryCandidate{StreamID: streamID, Sequence: stored.Sequence, StoredAt: stored.Time.UnixMilli(), AccessFacts: m.expiryAccessFacts(sessionID, stored)}
+	facts, recipientRead := m.expiryFactsAndRecipient(sessionID, stored)
+	return session.ExpiryCandidate{
+		StreamID: streamID, Sequence: stored.Sequence, StoredAt: stored.Time.UnixMilli(),
+		AccessFacts: facts, RecipientRead: recipientRead,
+	}
 }
 
 func (m *sessionRelays) recipientCandidate(sessionID string, shared session.ExpiryCandidate, stored bus.StoredMessage) session.ExpiryCandidate {

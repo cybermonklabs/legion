@@ -246,7 +246,11 @@ No edge listener gets `SeesAll`, and a verdict without it counts as no, so with 
 Under restricted or unknown privacy, expired Dispatch mail records the coarsest shared authority: the issue of an ordinary issue event, or the original `event_id`, `source_event_id`, `topic` and `role` of an event whose own parties or rule require it.
 The expiry question has no payload.
 A clear refusal ends the notice, while no answer for a recorded identity leaves it pending.
-Known-open capture adds no identity; an older message is read again while stored, and an older identity-less loss is judged by the original access facts and current private-project list once the message is gone.
+Known-open capture adds no identity or inspection mark.
+An older stored message is inspected once under restricted or unknown privacy, even when it is not Dispatch mail or cannot be decoded.
+The inspection mark does not split equal access facts, and a write-conflict retry reuses the inspection.
+A missing sequence preserves its facts and lets other losses be reported; another read error changes nothing.
+An older identity-less loss is judged by the original access facts and current private-project list once the message is gone.
 
 A hand-over of a Dispatch item to a stopped agent's Legion daemon is a delivery too, because the daemon answers from that agent's conversation.
 `handOffToLegion`, which every hand-over goes through, asks Dispatch once for each, unless the stored privacy answer is `open`.

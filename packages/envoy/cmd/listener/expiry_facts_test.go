@@ -3,14 +3,21 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -142,6 +149,292 @@ func TestTheWalkRecordsAnAgentWithoutAProjectAsAnotherOnlyToTheOtherSessions(t *
 		owed := rig.readExpiry(t, sessionID).Owed
 		if len(owed) != 1 || owed[0].Sequence != message || owed[0].AccessFacts.Asks == nil || owed[0].AccessFacts.Asks.Unplaced != unplaced {
 			t.Errorf("%s is owed %s, want the message at %d, which names another session: %t", sessionID, mustJSON(t, owed), message, unplaced)
+		}
+	}
+}
+
+func newRecipientExpiryRig(t *testing.T) (*privateRig, *expiryRig, *bustest.UnreadableReads) {
+	t.Helper()
+	url := testnats.URL(t)
+	reads := bustest.StartUnreadableReads(t, url)
+	access := newPrivateRigWith(t, privateRigOptions{url: reads.URL(), deliveryURL: url, clock: newAheadClock()})
+	return access, recipientExpiryRigOn(t, access), reads
+}
+
+func recipientExpiryRigOn(t *testing.T, access *privateRig) *expiryRig {
+	t.Helper()
+	access.relays.setOwned(false)
+	rig := expiryRigOn(t, access.relayRig)
+	listenerAccessService(t, access, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	token := access.namedToken(privIntruder, "INFRA")
+	rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
+	}
+	rig.join(t, privIntruder)
+	return rig
+}
+
+func expiryRecipientReads(reads *bustest.UnreadableReads, sequence uint64) int {
+	count := 0
+	for _, read := range reads.Reads() {
+		if read.Kind == bustest.SequenceRead && read.Seq == sequence && !read.NoHeader {
+			count++
+		}
+	}
+	return count
+}
+
+func TestOwedNonDispatchMailReadsItsRecipientOnce(t *testing.T) {
+	t.Parallel()
+	for _, message := range []string{"GitHub", "undecodable"} {
+		for _, privacy := range []string{bus.PrivacyAnswerRestricted, "unknown"} {
+			for _, captured := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, privacy %s, inspected by the walk %t", message, privacy, captured), func(t *testing.T) {
+					t.Parallel()
+					access, rig, reads := newRecipientExpiryRig(t)
+					setPrivacy := func() {
+						if privacy == "unknown" {
+							attachPrivacyAnswer(access, newPrivacyAnswer(rig.harness.client, rig.relays.logger))
+						} else {
+							rigPrivacyAnswer(t, access, privacy)
+						}
+					}
+					rigPrivacyAnswer(t, access, bus.PrivacyAnswerOpen)
+					if captured {
+						setPrivacy()
+					}
+					_, item := expiryCIMail(t)
+					subject, data := item.Topic, marshalListenerEnvelope(t, item)
+					if message == "undecodable" {
+						subject, data = "notifications.team.expiry-undecodable", []byte(`{"source":`)
+					}
+					sequence := rig.storeRaw(t, subject, data)
+					candidate := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
+						Sequence: sequence, Subject: subject, Data: data, Time: time.Now(),
+					})
+					if err := rig.relays.recordOwed(testwait.Context(t), rig.sessionID, candidate); err != nil {
+						t.Fatal(err)
+					}
+					if !captured {
+						setPrivacy()
+					}
+					for judgment := range 2 {
+						notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, candidate.StreamID, nil, nil)
+						if err != nil || notice != nil {
+							t.Fatalf("judgment %d of mail still stored returned notice %+v, error %v", judgment+1, notice, err)
+						}
+					}
+					wantReads := 1
+					if captured {
+						wantReads = 0
+					}
+					if got := expiryRecipientReads(reads, sequence); got != wantReads {
+						t.Errorf("two judgments read the owed message %d times, want %d", got, wantReads)
+					}
+					if owed := rig.readExpiry(t, rig.sessionID).Owed; len(owed) != 1 || owed[0].Sequence != sequence ||
+						!owed[0].AccessFacts.Equal(candidate.AccessFacts) {
+						t.Fatalf("inspection changed the recorded message's facts: %+v, want %+v", owed, candidate.AccessFacts)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestNonDispatchExpiryFactsStayOneSetAcrossARestriction(t *testing.T) {
+	t.Parallel()
+	access, rig, _ := newRecipientExpiryRig(t)
+	rigPrivacyAnswer(t, access, bus.PrivacyAnswerOpen)
+	_, item := expiryCIMail(t)
+	data, streamID := marshalListenerEnvelope(t, item), rig.streamID(t)
+	var first uint64
+	for _, privacy := range []string{bus.PrivacyAnswerOpen, bus.PrivacyAnswerRestricted} {
+		rigPrivacyAnswer(t, access, privacy)
+		sequence := rig.storeRaw(t, item.Topic, data)
+		if first == 0 {
+			first = sequence
+		}
+		candidate := rig.relays.expiryCandidate(rig.sessionID, streamID, bus.StoredMessage{
+			Sequence: sequence, Subject: item.Topic, Data: data, Time: time.Now(),
+		})
+		if err := rig.relays.recordOwed(testwait.Context(t), rig.sessionID, candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if owed := rig.readExpiry(t, rig.sessionID).Owed; len(owed) != 1 || owed[0].Sequence != first {
+		t.Fatalf("equal GitHub mail across a restriction made separate sets: %+v", owed)
+	}
+}
+
+func TestAnOwedMessageMissingAheadOfTheFrontHoldsNoOtherNotice(t *testing.T) {
+	t.Parallel()
+	access, rig, reads := newRecipientExpiryRig(t)
+	rigPrivacyAnswer(t, access, bus.PrivacyAnswerOpen)
+	lost := rig.store(t, rig.inbox())
+	rig.ageOut(t, lost)
+	rig.storeBeside(t)
+	_, item := expiryCIMail(t)
+	data := marshalListenerEnvelope(t, item)
+	missing := rig.storeRaw(t, item.Topic, data)
+	candidate := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
+		Sequence: missing, Subject: item.Topic, Data: data, Time: time.Now(),
+	})
+	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+		record.Expiry.Owe(candidate)
+		record.Expiry.Lose(session.ExpiryCandidate{StreamID: candidate.StreamID, Sequence: lost})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.harness.client.JS().DeleteMsg(bus.Stream, missing); err != nil {
+		t.Fatal(err)
+	}
+	rigPrivacyAnswer(t, access, bus.PrivacyAnswerRestricted)
+	stream, err := rig.harness.client.ExpiryStream(testwait.Context(t))
+	if err != nil || stream.First <= lost || stream.First >= missing {
+		t.Fatalf("the stream's front is %d (%v), want it after %d and before the missing message at %d", stream.First, err, lost, missing)
+	}
+	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, candidate.StreamID, nil, nil)
+	if err != nil || notice == nil {
+		t.Fatalf("the missing owed message suppressed the other loss's notice: %+v, %v", notice, err)
+	}
+	if got := rig.reported(t, rig.sessionID, lossKey(notice.key)); !slices.Equal(got, []session.ExpiryKey{{StreamID: candidate.StreamID, Sequence: lost}}) {
+		t.Fatalf("the notice names %+v, want only the independently known loss at %d", got, lost)
+	}
+	if owed := rig.readExpiry(t, rig.sessionID).Owed; len(owed) != 1 || !owed[0].AccessFacts.Equal(candidate.AccessFacts) {
+		t.Fatalf("a missing identity read changed the owed message's existing facts: %+v", owed)
+	}
+	if got := expiryRecipientReads(reads, missing); got != 1 {
+		t.Fatalf("the missing message was read %d times, want once", got)
+	}
+	if again, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, candidate.StreamID, nil, nil); err != nil || again == nil || again.key != notice.key {
+		t.Fatalf("the next judgment lost the other loss's existing notice: %+v, %v", again, err)
+	}
+	if got := expiryRecipientReads(reads, missing); got != 2 {
+		t.Fatalf("two judgments read the missing message %d times, want two because neither inspected it", got)
+	}
+}
+
+func TestAnUnansweredExpiryIdentityReadWritesNothingUntilReadsResume(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	unanswered := testnats.StartUnansweredRelayOn(t, url, storedReads)
+	client := relayRigClient(t, unanswered.URL(), bus.WithKeepInterval(backgroundReadsHeld), bus.WithRequestWait(time.Second))
+	relay := newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)
+	access := newPrivateRigWith(t, privateRigOptions{relay: relay, clock: newAheadClock()})
+	rig := recipientExpiryRigOn(t, access)
+	rigPrivacyAnswer(t, access, bus.PrivacyAnswerOpen)
+	lost := rig.store(t, rig.inbox())
+	rig.ageOut(t, lost)
+	rig.storeBeside(t)
+	_, item := expiryCIMail(t)
+	data := marshalListenerEnvelope(t, item)
+	sequence := rig.storeRaw(t, item.Topic, data)
+	candidate := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
+		Sequence: sequence, Subject: item.Topic, Data: data, Time: time.Now(),
+	})
+	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+		record.Expiry.Owe(candidate)
+		record.Expiry.Lose(session.ExpiryCandidate{StreamID: candidate.StreamID, Sequence: lost})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rigPrivacyAnswer(t, access, bus.PrivacyAnswerRestricted)
+	bucket, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := bucket.Get(rig.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unanswered.Arm(1)
+	for judgment, want := range []error{bus.ErrStoredReadUnanswered, bus.ErrStoredReadsHeld} {
+		notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, candidate.StreamID, nil, nil)
+		if notice != nil || !errors.Is(err, want) {
+			t.Fatalf("judgment %d returned notice %+v, error %v, want no notice and %v", judgment+1, notice, err, want)
+		}
+		after, err := bucket.Get(rig.sessionID)
+		if err != nil || after.Revision() != before.Revision() {
+			t.Fatalf("an unfinished identity read wrote the record: before %d, after %+v, error %v", before.Revision(), after, err)
+		}
+	}
+	if got := unanswered.Sent(); got != 1 {
+		t.Fatalf("the unanswered and held judgments sent %d stored reads, want one", got)
+	}
+	client.ResumeStoredReads()
+	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, candidate.StreamID, nil, nil)
+	if err != nil || notice == nil {
+		t.Fatalf("the judgment after reads resumed returned notice %+v, error %v", notice, err)
+	}
+	if got := rig.reported(t, rig.sessionID, lossKey(notice.key)); !slices.Equal(got, []session.ExpiryKey{{StreamID: candidate.StreamID, Sequence: lost}}) {
+		t.Fatalf("the recovered notice names %+v, want the loss at %d", got, lost)
+	}
+}
+
+func TestAnExpiryWriteConflictReusesIdentityReadsAndReadsNewMailOnce(t *testing.T) {
+	t.Parallel()
+	access, rig, reads := newRecipientExpiryRig(t)
+	rigPrivacyAnswer(t, access, bus.PrivacyAnswerOpen)
+	_, item := expiryCIMail(t)
+	data, streamID := marshalListenerEnvelope(t, item), rig.streamID(t)
+	candidates := make([]session.ExpiryCandidate, 2)
+	for i := range candidates {
+		sequence := rig.storeRaw(t, item.Topic, data)
+		candidates[i] = rig.relays.expiryCandidate(rig.sessionID, streamID, bus.StoredMessage{
+			Sequence: sequence, Subject: item.Topic, Data: data, Time: time.Now(),
+		})
+	}
+	if err := rig.relays.recordOwed(testwait.Context(t), rig.sessionID, candidates[0]); err != nil {
+		t.Fatal(err)
+	}
+	winner := rig.deps.known
+	probe := &bucketWriteProbe{}
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(probe.wrap)))
+	var raced atomic.Bool
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if key != rig.sessionID || !raced.CompareAndSwap(false, true) {
+				return nil
+			}
+			return winner.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+				record.Expiry.Owed[0].AccessFacts.Projects = []string{"FACTS-OF-THE-OTHER-RELEASE"}
+				next := candidates[1]
+				next.AccessFacts.Projects = []string{"ANOTHER-SET"}
+				record.Expiry.Owe(next)
+				return nil
+			})
+		}
+	})
+	rigPrivacyAnswer(t, access, bus.PrivacyAnswerRestricted)
+	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, streamID, nil, nil)
+	if err != nil || notice != nil {
+		t.Fatalf("the conflicted judgment returned notice %+v, error %v", notice, err)
+	}
+	if !raced.Load() || probe.conflicts.Load() != 1 {
+		t.Fatalf("the competing record caused %d conflicts, want one", probe.conflicts.Load())
+	}
+	for _, candidate := range candidates {
+		if got := expiryRecipientReads(reads, candidate.Sequence); got != 1 {
+			t.Errorf("the judgment read sequence %d %d times across its write conflict, want once", candidate.Sequence, got)
+		}
+	}
+	owed := rig.readExpiry(t, rig.sessionID).Owed
+	if len(owed) != 2 || owed[0].Sequence != candidates[0].Sequence || owed[1].Sequence != candidates[1].Sequence ||
+		!slices.Equal(owed[0].AccessFacts.Projects, []string{"FACTS-OF-THE-OTHER-RELEASE"}) ||
+		!slices.Equal(owed[1].AccessFacts.Projects, []string{"ANOTHER-SET"}) {
+		t.Fatalf("reusing identity reads overwrote the newer record's facts or grouping: %+v", owed)
+	}
+	if notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, streamID, nil, nil); err != nil || notice != nil {
+		t.Fatalf("the next judgment returned notice %+v, error %v", notice, err)
+	}
+	for _, candidate := range candidates {
+		if got := expiryRecipientReads(reads, candidate.Sequence); got != 1 {
+			t.Errorf("the next judgment reread sequence %d: %d identity reads, want one", candidate.Sequence, got)
 		}
 	}
 }
