@@ -49,14 +49,23 @@ var (
 		myAgentDismissedRoots, inboxDismissNoReplies, inboxDismissNamedRoots)
 )
 
+// inboxDismissLockAgentRoots keeps every root still while its thread's replies are read and marked. A session's reply waits
+// for the advisory lock. The row lock leaves key shares free: an issue create that cites the root takes one while it holds
+// the project's lock, which a dismissal takes last. The rows come before the advisory locks because a reply can hold its
+// parent's row when it reaches that lock.
 const inboxDismissLockAgentRoots = `
-	select 1 from messages
-	where id = any($1::uuid[])
-	order by id
-	for update`
+	with roots as materialized (
+		select id from messages
+		where id = any($1::uuid[])
+		order by created_at, id
+		for no key update
+	), keys as materialized (
+		select distinct hashtext(id::text) as key from roots order by key
+	)
+	select pg_advisory_xact_lock($2, key) from keys`
 
 func lockInboxAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {
-	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentRoots, roots); err != nil {
+	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentRoots, roots, store.AgentRootLockNamespace); err != nil {
 		return fmt.Errorf("lock the agent threads' roots: %w", err)
 	}
 	return nil

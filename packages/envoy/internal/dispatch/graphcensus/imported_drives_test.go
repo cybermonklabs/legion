@@ -49,9 +49,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
 	ctx := context.Background()
-	comment := func(name string, sites ...string) []string {
-		return append([]string{name, "graphstore/people.go#QueueAuthored"}, sites...)
-	}
 	// What the drives of a run's writes and of the reasoning kinds leave for the drives after them:
 	// the run the sweep states gone, the run a write is made for, the ask and the comment the run
 	// rewords, the message the run edits, the comment and the message it deletes, the trade-off
@@ -100,7 +97,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: newBlockCounted,
 	}, {
 		Name: "api/comment_create.go#queueCommentRow, on an issue", Database: r.database,
-		Sites: comment("api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"),
+		Sites: []string{"api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark on the issue."}, "alice", http.StatusCreated)
@@ -120,7 +117,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// listener holds that send, so what the comment's create appends is read before its settle
 		// runs.
 		Name: "api/comment_create.go#queueCommentRow, anchored to a document, mentioning a session", Database: r.database,
-		Sites: comment("api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"),
+		Sites: []string{"api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"},
 		Drive: func(t *testing.T) {
 			r.mentioned = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Does this ship, @" + heldSession + "?", "mentions": []map[string]any{{"target": "session:" + heldSession}},
@@ -139,8 +136,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// The relay's settle of the held mention's send, once the listener answers it: the session
 		// the attempt reached, recorded with its node.
 		Name: "api/relay_intent.go#settleRelayIntent, over the held mention", Database: r.database,
-		Sites: []string{"api/relay_intent.go#settleRelayIntent", "graphstore/people.go#QueueReached",
-			"graphstore/people.go#QueueSessionRecorded"},
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "graphstore/people.go#QueueReached"},
 		Drive: func(t *testing.T) {
 			r.release()
 			r.settledAttempts(t, "comment", r.mentioned, model.DeliveryStateSent)
@@ -150,8 +146,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// The reply answers an attempt the listener refused, which the answer flips to sent: a
 		// delivery its session is owed a node for, and the one write that states it delivered.
 		Name: "api/comment_delivery.go#answerCommentDelivery", Database: r.database,
-		Sites: comment("api/comment_delivery.go#answerCommentDelivery",
-			"api/comment_delivery.go#queueAnsweredDelivery", "graphstore/people.go#QueueSessionRecorded"),
+		Sites: []string{"api/comment_delivery.go#answerCommentDelivery", "api/comment_delivery.go#queueAnsweredDelivery"},
 		Ready: func(t *testing.T) {
 			refused := decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Can you take this, @" + refusedSession + "?", "mentions": []map[string]any{{"target": "session:" + refusedSession}},
@@ -182,7 +177,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// relay's settle of its attempt records.
 		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
 		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
-			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
+			"graphstore/people.go#QueueReached"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
 				"body": "Over to you.", "target": "session:" + messageSession, "delivery": "steer",

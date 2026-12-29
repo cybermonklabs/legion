@@ -36,10 +36,6 @@ var ErrNoTransactionViewer = errors.New("store: a repeatable-read request transa
 // ErrRequestPoolRefuses prevents SQL from escaping its request's viewer through a raw connection or separate pool.
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or separate pool, since a statement on one would run outside its request's viewer: take it from the system pool")
 
-// EveryProjectTarget is a reserved target, which no project's key can be (projects_key_check). A row with it is for a reader
-// who sees every project.
-const EveryProjectTarget = "*"
-
 // Viewer is the transaction-local identity used by the database's viewer functions.
 // Sees contains every admitted project; Open admits unscoped rows; HeldTo is the credential's single-project scope.
 type Viewer struct {

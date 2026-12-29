@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -14,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// newPullRequest has no item and no stored row yet.
 const newPullRequest = 3401
 
+// storingNewPullRequest store newPullRequest for the first time, under a title. Each settles the item in its own transaction.
 func storingNewPullRequest(title string) []crossingWriter {
 	var writes []crossingWriter
 	for _, write := range []struct{ name, statement string }{
@@ -37,8 +40,39 @@ func storingNewPullRequest(title string) []crossingWriter {
 	return writes
 }
 
+func TestRowsThatNameAPullRequestAndItsFirstWriteAgree(t *testing.T) {
+	t.Parallel()
+	for _, write := range storingNewPullRequest("GDGT-48: work") {
+		rows := storingRows(newPullRequest, pushedCommit)
+		for _, order := range [][2]crossingWriter{{rows, write}, {write, rows}} {
+			for _, locked := range []bool{true, false} {
+				// The log of the delivery changes has one writer at a time, which orders these two without the lock.
+				if !locked && order[1].name == "delivery_pull_requests" {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s then %s, with the lock %t", order[0].name, order[1].name, locked), func(t *testing.T) {
+					t.Parallel()
+					m, database, _ := newKeyedPullRequest(t, false, "GDGT-647")
+					m.withoutRows()
+					if !locked {
+						executing(`drop trigger pull_request_items_value_lock on pull_request_items`)(m)
+					}
+					runCrossing(t, m.pool, order[0], committing, order[1])
+					if err := database.SettleItemClaimMarks(m.ctx, ""); err != nil {
+						t.Fatal(err)
+					}
+					if stale := slices.Sorted(maps.Keys(staleKeys(t, m.ctx, m.pool))); (len(stale) == 0) != locked {
+						t.Errorf("tables with stale keys after both: %v; want none: %t", stale, locked)
+					}
+				})
+			}
+		}
+	}
+}
+
 const hiddenIssueKey = "HIDE-7"
 
+// creatingIssue makes hiddenIssueKey, and its project if none has it yet.
 var creatingIssue = crossingWriter{"the issue", func(ctx context.Context, pool *store.Pool) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee, owner, visibility)
@@ -51,14 +85,13 @@ var creatingIssue = crossingWriter{"the issue", func(ctx context.Context, pool *
 	})
 }}
 
-func targetsOfNewPullRequest(t *testing.T, ctx context.Context, database *store.Store, _ string) []string {
+func targetsOfNewPullRequest(t *testing.T, ctx context.Context, database *store.Store, table string) []string {
 	t.Helper()
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	var targets []string
-	if err := database.Pool.QueryRow(ctx, `select array(select distinct i.project_key from issues i where i.key = any(item.item_claim_issue_keys) order by i.project_key)
-		from pull_request_items item where item.number = $1`, newPullRequest).Scan(&targets); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select target_project_keys from `+table+` where number = $1`, newPullRequest).Scan(&targets); err != nil {
 		t.Fatal(err)
 	}
 	return targets
@@ -92,6 +125,7 @@ func TestAPullRequestAndTheIssueThatItNamesAgree(t *testing.T) {
 
 func TestAnIssueClaimsThePullRequestThatNamedItsKeyBefore(t *testing.T) {
 	t.Parallel()
+	// wordsRead are the words of the head as a whole read leaves them, with %s among the keys of the body's trailers.
 	const wordsRead = `update pull_request_items set own_inputs = jsonb_build_object('version', %d, 'head_sha', h.head_sha, 'base_ref', h.base_ref,
 			'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest, 'url', 'x', 'inputs',
 			'{"TitleKeys":[],"CitedIssues":[],"BranchKeys":[],"CommitKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[],"HeadRepo":"acme/gadgets","BodyTrailerKeys":[%s]}'::jsonb)
@@ -219,6 +253,7 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
+					// Only an issue of the pull request's repository claims it through an address.
 					if _, err := database.Pool.Exec(ctx, `update issues set repo = $1`, gadgetsRepo); err != nil {
 						t.Fatal(err)
 					}

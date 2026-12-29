@@ -51,6 +51,7 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/pgmigrate",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -71,6 +72,7 @@ go_test(
         "backfill_indexes_test.go",
         "backfill_lock_steps_test.go",
         "backfill_marked_test.go",
+        "backfill_meeting_test.go",
         "backfill_preventions_test.go",
         "backfill_projects_test.go",
         "backfill_references_published_test.go",
