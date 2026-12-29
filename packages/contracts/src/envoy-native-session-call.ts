@@ -77,7 +77,11 @@ export function milliseconds(reader: RecordReader, key: string): number {
 }
 
 export function word(reader: RecordReader, key: string): string {
-  return reader.matching(key, (value) => SESSION_WORD_PATTERN.test(value), WORD);
+  return reader.matching(key, isWord, WORD);
+}
+
+export function isWord(value: unknown): value is string {
+  return typeof value === "string" && SESSION_WORD_PATTERN.test(value);
 }
 
 export function requestId(reader: RecordReader): string {

@@ -28,6 +28,12 @@ const (
 // gaps. Generated from SESSION_LIVE_GAP.
 const SessionLiveGap = "gap"
 
+// Why mail may be missing. Generated from SESSION_MAIL_GAP_KINDS.
+const (
+	SessionMailGapKindLost     = "lost"
+	SessionMailGapKindWentBack = "went_back"
+)
+
 // The most copies, gaps, copies given again and mailboxes of one page, the most bytes of a mailbox_id or a
 // log_id, and the kind of a refusal by a library that is older than the copy. Generated from
 // SESSION_MAIL_PAGE_MAX_COPIES, SESSION_MAIL_PAGE_MAX_GAPS, SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN,
@@ -66,15 +72,6 @@ const (
 
 // sessionMailCopyKinds is every kind, in SESSION_MAIL_COPY_KINDS's order.
 var sessionMailCopyKinds = []string{SessionMailCopyKindMessage, SessionMailCopyKindTooLarge, SessionMailCopyKindProjectRemoved}
-
-// Generated from SESSION_MAIL_GAP_KINDS.
-const (
-	SessionMailGapKindLost     = "lost"
-	SessionMailGapKindWentBack = "went_back"
-)
-
-// sessionMailGapKinds is every kind, in SESSION_MAIL_GAP_KINDS's order.
-var sessionMailGapKinds = []string{SessionMailGapKindLost, SessionMailGapKindWentBack}
 
 // Generated from SESSION_HANDLED_ELSEWHERE.
 const (

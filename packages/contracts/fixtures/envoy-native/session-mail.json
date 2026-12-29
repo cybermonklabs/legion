@@ -132,10 +132,31 @@
       "reason": "names no session id of the native path"
     },
     {
-      "name": "a number of 0 heard of",
+      "name": "a number of 0 heard of, which counts as none",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"after\":{\"ses_a\":48210},\"reach\":0}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+        "after": {
+          "ses_a": 48210
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"after\":{\"ses_a\":48210}}"
+    },
+    {
+      "name": "a number of 0 heard of, without a mailbox",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"after\":{},\"reach\":0}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "after": {}
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"after\":{}}"
+    },
+    {
+      "name": "a number heard of that is none",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"after\":{\"ses_a\":48210},\"reach\":-1}",
       "refused": true,
-      "reason": "reach is not a whole number from 1 to 9007199254740991"
+      "reason": "reach is not a whole number from 0 to 9007199254740991"
     },
     {
       "name": "a number past 2^53 - 1",
@@ -738,7 +759,7 @@
       "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
     },
     {
-      "name": "a copy of a kind that a later release adds",
+      "name": "a copy of a kind that a later release adds, which is written by its name",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"digest-2\",\"text\":\"x\"}]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
@@ -770,7 +791,73 @@
           ]
         }
       },
-      "read_only": true
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"digest-2\"}]}}"
+    },
+    {
+      "name": "a copy of an unknown kind between two that can be read",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48215,\"log_seq\":90192}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48214,\"before\":48213,\"log_seq\":90191,\"list_seq\":90180,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"digest-2\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190001,\"origin_project\":\"ACME\"},{\"session\":\"ses_a\",\"seq\":48215,\"before\":48214,\"log_seq\":90192,\"list_seq\":90180,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"project_removed\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190001,\"origin_project\":\"ACME\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48215,
+              "log_seq": 90192,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more": false,
+          "gaps": [],
+          "given_again": [],
+          "copies": [
+            {
+              "session": "ses_a",
+              "seq": 48213,
+              "before": 48210,
+              "log_seq": 90190,
+              "list_seq": 90180,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "handled_elsewhere": "no",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1",
+              "origin_project": "ACME",
+              "body": "{\"id\":\"e1\"}",
+              "log_id": "lNOTIFICATIONS.0a1b"
+            },
+            {
+              "session": "ses_a",
+              "seq": 48214,
+              "before": 48213,
+              "log_seq": 90191,
+              "list_seq": 90180,
+              "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "kind": "newer_format",
+              "word": "digest-2",
+              "log_id": "lNOTIFICATIONS.0a1b"
+            },
+            {
+              "session": "ses_a",
+              "seq": 48215,
+              "before": 48214,
+              "log_seq": 90192,
+              "list_seq": 90180,
+              "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "kind": "project_removed",
+              "handled_elsewhere": "no",
+              "first_at": 1798387190001,
+              "origin_project": "ACME",
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          ]
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48215,\"log_seq\":90192}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48214,\"before\":48213,\"log_seq\":90191,\"list_seq\":90180,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"digest-2\"},{\"session\":\"ses_a\",\"seq\":48215,\"before\":48214,\"log_seq\":90192,\"list_seq\":90180,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"project_removed\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190001,\"origin_project\":\"ACME\"}]}}"
     },
     {
       "name": "fields that a later release adds",
@@ -993,8 +1080,49 @@
       "reason": "copy 1 does not follow the copy before it"
     },
     {
-      "name": "a copy that is its own predecessor",
+      "name": "a copy that is its own predecessor, which no page is checked for",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48213,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_seq": 90190,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more": false,
+          "gaps": [],
+          "given_again": [],
+          "copies": [
+            {
+              "session": "ses_a",
+              "seq": 48213,
+              "before": 48213,
+              "log_seq": 90190,
+              "list_seq": 90180,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "handled_elsewhere": "no",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1",
+              "origin_project": "ACME",
+              "body": "{\"id\":\"e1\"}",
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a copy whose predecessor is no number",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":\"48210\",\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1017,19 +1145,70 @@
               "log_seq": 90190,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["before is not below seq"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"log_seq\":90190,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}]}}",
+      "faults": [
+        "before is not a whole number from 0 to 9007199254740991"
+      ]
     },
     {
       "name": "a copy whose predecessor lies before the copy given last",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48214,\"log_seq\":90191}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48214,\"before\":48212,\"log_seq\":90191,\"list_seq\":90180,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"project_removed\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190001,\"origin_project\":\"ACME\"}]}}",
-      "refused": true,
-      "reason": "copy 1 does not follow the copy before it"
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48214,
+              "log_seq": 90191,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more": false,
+          "gaps": [],
+          "given_again": [],
+          "copies": [
+            {
+              "session": "ses_a",
+              "seq": 48213,
+              "before": 48210,
+              "log_seq": 90190,
+              "list_seq": 90180,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "handled_elsewhere": "no",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1",
+              "origin_project": "ACME",
+              "body": "{\"id\":\"e1\"}",
+              "log_id": "lNOTIFICATIONS.0a1b"
+            },
+            {
+              "session": "ses_a",
+              "seq": 48214,
+              "before": 48212,
+              "log_seq": 90191,
+              "list_seq": 90180,
+              "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "kind": "project_removed",
+              "handled_elsewhere": "no",
+              "first_at": 1798387190001,
+              "origin_project": "ACME",
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          ]
+        }
+      }
     },
     {
       "name": "101 copies",
@@ -1093,8 +1272,10 @@
           ]
         }
       },
-      "read_only": true,
-      "faults": ["kind is not one lowercase word of at most 64 bytes"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"}]}}",
+      "faults": [
+        "kind is not one lowercase word of at most 64 bytes"
+      ]
     },
     {
       "name": "a copy with a number of 0",
@@ -1129,13 +1310,16 @@
               "list_seq": 90180,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["body is not a string"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}]}}",
+      "faults": [
+        "body is not a string"
+      ]
     },
     {
       "name": "a message without its publisher",
@@ -1164,13 +1348,16 @@
               "list_seq": 90180,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["publisher is empty"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}]}}",
+      "faults": [
+        "publisher is empty"
+      ]
     },
     {
       "name": "a message with a wildcard subject",
@@ -1199,13 +1386,16 @@
               "list_seq": 90180,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["origin_subject is not a subject"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}]}}",
+      "faults": [
+        "origin_subject is not a subject"
+      ]
     },
     {
       "name": "a message whose project is no key",
@@ -1234,13 +1424,16 @@
               "list_seq": 90180,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["origin_project is not a project key or empty"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}]}}",
+      "faults": [
+        "origin_project is not a project key or empty"
+      ]
     },
     {
       "name": "a message with a short digest",
@@ -1269,13 +1462,16 @@
               "list_seq": 90180,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["publication_digest is not 64 lowercase hexadecimal characters"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}]}}",
+      "faults": [
+        "publication_digest is not 64 lowercase hexadecimal characters"
+      ]
     },
     {
       "name": "a message with an id in capitals",
@@ -1310,13 +1506,16 @@
               "list_seq": 90180,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["ses_c is not a string"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}]}}",
+      "faults": [
+        "ses_c is not a string"
+      ]
     },
     {
       "name": "an unknown word for another session",
@@ -1344,14 +1543,59 @@
               "log_seq": 90190,
               "list_seq": 90180,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
-              "kind": "unreadable",
+              "kind": "message",
+              "handled_elsewhere": "maybe",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1",
+              "origin_project": "ACME",
+              "body": "{\"id\":\"e1\"}",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": [""]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"maybe\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}]}}"
+    },
+    {
+      "name": "no word for another session",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_seq": 90190,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more": false,
+          "gaps": [],
+          "given_again": [],
+          "copies": [
+            {
+              "session": "ses_a",
+              "seq": 48213,
+              "before": 48210,
+              "log_seq": 90190,
+              "list_seq": 90180,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "unreadable",
+              "word": "message",
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          ]
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}]}}",
+      "faults": [
+        "handled_elsewhere is not one lowercase word of at most 64 bytes"
+      ]
     },
     {
       "name": "a project that is gone without its key",
@@ -1380,13 +1624,16 @@
               "list_seq": 90180,
               "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
               "kind": "unreadable",
+              "word": "project_removed",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["origin_project is not a project key"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48214,\"log_seq\":90191}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48214,\"before\":48213,\"log_seq\":90191,\"list_seq\":90180,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"project_removed\"}]}}",
+      "faults": [
+        "origin_project is not a project key"
+      ]
     },
     {
       "name": "a copy without the number of its list",
@@ -1413,13 +1660,16 @@
               "log_seq": 90190,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["list_seq is not a whole number from 1 to 9007199254740991"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"log_seq\":90190,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}]}}",
+      "faults": [
+        "list_seq is not a whole number from 1 to 9007199254740991"
+      ]
     },
     {
       "name": "one copy of three that cannot be read",
@@ -1476,6 +1726,7 @@
               "list_seq": 90180,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             },
             {
@@ -1494,8 +1745,10 @@
           ]
         }
       },
-      "read_only": true,
-      "faults": ["copy 1: publication_digest is not 64 lowercase hexadecimal characters"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48214,\"log_seq\":90191},\"ses_b\":{\"seq\":17,\"log_seq\":90100}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_b\",\"seq\":17,\"before\":0,\"log_seq\":90100,\"list_seq\":90180,\"message_id\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"kind\":\"message\",\"handled_elsewhere\":\"maybe\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"10\":\"k10\",\"9\":\"k9\",\"role.ACME.reviewer\":\"\",\"é\":\"k\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"\",\"body\":\"<a>&  \\u0001\\\"\\\\\\n\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"},{\"session\":\"ses_a\",\"seq\":48214,\"before\":48213,\"log_seq\":90191,\"list_seq\":90180,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"project_removed\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190001,\"origin_project\":\"ACME\"}]}}",
+      "faults": [
+        "copy 1: publication_digest is not 64 lowercase hexadecimal characters"
+      ]
     },
     {
       "name": "a copy given again that cannot be read",
@@ -1523,14 +1776,17 @@
               "list_seq": 90180,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "unreadable",
+              "word": "message",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ],
           "copies": []
         }
       },
-      "read_only": true,
-      "faults": ["body is not a string"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"session\":\"ses_a\",\"seq\":0,\"before\":0,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}],\"copies\":[]}}",
+      "faults": [
+        "body is not a string"
+      ]
     },
     {
       "name": "a bad copy that is given twice",
@@ -1587,13 +1843,16 @@
               "log_seq": 90191,
               "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
               "kind": "unreadable",
+              "word": "project_removed",
               "log_id": "lNOTIFICATIONS.0a1b"
             }
           ]
         }
       },
-      "read_only": true,
-      "faults": ["list_seq is not a whole number from 1 to 9007199254740991"]
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48214,\"log_seq\":90191}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48214,\"log_seq\":90191,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"project_removed\"}]}}",
+      "faults": [
+        "list_seq is not a whole number from 1 to 9007199254740991"
+      ]
     },
     {
       "name": "a copy without its message",
@@ -1608,10 +1867,79 @@
       "reason": "not a JSON object"
     },
     {
-      "name": "a gap of an unknown kind",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"late\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "name": "a gap of a kind that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"late_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_seq": 90190,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more": false,
+          "gaps": [
+            {
+              "kind": "late_2",
+              "session": "ses_a",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "last_lost": 48200,
+              "since": 1798387100000
+            }
+          ],
+          "given_again": [],
+          "copies": []
+        }
+      }
+    },
+    {
+      "name": "a gap whose kind is no word",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"Lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
-      "reason": ""
+      "reason": "kind is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a page that names no mailbox",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[]}}",
+      "refused": true,
+      "reason": "the page names no mailbox, and neither more nor a wait"
+    },
+    {
+      "name": "a page that names no mailbox, with more to read",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{},\"more\":true,\"gaps\":[],\"given_again\":[],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {},
+          "more": true,
+          "gaps": [],
+          "given_again": [],
+          "copies": []
+        }
+      }
+    },
+    {
+      "name": "a page that names no mailbox, with a wait",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{},\"more\":false,\"retry_after_ms\":1,\"gaps\":[],\"given_again\":[],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {},
+          "more": false,
+          "retry_after_ms": 1,
+          "gaps": [],
+          "given_again": [],
+          "copies": []
+        }
+      }
     },
     {
       "name": "a gap without its time",
@@ -1626,8 +1954,35 @@
       "reason": "last_lost is not a whole number from 1 to 9007199254740991"
     },
     {
-      "name": "a last handled copy without its log",
+      "name": "a last handled copy from the log of the page",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"host_handled\":{\"log_seq\":90177,\"message_id\":\"6666666666666666666666666666666666666666666666666666666666666666\"},\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_seq": 90190,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more": false,
+          "gaps": [],
+          "given_again": [],
+          "host_handled": {
+            "log_seq": 90177,
+            "message_id": "6666666666666666666666666666666666666666666666666666666666666666",
+            "log_id": "lNOTIFICATIONS.0a1b"
+          },
+          "copies": []
+        }
+      }
+    },
+    {
+      "name": "a last handled copy whose log has no id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"host_handled\":{\"log_id\":\"\",\"log_seq\":90177,\"message_id\":\"6666666666666666666666666666666666666666666666666666666666666666\"},\"copies\":[]}}",
       "refused": true,
       "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
     },
@@ -1649,14 +2004,38 @@
       "name": "a message",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "decoded": {
@@ -1681,13 +2060,34 @@
       },
       "written": {
         "headers": [
-          ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-          ["Envoy-Mailbox-Before", "48210"],
-          ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-          ["Envoy-Log-Seq", "90190"],
-          ["Envoy-List-Seq", "90180"],
-          ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-          ["Envoy-Kind", "message"]
+          [
+            "Envoy-Mailbox-Id",
+            "mENVOY_MAILBOXES.0a1b"
+          ],
+          [
+            "Envoy-Mailbox-Before",
+            "48210"
+          ],
+          [
+            "Envoy-Log-Id",
+            "lNOTIFICATIONS.0a1b"
+          ],
+          [
+            "Envoy-Log-Seq",
+            "90190"
+          ],
+          [
+            "Envoy-List-Seq",
+            "90180"
+          ],
+          [
+            "Envoy-Message-Id",
+            "7777777777777777777777777777777777777777777777777777777777777777"
+          ],
+          [
+            "Envoy-Kind",
+            "message"
+          ]
         ],
         "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}"
       }
@@ -1696,14 +2096,38 @@
       "name": "a word in place of a text that was too large",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "too_large"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "too_large"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"evt_too_large_1\\\",\\\"source\\\":\\\"envoy\\\",\\\"source_event_id\\\":\\\"evt_too_large_1\\\",\\\"topic\\\":\\\"notifications.dispatch.acme.issue.ACME-1\\\",\\\"issued_at\\\":1798387190000,\\\"payload_summary\\\":\\\"evt_1 is too large to send: 1200000 bytes\\\",\\\"dedupe_key\\\":\\\"envoy.too_large.evt_too_large_1\\\",\\\"trace_id\\\":\\\"evt_too_large_1\\\",\\\"payload\\\":{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt_1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.acme.issue.ACME-1\\\",\\\"stream_seq\\\":90190,\\\"size\\\":1200000,\\\"frame_size\\\":1201400,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"dispatch\\\",\\\"payload_summary\\\":\\\"ACME-1 has a new comment\\\"}}\"}",
       "decoded": {
@@ -1728,13 +2152,34 @@
       },
       "written": {
         "headers": [
-          ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-          ["Envoy-Mailbox-Before", "48210"],
-          ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-          ["Envoy-Log-Seq", "90190"],
-          ["Envoy-List-Seq", "90180"],
-          ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-          ["Envoy-Kind", "too_large"]
+          [
+            "Envoy-Mailbox-Id",
+            "mENVOY_MAILBOXES.0a1b"
+          ],
+          [
+            "Envoy-Mailbox-Before",
+            "48210"
+          ],
+          [
+            "Envoy-Log-Id",
+            "lNOTIFICATIONS.0a1b"
+          ],
+          [
+            "Envoy-Log-Seq",
+            "90190"
+          ],
+          [
+            "Envoy-List-Seq",
+            "90180"
+          ],
+          [
+            "Envoy-Message-Id",
+            "7777777777777777777777777777777777777777777777777777777777777777"
+          ],
+          [
+            "Envoy-Kind",
+            "too_large"
+          ]
         ],
         "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"evt_too_large_1\\\",\\\"source\\\":\\\"envoy\\\",\\\"source_event_id\\\":\\\"evt_too_large_1\\\",\\\"topic\\\":\\\"notifications.dispatch.acme.issue.ACME-1\\\",\\\"issued_at\\\":1798387190000,\\\"payload_summary\\\":\\\"evt_1 is too large to send: 1200000 bytes\\\",\\\"dedupe_key\\\":\\\"envoy.too_large.evt_too_large_1\\\",\\\"trace_id\\\":\\\"evt_too_large_1\\\",\\\"payload\\\":{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt_1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.acme.issue.ACME-1\\\",\\\"stream_seq\\\":90190,\\\"size\\\":1200000,\\\"frame_size\\\":1201400,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"dispatch\\\",\\\"payload_summary\\\":\\\"ACME-1 has a new comment\\\"}}\"}"
       }
@@ -1743,14 +2188,38 @@
       "name": "the word that a project is gone, from another log",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48213"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.ffff"],
-        ["Envoy-Log-Seq", "90191"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "8888888888888888888888888888888888888888888888888888888888888888"],
-        ["Envoy-Kind", "project_removed"],
-        ["Nats-Sequence", "48214"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48213"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.ffff"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90191"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "8888888888888888888888888888888888888888888888888888888888888888"
+        ],
+        [
+          "Envoy-Kind",
+          "project_removed"
+        ],
+        [
+          "Nats-Sequence",
+          "48214"
+        ]
       ],
       "body": "{\"first_at\":1798387190001,\"origin_project\":\"ACME\"}",
       "decoded": {
@@ -1770,13 +2239,34 @@
       },
       "written": {
         "headers": [
-          ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-          ["Envoy-Mailbox-Before", "48213"],
-          ["Envoy-Log-Id", "lNOTIFICATIONS.ffff"],
-          ["Envoy-Log-Seq", "90191"],
-          ["Envoy-List-Seq", "90180"],
-          ["Envoy-Message-Id", "8888888888888888888888888888888888888888888888888888888888888888"],
-          ["Envoy-Kind", "project_removed"]
+          [
+            "Envoy-Mailbox-Id",
+            "mENVOY_MAILBOXES.0a1b"
+          ],
+          [
+            "Envoy-Mailbox-Before",
+            "48213"
+          ],
+          [
+            "Envoy-Log-Id",
+            "lNOTIFICATIONS.ffff"
+          ],
+          [
+            "Envoy-Log-Seq",
+            "90191"
+          ],
+          [
+            "Envoy-List-Seq",
+            "90180"
+          ],
+          [
+            "Envoy-Message-Id",
+            "8888888888888888888888888888888888888888888888888888888888888888"
+          ],
+          [
+            "Envoy-Kind",
+            "project_removed"
+          ]
         ],
         "body": "{\"first_at\":1798387190001,\"origin_project\":\"ACME\"}"
       }
@@ -1785,14 +2275,38 @@
       "name": "a first copy with odd texts",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "0"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90100"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "9999999999999999999999999999999999999999999999999999999999999999"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "17"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "0"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90100"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "9999999999999999999999999999999999999999999999999999999999999999"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "17"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"10\":\"k10\",\"9\":\"k9\",\"role.ACME.reviewer\":\"\",\"é\":\"k\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"\",\"body\":\"<a>&  \\u0001\\\"\\\\\\n\"}",
       "decoded": {
@@ -1822,13 +2336,34 @@
       },
       "written": {
         "headers": [
-          ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-          ["Envoy-Mailbox-Before", "0"],
-          ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-          ["Envoy-Log-Seq", "90100"],
-          ["Envoy-List-Seq", "90180"],
-          ["Envoy-Message-Id", "9999999999999999999999999999999999999999999999999999999999999999"],
-          ["Envoy-Kind", "message"]
+          [
+            "Envoy-Mailbox-Id",
+            "mENVOY_MAILBOXES.0a1b"
+          ],
+          [
+            "Envoy-Mailbox-Before",
+            "0"
+          ],
+          [
+            "Envoy-Log-Id",
+            "lNOTIFICATIONS.0a1b"
+          ],
+          [
+            "Envoy-Log-Seq",
+            "90100"
+          ],
+          [
+            "Envoy-List-Seq",
+            "90180"
+          ],
+          [
+            "Envoy-Message-Id",
+            "9999999999999999999999999999999999999999999999999999999999999999"
+          ],
+          [
+            "Envoy-Kind",
+            "message"
+          ]
         ],
         "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"10\":\"k10\",\"9\":\"k9\",\"role.ACME.reviewer\":\"\",\"é\":\"k\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"\",\"body\":\"<a>&  \\u0001\\\"\\\\\\n\"}"
       }
@@ -1837,19 +2372,58 @@
       "name": "a message with the headers of NATS and of fan-out alone",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"],
-        ["Nats-Stream", "ENVOY_MAILBOXES"],
-        ["Nats-Last-Sequence", "48210"],
-        ["Envoy-Log-Time", "1798387190000000000"],
-        ["Envoy-Change", "7"],
-        ["Envoy-Change", "8"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ],
+        [
+          "Nats-Stream",
+          "ENVOY_MAILBOXES"
+        ],
+        [
+          "Nats-Last-Sequence",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Time",
+          "1798387190000000000"
+        ],
+        [
+          "Envoy-Change",
+          "7"
+        ],
+        [
+          "Envoy-Change",
+          "8"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "decoded": {
@@ -1874,13 +2448,34 @@
       },
       "written": {
         "headers": [
-          ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-          ["Envoy-Mailbox-Before", "48210"],
-          ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-          ["Envoy-Log-Seq", "90190"],
-          ["Envoy-List-Seq", "90180"],
-          ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-          ["Envoy-Kind", "message"]
+          [
+            "Envoy-Mailbox-Id",
+            "mENVOY_MAILBOXES.0a1b"
+          ],
+          [
+            "Envoy-Mailbox-Before",
+            "48210"
+          ],
+          [
+            "Envoy-Log-Id",
+            "lNOTIFICATIONS.0a1b"
+          ],
+          [
+            "Envoy-Log-Seq",
+            "90190"
+          ],
+          [
+            "Envoy-List-Seq",
+            "90180"
+          ],
+          [
+            "Envoy-Message-Id",
+            "7777777777777777777777777777777777777777777777777777777777777777"
+          ],
+          [
+            "Envoy-Kind",
+            "message"
+          ]
         ],
         "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}"
       }
@@ -1889,14 +2484,38 @@
       "name": "a body that names what stands in a header",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\",\"seq\":1,\"kind\":\"gap\",\"session\":\"ses_b\",\"handled_elsewhere\":\"yes\"}",
       "decoded": {
@@ -1921,13 +2540,34 @@
       },
       "written": {
         "headers": [
-          ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-          ["Envoy-Mailbox-Before", "48210"],
-          ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-          ["Envoy-Log-Seq", "90190"],
-          ["Envoy-List-Seq", "90180"],
-          ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-          ["Envoy-Kind", "message"]
+          [
+            "Envoy-Mailbox-Id",
+            "mENVOY_MAILBOXES.0a1b"
+          ],
+          [
+            "Envoy-Mailbox-Before",
+            "48210"
+          ],
+          [
+            "Envoy-Log-Id",
+            "lNOTIFICATIONS.0a1b"
+          ],
+          [
+            "Envoy-Log-Seq",
+            "90190"
+          ],
+          [
+            "Envoy-List-Seq",
+            "90180"
+          ],
+          [
+            "Envoy-Message-Id",
+            "7777777777777777777777777777777777777777777777777777777777777777"
+          ],
+          [
+            "Envoy-Kind",
+            "message"
+          ]
         ],
         "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}"
       }
@@ -1936,9 +2576,18 @@
       "name": "mail that may be missing",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Kind", "gap"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Kind",
+          "gap"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "",
       "decoded": {
@@ -1954,14 +2603,38 @@
       "name": "a kind that a later release adds",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "digest-2"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "digest-2"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "\u0000",
       "decoded": {
@@ -1984,14 +2657,38 @@
       "name": "a body that is no JSON",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{",
       "decoded": {
@@ -2004,24 +2701,51 @@
           "list_seq": 90180,
           "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
           "log_id": "lNOTIFICATIONS.0a1b",
-          "kind": "unreadable"
+          "kind": "unreadable",
+          "word": "message"
         }
       },
       "read_only": true,
-      "faults": [""]
+      "faults": [
+        ""
+      ]
     },
     {
       "name": "a body that is a list",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "[]",
       "decoded": {
@@ -2034,24 +2758,51 @@
           "list_seq": 90180,
           "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
           "log_id": "lNOTIFICATIONS.0a1b",
-          "kind": "unreadable"
+          "kind": "unreadable",
+          "word": "message"
         }
       },
       "read_only": true,
-      "faults": [""]
+      "faults": [
+        ""
+      ]
     },
     {
       "name": "a body without its text",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\"}",
       "decoded": {
@@ -2064,24 +2815,51 @@
           "list_seq": 90180,
           "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
           "log_id": "lNOTIFICATIONS.0a1b",
-          "kind": "unreadable"
+          "kind": "unreadable",
+          "word": "message"
         }
       },
       "read_only": true,
-      "faults": ["live copy 48213: body is not a string"]
+      "faults": [
+        "live copy 48213: body is not a string"
+      ]
     },
     {
       "name": "a project that is gone without its key",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90191"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "8888888888888888888888888888888888888888888888888888888888888888"],
-        ["Envoy-Kind", "project_removed"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90191"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "8888888888888888888888888888888888888888888888888888888888888888"
+        ],
+        [
+          "Envoy-Kind",
+          "project_removed"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1}",
       "decoded": {
@@ -2094,23 +2872,47 @@
           "list_seq": 90180,
           "message_id": "8888888888888888888888888888888888888888888888888888888888888888",
           "log_id": "lNOTIFICATIONS.0a1b",
-          "kind": "unreadable"
+          "kind": "unreadable",
+          "word": "project_removed"
         }
       },
       "read_only": true,
-      "faults": ["origin_project is not a project key"]
+      "faults": [
+        "origin_project is not a project key"
+      ]
     },
     {
       "name": "no Nats-Sequence",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2120,13 +2922,34 @@
       "name": "no Envoy-Mailbox-Id",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2136,13 +2959,34 @@
       "name": "no Envoy-Mailbox-Before",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2152,13 +2996,34 @@
       "name": "no Envoy-Log-Id",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2168,13 +3033,34 @@
       "name": "no Envoy-Log-Seq",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2184,13 +3070,34 @@
       "name": "no Envoy-List-Seq",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2200,13 +3107,34 @@
       "name": "no Envoy-Message-Id",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2216,13 +3144,34 @@
       "name": "no Envoy-Kind",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2232,15 +3181,42 @@
       "name": "two kinds",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"],
-        ["Envoy-Kind", "message"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2250,14 +3226,38 @@
       "name": "a number with a leading zero",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "048210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "048210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2267,14 +3267,38 @@
       "name": "a number that is none",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213 "]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213 "
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2284,14 +3308,38 @@
       "name": "a number past 2^53 - 1",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "9007199254740992"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "9007199254740992"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2301,14 +3349,38 @@
       "name": "a gap with a number of 0",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "gap"],
-        ["Nats-Sequence", "0"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "gap"
+        ],
+        [
+          "Nats-Sequence",
+          "0"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2318,14 +3390,38 @@
       "name": "a list of the number 0",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "0"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "0"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2335,14 +3431,38 @@
       "name": "a copy that is its own predecessor",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48213"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48213"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2352,14 +3472,38 @@
       "name": "a mailbox id with a colon",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "m:1"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "m:1"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2369,14 +3513,38 @@
       "name": "a log without an id",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", ""],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          ""
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2386,14 +3554,38 @@
       "name": "a message id in capitals",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2403,14 +3595,38 @@
       "name": "a kind in capitals",
       "session": "ses_a",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "Message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "Message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2420,14 +3636,38 @@
       "name": "a session id with a dot",
       "session": "a.b",
       "headers": [
-        ["Envoy-Mailbox-Id", "mENVOY_MAILBOXES.0a1b"],
-        ["Envoy-Mailbox-Before", "48210"],
-        ["Envoy-Log-Id", "lNOTIFICATIONS.0a1b"],
-        ["Envoy-Log-Seq", "90190"],
-        ["Envoy-List-Seq", "90180"],
-        ["Envoy-Message-Id", "7777777777777777777777777777777777777777777777777777777777777777"],
-        ["Envoy-Kind", "message"],
-        ["Nats-Sequence", "48213"]
+        [
+          "Envoy-Mailbox-Id",
+          "mENVOY_MAILBOXES.0a1b"
+        ],
+        [
+          "Envoy-Mailbox-Before",
+          "48210"
+        ],
+        [
+          "Envoy-Log-Id",
+          "lNOTIFICATIONS.0a1b"
+        ],
+        [
+          "Envoy-Log-Seq",
+          "90190"
+        ],
+        [
+          "Envoy-List-Seq",
+          "90180"
+        ],
+        [
+          "Envoy-Message-Id",
+          "7777777777777777777777777777777777777777777777777777777777777777"
+        ],
+        [
+          "Envoy-Kind",
+          "message"
+        ],
+        [
+          "Nats-Sequence",
+          "48213"
+        ]
       ],
       "body": "{\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}",
       "refused": true,
@@ -2834,10 +4074,48 @@
       "reason": "format is not a whole number from 1 to 9007199254740991"
     },
     {
-      "name": "a format beside another reason",
+      "name": "a format beside another reason, which counts for nothing",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\",\"seq\":48213,\"reason\":{\"kind\":\"no_such_command\",\"format\":3}}",
-      "refused": true,
-      "reason": "unknown field format"
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+        "session": "ses_a",
+        "seq": 48213,
+        "reason": {
+          "kind": "no_such_command"
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\",\"seq\":48213,\"reason\":{\"kind\":\"no_such_command\"}}"
+    },
+    {
+      "name": "a field of the reason that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\",\"seq\":48213,\"reason\":{\"kind\":\"newer_format\",\"format\":3,\"more\":1}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+        "session": "ses_a",
+        "seq": 48213,
+        "reason": {
+          "kind": "newer_format",
+          "format": 3
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\",\"seq\":48213,\"reason\":{\"kind\":\"newer_format\",\"format\":3}}"
+    },
+    {
+      "name": "a field of a refused input that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\",\"seq\":48213,\"reason\":{\"kind\":\"agent_input_refused\",\"case\":\"role_mailbox\",\"more\":1}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+        "session": "ses_a",
+        "seq": 48213,
+        "reason": {
+          "kind": "agent_input_refused",
+          "case": "role_mailbox"
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\",\"seq\":48213,\"reason\":{\"kind\":\"agent_input_refused\",\"case\":\"role_mailbox\"}}"
     },
     {
       "name": "a refused input without its case",
@@ -2903,16 +4181,21 @@
       }
     },
     {
-      "name": "a status of no release",
+      "name": "a status that a later release adds, which counts as not here",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"done\"}}",
-      "refused": true,
-      "reason": ""
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "not_here"
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"not_here\"}}"
     },
     {
       "name": "no status",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}",
       "refused": true,
-      "reason": ""
+      "reason": "status is not one lowercase word of at most 64 bytes"
     }
   ]
 }

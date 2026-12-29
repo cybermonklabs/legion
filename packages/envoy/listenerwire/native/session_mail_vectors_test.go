@@ -141,8 +141,9 @@ func plainSessionCopy(c native.SessionMailCopy) map[string]any {
 	switch {
 	case c.Fault != "":
 		fields["kind"], fields["fault"] = "unreadable", c.Fault
+		set(fields, "word", c.Kind)
 		if named := (native.SessionMailCopy{
-			Session: c.Session, Seq: c.Seq, Before: c.Before, LogID: c.LogID, LogSeq: c.LogSeq, ListSeq: c.ListSeq, MessageID: c.MessageID, Fault: c.Fault,
+			Session: c.Session, Seq: c.Seq, Before: c.Before, LogID: c.LogID, LogSeq: c.LogSeq, ListSeq: c.ListSeq, MessageID: c.MessageID, Kind: c.Kind, Fault: c.Fault,
 		}); !reflect.DeepEqual(c, named) {
 			fields["kind"] = "half read"
 		}
@@ -363,7 +364,7 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		if err := write(func(*native.SessionMailCopy) {}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if err := write(func(c *native.SessionMailCopy) { c.Fault = "no text" }); err == nil || !strings.HasSuffix(err.Error(), "could not be read: no text") {
+		if err := write(func(c *native.SessionMailCopy) { c.Fault = "no text" }); (err == nil) != (name == "page") {
 			t.Errorf("%s: a copy that could not be read is answered with %v", name, err)
 		}
 	}
@@ -376,18 +377,19 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		"a place past 2^53 - 1": receipt(func(c *native.SessionReceiptRequest) {
 			c.Places["ses_a"] = native.SessionPlace{Seq: 1 << 53, LogID: "l", LogSeq: 1}
 		}),
-		"a place with no log":                receipt(func(c *native.SessionReceiptRequest) { c.Places["ses_a"] = native.SessionPlace{Seq: 1, LogSeq: 1} }),
-		"an id that is not UTF-8":            receipt(func(c *native.SessionReceiptRequest) { c.GivenAgain = []string{"\xff"} }),
-		"a wait beside no_list":              refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, RetryAfterMs: 1}),
-		"a mailbox beside no_list":           refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, MailboxID: "m"}),
-		"another mailbox without its id":     refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalOtherMailbox}),
-		"a status beside a refusal":          both,
-		"neither a page nor a refusal":       neither,
-		"a copy with a short digest":         page(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
-		"a copy that is its own predecessor": page(func(c *native.SessionMailCopy) { c.Before = 1 }),
-		"a live copy with a short digest":    live(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
-		"a live copy with a short id":        live(func(c *native.SessionMailCopy) { c.MessageID = "4" }),
-		"a live copy with a page's word":     live(func(c *native.SessionMailCopy) { c.HandledElsewhere = native.SessionHandledElsewhereNo }),
+		"a place with no log":             receipt(func(c *native.SessionReceiptRequest) { c.Places["ses_a"] = native.SessionPlace{Seq: 1, LogSeq: 1} }),
+		"an id that is not UTF-8":         receipt(func(c *native.SessionReceiptRequest) { c.GivenAgain = []string{"\xff"} }),
+		"a wait beside no_list":           refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, RetryAfterMs: 1}),
+		"a mailbox beside no_list":        refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, MailboxID: "m"}),
+		"another mailbox without its id":  refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalOtherMailbox}),
+		"a status beside a refusal":       both,
+		"neither a page nor a refusal":    neither,
+		"a copy with a short digest":      page(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
+		"a copy with no kind":             page(func(c *native.SessionMailCopy) { c.Kind, c.MessageID = "", "4" }),
+		"a live copy of a later kind":     live(func(c *native.SessionMailCopy) { c.Kind = "digest-2" }),
+		"a live copy with a short digest": live(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
+		"a live copy with a short id":     live(func(c *native.SessionMailCopy) { c.MessageID = "4" }),
+		"a live copy with a page's word":  live(func(c *native.SessionMailCopy) { c.HandledElsewhere = native.SessionHandledElsewhereNo }),
 	} {
 		if err == nil {
 			t.Errorf("%s was written", name)

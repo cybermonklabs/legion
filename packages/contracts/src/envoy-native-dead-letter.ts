@@ -50,7 +50,6 @@ function isNonEmpty(value: string): boolean {
 
 /** Reads the reason for which a recipient refuses a message for good. */
 export function readDeadLetterReason(reader: RecordReader): DeadLetterFields["reason"] {
-  reader.keys(["kind"], ["case"]);
   const reason = {
     kind: reader.matching("kind", isNonEmpty, "a refusal reason"),
     ...(reader.has("case") ? { case: reader.oneOf("case", AGENT_INPUT_REFUSAL_CASES) } : {}),
@@ -80,7 +79,7 @@ export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
     mailbox_seq: identityReader.integer("mailbox_seq", JSON_SEQUENCE_MAX, 1),
   };
   const recipientReader = reader.object("recipient");
-  const reason = readDeadLetterReason(reader.object("reason"));
+  const reason = readDeadLetterReason(reader.object("reason").keys(["kind"], ["case"]));
   const routingReader = reader.object("sender_routing").keys(["session_id", "subject"]);
   const fields = {
     identity,

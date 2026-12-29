@@ -176,27 +176,8 @@ test("an encoder writes the names of a map in the order of their bytes", () => {
 test("a read without a number names no mailbox", () => {
   const read = { request_id, mailbox_id: "m", after: new Map<string, bigint>() };
   expect(mail.encodeSessionMailRequest(read)).not.toContain("mailbox_id");
+  expect(mail.encodeSessionMailRequest({ ...read, reach: 0n })).not.toContain("reach");
   expect(mail.encodeSessionMailRequest({ ...read, reach: 1n })).toContain('"mailbox_id":"m"');
-});
-
-test("a copy of a later release is not written", () => {
-  const name = { session: "ses_a", seq: 1n, before: 0n, log_id: "l", log_seq: 1n, list_seq: 1n };
-  const copy = {
-    ...name,
-    message_id: "a".repeat(64),
-    kind: "newer_format",
-    word: "digest",
-  } as const;
-  const result: mail.SessionMailPage = {
-    mailbox_id: "m",
-    log_id: "l",
-    through: new Map([["ses_a", place]]),
-    more: false,
-    gaps: [],
-    given_again: [],
-    copies: [copy],
-  };
-  expect(() => mail.encodeSessionMailAnswer({ request_id, result })).toThrow("does not know");
 });
 
 test("an encoder refuses a copy that its decoder could not read", () => {
@@ -221,8 +202,8 @@ test("an encoder refuses a copy that its decoder could not read", () => {
   expect(page({})).toBeUndefined();
   expect(live({})).toBeUndefined();
   expect(page({ publication_digest: "4" })).toEndWith("64 lowercase hexadecimal characters");
-  expect(page({ before: 1n })).toEndWith("before is not below seq");
   expect(live({ publication_digest: "4" })).toEndWith("64 lowercase hexadecimal characters");
+  expect(live({ before: 1n })).toEndWith("before is not below seq");
   expect(live({ message_id: "4" })).toEndWith("64 lowercase hexadecimal characters");
   expect(live({ handled_elsewhere: "no" })).toContain("handled_elsewhere");
 });

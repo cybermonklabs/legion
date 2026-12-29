@@ -32,12 +32,6 @@ const WORDS = {
     "kind",
     SESSION_MAIL_COPY_KINDS,
   ],
-  SESSION_MAIL_GAP_KINDS: [
-    "SessionMailGapKind",
-    "sessionMailGapKinds",
-    "kind",
-    SESSION_MAIL_GAP_KINDS,
-  ],
   SESSION_HANDLED_ELSEWHERE: [
     "SessionHandledElsewhere",
     "sessionHandledElsewhere",
@@ -56,6 +50,7 @@ const OTHERS = [
   "SESSION_CALL_VERBS",
   "SESSION_LIVE_GAP",
   "SESSION_LIVE_HEADERS",
+  "SESSION_MAIL_GAP_KINDS",
   "SESSION_MAIL_PAGE_MAX_COPIES",
   "SESSION_MAIL_PAGE_MAX_GAPS",
   "SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN",
@@ -111,6 +106,11 @@ ${headers.join("\n")}
 // SessionLiveGap is the kind of a live copy that stands for mail that may be missing. A page has it in its
 // gaps. Generated from SESSION_LIVE_GAP.
 const SessionLiveGap = ${JSON.stringify(SESSION_LIVE_GAP)}
+
+// Why mail may be missing. Generated from SESSION_MAIL_GAP_KINDS.
+const (
+${goNamedValues("SessionMailGapKind", SESSION_MAIL_GAP_KINDS)}
+)
 
 // The most copies, gaps, copies given again and mailboxes of one page, the most bytes of a mailbox_id or a
 // log_id, and the kind of a refusal by a library that is older than the copy. Generated from
