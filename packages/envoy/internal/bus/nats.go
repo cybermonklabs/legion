@@ -485,8 +485,8 @@ type Client struct {
 // of the one environment names and reads no credential variable, WithConnectInBackground, which
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
-// WithReconnectWait and WithRedialWait. WithConnectInBackground implies WithPromptReconnect, whose
+// WithRedialWait, WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock,
+// WithDialClock and WithReconnectWait. WithConnectInBackground implies WithPromptReconnect, whose
 // connection stays open however often a server refuses it.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream

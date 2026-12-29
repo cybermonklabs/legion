@@ -133,10 +133,10 @@
   },
   {
     "Package": "cmd/listener",
-    "Function": "lease.ownRevision",
+    "Function": "lease.locate",
     "Helper": "KeyValue.Get",
     "Calls": 1,
-    "RecoversIn": "lease.renew; a read after a renewal's conflict that did not answer is noted as a failure and the renewal tries again renewEvery later",
+    "RecoversIn": "lease.renew; a read after a renewal's conflict that did not answer is noted as a failure and the renewal tries again leaseRetryEvery later",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",

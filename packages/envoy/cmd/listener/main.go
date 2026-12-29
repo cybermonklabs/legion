@@ -1306,7 +1306,7 @@ func main() {
 	var sockets *relaySockets
 	if edge != nil {
 		socketsClient := openStartConnection(logger, start, "relay socket connection failed; retrying", "relay socket connection failed", relaySocketsRefusedLine, func() (*bus.Client, error) {
-			return connectRelaySockets(cfg, edge, start.options())
+			return connectRelaySockets(cfg, edge, start)
 		})
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
 	}

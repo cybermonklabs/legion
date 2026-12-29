@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"math/rand/v2"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -56,16 +55,7 @@ func watchListenerState(t *testing.T, uri string) bus.KeyValue {
 func TestALinkBackAfterTwoSecondsEndsNoTerm(t *testing.T) {
 	t.Parallel()
 	const lost, connect = 2 * time.Second, 150 * time.Millisecond
-	draws := rand.New(rand.NewPCG(557, 15296))
-	var back time.Duration
-	for range 200_000 {
-		var at time.Duration
-		for pass := 1; at < lost; pass++ {
-			at += listenerRedialWait(pass, natsconn.PromptRedialWait(pass, draws.Int64N))
-		}
-		back = max(back, at)
-	}
-	back += connect
+	back := lost + listenerRedialMax + connect
 	var short time.Duration
 	for pass := 1; pass <= listenerShortRedials; pass++ {
 		short += listenerRedialWait(pass, natsconn.PromptRedialWait(pass, func(int64) int64 { return 0 }))

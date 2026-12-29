@@ -29,7 +29,7 @@ const (
 // longest wait for a redial after it (listenerRedialMax) and the connect.
 const leaseReceiveLost = 3 * time.Second
 
-// leaseRetryEvery is the wait after a failed renewal. The holder's last full interval can end 1 s
+// leaseRetryEvery is the wait after a renewal that failed inside the validity. The holder's last full interval can end 1 s
 // before its validity does, so a retry after leaseRenewEvery could miss a link that is back in time.
 const leaseRetryEvery = 100 * time.Millisecond
 
@@ -672,7 +672,7 @@ func (l *lease) renew() time.Duration {
 func (l *lease) untilRetry() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return max(min(leaseRetryEvery, l.cfg.renewEvery, l.validUntil.Sub(l.now())), 0)
+	return max(min(leaseRetryEvery, l.validUntil.Sub(l.now())), 0)
 }
 
 func (l *lease) stepDown() time.Duration {
