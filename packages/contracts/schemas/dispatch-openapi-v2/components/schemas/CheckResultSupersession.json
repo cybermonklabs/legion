@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "earlier_context": {
+      "$ref": "#/components/schemas/CheckMeasurementContext"
+    },
+    "later_context": {
+      "$ref": "#/components/schemas/CheckMeasurementContext"
+    },
+    "legacy_branches_attested": {
+      "description": "The signed-in actor attested to historical run branches missing from the measurements.",
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "supersedes": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "supersedes",
+    "reason",
+    "earlier_context",
+    "later_context",
+    "actor",
+    "created_at"
+  ],
+  "type": "object"
+}
