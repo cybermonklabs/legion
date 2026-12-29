@@ -12,7 +12,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Envoy deliveries cue the affected issue to read again.
   Boot and reconnect subscribe before listing active issues, then read each issue's current state.
-  Ordinary reread notices can be combined. Reports and other actionable events keep their receipt identities.
+  Ordinary reread notices can be combined.
+  Reports and other actionable events keep their receipt identities.
 
 - The daemon still applies intake facts from Envoy deliveries, API writes and supervision events.
   Handlers include admission (`internal/admit`), the blocker mirror (`internal/blockers`) and the retained phase workflow (`internal/workflow`, with its core in `internal/core`).
@@ -26,7 +27,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The parent role service and model provider read their credentials outside that shell sandbox.
   Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable.
   The same native filesystem restrictions apply to each process and its descendants.
-  A Codex implementation turn ends without completing its assignment. Only the applicable handoff completes it.
+  A Codex implementation turn ends without completing its assignment.
+  Only the applicable handoff completes it.
   The bridge waits for the lifecycle's acknowledgment of each event.
   A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
   The bridge's error output carries the lifecycle's, whose last line names the cause of an exit.
@@ -173,7 +175,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Dispatch groups a failure with reports from checks whose launches it had already confirmed and that attest one of the same task attempts.
   It sends the findings together and returns each named unmerged task once.
-  An applicable CI failure goes to the implementation fix immediately. Later findings go to that active fix.
+  An applicable CI failure goes to the implementation fix immediately.
+  Later findings go to that active fix.
   An accepted historical report remains readable while the current attempt keeps its own evidence.
 
 - The daemon writes the reviewer's round rules into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.
@@ -187,10 +190,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Cancellation of unmerged implementation requires a remote tag that Dispatch verifies reaches the retained revision.
   The tag stays available and the architect closes any pull request Dispatch identifies as obsolete.
 
-- A review report carries its exact checked revision. A repeat review receives the previous report and revision for the same task.
-  A GitHub review serves the repository's merge rules. The worker's Dispatch report supplies the task verdict.
-  In a retained approval-mode phase round, the review App's decision must match the submission that an existing plugin's `submit_review` recorded in `submitted_reviews` for the claim, session and reviewed head (`review-routes-retained` keeps that route for such plugins). GitHub can rewrite `commit_id`, so use the recorded head.
-  The daemon ends the review's body with a Legion footer, `<!-- legion: {"session":…,"phase":"review","head":…,"entry":"…"} -->`, for readers outside Legion, and decides no round from a footer; the footer names the entry only where the reviewer's claim serves one when it submits.
+- A review report carries its exact checked revision.
+  A repeat review receives the previous report and revision for the same task.
+  A GitHub review serves the repository's merge rules.
+  The worker's Dispatch report supplies the task verdict.
+  In a retained approval-mode phase round, the review App's decision must match the submission that an existing plugin's `submit_review` recorded in `submitted_reviews` for the claim, session and reviewed head (`review-routes-retained` keeps that route for such plugins).
+  GitHub can rewrite `commit_id`, so use the recorded head.
+  The daemon ends the review's body with a Legion footer, `<!-- legion: {"session":…,"phase":"review","head":…,"entry":"…"} -->`, for readers outside Legion, and decides no round from a footer;
+  the footer names the entry only where the reviewer's claim serves one when it submits.
 
 - In a retained phase round, a review whose submission reached the daemon (`recorded_at`) before the reviewer's entry was first raised decides nothing, whatever entry its record names and whatever time GitHub gives it: a submission can still be queued, in flight or half read when its task enters reviewing again.
   One that reached it after that raise decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
@@ -205,7 +212,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
   The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed, every pull request merged into a protected branch and every current check passed; it reads none of that from GitHub.
-  A defect found after delivery is a new task of the issue's plan. Cancellation and manual close convey neither delivery nor a pass.
+  A defect found after delivery is a new task of the issue's plan.
+  Cancellation and manual close convey neither delivery nor a pass.
 
 - The daemon submits no pull request merge and changes no merge setting.
   A merger report can lead the daemon to read GitHub.
@@ -213,7 +221,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 ### The pure cores and their runner
 
-- `internal/core` holds pure decisions. A transition reads no clock, database, network or random source and starts no goroutine.
+- `internal/core` holds pure decisions.
+  A transition reads no clock, database, network or random source and starts no goroutine.
   The packages under `internal/core` import no other package of this repository, so tests can exercise each step as a function of its state and event.
   Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
 
@@ -457,9 +466,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The controller gets its own part plus `common.md` and its headless or terminal launch part.
   A repository's `.legion/roles/<role>.md` for a built-in role overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
   Both architects keep the root goal-check instructions in `architect-operations.md`, even under `mode: replace`.
-  The task brief or the daemon's refusal supplies the submission or report requirements that the runtime enforces. Repository role files cannot remove that text.
-  A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
-  A launch reads the commit the default branch's head names and its role file at that commit; a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
+  The task brief or the daemon's refusal supplies the submission or report requirements that the runtime enforces.
+  Repository role files cannot remove that text.
+  A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;
+  the controller reads its repository's skills at the same commit as its role files.
+  A launch reads the commit the default branch's head names and its role file at that commit;
+  a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 - Where a Claude Code role's environment holds `ANTHROPIC_API_KEY`, that environment alone decides where its model calls go, and no settings file does, the repository's included (`HoldModelRoute` in `internal/claudelaunch`).
