@@ -6,21 +6,22 @@
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
 // listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
-// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does
+// publishes it on (LegionHandoffSubject), the delivery_ready wake report that says a session's
+// deliveries reach it again (DeliveryReady) and its reader (DecodeDeliveryReady), and the envelope
+// and the states they carry. The listener (cmd/listener) writes and reads these types, and so does
 // each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
 // (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
 // refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
 // Legion daemon's publisher, controller probe and agent registry writer, which are another module
-// and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
-// the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
+// and so need this package public. LegionHandoff and DeliveryReady are not HTTP bodies: the
+// listener publishes LegionHandoff on the bus for a prospective daemon hand-off reader, and
+// DeliveryReady is a wake report on the wake subject of the session's project (ProjectWakeSubject);
+// no daemon reads either yet.
 //
-// It imports the standard library, httpoutage and native, which import nothing else, so a
-// client links nothing of the server by reading its bodies, and clients_test.go holds each of those
-// clients to these types: one that encodes or decodes a body of its own, even one field of one,
-// fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
-// test reads its listener client instead, and holds the main package to naming no listener route
-// of its own.
+// It imports the standard library, httpoutage and listenerwire/native, and those two import the
+// standard library alone, so a client links nothing of the server by reading its bodies. No test
+// holds the package to those imports, or a client to encoding and decoding its bodies with these
+// types: a change keeps both by hand.
 //
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A

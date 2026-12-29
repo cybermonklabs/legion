@@ -200,6 +200,7 @@ go_test(
         "target_test.go",
         "testmain_test.go",
         "token_answer_routes_test.go",
+        "token_facts_test.go",
         "token_login_roster_limiter_test.go",
         "token_login_test.go",
         "unchanged_paths_test.go",

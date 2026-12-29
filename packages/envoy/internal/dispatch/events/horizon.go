@@ -875,7 +875,8 @@ func (h *Horizon) ProvenEvent() (int64, time.Time) {
 // Lag is how long the oldest observation H has not yet passed has waited, read on the Horizon's
 // clock, running no observation: 0 when none is pending. Only a later observation proves a pending
 // one, so a caller that reads Lag where no reader observes keeps observing on a cadence of its own
-// (Safe), or a writer that has ended would read as holding for ever.
+// (Safe), or a writer that has ended would read as holding for ever. Each observation takes a
+// transaction id.
 func (h *Horizon) Lag() time.Duration {
 	h.mu.Lock()
 	defer h.mu.Unlock()

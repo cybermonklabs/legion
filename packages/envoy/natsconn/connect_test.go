@@ -3,8 +3,10 @@ package natsconn_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -13,19 +15,34 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
 func TestConnectEndsATLSHandshakeTheServerNeverAnswersAtItsTimeout(t *testing.T) {
 	t.Parallel()
-	silent := tlstimeouttest.Silent(t)
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	seen := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			defer conn.Close()
+			_, err = io.Copy(io.Discard, conn)
+		}
+		seen <- err
+	}()
 	ended := make(chan error, 1)
 	go func() {
-		_, err := natsconn.Connect("wss://"+silent, nats.Timeout(time.Second))
+		_, err := natsconn.Connect("wss://"+listener.Addr().String(), nats.Timeout(time.Second))
 		ended <- err
 	}()
 	if err := testwait.Receive(t, "the connect to end at its timeout", ended); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the connect ended with %v, want its timeout", err)
+	}
+	if err := testwait.Receive(t, "the server to see the connection end", seen); err != nil {
+		t.Fatalf("the server's read of the connection ended with %v, want its end", err)
 	}
 }
 
@@ -42,6 +59,10 @@ func (c recordedConn) SetDeadline(at time.Time) error {
 type ownHandshakeDialer struct{ natsconn.DialFunc }
 
 func (ownHandshakeDialer) SkipTLSHandshake() bool { return true }
+
+type ownHandshakeClientDialer struct{ *natsconn.ClientDialer }
+
+func (ownHandshakeClientDialer) SkipTLSHandshake() bool { return true }
 
 // The peer has hung up before the handshake, so each connect ends at once and the first deadline
 // of its connection is the one it began the handshake with.
@@ -85,24 +106,24 @@ func TestConnectBeginsAHandshakeWithItsTimeoutOnTheCallersOwnDialer(t *testing.T
 	}
 }
 
-func TestConnectLeavesADialerNatsGoMakesNoHandshakeOn(t *testing.T) {
+func TestConnectLeavesTheDialerOfAServerWithoutAWebSocket(t *testing.T) {
 	t.Parallel()
 	refused := testport.Refused(t)
 	own := ownHandshakeDialer{natsconn.DialFunc((&net.Dialer{}).DialContext)}
 	for _, row := range []struct {
-		name, scheme string
-		options      []nats.Option
-		kept         func(*nats.Options) bool
+		name    string
+		options []nats.Option
+		kept    func(*nats.Options) bool
 	}{
-		{"nats.go's own, for a nats:// server", "nats://", nil, func(o *nats.Options) bool { return o.CustomDialer == nil && !o.SkipHostLookup }},
-		{"the caller's, which does the handshake itself", "wss://", []nats.Option{nats.SetCustomDialer(own)}, func(o *nats.Options) bool {
+		{"nats.go's own", nil, func(o *nats.Options) bool { return o.CustomDialer == nil && !o.SkipHostLookup }},
+		{"the caller's, which makes the handshake itself", []nats.Option{nats.SetCustomDialer(own)}, func(o *nats.Options) bool {
 			_, kept := o.CustomDialer.(ownHandshakeDialer)
 			return kept
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			conn, err := natsconn.Connect(row.scheme+refused, append(row.options, nats.RetryOnFailedConnect(true), nats.ReconnectWait(time.Hour))...)
+			conn, err := natsconn.Connect("nats://"+refused, append(row.options, nats.RetryOnFailedConnect(true), nats.ReconnectWait(time.Hour))...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -111,5 +132,52 @@ func TestConnectLeavesADialerNatsGoMakesNoHandshakeOn(t *testing.T) {
 				t.Fatalf("the connect dials with %T, host lookup skipped: %t", conn.Opts.CustomDialer, conn.Opts.SkipHostLookup)
 			}
 		})
+	}
+}
+
+func TestConnectRefusesAWSSServerForADialerThatMakesTheHandshakeItself(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		own  func(natsconn.DialFunc) nats.CustomDialer
+	}{
+		{"a dialer of its own", func(dial natsconn.DialFunc) nats.CustomDialer { return ownHandshakeDialer{dial} }},
+		{"a dialer that embeds a ClientDialer", func(dial natsconn.DialFunc) nats.CustomDialer {
+			return ownHandshakeClientDialer{natsconn.NewClientDialer(dial)}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dialled := false
+			own := row.own(func(context.Context, string, string) (net.Conn, error) {
+				dialled = true
+				return nil, errors.New("no server")
+			})
+			conn, err := natsconn.Connect("wss://nats.example.test", nats.SetCustomDialer(own), nats.SkipHostLookup(), nats.RetryOnFailedConnect(true), nats.ReconnectWait(time.Hour))
+			if err == nil {
+				conn.Close()
+				t.Fatal("the connect was taken, want it refused")
+			}
+			if dialled {
+				t.Fatalf("the connect dialled the server before it ended with %v", err)
+			}
+		})
+	}
+}
+
+func TestConnectDialsAWSSServerWithTheCallersNetDialer(t *testing.T) {
+	t.Parallel()
+	refused := testport.Refused(t)
+	var dialled []string
+	dialer := &net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
+		dialled = append(dialled, address)
+		return nil
+	}}
+	if conn, err := natsconn.Connect("wss://"+refused, nats.Dialer(dialer)); err == nil {
+		conn.Close()
+		t.Fatal("the connect to a refused port succeeded")
+	}
+	if len(dialled) != 1 || dialled[0] != refused {
+		t.Fatalf("the caller's dialer dialled %q, want %q once", dialled, refused)
 	}
 }

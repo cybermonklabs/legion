@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestKeeperDetectsMissingNotificationCoverage(t *testing.T) {
@@ -40,8 +41,8 @@ func TestAKeepersFiltersAreReadFromBothFields(t *testing.T) {
 
 func TestTheListenersKeeperRetainsEveryNotificationSubject(t *testing.T) {
 	t.Parallel()
-	filters := bus.RetentionDurableConfig().FilterSubjects
-	if missing := keeperMissingSubjects(filters, bus.StreamConfig().Subjects); len(missing) != 0 {
+	filters := envoybustest.RetentionDurableConfig().FilterSubjects
+	if missing := keeperMissingSubjects(filters, testnatsstream.Subjects()); len(missing) != 0 {
 		t.Fatalf("the listener's keeper misses %q", missing)
 	}
 }

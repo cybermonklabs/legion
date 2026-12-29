@@ -367,6 +367,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return connected.conn, nil
 			}
 			lastErr = connected.err
+			attempt.CloseLast()
 			if callbacks.notConnected != nil {
 				callbacks.notConnected(lastErr)
 			}

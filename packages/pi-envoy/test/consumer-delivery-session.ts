@@ -316,6 +316,7 @@ export async function bootConsumer(
         readonly subject?: string;
         readonly delivered?: number;
         readonly storedAt?: Date;
+        readonly streamID?: string;
       } = {}
     ): string => {
       stillOn(ownRow, `relaying stored message ${seq}`);
@@ -326,7 +327,7 @@ export async function bootConsumer(
       controls.push(data, inbox, {
         [RelayHeader.subject]: frame.subject ?? AGENT,
         [RelayHeader.streamSeq]: String(seq),
-        [RelayHeader.streamID]: STREAM,
+        [RelayHeader.streamID]: frame.streamID ?? STREAM,
         [RelayHeader.delivered]: String(frame.delivered ?? 1),
         [RelayHeader.storedAt]: (frame.storedAt ?? new Date()).toISOString(),
       });

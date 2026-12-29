@@ -304,6 +304,7 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 func leaveNothingOwed(t *testing.T, rig *checkStatesRig) {
 	t.Helper()
 	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+	rig.exec(t, `delete from check_state_pull_scope_owed where issue_key = $1`, rig.issue)
 	rig.exec(t, `update check_states set event_seq = 1 where issue_key = $1 and event_seq = 0`, rig.issue)
 	rig.exec(t, `update check_state_sets set verification_serial = 1 where issue_key = $1 and verification_serial is null`, rig.issue)
 	rig.exec(t, `update check_state_serials set verification_serial = null, basis_owed = null, parent_verification_owed = null where issue_key = $1`, rig.issue)

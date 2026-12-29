@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -25,13 +26,18 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // cannot be served. A job's attempt is no fact a settlement names, so the write moves neither the
 // snapshot nor the quiet period; it lets a re-run suite count the job in its newest attempt
 // (suitesWhole). A job of attempt 1 is no write: the rule reads attempt 1 as a run placed nowhere.
+// Nor is a job a record's trim dropped, at or below the trimmed_through of the suite its workflow
+// run (job.RunID) or its check suite (job.SuiteID) names, so a late note cannot put it back.
 // Where the store holds no record of the commit, the attempt is kept in the commit's pending entry,
 // which a record of the commit takes in once it is made (notePending, takePendingJobs), and is then
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
 // the two places it on any record made while it ran. At a record's bounds the note gives way as a
 // commit status does (atBounds): the record stays as it was, a WARN line names the note, and the
-// note answers no error. It returns the strongest completed head decision, excluding pending-only
-// staging: a changed note, an applicable repeat, or no contribution.
+// note answers no error. A record already overflowed refuses a note that would change it
+// (contracts.ErrCIRecordBound); the note still goes onto the commit's other records, and the
+// refusals are answered once it has. It returns the strongest completed head decision, excluding
+// pending-only staging and refusing records: a changed note, an applicable repeat, or no
+// contribution.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (Decision, error) {
 	if job.JobID == 0 || job.Attempt <= 1 {
 		return "", nil
@@ -39,6 +45,16 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 	id := checkRunID(job.JobID)
 	note := fmt.Sprintf("job %d in attempt %d", id, job.Attempt)
 	mutate := func(st *State) bool {
+		if st.trimmedRun(job.SuiteID, id) {
+			return false
+		}
+		if job.RunID != "" {
+			for idOfSuite, facts := range st.SuiteFacts {
+				if facts.RunID == job.RunID && st.trimmedRun(idOfSuite, id) {
+					return false
+				}
+			}
+		}
 		if st.JobAttempts[id] == job.Attempt {
 			return false
 		}
@@ -84,6 +100,9 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 	id := checkRunID(observation.CheckRunID)
 	note := fmt.Sprintf("dropped run %d of suite %s", id, observation.SuiteID)
 	mutate := func(st *State) bool {
+		if st.trimmedRun(observation.SuiteID, id) {
+			return false
+		}
 		ids := st.DroppedRuns[observation.SuiteID]
 		i, found := slices.BinarySearch(ids, id)
 		if found {
@@ -117,16 +136,22 @@ func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, rep
 
 func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
 	var decision Decision
+	var refused error
 	for _, head := range heads {
 		pending := s.noteMutation(note, true, repository, mutate)
-		if _, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending); err != nil {
+		_, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending)
+		if errors.Is(err, contracts.ErrCIRecordBound) {
+			refused = withRefusal(refused, err)
+			continue
+		}
+		if err != nil {
 			return decision, err
 		}
 		if pending.decision != "" && (decision == "" || pending.decision != DecisionRepeat) {
 			decision = pending.decision
 		}
 	}
-	return decision, nil
+	return decision, refused
 }
 
 func (s *Store) noteMutation(note string, heldOnly bool, repository contracts.RepositoryIDs, mutate func(*State) bool) *pendingMutation {

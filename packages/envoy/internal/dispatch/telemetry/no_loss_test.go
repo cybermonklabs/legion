@@ -18,7 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -759,7 +759,7 @@ func TestNoLossCICases(t *testing.T) {
 		if err := json.Unmarshal(message.Data, &envelope); err != nil || envelope.SourceEventID == "" || envelope.DedupeKey == "" {
 			t.Fatalf("%s: the message is no envelope of a delivery (%v): %s", what, err, message.Data)
 		}
-		sent := ciMessage{what: what, subject: message.Subject, msgID: bus.ForwardMsgID(envelope.DedupeKey, message.Subject),
+		sent := ciMessage{what: what, subject: message.Subject, msgID: envoybustest.ForwardMsgID(envelope.DedupeKey, message.Subject),
 			delivery: envelope.SourceEventID, eventID: envelope.EventID, md5: md5Hex(message.Data)}
 		ack, err := store.JS.Publish(message.Subject, message.Data, nats.MsgId(sent.msgID))
 		if err != nil {

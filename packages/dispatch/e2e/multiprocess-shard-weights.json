@@ -34,8 +34,8 @@
         "an already-loaded page of this tree's build (Dispatch A) lazy-loads from this tree's build (Dispatch B)": 1.16,
         "an already-loaded page of this tree's build (Dispatch B) lazy-loads from this tree's build (Dispatch A)": 0.91,
         "safe delete: flag and capability: other callers: a page of this tree's build (Dispatch A) and a request with no page build store what they write to a restored document at count 1, and are refused DOCUMENT_DELETED_SINCE_READ at count 0": 1.84,
-        "safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E": 9.37,
-        "safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails": 9.03,
+        "safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E with both servers from this tree": 9.37,
+        "safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails with both servers from this tree": 9.03,
         "safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Pins, History and Activity, with no TypeError": 1.69
       },
       "document-delete-outlived-room.multiprocess.e2e.ts": {
