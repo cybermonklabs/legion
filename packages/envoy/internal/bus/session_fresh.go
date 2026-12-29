@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -117,6 +118,9 @@ func (s *SessionConsumers) GateOnMarker(converted func(error)) {
 }
 
 func (s *SessionConsumers) Fresh() bool { return s.fresh != nil }
+
+// HookStall reports the sessions' connection's reconnect-hook stall and last failure.
+func (s *SessionConsumers) HookStall() (time.Duration, error) { return s.client.HookStall() }
 
 func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, consumernames.Outcome)) {
 	if s.fresh != nil {

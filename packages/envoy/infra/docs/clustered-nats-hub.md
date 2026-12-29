@@ -206,9 +206,8 @@ input:
 - of `tailnet`: a `serviceName` or `tailnetDnsName` outside its rule, no `tags` or a tag outside
   Tailscale's rule, `replicas` below 2, and no listener in either place; a listener in both places
   (`listener` and `tailnet.listener`); of the listener, each refusal naming the path it is declared
-  at: no `machineId` without `tailnet`, a `machineId` the shared machine-id rule refuses (with
-  `consumerNames` `fresh`, also one whose fresh durable, `listener-<machineId>~` and 22 characters,
-  is over 255 bytes, a plain id over 223 bytes), an empty
+  at: no `machineId` without `tailnet`, a `machineId` the shared machine-id rule refuses (its fixed
+  durable over 255 bytes, a plain id over 246 bytes), an empty
   `nkey`, a `seedSecretName` that is not a DNS subdomain, a `seedSecretKey` that is no Secret's
   key (letters, digits, `-`, `_` and `.`, at most 253 characters, and neither `.` nor `..` nor
   one that begins with `..`), these three only without `natsAudience`, no `clientNamespaces` without `tailnet` and an entry that is not a DNS label

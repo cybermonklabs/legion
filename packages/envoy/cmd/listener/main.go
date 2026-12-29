@@ -515,7 +515,7 @@ type healthAnswer struct {
 	body listenerwire.Health
 }
 
-func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
+func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[startingListener], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if d := deps.Load(); d != nil {
@@ -543,6 +543,13 @@ func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
 		return nil
 	}
 	return d.consumers.consumers.SelectionHealth(ctx)
+}
+
+func sessionNamingMode(d *listenerDeps) consumernames.Mode {
+	if d.consumers != nil && d.consumers.consumers != nil && d.consumers.consumers.Fresh() {
+		return consumernames.ModeFresh
+	}
+	return consumernames.ModeFixed
 }
 
 func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets) healthAnswer {
@@ -596,8 +603,8 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 		return dependencyHealthWith("durable consumer", err, ctx.Err() != nil || errors.Is(err, nats.ErrConsumerNotFound) ||
 			errors.Is(err, bus.ErrRequestLostWithConnection), listenerwire.Health{
 			ConsumerNames: "UNKNOWN",
-			ConsumerNamesUnknown: fmt.Sprintf("the durable consumer's read failed, so the %s naming mode this process runs is unconfirmed on the server: %v",
-				d.client.ConsumerNames(), err),
+			ConsumerNamesUnknown: fmt.Sprintf("the durable consumer's read failed; this process runs %s session consumer names: %v",
+				sessionNamingMode(d), err),
 		})
 	}
 	if durableUnbound(consumerInfo, d.client) {
@@ -611,9 +618,15 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 		dependency, stalled, extra := hookStallHealth(stall, hookErr)
 		return dependencyHealthWith(dependency, stalled, false, extra)
 	}
+	if d.consumers != nil && d.consumers.consumers != nil {
+		if stall, hookErr := d.consumers.consumers.HookStall(); stall >= bus.RepairGrace {
+			dependency, stalled, extra := hookStallHealth(stall, hookErr)
+			return dependencyHealthWith(dependency, stalled, false, extra)
+		}
+	}
 	response := listenerwire.Health{
 		Status:        listenerwire.HealthHealthy,
-		ConsumerNames: string(d.client.ConsumerNames()),
+		ConsumerNames: string(sessionNamingMode(d)),
 		SessionCache:  sessionHealthFields(d.sessions),
 		DurableLag:    &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending},
 	}
@@ -1105,7 +1118,7 @@ func main() {
 
 	mux.Handle("/metrics", met.Handler())
 
-	var startingClient atomic.Pointer[bus.Client]
+	var startingClient atomic.Pointer[startingListener]
 	start := newNATSStart(listenerCredentialWait)
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
@@ -1147,7 +1160,7 @@ func main() {
 	}
 
 	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
-	startingClient.Store(client)
+	startingClient.Store(&startingListener{client: client, consumerNames: cfg.ConsumerNames})
 	starting := context.Background()
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
@@ -1467,7 +1480,7 @@ func main() {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
 		os.Exit(1)
 	}
-	if err := startConsumerNaming(cfg, delivery.consumers, client, met, logger, converted); err != nil {
+	if err := startConsumerNaming(cfg, delivery.consumers, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
 		delivery.close()
 		client.Conn.Close()

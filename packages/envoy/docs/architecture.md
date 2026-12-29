@@ -1340,7 +1340,7 @@ Two processes subscribed to the same delivery subject cannot be distinguished by
 `process_start` is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens, the start that the `binding` rule compares consumers' creation with.
 `read_at` is the timestamp of the durable's consumer info answer that judged the bind (`read_at_source=consumer_info`).
 A not-found answer carries no timestamp, so after one, `read_at` is the timestamp of the stream info read that follows it (`read_at_source=stream_info`).
-In the fresh consumer naming mode the durable's consumer info answer is that of the physical current its selection record names, read before the bind corrects and binds it, and a durable the bind created, one the record named none of or the server no longer held, is a not-found answer.
+The durable always uses the fixed name `listener-<machine id>`; the session naming mode changes neither this read nor its cursor.
 No local time stands in for either.
 
 Each successful bind publishes its values into a holder the listener keeps for its binds, before the bind calls `setOwned(true)`, and the relay loop copies the values of the gain it starts into each relay and run it starts.

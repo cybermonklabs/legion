@@ -381,7 +381,7 @@ Then in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHos
 come the session consumers' selection bucket's calls, `envoy_session_consumers`,
 which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
-in the default fixed mode reads at its start and on every new connection, making no consumer call
+in the default fixed mode reads at its start and on every new sessions' connection, making no session-consumer call
 on that connection until the read says the cutover has not converted the bucket: the leader read
 of a key's last message, `$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`, and the writes to
 `$KV.envoy_session_consumers.>` (`natsgrant.KVRecordStore`), the two calls the selection store
@@ -656,9 +656,9 @@ What the lists do not hold back:
   server's rule above.
 - Its selection bucket calls are `ListenerPermissions`' leader read
   (`$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`) and, in place of its write of every key, the
-  writes of a session's record and of its own durable's: `$KV.envoy_session_consumers.*` (a session
-  id is one token) and `$KV.envoy_session_consumers.durable.listener-<machine id>`. So it writes
-  every session's selection record, which names the consumer a session's messages come from in the
+  writes `$KV.envoy_session_consumers.*` (a session id is one token) and
+  `$KV.envoy_session_consumers.durable.listener-<machine id>`. The latter grant has no writer in
+  the listener. It writes every session's selection record, which names the consumer a session's messages come from in the
   fresh naming mode: no reach past the consumer calls above, which already create, update and
   delete any session's consumer. It writes neither the bucket's sentinel (`envoy.bucket`), where a
   cutover marker it wrote would stop every fixed-mode listener at its next connect, nor another

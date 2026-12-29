@@ -18,9 +18,9 @@ import (
 
 const fixedNamingRetry = 2 * time.Second
 
-func startConsumerNaming(cfg config.Service, consumers *bus.SessionConsumers, client *bus.Client, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
+func startConsumerNaming(cfg config.Service, consumers *bus.SessionConsumers, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
 	if !consumers.Fresh() {
-		gated := []gatedConnection{{name: "session consumers", connection: consumers}, {name: "durable", connection: client}}
+		gated := []gatedConnection{{name: "session consumers", connection: consumers}}
 		return guardFixedNaming(context.Background(), cfg, gated, logger, fixedNamingRetry, converted)
 	}
 	names := met.NewCounter("envoy_session_consumer_names_total", "Session consumer selection steps in the fresh naming mode, by op (select, create, replace, delete, recover, missing_current, last_floor, cleanup) and outcome (ok, adopted, retired, refused, conflict, limit, error)")
@@ -101,11 +101,16 @@ func sentinelRefusal(err error) (reason string, ok bool) {
 	return "malformed", true
 }
 
-func startingSelectionHealth(ctx context.Context, client *bus.Client) *listenerwire.Health {
-	if client == nil || client.ConsumerNames() != consumernames.ModeFresh {
+type startingListener struct {
+	client        *bus.Client
+	consumerNames consumernames.Mode
+}
+
+func startingSelectionHealth(ctx context.Context, starting *startingListener) *listenerwire.Health {
+	if starting == nil || starting.client == nil || starting.consumerNames != consumernames.ModeFresh {
 		return nil
 	}
-	state, err := client.SelectionStore().State(ctx)
+	state, err := starting.client.SelectionStore().State(ctx)
 	body := &listenerwire.Health{
 		Status:        listenerwire.HealthNotReady,
 		Bucket:        consumernames.SessionBucket,

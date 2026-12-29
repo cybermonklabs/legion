@@ -10,19 +10,18 @@ every NATS client but the operator's. `gcp:ClusteredNatsHub` takes them under `l
 fixed consumer names, each Deployment keeps its default update strategy, and the provider waits
 for each Deployment.
 
-`consumerNames` is how each consumer creator names the JetStream consumers it creates: `fixed`,
-one name for each consumer, or `fresh`, a new physical name at each creation behind a selection
-record. The component renders it as `ENVOY_CONSUMER_NAMES` on each creator: the hub's listener
-container, and Dispatch's `envoy-dispatch` and `envoy-listener` containers. Dispatch's front door
-creates no consumer and gets nothing. Unset, the component renders nothing, and a creator runs
-`fixed`. A creator reads the setting only at its start, so a change rolls its pod; a creator built
-before the setting existed reads no such variable and runs as it always did. The component refuses
+`consumerNames` selects the session consumer names on a listener and the durable names on Dispatch: `fixed`, one name for each consumer, or `fresh`, a new physical name at each creation behind a selection record.
+The listener's own durable always uses `listener-<machineId>`, independently of this input.
+The component renders the input as `ENVOY_CONSUMER_NAMES` on the hub's listener container and Dispatch's `envoy-dispatch` and `envoy-listener` containers.
+Dispatch's front door creates no consumer and gets nothing.
+Unset, the component renders nothing, and a creator runs `fixed`.
+A creator reads the setting only at its start, so a change rolls its pod; a creator built before the setting existed reads no such variable and runs as it always did.
+The component refuses
 any other value before it registers anything, with an error that names the input and quotes the
 value, as `tailnet.listener.consumerNames "Fresh" must be "fixed" or "fresh"
-(ENVOY_CONSUMER_NAMES); leave it unset for fixed`. Case and surrounding whitespace count. With
-`fresh` the listener's durable is a fresh name, `listener-<machineId>~` and 22 characters, so the
-component holds the listener's `machineId` to that name within NATS's 255 bytes: a plain id fits
-up to 223 bytes rather than 246, and the listener's start refuses the same id, naming the mode.
+(ENVOY_CONSUMER_NAMES); leave it unset for fixed`.
+Case and surrounding whitespace count.
+The listener's fixed durable must fit within NATS's 255-byte consumer-name limit: a plain `machineId` fits up to 246 bytes.
 
 `replaceUnderHold`, `false` by default, is the update rule of each creator's Deployment for that
 replacement. Under the hold a new pod cannot connect to NATS, so it does not become ready: the hub

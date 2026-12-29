@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -101,6 +103,18 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 			}
 			if got := edge.ConsumerNames(); got != mode {
 				t.Errorf("the edge listener's client runs %s names, want %s, the mode %s sets", got, mode, consumernames.ModeEnvVar)
+			}
+			cfg.ConsumerNames = consumernames.ModeFixed
+			if mode == consumernames.ModeFixed {
+				cfg.ConsumerNames = consumernames.ModeFresh
+			}
+			delivery, err := startSessionDelivery(cfg, 0, owning, logging.NewWithWriter("test", io.Discard), nil, newNATSStart(listenerCredentialWait))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(delivery.close)
+			if delivery.consumers.Fresh() != (cfg.ConsumerNames == consumernames.ModeFresh) {
+				t.Fatalf("sessions followed the service connection's %s mode, not their configured %s", mode, cfg.ConsumerNames)
 			}
 		})
 	}

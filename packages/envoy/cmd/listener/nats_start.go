@@ -74,6 +74,7 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 
 func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
 	options := append(append(edge.connectOptions(), start.options()...), sessionPullExpiresOptions()...)
+	options = append(options, bus.WithConsumerNames(cfg.ConsumerNames))
 	delivery, err := connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, options...)
 	if err != nil {
 		return nil, err
@@ -101,7 +102,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 	})
 }
 
-func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], start *natsStart, issuers func(*listenerwire.Health)) {
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[startingListener], start *natsStart, issuers func(*listenerwire.Health)) {
 	mux.Handle("/healthz", start.healthz(healthzHandler(deps, missing, starting, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }

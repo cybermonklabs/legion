@@ -67,7 +67,16 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 
 func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 	t.Parallel()
-	client, clock, get := hookStallFixture(t, "listener-healthz-marker-stall")
+	service := setupTestNATS(t)
+	deps := openHealthzDeps(t, service, "listener-healthz-marker-stall", func(msg *natsgo.Msg) { _ = msg.Ack() })
+	clock := clocktest.New(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
+	client, err := bus.ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, bus.WithReconnectErrClock(clock.Now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	deps.consumers = &sessionDelivery{consumers: client}
+	get := serveHealthz(deps)
 	ctx := context.Background()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
@@ -92,7 +101,7 @@ func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 	if _, err := kv.Put(ctx, consumernames.SentinelKey, []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Conn.ForceReconnect(); err != nil {
+	if err := client.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
 	waitFor(t, "the failed run of the reconnect hooks to be recorded", func() bool {

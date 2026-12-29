@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -103,15 +102,7 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string, a
 
 func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
-	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(ctx, client, consumer, subjects, acquisition)
-		if err != nil {
-			return nil, err
-		}
-		consumer = physical
-	} else if err := ensureFixedDurable(ctx, client, consumer, subjects, acquisition); err != nil {
-		return nil, err
-	} else if err := client.MarkerUnread(); err != nil {
+	if err := ensureFixedDurable(ctx, client, consumer, subjects, acquisition); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -150,9 +141,6 @@ func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string
 	case info == nil:
 		config := listenerDurableConfig(client, consumer, subjects)
 		config.DeliverPolicy = nats.DeliverNewPolicy
-		if err := client.MarkerUnread(); err != nil {
-			return err
-		}
 		_, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
 		return err
 	}
@@ -173,9 +161,6 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 	applyListenerConsumerPolicy(&corrected, subjects)
 	if reflect.DeepEqual(corrected, info.Config) {
 		return nil
-	}
-	if err := client.MarkerUnread(); err != nil {
-		return err
 	}
 	_, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
 	return err
@@ -215,25 +200,8 @@ func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, cli
 	deadlineStarted := mayStartDeadline == nil || mayStartDeadline()
 	deadlineAt := start.Add(deadline)
 	var bind durableBind
-	var sentinel string
-	sentinelChanged := func(err error) {
-		reason, _ := sentinelRefusal(err)
-		if reason == sentinel {
-			return
-		}
-		if reason == "" {
-			logger.Info("the selection bucket's sentinel no longer refuses the listener's durable",
-				slog.String("bucket", consumernames.SessionBucket), slog.String("key", consumernames.SentinelKey), slog.String("was", sentinel))
-		} else {
-			logger.Error("the listener's durable waits on the selection bucket's sentinel",
-				slog.String("bucket", consumernames.SessionBucket), slog.String("key", consumernames.SentinelKey),
-				slog.String("reason", reason), slog.String("error", err.Error()))
-		}
-		sentinel = reason
-	}
 	bound := func(autoResubscribe bool) (durableBind, error) {
 		acquisition.bound(client.SubSubject())
-		sentinelChanged(nil)
 		logger.Info("durable bound",
 			slog.Int("attempts", bind.attempts),
 			slog.Int64("waited_ms", bind.waited.Milliseconds()),
@@ -257,7 +225,6 @@ func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, cli
 		if err == nil {
 			return bound(false)
 		}
-		sentinelChanged(err)
 		if durableRefused(err) {
 			return bind, err
 		}

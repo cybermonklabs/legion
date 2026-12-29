@@ -25,42 +25,6 @@
   },
   {
     "Package": "cmd/listener",
-    "Function": "durableNames",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "consumernames.Names' lastFloorStart under Step 0 of an open delete (recordDeleteFloor); the step answers the loss and bindListenerDurable binds again once the connection is back",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
-    "Source": "main"
-  },
-  {
-    "Package": "cmd/listener",
-    "Function": "durableServer.Delete",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "consumernames.Names' Step 0 of a convert's replace (finishFixedDelete); the loss keeps the replace open, and the next attempt of bindListenerDurable reads the fixed name and deletes it again",
-    "Kind": "write-twice-safe",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
-    "Source": "main"
-  },
-  {
-    "Package": "cmd/listener",
-    "Function": "durableServer.Info",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "consumernames.Names' read of the current or of an open operation's candidate, under ensureFreshDurable; bindListenerDurable binds again once the connection is back",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
-    "Source": "main"
-  },
-  {
-    "Package": "cmd/listener",
     "Function": "streamReader.present",
     "Helper": "bus.namedRequests",
     "Calls": 1,
@@ -82,18 +46,6 @@
     "Holds": "none",
     "Test": "cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
     "Source": "INFRA-8447"
-  },
-  {
-    "Package": "cmd/listener",
-    "Function": "ensureFreshDurable",
-    "Helper": "bus.namedRequests",
-    "Calls": 2,
-    "RecoversIn": "bindListenerDurable; a lost first read ends the attempt, and a lost create leaves its operation open, which the next attempt's Step 0 settles by reading the candidate and adopting the one the lost create made",
-    "Kind": "write",
-    "OnLoss": "reads-back",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
-    "Source": "main"
   },
   {
     "Package": "cmd/listener",
@@ -532,11 +484,11 @@
     "Function": "clientRequester.Request",
     "Helper": "requestConfirmedMsg",
     "Calls": 1,
-    "RecoversIn": "consumernames.Names under the listener's durable bind (bindListenerDurable) and the fresh mode's session consumers, and the marker gate; the call answers the loss, and the next one reads the record back before it writes",
+    "RecoversIn": "consumernames.Names under the fresh mode's session consumers, and the marker gate; the call answers the loss, and the next one reads the record back before it writes",
     "Kind": "write",
     "OnLoss": "reads-back",
     "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
+    "Test": "cmd/listener.TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsBack",
     "Source": "main"
   },
   {
