@@ -1109,10 +1109,23 @@ gh workflow run test-target.yaml --ref <workflow-ref> \
 Leave `request_id` unset when using Legion's workflow relay so that the relay supplies the key and finds the run by its title.
 The input accepts whitespace-separated explicit `//package:target` labels, including `//:target`, but no patterns, queries, flags, test suites or aliases.
 An invalid request fails without a whole-suite fallback.
-The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$' --jobs=64` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
+
+For tests that compare the tested tree against another commit, add `-f base_sha=<full40-lowercase-base-commit>`.
+Choose the strict ancestor of `tested_sha` that the test should compare against.
+For a tested merge commit, the caller can explicitly choose either parent.
+The workflow stages the base files named by the tested tree and passes their snapshots and commit to Bazel's repository rules.
+The request and verdict record `base_sha` when supplied.
+The collector refuses to certify a result if Bazel's canonical command line does not name that comparison commit.
+Runs without it keep the default Bazel configuration.
+The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$' --jobs=64`, with the comparison inputs when supplied and the requested labels as array arguments.
+Each label is first checked with an exact-label Bazel query.
+
+A skipped case in the `test.xml` of a requested target refuses the whole request and turns the run red, although Bazel reports the target as passed.
+Run that target in its own request so the other targets can still pass.
+
 With the shared build cache, Bazel fetches only the outputs that an action or a test on the runner reads, and each test's log, report and undeclared outputs.
 The pattern names those because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran, and retained diagnostics live under `test.outputs` and `test.outputs_manifest`.
-At most 64 actions are in flight at a time, as in `ci.yaml`: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
+At most 64 actions are in flight at a time: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
 Tests execute on the hosted runner, not a remote executor.
 The setup restores no Bazel repository cache: Bazel downloads the external repositories that the labels need.
 
