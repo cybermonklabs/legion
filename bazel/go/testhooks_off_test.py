@@ -1,5 +1,6 @@
-"""Which build lines leave a test out of every build with testhooks."""
+"""Which build lines take a test out of a build with testhooks."""
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,8 @@ class TesthooksOffTest(unittest.TestCase):
                 file = Path(root, path)
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(text)
-            run = subprocess.run([sys.executable, PROGRAM], input="\n".join(files), cwd=root, capture_output=True, text=True)
+            run = subprocess.run([sys.executable, PROGRAM], input="\n".join(files), cwd=root, capture_output=True, text=True,
+                                 env=os.environ | {"PYTHONSAFEPATH": "1"})  # as bazel/check-inventory.sh runs it
             self.assertEqual(run.returncode, 0, run.stderr)
             return run.stdout.splitlines()
 

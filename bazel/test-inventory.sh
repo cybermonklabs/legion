@@ -377,7 +377,7 @@ done < "$scratch/other-missing"
 # Bazel builds each test of the envoy module with testhooks (packages/envoy/test_tags.bzl).
 python3 bazel/go/testhooks_off.py < "$scratch/go" > "$scratch/needs-testhooks-off"
 while IFS= read -r path; do
-  inventory_error "$path holds a test that its build line leaves out under testhooks, with which Bazel builds every test of the module, so it runs nowhere: test the production binary in dispatch_production_build_test, or take !testhooks off the file" "$path"
+  inventory_error "$path holds a test that its build line leaves out under testhooks, with which Bazel builds every test of the module, so no target runs it without that tag: test the production binary in dispatch_production_build_test, or take !testhooks off the file" "$path"
 done < "$scratch/needs-testhooks-off"
 
 if [ "$missing" -gt 0 ]; then

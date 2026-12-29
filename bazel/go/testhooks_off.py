@@ -1,8 +1,9 @@
-"""Names the Go files with a test that no build with testhooks compiles.
+"""Names the Go files with a test that testhooks takes out of a build.
 
 Usage: testhooks_off.py < <paths, one a line>. Bazel builds each Go test of a package that
-//packages/envoy:test_tags.bzl names with testhooks, so a test whose build line refuses that tag,
-under any choice of the line's other names, runs in no target. It prints the path of each.
+//packages/envoy:test_tags.bzl names with testhooks. So where a build line takes a test in without
+that tag and leaves it out with it, for one choice of the line's other names, no target runs the test
+in that build. It prints the path of each such file.
 """
 
 import itertools
@@ -10,7 +11,9 @@ import re
 import sys
 from pathlib import Path
 
-from vet_tag_matrix import _names, constraint, evaluate
+# The inventory runs under PYTHONSAFEPATH, which leaves this directory out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from vet_tag_matrix import constraint, names_of  # noqa: E402
 
 TAG = "testhooks"
 TEST = re.compile(r"^func (Test|Benchmark|Example|Fuzz)", re.M)
@@ -21,29 +24,27 @@ def takes_the_tag(path: str) -> bool:
     return path.startswith("packages/envoy/") and not path.startswith("packages/envoy/infra/")
 
 
-def _free(tree, names: dict):
-    """tree with each name but TAG as a plain tag, so that evaluate leaves it to the choice: a race
-    build or another platform can leave the test out too."""
-    if tree[0] == "const":
-        return tree
-    if tree[0] == "name":
-        return ("name", tree[1] if tree[1] == TAG else names[tree[1]])
-    return (tree[0], *(_free(part, names) for part in tree[1:]))
+def _holds(tree, on: set) -> bool:
+    """Whether a build with the names on takes the line in. Each name is free, race and the platforms
+    too: a race build or another platform can lose the test as well."""
+    kind, *parts = tree
+    if kind == "const":
+        return parts[0]
+    if kind == "name":
+        return parts[0] in on
+    if kind == "not":
+        return not _holds(parts[0], on)
+    return (all if kind == "and" else any)(_holds(part, on) for part in parts)
 
 
 def left_out(path: Path) -> bool:
     tree = constraint(path)
-    found = set(_names(tree))
-    if TAG not in found or not TEST.search(path.read_text(encoding="utf-8")):
+    others = set(names_of(tree))
+    if TAG not in others or not TEST.search(path.read_text(encoding="utf-8")):
         return False
-    names = {name: f"free{at}" for at, name in enumerate(sorted(found - {TAG}))}
-    free = _free(tree, names)
-    for size in range(len(names) + 1):
-        for chosen in map(set, itertools.combinations(names.values(), size)):
-            without, given = (evaluate(free, on, "linux", "amd64", 1) for on in (chosen, chosen | {TAG}))
-            if without and not given:
-                return True
-    return False
+    others.remove(TAG)
+    choices = itertools.chain.from_iterable(itertools.combinations(sorted(others), size) for size in range(len(others) + 1))
+    return any(_holds(tree, set(on)) and not _holds(tree, {TAG, *on}) for on in choices)
 
 
 if __name__ == "__main__":
