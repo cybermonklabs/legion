@@ -83,7 +83,6 @@ of its own (each wrapper names the inner in its args).
 wrapper.sh runs every public Go test's cases and checks its target-local caps.
 """
 
-load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
     _go_test = "go_test",
@@ -640,76 +639,4 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         tags = [] if standalone else ["ci-inner"],
         testonly = True,
         visibility = visibility,
-    )
-
-def _vet_each_tag_set(goos, goarch, tool):
-    """The lines that end a vet's bash script, run in the module whose root is this package: a go
-    vet of the module, with the vet tool at `tool` run through go-vet-tool.sh, for each tag set
-    go_build_tags.py prints for goos and goarch, each set printed before its vet. goos, goarch and
-    tool are shell text, tool inside double quotes. Every set is vetted before the script fails, so
-    one run's log holds the findings of each."""
-    root = "../" * (native.package_name().count("/") + 1)
-    return [
-        "sets=$$(python3 %sbazel/go/go_build_tags.py . %s %s)" % (root, goos, goarch),
-        "status=0",
-        "while IFS= read -r flag; do",
-        "  echo \"Vetting for %s/%s with $$flag\"" % (goos, goarch),
-        "  GOOS=%s GOARCH=%s GO_VET_TOOL=\"%s\" go vet -vettool=%sbazel/go/go-vet-tool.sh \"$$flag\" ./... || status=1" % (goos, goarch, tool, root),
-        "done <<< \"$$sets\"",
-        "exit \"$$status\"",
-    ]
-
-def go_code_rules_vet(name, command, tags = []):
-    """The code-rule vet of the Go module whose root is this package.
-
-    The test builds the module's cmd/code-rules, the multichecker of every analyzer of
-    internal/lint, prints its analyzers (`code-rules help`), and runs GOOS=linux
-    go vet -vettool=<it> <flag> ./... in the module for each flag go_build_tags.py
-    prints for linux and the machine's GOARCH, in _vet_each_tag_set's loop. A finding is a line
-    `<file>:<line>:<column>: <analyzer>: <detail>` and fails go vet, so the test.
-
-    It runs `command`, bazel/sh/checkout.sh in the tree of its declared files (source_tree), with
-    the declared go and module proxy (bazel/tools/defs.bzl), in the sandbox, as go_vet_linux runs,
-    so Bazel reuses a result until a file of the module, go_build_tags.py or go-vet-tool.sh
-    changes. The go tool gives go a GOCACHE under the test's own TEST_TMPDIR, so the vet starts
-    from an empty build cache, as it must: a vet result's cache key holds only the files the build
-    compiles, and some analyzers also read the files it leaves out (pass.IgnoredFiles; each says so
-    in its doc), so a cache an earlier tree warmed would reuse a package's result after a change to
-    one of those. The sets share that one cache, and code-rules runs through
-    go-vet-tool.sh, which keeps the multichecker's -tags flag out of each package's
-    vet key (that script says why), so a package two sets build alike is compiled and vetted once.
-    The vet's cgo compiles (pg_query_go, which cmd/code-rules and the module link) use the runner's
-    C compiler, as go_vet_linux's do.
-
-    Args:
-      name: the test's name.
-      command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work
-        and //:bazel_pins.
-      tags: the test's tags.
-    """
-    directory = native.package_name()
-    with_tools_test(
-        name = name,
-        timeout = "long",
-        args = ["--in", directory, "--"] + [shell.quote(word) for word in [
-            "bash",
-            "-c",
-            "\n".join([
-                "set -euo pipefail",
-                "tool=$$TEST_TMPDIR/code-rules",
-                "go build -o \"$$tool\" ./cmd/code-rules",
-                "\"$$tool\" help",
-                "arch=$$(go env GOARCH)",
-            ] + _vet_each_tag_set("linux", "$$arch", "$$tool")),
-        ]],
-        data = [
-            "//bazel/go:go-vet-tool.sh",
-            "//bazel/go:go_build_tags.py",
-        ],
-        tags = tags,
-        test = command,
-        tools = [
-            "go",
-            "source_tree",
-        ],
     )
