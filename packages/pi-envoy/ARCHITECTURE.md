@@ -57,7 +57,8 @@ claude-envoy is the same design for Claude Code.
   The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
 
 - A Stop also reaches a person's message that waits for the session's records or for a read of Dispatch, so each step after such a wait checks again that no Stop ended the message.
-  It names a message as withdrawn only once the records hold the withdrawal, since the message could otherwise come back and show (`README.md`, "Stop a turn from Dispatch").
+  It names a message as withdrawn only once the records hold the withdrawal of its newest attempt, the one that Dispatch marks as not run, since the message could otherwise come back and show (`README.md`, "Stop a turn from Dispatch").
+  Oh My Pi's queue knows a message and not its attempts, so an attempt that a Stop withdrew leaves the turns that are found by message, and waits on its own until its person is told.
   Only the row of a turn that Oh My Pi was given and no longer queues can show what became of it at a Stop, so the person is told that its outcome is not known only where the journal holds no such row.
   It names at most `AGENT_STREAM_LIMITS.withdrawnMessages` messages, since Dispatch refuses the whole answer where the list is longer.
 

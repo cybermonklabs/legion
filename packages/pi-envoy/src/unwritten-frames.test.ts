@@ -817,7 +817,7 @@ describe("a person's turn withdrawn by Stop", () => {
     const { claim, became } = notingClaim();
     expect(await frames.withdrawUnhanded("m-1", turnOf(frameOf(1), claim), REASON)).toBe(true);
 
-    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(frames.typedTurns("s1").size).toBe(0);
     expect(withdrawn).toEqual([["s1", "m-1"]]);
     expect(became).toEqual(["withdrawn"]);
     state.matched = "m-1";
@@ -871,7 +871,7 @@ describe("a person's turn withdrawn by Stop", () => {
     frames.turnSubmitted("m-1");
     frames.runAborted();
     frames.handBackWithdrawn();
-    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(frames.typedTurns("s1").size).toBe(0);
     expect(withdrawn).toEqual([["s1", "m-1"]]);
     expect(became).toEqual(["released"]);
   });
@@ -892,7 +892,7 @@ describe("a person's turn withdrawn by Stop", () => {
     frames.handBackWithdrawn();
     frames.releaseOtherSessions("s2");
 
-    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(frames.typedTurns("s1").size).toBe(0);
     expect(became).toEqual(["withdrawn"]);
   });
 
@@ -926,9 +926,12 @@ describe("a person's turn withdrawn by Stop", () => {
       delivering("m-7", { resource: "message" })
     );
 
-    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
-    expect(frames.typedTurns("s2")).toEqual(["m-2"]);
-    expect(frames.typedTurns("unknown")).toEqual([]);
+    expect([...frames.typedTurns("s1")]).toEqual([
+      ["m-1", 1],
+      ["m-4", 1],
+    ]);
+    expect([...frames.typedTurns("s2").keys()]).toEqual(["m-2"]);
+    expect(frames.typedTurns("unknown").size).toBe(0);
     expect(frames.waitsOnCard(card)).toBe(true);
   });
 });
@@ -988,6 +991,90 @@ describe("a person's turn a Stop found neither queued nor written", () => {
 
     expect(became).toEqual(["conversation"]);
     expect(told).toEqual([]);
+  });
+});
+
+describe("two attempts of one message under one Stop", () => {
+  const tellingRefused = async (first: "withdrawn" | "unplaced") => {
+    const held = harness();
+    const { frames, state } = held;
+    const unsaved = Promise.withResolvers<boolean>().promise;
+    const attempts = [
+      notingClaim(first === "withdrawn" ? unsaved : true),
+      notingClaim(unsaved),
+    ] as const;
+    state.refuseTell = true;
+    frames.awaitTurn("m-1", turnOf(frameOf(1), attempts[0].claim));
+    frames.turnSubmitted("m-1");
+    if (first === "unplaced") frames.turnStopped("m-1");
+    await Promise.all([
+      first === "withdrawn" ? frames.turnWithdrawn("m-1", REASON) : undefined,
+      frames.withdrawUnhanded("m-1", turnOf(frameOf(2), attempts[1].claim), REASON),
+    ]);
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    await settled();
+    return { ...held, attempts };
+  };
+
+  test.each(["withdrawn", "unplaced"] as const)(
+    "are both told once Dispatch answers, the first one %s",
+    async (first) => {
+      const { frames, state, told, attempts } = await tellingRefused(first);
+      state.refuseTell = false;
+      frames.handBackWithdrawn();
+      frames.handBackWithdrawn();
+      await settled();
+
+      expect(told.toSorted()).toEqual(["event-1", "event-2"]);
+      expect(attempts.map(({ became }) => became.at(-1))).toEqual([
+        "stop-not-known",
+        "stop-not-known",
+      ]);
+    }
+  );
+
+  test("keep their own ends when the host writes the first and the other was withdrawn", async () => {
+    const { frames, state, told, written, attempts } = await tellingRefused("unplaced");
+    state.matched = "m-1";
+    await frames.written({ role: "user", tag: "m-1" });
+    state.refuseTell = false;
+    frames.handBackWithdrawn();
+    await settled();
+
+    expect(written).toEqual([frameOf(1)]);
+    expect(told).toEqual(["event-2"]);
+    expect(attempts.map(({ became }) => became.at(-1))).toEqual(["conversation", "stop-not-known"]);
+  });
+
+  test("leave its line to a Retry that Dispatch let the session take meanwhile", async () => {
+    const { frames, state, told, written, attempts } = await tellingRefused("withdrawn");
+    const taken = notingClaim();
+    frames.awaitTurn("m-1", turnOf(frameOf(3), taken.claim));
+    state.matched = "m-1";
+    await frames.written({ role: "user", tag: "m-1" });
+    state.refuseTell = false;
+    frames.handBackWithdrawn();
+    await settled();
+
+    expect(written).toEqual([frameOf(3)]);
+    expect(taken.became).toEqual(["conversation"]);
+    expect(told.toSorted()).toEqual(["event-1", "event-2"]);
+    expect(attempts.map(({ became }) => became.at(-1))).toEqual([
+      "stop-not-known",
+      "stop-not-known",
+    ]);
+  });
+
+  test("are both released when the session changes before Dispatch answers", async () => {
+    const { frames, state, attempts } = await tellingRefused("withdrawn");
+    state.session = "s2";
+    frames.releaseOtherSessions("s2");
+    state.refuseTell = false;
+    frames.handBackWithdrawn();
+    await settled();
+
+    expect(attempts.map(({ became }) => became.at(-1))).toEqual(["released", "released"]);
   });
 });
 

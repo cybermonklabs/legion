@@ -333,6 +333,7 @@ export interface RecordedHostOptions {
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
   readonly sendUserInput?: PiApi["sendUserInput"];
+  readonly serverAheadMs?: number;
 }
 
 interface QueuedInput {
@@ -373,7 +374,7 @@ export async function bootRecordedHost(
     readonly topics: readonly string[];
     readonly confirmedGap: unknown;
   }[] = [];
-  globalThis.fetch = standInFetch(async (input, init) => {
+  const answerCall: Parameters<typeof standInFetch>[0] = async (input, init) => {
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
     if (answered !== undefined) return answered;
@@ -418,6 +419,14 @@ export async function bootRecordedHost(
         : response({ role: id, holder, last_seen: Date.now(), state: "live" });
     }
     return response({});
+  };
+  globalThis.fetch = standInFetch(async (input, init) => {
+    const answered = await answerCall(input, init);
+    const { serverAheadMs } = options;
+    if (serverAheadMs !== undefined) {
+      answered.headers.set("Date", new Date(Date.now() + serverAheadMs).toUTCString());
+    }
+    return answered;
   });
 
   const { default: envoyExtension }: EnvoyModule = await import(

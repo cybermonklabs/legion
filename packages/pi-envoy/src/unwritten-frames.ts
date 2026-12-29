@@ -47,7 +47,12 @@ export interface HandedTurn extends Unwritten {
 
 interface UnwrittenTurn extends HandedTurn {
   handedAt: number | undefined;
-  stopped: "unplaced" | "withdrawn" | undefined;
+  stopped: boolean;
+}
+
+interface WithdrawnTurn extends HandedTurn {
+  readonly messageID: string;
+  readonly withdrawnAt: number;
 }
 
 interface HeldNotice extends HeldReplayNotice {
@@ -91,6 +96,7 @@ export class UnwrittenFrames {
   readonly #host: UnwrittenFramesHost;
   #cards: UnwrittenCard[] = [];
   readonly #turns = new Map<string, UnwrittenTurn>();
+  readonly #untold = new Set<WithdrawnTurn>();
   #notices: HeldNotice[] = [];
   readonly #handedNotices = new Set<string>();
   readonly #unwrittenNotices = new Set<string>();
@@ -182,16 +188,18 @@ export class UnwrittenFrames {
     this.#turns.set(messageID, {
       ...turn,
       handedAt: turn.via === "text" ? this.#moments : undefined,
-      stopped: undefined,
+      stopped: false,
     });
   }
 
-  typedTurns(sessionID: string): string[] {
-    const turns: string[] = [];
+  typedTurns(sessionID: string): ReadonlyMap<string, number> {
+    const attempts = new Map<string, number>();
     for (const [messageID, turn] of this.#turns) {
-      if (turn.via === "typed" && turn.sessionID === sessionID) turns.push(messageID);
+      if (turn.via === "typed" && turn.sessionID === sessionID) {
+        attempts.set(messageID, turn.delivery.attempt);
+      }
     }
-    return turns;
+    return attempts;
   }
 
   turnSubmitted(messageID: string): void {
@@ -201,7 +209,7 @@ export class UnwrittenFrames {
 
   turnStopped(messageID: string): void {
     const turn = this.#turns.get(messageID);
-    if (turn !== undefined) turn.stopped ??= "unplaced";
+    if (turn !== undefined) turn.stopped = true;
   }
 
   async turnEnded(messageID: string, outcome: HandledOutcome): Promise<void> {
@@ -224,7 +232,7 @@ export class UnwrittenFrames {
     ]).finally(() => clearTimeout(timer));
     if (saved !== undefined) return saved;
     turn.claim.reopen();
-    this.#tellStopped(messageID, { ...turn, handedAt: this.#moments, stopped: "withdrawn" });
+    this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments });
     return false;
   }
 
@@ -291,8 +299,11 @@ export class UnwrittenFrames {
       if (turn.sessionID !== sessionID || turn.handedAt === undefined || turn.handedAt >= since) {
         continue;
       }
-      if (turn.stopped !== undefined) this.#tellStopped(messageID, turn);
+      if (turn.stopped) this.#tellUnplaced(messageID, turn);
       else this.releaseTurn(messageID);
+    }
+    for (const turn of this.#untold) {
+      if (turn.sessionID === sessionID && turn.withdrawnAt < since) this.#tellWithdrawn(turn);
     }
   }
 
@@ -301,9 +312,13 @@ export class UnwrittenFrames {
       frame.sessionID !== sessionID && !("taken" in frame && frame.taken);
     const cards = this.#cards.filter(leaves);
     const turns = [...this.#turns].filter(([, turn]) => leaves(turn));
+    const withdrawn = [...this.#untold].filter(leaves);
     this.#cards = this.#cards.filter((card) => !leaves(card));
     for (const [messageID] of turns) this.#turns.delete(messageID);
-    for (const { claim } of [...cards, ...turns.map(([, turn]) => turn)]) claim.release();
+    for (const turn of withdrawn) this.#untold.delete(turn);
+    for (const { claim } of [...cards, ...turns.map(([, turn]) => turn), ...withdrawn]) {
+      claim.release();
+    }
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
   }
 
@@ -372,15 +387,24 @@ export class UnwrittenFrames {
     );
   }
 
-  #tellStopped(messageID: string, turn: UnwrittenTurn): void {
+  #tellUnplaced(messageID: string, turn: UnwrittenTurn): void {
     this.#turns.delete(messageID);
-    void this.#host.tellStopped(turn, turn.stopped === "withdrawn").then(
+    this.#tellStopped(messageID, turn, false, () => this.#turns.set(messageID, turn));
+  }
+
+  #tellWithdrawn(turn: WithdrawnTurn): void {
+    this.#untold.delete(turn);
+    this.#tellStopped(turn.messageID, turn, true, () => this.#untold.add(turn));
+  }
+
+  #tellStopped(messageID: string, turn: HandedTurn, withdrawn: boolean, keep: () => void): void {
+    void this.#host.tellStopped(turn, withdrawn).then(
       (outcome) => {
         this.#host.turnWithdrawn(turn.sessionID, messageID);
         void turn.claim.settle(outcome);
       },
       (error: unknown) => {
-        if (this.#host.sessionID() === turn.sessionID) this.#turns.set(messageID, turn);
+        if (this.#host.sessionID() === turn.sessionID) keep();
         else turn.claim.release();
         this.#host.tellStoppedFailed(messageID, error);
       }

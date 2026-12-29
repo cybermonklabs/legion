@@ -361,7 +361,8 @@ is told that it was not run. A command that already runs goes on.
 A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is not withdrawn,
 since Stop cannot know yet whether Dispatch accepts it. If Dispatch accepts it, it reaches the
 host after the stop, and the stopped answer does not name it.
-The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
+The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**. Dispatch
+marks the newest attempt of a named message, so a message with a Retry is named by that attempt alone.
 Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records each withdrawn frame as a `withdrawn`
 completion in a private `envoy-host-record` transcript entry before answering Stop, so it does not
@@ -385,7 +386,8 @@ Dispatch, or the comment where a direct post is one (`@legion/pi-shared/stop-tol
 
 - before it goes on with an attempt that its records say was begun here and that has no completion;
 - after Dispatch refuses an accept because the attempt failed, because a later attempt took its
-  place, or because an attempt of the message was accepted before.
+  place, or because an attempt of the message was accepted before, and after an accept without an
+  answer, where the message came again or the session was stopped after Dispatch made it.
 
 If Dispatch shows the withdrawal or the notice, the message neither runs nor shows, and the records
 then hold what the person was told. While Dispatch does not answer that read, the message goes back
