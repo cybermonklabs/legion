@@ -168,11 +168,11 @@ func (state *startupState) deliveryGitHubReader() *githubapp.Client {
 	return nil
 }
 
-func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {
+func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, directory dispatchenvoy.Directory) delivery.PullRequestCloses {
 	if !boot.ClosePullRequests {
 		return nil
 	}
-	return prclose.New(pool, github, broker, attributor, envoyClient)
+	return prclose.New(pool, github, broker, attributor, directory)
 }
 
 func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {

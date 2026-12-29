@@ -47,7 +47,7 @@ type rulesRig struct {
 	ctx    context.Context
 	pool   *store.Pool
 	broker *events.Broker
-	envoy  *envoy.Client
+	envoy  envoy.Directory
 	client *githubapp.Client
 	github *rulesGitHub
 	now    time.Time
