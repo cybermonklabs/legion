@@ -1,0 +1,15 @@
+--- a/packages/pi-envoy/extensions/envoy.ts	2026-12-29 21:20:33.058627334 +0000
++++ b/packages/pi-envoy/extensions/envoy.ts	2026-12-29 21:20:33.287627308 +0000
+@@ -6975,9 +6975,10 @@
+                 },
+                 WITHDRAWN_UNHANDED
+               );
++        const met = input ?? unwritten.turnStopped(messageID);
+         const recorded =
+-          input?.mayBeRepeat && owner !== undefined
+-            ? within(saveStop(owner, input, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop")
++          met?.mayBeRepeat && owner !== undefined
++            ? within(saveStop(owner, met, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop")
+                 .catch(() => undefined)
+                 .then(record)
+             : record();
