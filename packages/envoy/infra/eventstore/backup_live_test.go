@@ -208,14 +208,14 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			bucket.copyObject(names[2], run.seeded[len(run.seeded)-1])
 		}
 		bucket.setLaterPage(run.prefix, page)
-		cmd := backupCommand(t, script, source, client, endpoint+strings.TrimPrefix(run.prefix, backupPrefix), bucket.URL, run.prefix, 1)
+		cmd := backupCommand(t, script, source, client, endpoint+strings.TrimPrefix(run.prefix, backupPrefix), bucket.URL, run.prefix, 1+i/3)
 		running.Go(func() { run.out, run.err = runBackup(t, cmd) })
 		runs = append(runs, run)
 	}
 	running.Wait()
 	for _, run := range runs {
 		require.Error(t, run.err, "a later page %q fails the run: %s", run.page, run.out)
-		require.NotContains(t, run.out, "DELETE", "the run deletes nothing, though the first page lists more backups than it keeps")
+		require.NotContains(t, run.out, "DELETE", "the run deletes nothing, whether the first page lists more backups than it keeps or just as many")
 		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return !strings.HasPrefix(n, run.prefix) || slices.Contains(run.seeded, n) })
 		require.Len(t, made, 1, "the run wrote its backup before it read the listing")
 	}
@@ -289,7 +289,7 @@ func claimKeeperHosts(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(release)
-	require.NoError(t, eventstoretest.KeeperPortsFree())
+	require.NoError(t, eventstoretest.PortsFree(0, 1, 2))
 }
 
 func afterTheSecondOf(t *testing.T, name string) {

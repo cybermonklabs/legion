@@ -217,7 +217,9 @@ func KeeperCommand(binary, dir string, id int) *exec.Cmd {
 // ClaimKeeperHosts claims KeeperHosts in dir, the loopback claims of the machine's tests
 // (testport.ClaimDir), for owner, a process ID. While another live process holds one of them it
 // waits, telling waiting once which process it waits for, and it fails naming that process when
-// ctx ends first. release gives back the claims it made.
+// ctx ends first. It reads a claim file only once testport.ClaimFrom has refused the address as
+// held, so never in a folder ClaimFrom refuses: in another user's folder that file could be a pipe
+// that never ends. release gives back the claims it made.
 func ClaimKeeperHosts(ctx context.Context, dir string, owner int, waiting func(host string, holder int)) (release func(), err error) {
 	var claimed []string
 	release = func() {
@@ -234,7 +236,10 @@ func ClaimKeeperHosts(ctx context.Context, dir string, owner int, waiting func(h
 			if err == nil {
 				break
 			}
-			holder := holderOf(dir, host)
+			holder := 0
+			if strings.Contains(err.Error(), "a live process held each one drawn") {
+				holder = holderOf(dir, host)
+			}
 			if holder == 0 {
 				if unheld++; unheld > 1 {
 					release()
@@ -259,19 +264,32 @@ func ClaimKeeperHosts(ctx context.Context, dir string, owner int, waiting func(h
 	return release, nil
 }
 
-// KeeperPortsFree fails when a process listens at a Keeper port of KeeperHosts, which the claim
-// does not see: a server of a run whose process was killed outlives its claim where the kernel does
-// not kill it with its parent (dieWithParent).
-func KeeperPortsFree() error {
+// PortsFree fails, naming the address, when a process listens at a Keeper port of KeeperHosts or at
+// the HTTP or native port of the server at one of offsets. A run calls it before it starts a server:
+// a process already at a server's port would answer the run's /ping and take its statements. It
+// binds each server's port on every address as well as at 127.0.0.1, because gVisor lets 127.0.0.1
+// be bound while another process listens on every address. The claim does not see a Keeper's port: a
+// server of a run whose process was killed outlives its claim where the kernel does not kill it with
+// its parent (dieWithParent).
+func PortsFree(offsets ...int) error {
+	var addresses []string
 	for _, host := range KeeperHosts {
 		for _, port := range []int{eventstore.KeeperPort, eventstore.KeeperRaftPort} {
-			address := net.JoinHostPort(host, strconv.Itoa(port))
-			listener, err := net.Listen("tcp", address)
-			if err != nil {
-				return fmt.Errorf("a process this run did not start listens at the Keeper address %s, which this run claimed (a server of a run that was killed?): %w", address, err)
-			}
-			_ = listener.Close()
+			addresses = append(addresses, net.JoinHostPort(host, strconv.Itoa(port)))
 		}
+	}
+	for _, offset := range offsets {
+		for _, port := range []int{eventstore.HTTPPort, eventstore.NativePort} {
+			number := strconv.Itoa(port + offset)
+			addresses = append(addresses, net.JoinHostPort("127.0.0.1", number), net.JoinHostPort("", number))
+		}
+	}
+	for _, address := range addresses {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			return fmt.Errorf("a process this run did not start listens at %s, a port of this run's servers (a server of a run that was killed, or another ClickHouse?): %w", address, err)
+		}
+		_ = listener.Close()
 	}
 	return nil
 }
@@ -538,7 +556,8 @@ func Build(ctx context.Context, binary, root string, forArchive bool) (Applied, 
 		return applied, err
 	}
 	defer release()
-	if err := KeeperPortsFree(); err != nil {
+	source, writer := SourceFiles("", ""), ReplicaFiles(1, "", "")
+	if err := PortsFree(source.Offset, writer.Offset); err != nil {
 		return applied, err
 	}
 	var started []*process
@@ -575,7 +594,6 @@ func Build(ctx context.Context, binary, root string, forArchive bool) (Applied, 
 		}
 		return p, execAsDefault(ctx, files.URL(), CreateDatabase)
 	}
-	source := SourceFiles("", "")
 	sourceProcess, err := startServer(filepath.Join(root, SourceDir), source)
 	if err != nil {
 		return applied, err
@@ -591,7 +609,6 @@ func Build(ctx context.Context, binary, root string, forArchive bool) (Applied, 
 	if foreign != nil {
 		return applied, foreign
 	}
-	writer := ReplicaFiles(1, "", "")
 	writerProcess, err := startServer(filepath.Join(root, ReplicaDir(1)), writer)
 	if err != nil {
 		return applied, err
