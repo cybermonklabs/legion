@@ -26,6 +26,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import {
   DELIVERY_ACCEPT_WINDOW_MS,
+  DELIVERY_DUPLICATE_WINDOW_MS,
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
 } from "@legion/contracts/dispatch-api-constants";
@@ -319,7 +320,8 @@ function answer(
   socket: FakeLiveSocket,
   frames: readonly AgentStreamFrame[],
   session = SESSION,
-  responding = true
+  responding = true,
+  earlier: string | null = null
 ): void {
   const sub = agentSubscription(socket, session);
   act(() => {
@@ -329,7 +331,7 @@ function answer(
         type: "agent",
         sub,
         event: "replay",
-        data: { earlier: null, frames, session_id: session, v: 1 },
+        data: { earlier, frames, session_id: session, v: 1 },
       });
     }
   });
@@ -3331,13 +3333,19 @@ test("a card takes a stored Send after the moved reply, once at the card positio
   expect(screen.queryByTestId("agent-message-event")).toBeNull();
 });
 
-function reloadWith(view: QueryClient, frames: readonly AgentStreamFrame[]): void {
+function reloadWith(
+  view: QueryClient,
+  frames: readonly AgentStreamFrame[],
+  { earlier = null, responding = true }: { earlier?: string | null; responding?: boolean } = {}
+): QueryClient {
   cleanup();
   liveSocketFor(view).close();
-  renderPage(newClient(), SESSION);
+  const reloaded = newClient();
+  renderPage(reloaded, SESSION);
   const socket = sockets.latest();
   act(() => socket.open());
-  answer(socket, frames);
+  answer(socket, frames, SESSION, responding, earlier);
+  return reloaded;
 }
 
 type AttemptFields = Partial<NonNullable<Message["deliveries"]>[number]>;
@@ -3572,7 +3580,8 @@ const QUEUED_SEND =
 const ACCEPTED_SEND = "Accepted by this session (Send), not yet confirmed in its conversation";
 const SEND_AGAIN_RUNS_TWICE = "Sending it again may run it twice.";
 const ACCEPTED_FIELDS = { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT } as const;
-const UNKNOWN_READ = `Dispatch does not know whether the agent read this message. ${SEND_AGAIN_RUNS_TWICE}`;
+const UNKNOWN_READ_ONLY = "Dispatch does not know whether the agent read this message.";
+const UNKNOWN_READ = `${UNKNOWN_READ_ONLY} ${SEND_AGAIN_RUNS_TWICE}`;
 const CLOSED_BEFORE_SEEN = `The session reported that it closed before the agent saw this message. ${SEND_AGAIN_RUNS_TWICE}`;
 
 test("a Send whose attempt waits for a stopped session says it is queued once the session is not listed, live and after a reload", async () => {
@@ -3581,6 +3590,8 @@ test("a Send whose attempt waits for a stopped session says it is queued once th
     state: "queued",
   });
   await view.storeThread([read], stored + 1_000);
+  view.frame(assistantFrame(2, stored + 2_000, "Written while the Send waits"));
+  await screen.findByText("Written while the Send waits");
   expect(within(row).queryByText(QUEUED_SEND)).not.toBeInTheDocument();
 
   await nextRegistryRead(view, []);
@@ -3590,6 +3601,26 @@ test("a Send whose attempt waits for a stopped session says it is queued once th
 
   reloadWith(view, [history]);
   expect(await screen.findByText(QUEUED_SEND)).toBeInTheDocument();
+});
+
+test("a queued Send's line goes when Dispatch's 72-hour window for it ends, with nothing else redrawing the view", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const opened = new Date(storedAt + 6_000 - DELIVERY_DUPLICATE_WINDOW_MS).toISOString();
+  const { read, row, stored, view } = await steerBeforeLater("ending-queue", body, {
+    created_at: opened,
+    state: "queued",
+  });
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    await nextRegistryRead(view, []);
+    await tick(0);
+    expect(within(row).getByText(QUEUED_SEND)).toBeInTheDocument();
+    await jump(4_000);
+    expect(within(row).getByText(QUEUED_SEND)).toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).queryByText(QUEUED_SEND)).not.toBeInTheDocument();
+  });
 });
 
 test("a Send its session accepted says it is not yet confirmed until a row of the conversation carries it", async () => {
@@ -3614,6 +3645,19 @@ test("a row that carries a Send's id in other words ends the Send's accepted lin
   view.frame(userFrame(2, stored + 2_000, "The session's own words for it", id));
   await screen.findByText("The session's own words for it");
   await waitFor(() => expect(accepted).not.toBeInTheDocument());
+  expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test("after a reload, a row that carries a Send's id in other words still ends the Send's accepted line", async () => {
+  const id = "carried-reload";
+  const body = "Start an agent on the cache costs";
+  const { history, row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  await within(row).findByText(ACCEPTED_SEND);
+
+  reloadWith(view, [history, userFrame(2, stored + 2_000, "The session's own words for it", id)]);
+  await screen.findByText("The session's own words for it");
+  await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
+  expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
 });
 
 test("a Send its session accepted and then refused shows the session's answer, not the accept", async () => {
@@ -3641,7 +3685,7 @@ test("an accepted Send claims nothing about the agent's read while the live list
   expect(within(row).queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
 });
 
-test("a page that did not watch an accepted Send since it was sent claims nothing about its accept while its session is listed", async () => {
+test("a page that did not send an accepted Send says it is not yet confirmed while its loaded rows reach back past the Send", async () => {
   const id = "unwatched-send";
   const body = "Start an agent on the cache costs";
   const { history, row, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
@@ -3649,11 +3693,28 @@ test("a page that did not watch an accepted Send since it was sent claims nothin
 
   reloadWith(view, [history]);
   await waitFor(() => expect(drawnTurns()).toEqual([history.message.id, `dispatch:${id}`]));
-  expect(screen.getByText(body)).toBeInTheDocument();
-  expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+  expect(await screen.findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
 });
 
-test("any page says Dispatch does not know whether the agent read an accepted Send once its session is not listed", async () => {
+test("a page whose loaded rows start after an accepted Send was stored claims nothing about its accept, and once its session is not listed says only that Dispatch does not know whether the agent read it", async () => {
+  const id = "rows-after-send";
+  const body = "Start an agent on the cache costs";
+  const { later, row, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  await within(row).findByText(ACCEPTED_SEND);
+
+  const reloaded = reloadWith(view, [later], { earlier: `before:u${later.message.at}` });
+  await screen.findByText("Written after the Send was stored");
+  await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
+  expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+
+  await nextRegistryRead(reloaded, []);
+  expect(await screen.findByText(UNKNOWN_READ_ONLY)).toBeInTheDocument();
+  expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+});
+
+test("a page whose loaded rows reach back past an accepted Send says Dispatch does not know whether the agent read it once its session is not listed, with Send again", async () => {
   const id = "unwatched-unknown";
   const body = "Start an agent on the cache costs";
   const { history, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
@@ -3662,6 +3723,19 @@ test("any page says Dispatch does not know whether the agent read an accepted Se
   reloadWith(view, [history]);
   expect(await screen.findByText(UNKNOWN_READ)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+});
+
+test("an ended session's accepted Send, on a page with no replay, says only that Dispatch does not know whether the agent read it", async () => {
+  const id = "ended-no-replay";
+  const body = "Start an agent on the cache costs";
+  const { view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+
+  await nextRegistryRead(view, []);
+  reloadWith(view, [], { responding: false });
+  expect(await screen.findByText(UNKNOWN_READ_ONLY)).toBeInTheDocument();
+  expect(screen.getByText(body)).toBeInTheDocument();
+  expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
 });
 
 test("a Send its session accepted, once the session leaves the live list with nothing stored, says Dispatch does not know whether the agent read it and Send again posts a new message", async () => {

@@ -499,15 +499,19 @@ If a different row holds focus, it keeps focus.
   message in the current **Send as** mode.
 
 - A message that waits for a stopped session reads **Queued**: the session gets it if it runs again within 72 hours.
-  The line shows while the session is not in the live session list, and for 72 hours after Dispatch tried to deliver the message.
-  A message kept for a role that no session holds reads **Kept for** that role instead.
+  The line shows only once the live session list has been read and does not hold the session, and only until 72 hours after Dispatch tried to deliver the message.
+  A message kept for a role that no session holds reads **Kept for** that role instead, until one hour after Dispatch tried to deliver it.
 
-- In the page that sent it, a message the session accepted as its own turn reads that the session accepted it and that it is not yet confirmed in its conversation.
-  Another page, or this page after a reload, does not show this line, since the rows that carry the message may not be loaded there.
-  If the session is no longer in the live session list, any page says that Dispatch does not know whether the agent read the message, with **Send again**, since sending it again may run it twice.
+- A message the session accepted as its own turn reads that the session accepted it and that it is not yet confirmed in its conversation.
+  The page that sent it shows this line.
+  Another page shows it only while the conversation is live there and the rows it has loaded reach back to a minute before Dispatch stored the message, so that a row that carries the message would be loaded.
+  The same rule holds for the page that sent it after a reload, or after you left the conversation for more than 30 seconds.
+  If the session is no longer in the live session list, the line says that Dispatch does not know whether the agent read the message.
+  On a page that would show the accepted line, it adds that sending it again may run it twice, with **Send again**.
   If the session accepted the message and then answered with an error, the line shows that answer.
-  If the session reported that it closed before the agent saw the message, and the session is no longer in the live session list, the line says so, with the same warning and **Send again**.
+  If the session reported that it closed before the agent saw the message, and the session is no longer in the live session list, the line says so, with the same warning and **Send again** on the same pages.
   Each of these lines goes once a row of the conversation carries the message.
+
 - Each message you sent that Dispatch has not made yet shows as its own turn at the end of the
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or
   stopped one shows the reason with **Retry** and **Discard**. Once Dispatch makes it, the stored

@@ -34,6 +34,7 @@ import {
   pageNeedsReplay,
   pauseHistory,
   rejectHistoryPage,
+  rowsSince,
 } from "./agent-history";
 import {
   type AgentConversation,
@@ -85,6 +86,7 @@ export interface AgentStreamState {
   readonly hasReplayOrCommands: boolean;
   readonly responding: boolean | undefined;
   readonly history: AgentHistoryView;
+  readonly rowsSince: number | undefined;
 }
 
 interface Heard {
@@ -535,6 +537,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     replayedIds,
     replays,
     responding: heard.responding,
+    rowsSince: status === "live" ? rowsSince(history, heard.conversation.messages) : undefined,
     status,
   };
 }
