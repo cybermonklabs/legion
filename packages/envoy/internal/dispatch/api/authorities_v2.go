@@ -11,13 +11,10 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type sessionAddressing interface {
-	sessionsAddressed(path pathValues) []string
-}
-
-var sessionAddressingType = reflect.TypeFor[sessionAddressing]()
+var sessionAddressingType = reflect.TypeFor[routing.SessionAddressing]()
 
 func bodyTypes(body requestBody) []reflect.Type {
 	var types []reflect.Type
@@ -30,10 +27,19 @@ func bodyTypes(body requestBody) []reflect.Type {
 }
 
 func addressesSessions(body requestBody) bool {
-	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return typ.Implements(sessionAddressingType) })
+	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return reflect.PointerTo(typ).Implements(sessionAddressingType) })
 }
 
-// is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
+// sessionsAddressedBy asks a pointer to body, so that it finds the method of either receiver.
+func sessionsAddressedBy(body any, r *http.Request) []string {
+	value := reflect.New(reflect.TypeOf(body))
+	value.Elem().Set(reflect.ValueOf(body))
+	if addressing, ok := value.Interface().(routing.SessionAddressing); ok {
+		return addressing.SessionsAddressed(r)
+	}
+	return nil
+}
+
 func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if len(route.Authorities) == 0 && !addressesSessions(route.Body) {
 		return handler
@@ -63,7 +69,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 	}
 }
 
-func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.Actor, provedSession string, route *apiRoute, path pathValues, decoded *v2Request) (*controllerAdmission, error) {
+func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.Actor, provedSession string, route *apiRoute, r *http.Request, decoded *v2Request) (*controllerAdmission, error) {
 	if decoded == nil {
 		return nil, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern)
 	}
@@ -80,7 +86,7 @@ func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.A
 				if admission != nil {
 					continue
 				}
-				held, ok, err := s.controllerAdmissionFor(ctx, q, route, caller, path)
+				held, ok, err := s.controllerAdmissionFor(ctx, q, route, caller, r)
 				if err != nil {
 					return nil, err
 				}
@@ -94,8 +100,8 @@ func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.A
 				"this request's credential does not hold the %s scope, which %s requires", scope, rule))
 		}
 	}
-	if addressing, ok := decoded.body.(sessionAddressing); ok {
-		for _, session := range addressing.sessionsAddressed(path) {
+	if addressesSessions(route.Body) {
+		for _, session := range sessionsAddressedBy(decoded.body, r) {
 			if err := otherSessionRefusal(provedSession, route.Method, route.Pattern, session); err != nil {
 				return nil, err
 			}

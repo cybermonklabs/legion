@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -187,7 +188,21 @@ func (*server) judgeApproveOnlyStates(_ context.Context, _ queryer, caller ruleC
 }
 
 func (s *server) judgeV2Authorities(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	_, err := s.authorityRefusal(ctx, q, caller.actor, caller.session, step.route, step.path, step.decoded)
+	if len(step.route.Authorities) == 0 && !addressesSessions(step.route.Body) {
+		return layerJudgement{}, nil
+	}
+	target := step.sentPath
+	if target == "" {
+		target = step.route.Pattern
+	}
+	request, err := http.NewRequestWithContext(ctx, step.route.Method, target, nil)
+	if err != nil {
+		return layerJudgement{}, err
+	}
+	for _, name := range PatternWildcards(step.route.Pattern) {
+		request.SetPathValue(name, step.path.PathValue(name))
+	}
+	_, err = s.authorityRefusal(ctx, q, caller.actor, caller.session, step.route, request, step.decoded)
 	return layerJudgement{refusal: err}, nil
 }
 
