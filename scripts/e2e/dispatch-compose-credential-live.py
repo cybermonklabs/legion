@@ -918,7 +918,7 @@ class CredentialProof:
                 control["remaining_at_removal_seconds"] = self.final_deadline - removal_started
                 error_count = len(self.cleanup_errors)
                 # Allow the batch to use spare time before the four bounded volume and staging calls.
-                removal_cap = max(2, self.final_deadline - time.monotonic() - 8)
+                removal_cap = 2
                 control["removal_cap_seconds"] = min(removal_cap, control["remaining_at_removal_seconds"])
                 marker = self.evidence / "delayed-removal-invoked"
                 self.cleanup_command(
