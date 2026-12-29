@@ -1137,8 +1137,9 @@ type Config struct {
 	// takes no machine id, requires * and uses the CONNECT user role-service
 	// (natscred.RoleServiceUser). A release from before this kind refuses to start on it, so take
 	// the entry out before the auth service goes back to one. A dispatch entry sends to a role
-	// under its machine id (natsgrant.RoleDispatch), which two accounts of one Dispatch may both
-	// name;
+	// and asks who holds one under its machine id (natsgrant.RoleDispatch), which two accounts of
+	// one Dispatch may both name. Each listener entry calls the role service under its machine id
+	// and the projects of its entry (natsgrant.RoleListener);
 	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
 	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
