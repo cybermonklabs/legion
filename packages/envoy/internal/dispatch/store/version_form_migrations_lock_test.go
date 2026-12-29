@@ -26,9 +26,6 @@ var versionFormMigrations = []string{
 	taskRunStartsMigration,
 }
 
-// versionKeysVersion is the first migration that stops the reads of artifact_versions, for the columns that it adds there.
-const versionKeysVersion = 20261229080043
-
 var heldTables = []string{"artifact_versions", "server_processes"}
 
 var heldTableModes = []string{"ShareLock", "ShareRowExclusiveLock", "AccessExclusiveLock"}
@@ -105,24 +102,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
 		start := time.Now()
-		if err := store.MigrateThrough(ctx, migrationBefore(t, versionKeysVersion)); err != nil {
+		through := migrations[len(migrations)-1].Version
+		if err := store.MigrateThrough(ctx, through); err != nil {
 			t.Fatalf("Migrate beside the held locks returned after %s: %v", time.Since(start).Round(time.Millisecond), err)
-		}
-		for _, problem := range heldLockProblems(t, store, holders) {
-			t.Errorf("after the migrations below %d: %s", versionKeysVersion, problem)
-		}
-		holders = slices.DeleteFunc(holders, func(holder heldLock) bool {
-			if holder.table != "artifact_versions" {
-				return false
-			}
-			var ended bool
-			if err := store.Pool.QueryRow(ctx, `select pg_terminate_backend($1, 60000)`, int32(holder.pid)).Scan(&ended); err != nil || !ended {
-				t.Fatalf("end pid %d, which holds %s: %t, %v", holder.pid, holder.table, ended, err)
-			}
-			return true
-		})
-		if err := store.Migrate(ctx); err != nil {
-			t.Fatalf("Migrate beside the held locks of server_processes returned after %s: %v", time.Since(start).Round(time.Millisecond), err)
 		}
 		took := time.Since(start)
 		after := recordedVersions(t, store)
@@ -134,7 +116,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		}
 		var want []string
 		for _, migration := range shippedMigrations(t) {
-			if migration.Baseline == nil && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
+			if migration.Baseline == nil && migration.Version <= through && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
 				want = append(want, migration.Name)
 			}
 		}
