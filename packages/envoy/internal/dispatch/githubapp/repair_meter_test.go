@@ -672,13 +672,14 @@ func TestTheMeterAdmitsOnlyWhileItSeesItsOwnLiveRow(t *testing.T) {
 }
 
 // Each installation's allowance is its ci_repair_allowances row, 1,500 where it has none, at most
-// 2,000, and read at each admission.
+// 2,000, and read at each admission. The counts are written out, not taken from the constants, so a
+// constant that drifts from the design's 1,500 and 2,000 fails here.
 func TestEachInstallationHasItsOwnAllowance(t *testing.T) {
 	rig := newMeterRig(t)
 	rig.client.RegisterInstallationToken("ghs_other", 777, time.Now().Add(time.Hour))
 	ctx, stops := githubreads.WithStops(t.Context())
 	awaitEarlyMinute(t, rig.db)
-	seedCalls(t, rig.db, meterInstallation, 0, RepairAllowanceDefault-1)
+	seedCalls(t, rig.db, meterInstallation, 0, 1499)
 	_ = rig.read(ctx)
 	_ = rig.read(ctx)
 	if n := rig.github.total(); n != 1 {
@@ -687,8 +688,8 @@ func TestEachInstallationHasItsOwnAllowance(t *testing.T) {
 	if _, _, _, err := rig.client.Read(ctx, "ghs_other", meterPath); err != nil || rig.github.total() != 2 {
 		t.Fatalf("another installation's read beside the refused one: %v, %d arrivals; want it sent", err, rig.github.total())
 	}
-	setAllowance(t, rig.db, meterInstallation, RepairAllowanceCap)
-	seedCalls(t, rig.db, meterInstallation, 0, RepairAllowanceCap-1)
+	setAllowance(t, rig.db, meterInstallation, 2000)
+	seedCalls(t, rig.db, meterInstallation, 0, 1999)
 	_ = rig.read(ctx)
 	_ = rig.read(ctx)
 	if n := rig.github.total(); n != 3 {
