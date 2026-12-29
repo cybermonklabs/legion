@@ -1065,7 +1065,6 @@
 //packages/pi-shared:typecheck	small	moderate	-
 //scripts:child_adoption_test	medium	moderate	280
 //scripts:composed_workflows_test	medium	moderate	280
-//scripts:left_issue_reads_test	large	long	840
 //scripts:nats_callout_sessions_test	medium	moderate	120
 //scripts:owner_steps_client_test	medium	moderate	280
 //scripts:phase_entry_converge_test	medium	moderate	280

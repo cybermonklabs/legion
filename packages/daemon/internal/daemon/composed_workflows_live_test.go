@@ -194,15 +194,23 @@ func composedReaders(t *testing.T) {
 	status, answer := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: grant(), Issue: parent.Key, ArtifactID: artifact, Version: 1,
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), reference) {
+	var refusal api.PlanRefusal
+	if err := json.Unmarshal(answer, &refusal); err != nil {
+		t.Fatalf("register_plan answered %d with no refusal body: %s (%v)", status, answer, err)
+	}
+	// This release carries out a task's workflow binding, so the declaration it refuses in this
+	// document is the retained positional steps form, named by the authoring rule that retired it.
+	retired := []api.PlanReason{{Reason: "Give each runnable task one role and name its prerequisites in needs."}}
+	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !reflect.DeepEqual(refusal.Reasons, retired) ||
+		refusal.Error != "Legion refused this plan and recorded nothing: "+retired[0].Reason {
 		t.Fatalf("unsupported declaration executed or disappeared: %d %s", status, answer)
 	}
 	after := r.d.state()
 	if after.Issues[parent.Key].Phase != phase.Admitted {
-		t.Fatalf("refused binding advanced source: %+v", after.Issues[parent.Key])
+		t.Fatalf("refused declaration advanced source: %+v", after.Issues[parent.Key])
 	}
 	if _, exists := after.Issues[child.Key]; exists {
-		t.Fatal("refused binding started the child")
+		t.Fatal("refused declaration started the child")
 	}
 	composedCapture(t, "readers-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
 
