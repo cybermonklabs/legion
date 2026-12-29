@@ -14,7 +14,9 @@ if (!codexHome) {
   process.exit(1);
 }
 
-const _timeoutMs = Number(process.env.CODEX_DRIVER_TIMEOUT_MS ?? "15000");
+const timeoutMs = Number(process.env.CODEX_DRIVER_TIMEOUT_MS ?? "4000");
+const expectedFiles = (process.env.CODEX_DRIVER_EXPECTED_FILES ?? "").split(",").filter(Boolean);
+const deadline = Date.now() + timeoutMs;
 
 const proc = Bun.spawn([codexBin, "app-server", "--stdio"], {
   env: {
@@ -29,6 +31,8 @@ const proc = Bun.spawn([codexBin, "app-server", "--stdio"], {
 
 const codexPid = proc.pid;
 const responses: Record<string, unknown> = {};
+const stderrChunks: string[] = [];
+let exited = false;
 
 const decoder = new TextDecoder();
 let stdoutBuf = "";
@@ -52,7 +56,7 @@ function processStdout(chunk: string): void {
 }
 
 const stdoutReader = proc.stdout.getReader();
-const _readLoop = (async () => {
+const readLoop = (async () => {
   while (true) {
     const { done, value } = await stdoutReader.read();
     if (done) break;
@@ -60,20 +64,35 @@ const _readLoop = (async () => {
   }
 })();
 
+const stderrReader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
+const stderrLoop = (async () => {
+  while (true) {
+    const { done, value } = await stderrReader.read();
+    if (done) break;
+    stderrChunks.push(new TextDecoder().decode(value));
+  }
+})();
+
+proc.exited.then(() => {
+  exited = true;
+});
+
 function send(msg: Record<string, unknown>): void {
   proc.stdin.write(`${JSON.stringify(msg)}\n`);
   proc.stdin.flush();
 }
 
-async function waitForResponse(id: number, maxWaitMs: number): Promise<unknown> {
-  const start = Date.now();
-  while (Date.now() - start < maxWaitMs) {
+async function waitForResponse(id: number): Promise<unknown> {
+  while (Date.now() < deadline) {
     if (responses[String(id)] !== undefined) return responses[String(id)];
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, 100);
-    await promise;
+    if (exited) return undefined;
+    await new Promise((r) => setTimeout(r, 50));
   }
   return undefined;
+}
+
+function emit(result: Record<string, unknown>): void {
+  process.stdout.write(`${JSON.stringify({ ...result, stderr: stderrChunks.join("") })}\n`);
 }
 
 try {
@@ -94,9 +113,9 @@ try {
     },
   });
 
-  const initResp = await waitForResponse(1, 2000);
+  const initResp = await waitForResponse(1);
   if (!initResp) {
-    throw new Error("initialize timed out");
+    throw new Error(exited ? "codex exited before initialize response" : "initialize timed out");
   }
 
   send({
@@ -106,29 +125,40 @@ try {
     params: { ephemeral: true },
   });
 
-  const threadResp = await waitForResponse(2, 2000);
+  const threadResp = await waitForResponse(2);
+  if (!threadResp) {
+    throw new Error(
+      exited ? "codex exited before thread/start response" : "thread/start timed out"
+    );
+  }
 
-  const { promise: waitPromise, resolve: waitResolve } = Promise.withResolvers<void>();
-  setTimeout(waitResolve, 500);
-  await waitPromise;
+  const missing: string[] = [];
+  for (const filePath of expectedFiles) {
+    while (Date.now() < deadline) {
+      if (existsSync(filePath)) break;
+      if (exited) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    if (!existsSync(filePath)) {
+      missing.push(filePath);
+    }
+  }
 
-  process.stdout.write(
-    `${JSON.stringify({
-      codexPid,
-      initResponse: initResp,
-      threadResponse: threadResp,
-      responses,
-    })}\n`
-  );
+  emit({
+    codexPid,
+    initResponse: initResp,
+    threadResponse: threadResp,
+    missingFiles: missing.length > 0 ? missing : undefined,
+    responses,
+  });
 } catch (error) {
-  process.stdout.write(
-    `${JSON.stringify({
-      codexPid,
-      error: error instanceof Error ? error.message : String(error),
-      responses,
-    })}\n`
-  );
+  emit({
+    codexPid,
+    error: error instanceof Error ? error.message : String(error),
+    responses,
+  });
 } finally {
   proc.kill();
   await proc.exited;
+  await Promise.allSettled([readLoop, stderrLoop]);
 }
