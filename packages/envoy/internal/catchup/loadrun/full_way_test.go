@@ -27,7 +27,15 @@ const (
 	fullRetryAfter = 250 * time.Millisecond
 	// fullPageReads is how many copies of one page are read at a time where the replica has places free.
 	fullPageReads = 8
+	// fullOldSteps is how far a replica walks for a session whose place lies among the old copies, and fullOldLine how
+	// long that walk stands in line for one of its places. When all sessions come back at once nearly none arrives so,
+	// and each step is a read that the mailbox's leader owes the reader of old copies.
+	fullOldSteps = 4
+	fullOldLine  = time.Second
 )
+
+// errFullNoPlace says that a walk found no free place in the time that it had.
+var errFullNoPlace = errors.New("no place is free for the walk")
 
 // errFullMoved says that the copies do not bear out the numbers that are kept.
 var errFullMoved = errors.New("the kept numbers are not those of the mailbox")
@@ -73,6 +81,11 @@ func (w *fullWay) aim(mailbox string, place, newest uint64) {
 // the session has no copy between. A way that still goes on has not arrived, and no page begins on it.
 func (w *fullWay) arrived(place uint64) bool { return w.next <= place }
 
+// tooFar says that the rest of the way is for the reader of old copies.
+func (w *fullWay) tooFar(edges fullEdges, place uint64) bool {
+	return edges.old(w.next) || edges.old(place) && len(w.numbers) >= fullOldSteps
+}
+
 // left is the last copy behind place that has left a mailbox which begins with first, or 0.
 func (w *fullWay) left(place, first uint64) uint64 {
 	last := w.next
@@ -83,6 +96,14 @@ func (w *fullWay) left(place, first uint64) uint64 {
 		return 0
 	}
 	return last
+}
+
+// top is the session's newest copy, as far as the way or newest knows it.
+func (w *fullWay) top(newest uint64) uint64 {
+	if len(w.numbers) != 0 {
+		newest = max(newest, w.numbers[0])
+	}
+	return newest
 }
 
 func (w *fullWay) keep(numbers []uint64) {
@@ -337,10 +358,8 @@ func (s *fullWays) hand(ctx, until context.Context, request fullReadRequest, ses
 	from := max(place, gone)
 	switch {
 	case w.arrived(from):
-	case edges.old(w.next):
-		if page.old = newest; len(w.numbers) != 0 {
-			page.old = max(newest, w.numbers[0])
-		}
+	case w.tooFar(edges, place):
+		page.old = w.top(newest)
 		w.mu.Unlock()
 		return nil
 	default:
@@ -348,12 +367,17 @@ func (s *fullWays) hand(ctx, until context.Context, request fullReadRequest, ses
 		if walk == nil {
 			walk = &fullWalk{over: make(chan struct{})}
 			w.walk = walk
-			go s.goBack(request.SID, session, w, walk)
+			go s.goBack(request.SID, session, w, walk, edges.old(place))
 		}
 		w.mu.Unlock()
 		over := s.wait(until, walk.over)
 		w.mu.Lock()
 		page.steps += max(0, len(w.numbers)-had)
+		if edges.old(place) && (!over || errors.Is(walk.err, errFullNoPlace)) {
+			page.old = w.top(newest)
+			w.mu.Unlock()
+			return nil
+		}
 		w.mu.Unlock()
 		if over {
 			return walk.err
@@ -361,9 +385,7 @@ func (s *fullWays) hand(ctx, until context.Context, request fullReadRequest, ses
 		return until.Err()
 	}
 	numbers := w.behind(from)
-	if len(w.numbers) != 0 {
-		newest = max(newest, w.numbers[0])
-	}
+	newest = w.top(newest)
 	w.mu.Unlock()
 
 	reads := s.read(ctx, until, request.SID, numbers)
@@ -418,11 +440,24 @@ func (s *fullWays) wait(ctx context.Context, over <-chan struct{}) (ended bool) 
 	return ended
 }
 
-// goBack reads one copy after the other until the way reaches the session's place, whether or not somebody
-// still waits for it.
-func (s *fullWays) goBack(sid string, session int, w *fullWay, walk *fullWalk) {
+// goBack reads one copy after the other until the way reaches the session's place or is too far, whether or not
+// somebody still waits for it. The walk to an old place leaves the line after fullOldLine.
+func (s *fullWays) goBack(sid string, session int, w *fullWay, walk *fullWalk, old bool) {
 	queued := time.Now()
-	s.walking <- struct{}{}
+	var leaves <-chan time.Time
+	if old {
+		leaves = time.After(fullOldLine)
+	}
+	select {
+	case s.walking <- struct{}{}:
+	case <-leaves:
+		w.mu.Lock()
+		w.walk, walk.err = nil, errFullNoPlace
+		close(walk.over)
+		w.mu.Unlock()
+		s.rows.row("ways", sid, queued, time.Time{}, time.Now(), 0, errFullNoPlace.Error())
+		return
+	}
 	s.replica.slots <- struct{}{}
 	defer func() {
 		<-s.replica.slots
@@ -452,7 +487,7 @@ func (s *fullWays) step(sid string, session int, w *fullWay, walk *fullWalk) (mo
 	edges, err := s.edges(ctx, false)
 	w.mu.Lock()
 	number := w.next
-	if err != nil || w.arrived(w.place) || number < edges.first || edges.old(number) {
+	if err != nil || w.arrived(w.place) || number < edges.first || w.tooFar(edges, w.place) {
 		defer w.mu.Unlock()
 		return end(err)
 	}

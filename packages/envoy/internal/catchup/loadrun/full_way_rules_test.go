@@ -1007,6 +1007,72 @@ func TestFullWayHandsOver(t *testing.T) {
 	})
 }
 
+// TestFullWayOldPlace has a session whose place lies among the old copies walk no more than fullOldSteps, and hand over
+// inside the same request where that is not enough.
+func TestFullWayOldPlace(t *testing.T) {
+	for _, row := range []struct {
+		name       string
+		mails      int
+		takes      time.Duration
+		reads, got int
+		handed     bool
+	}{
+		{name: "as many copies as there are steps", mails: fullOldSteps, takes: time.Millisecond, reads: 2 * fullOldSteps, got: fullOldSteps},
+		{name: "one more", mails: fullOldSteps + 1, takes: time.Millisecond, reads: fullOldSteps, handed: true},
+		{name: "a server that is slow", mails: fullOldSteps, takes: 700 * time.Millisecond, reads: 2, handed: true},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			s := newFullShelf(t)
+			s.takes = row.takes
+			for range 60 {
+				s.store("a", fullShelfOther)
+			}
+			place := s.last
+			for range 60 {
+				s.store("a", fullShelfOther)
+			}
+			s.ways.near = 50
+			numbers := s.mail(row.mails)
+			page, err := s.ask(fullShelfSession, place, 0)
+			reads, _ := s.counted()
+			if err != nil || page.notYet || len(page.texts) != row.got || (page.old != 0) != row.handed || row.handed && page.old != numbers[len(numbers)-1] {
+				t.Errorf("%s: %d texts, not yet %t, the reader from %d on, %v", row.name, len(page.texts), page.notYet, page.old, err)
+			}
+			if reads < row.reads || reads > row.reads+1 {
+				t.Errorf("%s: %d reads of copies, want %d", row.name, reads, row.reads)
+			}
+			// The walk of a slow server goes on behind the request, and no further than it may.
+			time.Sleep(10 * time.Second)
+			if _, err := s.ask(fullShelfSession, place, 0); err != nil {
+				t.Error(err)
+			}
+			if again, _ := s.counted(); row.handed && row.mails > fullOldSteps && again != reads {
+				t.Errorf("%s: the next request walks %d steps more", row.name, again-reads)
+			}
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s := newFullShelf(t)
+		s.ways.near = 50
+		numbers := s.mail(100)
+		for range fullWayPlaces {
+			s.ways.walking <- struct{}{}
+		}
+		began := time.Now()
+		page, err := s.ask(fullShelfSession, 0, 0)
+		if took := time.Since(began); err != nil || page.old != numbers[99] || took < fullOldLine || took > fullOldLine+100*time.Millisecond {
+			t.Errorf("no place is free: the reader from %d on after %s, %v", page.old, took, err)
+		}
+		for range fullWayPlaces {
+			<-s.ways.walking
+		}
+		time.Sleep(time.Second)
+		if reads, _ := s.counted(); reads != 0 {
+			t.Errorf("the walk stayed in the line, and read %d copies later", reads)
+		}
+	})
+}
+
 // TestFullWayRestored has a mailbox restored to a state from before the number at which a way stands, under its old
 // identity. The way waits for that number as for a leader that lags, and once a step's time is over the session
 // has the copies that are left.
