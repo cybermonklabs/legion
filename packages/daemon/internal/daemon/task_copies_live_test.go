@@ -711,17 +711,28 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 			}
 			stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
 			stream.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})
+			var recoveryStart time.Time
 			testwait.WithinPolling(l.t, 10*time.Second, testwait.Poll, "D's recovery turn in its original session", func() bool {
 				c := r.d.claim(spec.Claim)
-				return c.Generation == spec.Generation && c.Session == previous.start.Session && c.InTurn
+				if c.Generation != spec.Generation || c.Session != previous.start.Session || !c.InTurn ||
+					c.Pending == nil || c.Pending.ID != frame.DeliveryID ||
+					c.LastTurnStart == nil || !c.LastTurnStart.After(held.LastTurnStart) {
+					return false
+				}
+				recoveryStart = *c.LastTurnStart
+				return true
 			})
 			l.note("D's session %s received its recovery turn in generation %d after generation %d ended", previous.start.Session, spec.Generation, previous.start.Generation)
 			stream.send(shimwire.AgentEnd{})
-			testwait.WithinPolling(l.t, 10*time.Second, testwait.Poll, "D to finish the standalone recovery notice", func() bool {
+			stream.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+			testwait.WithinPolling(l.t, 10*time.Second, testwait.Poll, "D's recorded recovery turn end and settled notice", func() bool {
 				c := r.d.claim(spec.Claim)
 				return c.Generation == spec.Generation && c.Session == previous.start.Session && !c.InTurn &&
+					c.LastTurnStart != nil && c.LastTurnStart.Equal(recoveryStart) &&
+					c.LastTurnEnd != nil && c.LastTurnEnd.After(recoveryStart) &&
 					(c.Pending == nil || c.Pending.ID != frame.DeliveryID)
 			})
+			l.note("D's generation %d finished recovery delivery %s in its original session", spec.Generation, frame.DeliveryID)
 			status, body = r.d.request(http.MethodPost, "/legion/v1/claims/ready", ready, false)
 			if status != http.StatusNoContent {
 				l.t.Fatalf("D's ready after the recovery turn returned HTTP %d %s", status, body)
