@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -257,44 +256,43 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 	return payloads, nil
 }
 
-func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, pool *store.Pool, broker *events.Broker, owner, repo, repoFull string, number int, readBefore bool, reserve func(pagesLeft int) error) (facts attributionFacts, headRepo string, calls int, keysOnly bool, err error) {
-	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	token, err := tokenSource()
+func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, pool *store.Pool, owner, repo, repoFull string, number int, readBefore bool, reserve func(pagesLeft int) error) (history *verifiedHistory, calls int, err error) {
+	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
-		return attributionFacts{}, "", 0, false, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
+		return nil, 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, "", 1, false, err
+		return nil, 1, err
 	}
-	facts, headRepo = payloadFacts(repoFull, payload), headRepositoryOf(payload, repoFull)
-	merged := payload.Merged || payload.MergedAt != nil
-	if readBefore && merged {
-		keys, err := storedCommitKeys(ctx, pool, repoFull, number, payload.Head.SHA, payload.Base.Ref, true)
+	if payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, repoFull) {
+		return nil, 1, fmt.Errorf("GitHub did not return the merged delivery pull %s#%d", repoFull, number)
+	}
+	if readBefore && (payload.Merged || payload.MergedAt != nil) {
+		ids := heldIdentity(repoFull, repoFull, payload)
+		keys, err := storedCommitKeys(ctx, pool, repoFull, number, payload.Head.SHA, payload.Base.Ref, true, ids)
 		if err != nil {
-			return attributionFacts{}, "", 1, false, err
+			return nil, 1, err
 		}
 		if keys != nil {
-			facts.commits = keys
-			return facts, headRepo, 1, true, nil
+			prior, err := readHeadCredit(ctx, pool, repoFull, number)
+			if err != nil {
+				return nil, 1, err
+			}
+			history, err := newVerifiedHistory(repoFull, number, payloadCommitHead(payload), ids, &payload, nil, keys, historyCached, prior)
+			if err != nil {
+				return nil, 1, err
+			}
+			history.deliveries, err = historyDeliveryRows(ctx, pool, repoFull, number)
+			if err != nil {
+				return nil, 1, err
+			}
+			noteVerifiedHistory(ctx, history)
+			return history, 1, nil
 		}
 	}
-	pull := historyOf(payload)
-	messages, read, err := readPullRequestHistory(ctx, waits, logger, client, tokenSource, owner, repo, number, pull, reserve)
-	if err != nil {
-		return attributionFacts{}, "", 1 + read, false, err
-	}
-	if merged {
-		applied, err := a.storeWholeHistory(ctx, pool, broker, repoFull, payload, messages)
-		if err != nil {
-			return attributionFacts{}, "", 1 + read, false, err
-		}
-		if !applied {
-			return attributionFacts{}, "", 1 + read, false, fmt.Errorf("store the attribution inputs of %s#%d: %w", repoFull, number, errWholeReadNotApplied)
-		}
-	}
-	facts.CommitMessages, facts.wholeKeys = messages, wholeKeysMarkOf(repoFull, number, payload)
-	return facts, headRepo, 1 + read, false, nil
+	history, read, err := a.prepareHistory(ctx, waits, logger, pool, client, repoFull, number, payload, reserve)
+	return history, 1 + read, err
 }
 
 func commitDate(c commitPayload) (time.Time, error) {

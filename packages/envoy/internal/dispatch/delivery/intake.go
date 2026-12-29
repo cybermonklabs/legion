@@ -647,7 +647,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	merge := payload["action"] == "closed" && payload["merged"] == "true"
 	storesMerge := merge && settings != nil
 	ctx = withWholeReads(ctx)
-	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
+	_, headErr := w.recordPullRequestHead(ctx, payload, number)
 	headStored := true
 	if headErr != nil {
 		if fencedOut(ctx) {
@@ -670,7 +670,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	var timelineErr error
 	if storesMerge {
 		var err error
-		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.log, w.pool, w.events, w.github, *settings, payload, number, messages, scopeWholeRead(ctx, repoFull, number).failure())
+		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.log, w.pool, w.events, w.github, *settings, payload, number, scopeWholeRead(ctx, repoFull, number).failure())
 		timelineErr = deployTimelineRetry(err, repoFull, *settings)
 	}
 	if payload["action"] == "closed" && headStored {
@@ -684,7 +684,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	return wrote, errors.Join(owed, timelineErr)
 }
 
-func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string, historyErr error) (bool, error) {
+func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, historyErr error) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
@@ -726,7 +726,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, l
 		return false, nil
 	}
 
-	return a.completePullRequest(ctx, clock, logger, pool, broker, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
+	return a.completePullRequest(ctx, clock, logger, pool, broker, github, repoFull, number, fetched, nil, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
@@ -741,52 +741,22 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
-	messages, err := a.completionHistory(ctx, waits, logger, pool, broker, github, owner, repo, repoFull, number, fetched, read)
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, repoFull string, number int, fetched FetchedPullRequest, listed []DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
+	history, _, err := a.prepareHistory(ctx, waits, logger, pool, github, repoFull, number, fetched.payload, nil)
 	if err != nil {
+		if failure := a.applyHistoryFailure(ctx, pool, broker, repoFull, number, err); failure != nil {
+			return false, errors.Join(err, failure)
+		}
 		return false, err
 	}
-	return a.storeCompletion(ctx, pool, repoFull, number, fetched, messages, mergeEventAt)
-}
-
-func (a *Attributor) completionHistory(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) ([]string, error) {
-	messages := read
-	if messages == nil {
-		token := func() (string, error) { return github.RepositoryToken(ctx, owner, repo) }
-		history, _, err := readPullRequestHistory(ctx, waits, logger, github, token, owner, repo, number, historyOf(fetched.payload), nil)
-		if err != nil {
-			if limited, ok := githubapp.AsRateLimit(err); ok {
-				return nil, limited
-			}
-			if historyRefusedForGood(err) {
-				if refusalErr := a.applyHistoryRefusal(ctx, pool, broker, repoFull, number); refusalErr != nil {
-					return nil, errors.Join(fmt.Errorf("complete %s#%d: %w", repoFull, number, err), refusalErr)
-				}
-			}
-			return nil, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
-		}
-		messages = history
-	}
-	if read == nil || len(read) >= pullRequestCommitListCap {
-		if _, err := a.storeWholeHistory(ctx, pool, broker, repoFull, fetched.payload, messages); err != nil {
-			return nil, err
-		}
-	}
-	return messages, nil
-}
-
-func (a *Attributor) storeCompletion(ctx context.Context, pool *store.Pool, repoFull string, number int, fetched FetchedPullRequest, messages []string, mergeEventAt *time.Time) (bool, error) {
-	facts := heldFacts(repoFull, repoFull, fetched.payload)
-	facts.CommitMessages = messages
-	inputs := attributionInputsFrom(facts)
-	inputs.HeadRepo = &fetched.HeadRepo
-	return a.storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
+	pr := DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
-		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
-		Attribution: &inputs, Partial: false,
-	}, mergeEventAt, wholeKeysMarkOf(repoFull, number, fetched.payload))
+		Rework: IsRework(fetched.Title),
+	}
+	written, err := a.applyVerifiedHistory(ctx, pool, broker, history, &pr, listed, mergeEventAt)
+	return written.delivered, err
 }
 
 func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {

@@ -1544,7 +1544,7 @@ func TestAnIncompleteObservationKeepsOnlyAProvenPullIdentity(t *testing.T) {
 			head.State = "merged"
 			head.PullRepositoryID, head.PullRequestID = tc.repository, tc.pull
 			applied, err := upsertHeadRow(ctx, pool, head)
-			if err != nil || !applied {
+			if err != nil || !applied.found {
 				t.Fatalf("write the incomplete merge = %v, %v, want applied", applied, err)
 			}
 			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, tc.wantRepository, tc.wantPull)

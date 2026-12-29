@@ -10,21 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// upsertHeadRow stores a pull's head and, beside it, the base commit only where base and head are
-// whole commit ids of one form: 40 lowercase hex digits in a SHA-1 repository, 64 in a SHA-256 one.
-// A fake Queryer records the exact values the write sends; no database is opened.
-
 type commitIDFormsAppliedRow struct{}
 
 func (commitIDFormsAppliedRow) Scan(dest ...any) error {
-	if len(dest) != 1 {
-		return fmt.Errorf("fake row: scan into %d destinations, want 1", len(dest))
+	if len(dest) != 15 {
+		return fmt.Errorf("fake row: scan into %d destinations, want 15", len(dest))
 	}
-	applied, ok := dest[0].(*bool)
-	if !ok {
-		return fmt.Errorf("fake row: destination is %T, want *bool", dest[0])
-	}
-	*applied = true
 	return nil
 }
 
@@ -69,13 +60,12 @@ func TestCommitIDFormsUpsertHeadRowBase(t *testing.T) {
 			head := PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: tc.head, HeadRef: "feature", BaseRef: "main",
 				BaseSHA: tc.base, State: "merged", MergeCommitSHA: tc.merge, PullRepositoryID: 91, PullRequestID: 92}
 			applied, err := upsertHeadRow(t.Context(), write, head)
-			if err != nil || !applied {
-				t.Fatalf("upsertHeadRow = %t, %v; want the fake write applied", applied, err)
+			if err != nil || !applied.found {
+				t.Fatalf("upsertHeadRow = %+v, %v; want the fake write applied", applied, err)
 			}
-			if write.sql != upsertHeadQuery || len(write.args) != 24 {
-				t.Fatalf("upsertHeadRow sent %d values to another statement; want upsertHeadQuery's 24", len(write.args))
+			if write.sql != upsertHeadQuery {
+				t.Fatal("upsertHeadRow did not use its base-validation statement")
 			}
-			// $3 is head_sha, $15 merge_commit_sha and $24 base_sha.
 			if write.args[2] != tc.head || write.args[14] != tc.merge || write.args[23] != tc.wantBase {
 				t.Fatalf("upsertHeadRow(head %d, base %d digits) sent head %q, merge %q, base %q; want head %q, merge %q, base %q",
 					len(tc.head), len(tc.base), write.args[2], write.args[14], write.args[23], tc.head, tc.merge, tc.wantBase)

@@ -13,8 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -57,12 +57,25 @@ func (e *commitListIncompleteError) Unwrap() error { return errCommitListIncompl
 
 func historyRefusedForGood(err error) bool {
 	var incomplete *commitListIncompleteError
-	return errors.As(err, &incomplete) && incomplete.Final || errors.Is(err, errHistoryTooLong) || errors.Is(err, errHistoryAtCap)
+	return errors.Is(err, githubapp.ErrCommitPageUndecodable) ||
+		errors.As(err, &incomplete) && incomplete.Final || errors.Is(err, errHistoryTooLong) || errors.Is(err, errHistoryAtCap)
 }
 
 var errHistoryDeferred = errors.New("an earlier read of the pull request's history in this pass failed; a later pass reads it")
 
 var errWholeReadNotApplied = errors.New("the pull request's whole history was read, but its write was not applied; a later pass reads it")
+
+var errHistoryUnread = errors.New("the pull request's whole history could not be read")
+
+type historyReadFailure struct {
+	cause error
+	prior headCredit
+	ids   pullIdentity
+}
+
+func (failure *historyReadFailure) Error() string { return failure.cause.Error() }
+
+func (failure *historyReadFailure) Unwrap() error { return failure.cause }
 
 type wholeReadOutcome int
 
@@ -77,6 +90,7 @@ type wholeRead struct {
 	outcome wholeReadOutcome
 	err     error
 	bodyCut bool
+	read    *verifiedHistory
 }
 
 func (r wholeRead) deferral() error {
@@ -177,6 +191,159 @@ func noteWholeReadFailed(ctx context.Context, repoFull string, number int, err e
 	noteWholeReadOutcome(ctx, repoFull, number, outcome, err)
 }
 
+type creditOrigin int16
+
+const (
+	creditDirect creditOrigin = iota + 1
+	creditCut
+	creditWhole
+)
+
+type headCredit struct {
+	repo, head, base, state, version string
+	eventAt                          *time.Time
+	ids                              pullIdentity
+	origin                           creditOrigin
+	found                            bool
+	issue                            *string
+	source                           string
+	complete                         bool
+	inputs                           *string
+	readVia                          string
+}
+
+const headCreditColumns = `repo, head_sha, base_ref, state, event_at, xmin::text,
+	coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0),
+	coalesce(held_repository_id, pull_repository_id, 0), coalesce(credit_origin, 0),
+	issue_key, attribution_source, attribution_complete, read_inputs_digest, coalesce(read_via, '')`
+
+func scanHeadCredit(row pgx.Row, extra ...any) (headCredit, error) {
+	var held headCredit
+	dest := []any{&held.repo, &held.head, &held.base, &held.state, &held.eventAt, &held.version,
+		&held.ids.repositoryID, &held.ids.pullID, &held.ids.headRepositoryID, &held.origin,
+		&held.issue, &held.source, &held.complete, &held.inputs, &held.readVia}
+	err := row.Scan(append(dest, extra...)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return held, nil
+	}
+	if err != nil {
+		return held, err
+	}
+	held.found = true
+	held.ids.heldToHead = held.ids.headRepositoryID != held.ids.repositoryID
+	return held, nil
+}
+
+func readHeadCredit(ctx context.Context, db store.Queryer, repo string, number int) (headCredit, error) {
+	return scanHeadCredit(db.QueryRow(ctx, `select `+headCreditColumns+` from pull_request_heads
+		where lower(repo) = lower($1) and number = $2 order by repo collate "C" limit 1`, repo, number))
+}
+
+var certifyCreditOriginQuery = `update pull_request_heads set credit_origin = $3
+	where repo = $1 and number = $2 and head_sha = $4 and base_ref = $5
+		and coalesce(pull_repository_id, 0) = $6 and coalesce(pull_request_id, 0) = $7
+		and coalesce(held_repository_id, pull_repository_id, 0) = $8
+		and issue_key is not distinct from $9::text and attribution_source = $10 and attribution_complete`
+
+func certifyCreditOrigin(ctx context.Context, tx pgx.Tx, number int, written headCredit, origin creditOrigin) error {
+	tag, err := tx.Exec(ctx, certifyCreditOriginQuery, written.repo, number, int16(origin), written.head, written.base,
+		written.ids.repositoryID, written.ids.pullID, written.ids.heldID(), written.issue, written.source)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errWholeReadNotApplied
+	}
+	return nil
+}
+
+type historySource int
+
+const (
+	historyList historySource = iota + 1
+	historyCompared
+	historyCached
+)
+
+type verifiedHistory struct {
+	repo       string
+	number     int
+	at         commitHead
+	ids        pullIdentity
+	keys       commitKeys
+	messages   []string
+	payload    *pullRequestPayload
+	prior      headCredit
+	source     historySource
+	long       bool
+	recover    bool
+	deliveries []DeliveryPullRequest
+}
+
+func newVerifiedHistory(repo string, number int, at commitHead, ids pullIdentity, payload *pullRequestPayload,
+	messages []string, keys *commitKeys, source historySource, prior headCredit) (*verifiedHistory, error) {
+	if !at.merged || at.sha == "" || at.base == "" ||
+		payload != nil && (payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, repo) ||
+			!payload.Merged && payload.MergedAt == nil || payload.Head.SHA != at.sha || payload.Base.Ref != at.base ||
+			payload.Base.Repo.ID != ids.repositoryID || payload.ID != ids.pullID) {
+		return nil, fmt.Errorf("%w: the history read does not identify merged %s#%d", errWholeReadNotApplied, repo, number)
+	}
+	if payload != nil {
+		at = payloadCommitHead(*payload)
+	}
+	read := &verifiedHistory{repo: repo, number: number, at: at, ids: ids, payload: payload,
+		messages: messages, source: source, prior: prior}
+	if keys != nil {
+		read.keys = *keys
+	} else {
+		read.keys = commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}
+	}
+	read.long = source == historyCompared || len(messages) >= pullRequestCommitListCap || payload != nil && payload.Commits != nil && *payload.Commits >= pullRequestCommitListCap
+	if read.long && prior.found && prior.origin == 0 && prior.state == "merged" {
+		missing := prior.ids.repositoryID <= 0 || prior.ids.pullID <= 0
+		read.recover = payload != nil && at.sha == prior.head && at.base == prior.base &&
+			(missing || samePullIdentity(ids, prior.ids)) &&
+			(prior.eventAt == nil || payload.UpdatedAt != nil && !payload.UpdatedAt.Before(*prior.eventAt))
+	}
+	return read, nil
+}
+
+func samePullIdentity(left, right pullIdentity) bool {
+	return left.repositoryID == right.repositoryID && left.pullID == right.pullID &&
+		left.heldToHead == right.heldToHead && left.heldID() == right.heldID()
+}
+
+func (read *verifiedHistory) legacyRecovery(held headCredit, refresh bool) (recover, due bool) {
+	if !read.long || !held.found || held.origin != 0 || held.state != "merged" {
+		return false, false
+	}
+	recover = read.recover && read.prior.found && read.prior.version == held.version &&
+		(refresh || held.ids.repositoryID > 0 && held.ids.pullID > 0)
+	return recover, !recover
+}
+
+func noteVerifiedHistory(ctx context.Context, read *verifiedHistory) {
+	scope, _ := ctx.Value(wholeReadsKey{}).(*wholeReads)
+	for ; scope != nil; scope = scope.parent {
+		scope.note(wholeReadKey(read.repo, read.number), func(outcome *wholeRead) {
+			if old := outcome.read; old != nil && old.source != historyCached && read.source == historyCached &&
+				old.at.sha == read.at.sha && old.at.base == read.at.base && samePullIdentity(old.ids, read.ids) {
+				return
+			}
+			outcome.read = read
+		})
+	}
+}
+
+func (read *verifiedHistory) matches(repo string, number int, payload pullRequestPayload) bool {
+	return read != nil && strings.EqualFold(read.repo, repo) && read.number == number &&
+		payload.Number == number && strings.EqualFold(payload.Base.Repo.FullName, repo) &&
+		(payload.Merged || payload.MergedAt != nil) && read.at.sha == payload.Head.SHA && read.at.base == payload.Base.Ref &&
+		read.ids.repositoryID == payload.Base.Repo.ID && read.ids.pullID == payload.ID &&
+		samePullIdentity(read.ids, heldIdentity(repo, repo, payload)) &&
+		(read.at.baseSHA == "" || read.at.baseSHA == payload.Base.SHA)
+}
+
 type pullHistory struct {
 	commits             *int
 	base, baseRef, head string
@@ -209,33 +376,27 @@ func readPullRequestHistory(ctx context.Context, waits pageClock, logger *slog.L
 	return messages, list.Pages + historyCalls, err
 }
 
-func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead, list githubapp.CommitList) (messages []string, err error) {
+func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead, ids pullIdentity, prior headCredit, list githubapp.CommitList, payload *pullRequestPayload) (read *verifiedHistory, err error) {
 	historyCalls := 0
 	defer func() { logHistoryRead(logger, owner+"/"+repo, number, list.Pages, historyCalls, err) }()
-	pull := pullHistory{commits: at.commits, base: at.baseSHA, baseRef: at.base, head: at.sha}
-	if pull.commits == nil {
+	if payload == nil {
 		current, err := token()
-		if err != nil {
-			return nil, fmt.Errorf("mint installation token for %s/%s PR #%d: %w", owner, repo, number, err)
-		}
-		historyCalls++
-		payload, err := fetchPullRequestPayload(githubrate.WithCaller(ctx, HistoryCaller), waits, client, current, owner, repo, number)
 		if err != nil {
 			return nil, err
 		}
-		pull = historyOf(payload)
-		if pull.head != at.sha {
-			return nil, &commitListIncompleteError{Number: number, Want: -1, Got: len(list.Messages), Base: pull.base, Head: at.sha, Final: !pull.open,
-				Reason: "the pull request's head is " + pull.head}
+		historyCalls++
+		fetched, err := fetchPullRequestPayload(githubrate.WithCaller(ctx, HistoryCaller), waits, client, current, owner, repo, number)
+		if err != nil {
+			return nil, err
 		}
-		if !payload.Merged && payload.MergedAt == nil || pull.baseRef != at.base {
-			return nil, &commitListIncompleteError{Number: number, Want: -1, Got: len(list.Messages), Base: pull.base, Head: at.sha,
-				Reason: "GitHub's answer for the pull request is not its merge into " + at.base}
-		}
+		payload = &fetched
 	}
-	messages, compared, err := historyBeyondList(ctx, waits, client, token, owner, repo, number, pull, list, nil)
+	messages, compared, err := historyBeyondList(ctx, waits, client, token, owner, repo, number, historyOf(*payload), list, nil)
 	historyCalls += compared
-	return messages, err
+	if err != nil {
+		return nil, err
+	}
+	return newVerifiedHistory(owner+"/"+repo, number, at, ids, payload, messages, nil, historyCompared, prior)
 }
 
 func historyBeyondList(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, pull pullHistory, list githubapp.CommitList, reserve func(pagesLeft int) error) ([]string, int, error) {
@@ -296,78 +457,67 @@ func walkWholeHistory(ctx context.Context, waits pageClock, client *githubapp.Cl
 	return list.Messages, list.Pages, nil
 }
 
-const fileHistoryKeys = `
-	update pull_request_heads set commit_keys_head = $3, commit_keys_base = $4, commit_keys = $5, commit_trailer_keys = $6,
-		commit_keys_version = $7
-	where lower(repo) = lower($1) and number = $2 and head_sha = $3 and base_ref = $4`
-
-func storeHistoryKeys(ctx context.Context, pool *store.Pool, repoFull string, number int, pull pullHistory, messages []string) error {
-	keys := readCommitKeys(commitHead{sha: pull.head, base: pull.baseRef, merged: true}, messages)
-	if keys == nil {
-		return nil
+func (a *Attributor) prepareHistory(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, repo string, number int, payload pullRequestPayload, reserve func(int) error) (*verifiedHistory, int, error) {
+	memo := wholeReadOf(ctx, repo, number)
+	local := scopeWholeRead(ctx, repo, number)
+	reuseLocal := local.read.matches(repo, number, payload) &&
+		local.read.source != historyCached && local.failure() == nil
+	if !reuseLocal {
+		if err := memo.deferral(); err != nil {
+			return nil, 0, err
+		}
+	} else {
+		memo = local
 	}
-	if _, err := pool.Exec(ctx, fileHistoryKeys, repoFull, number, keys.head, keys.base, keys.keys, keys.trailerKeys, wholeHistoryKeysVersion); err != nil {
-		return fmt.Errorf("file the commit keys of %s#%d's whole history at %s: %w", repoFull, number, pull.head, err)
-	}
-	return nil
-}
-
-func (a *Attributor) storeWholeHistory(ctx context.Context, pool *store.Pool, broker *events.Broker, repoFull string, payload pullRequestPayload, messages []string) (bool, error) {
-	if len(messages) < pullRequestCommitListCap {
-		return true, storeHistoryKeys(ctx, pool, repoFull, payload.Number, historyOf(payload), messages)
-	}
-	facts := payloadFacts(repoFull, payload)
-	facts.CommitMessages = messages
-	headRepo := headRepositoryOf(payload, repoFull)
-	attributed, err := a.headAttribution(ctx, silentLog, pool, facts, headRepo)
+	prior, err := readHeadCredit(ctx, pool, repo, number)
 	if err != nil {
-		return false, fmt.Errorf("attribute %s#%d from its whole history: %w", repoFull, payload.Number, err)
+		return nil, 0, err
 	}
-	if headRepo == "" {
-		attributed.complete = true
+	deliveries, err := historyDeliveryRows(ctx, pool, repo, number)
+	if err != nil {
+		return nil, 0, err
 	}
-	attributed.messages = messages
-	now := time.Now()
-	head := headRow(repoFull, "", payload, attributed, &now)
-	head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
-	head.wholeHistory = true
-	written, err := upsertPullRequestHead(withoutDeliveryID(ctx), pool, broker, head)
-	return written.applied || written.absent, err
+	if memo.read.matches(repo, number, payload) && memo.read.source != historyCached {
+		read, err := newVerifiedHistory(repo, number, payloadCommitHead(payload), heldIdentity(repo, repo, payload),
+			&payload, memo.read.messages, &memo.read.keys, memo.read.source, prior)
+		if read != nil {
+			read.deliveries = deliveries
+		}
+		return read, 0, err
+	}
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return nil, 0, err
+	}
+	messages, calls, err := readPullRequestHistory(ctx, waits, logger, client,
+		func() (string, error) { return client.RepositoryToken(ctx, owner, name) }, owner, name, number, historyOf(payload), reserve)
+	if err != nil {
+		err = &historyReadFailure{cause: errors.Join(errHistoryUnread, err), prior: prior, ids: heldIdentity(repo, repo, payload)}
+		noteWholeReadFailed(ctx, repo, number, err)
+		return nil, calls, err
+	}
+	read, err := newVerifiedHistory(repo, number, payloadCommitHead(payload), heldIdentity(repo, repo, payload),
+		&payload, messages, nil, historyList, prior)
+	if err != nil {
+		noteWholeReadOutcome(ctx, repo, number, wholeReadNotApplied, err)
+		return nil, calls, err
+	}
+	read.deliveries = deliveries
+	noteVerifiedHistory(ctx, read)
+	return read, calls, nil
 }
 
-type wholeKeysMark struct {
-	head, base string
-	ids        pullIdentity
-}
-
-func wholeKeysMarkOf(repoFull string, number int, payload pullRequestPayload) *wholeKeysMark {
-	if !payload.Merged && payload.MergedAt == nil || payload.Number != number ||
-		!strings.EqualFold(payload.Base.Repo.FullName, repoFull) {
-		return nil
-	}
-	return &wholeKeysMark{
-		head: payload.Head.SHA, base: payload.Base.Ref,
-		ids: heldIdentity(repoFull, repoFull, payload),
-	}
-}
-
-const markWholeKeysQuery = `
-	update delivery_pull_requests set attribution_keys_head = $3, attribution_keys_base = $4, attribution_keys_version = $5
-	where lower(repo) = lower($1) and number = $2 and attribution_commit_keys = $6 and attribution_commit_trailer_keys = $7`
-
-func markWholeKeys(ctx context.Context, tx pgx.Tx, repoFull string, number int, mark wholeKeysMark, keys, trailerKeys []string) error {
-	if _, err := tx.Exec(ctx, markWholeKeysQuery, repoFull, number, mark.head, mark.base, wholeHistoryKeysVersion,
-		nonNil(keys), nonNil(trailerKeys)); err != nil {
-		return fmt.Errorf("mark the commit keys of %s#%d's delivery rows as its whole history's at %s: %w", repoFull, number, mark.head, err)
+func markWholeKeys(ctx context.Context, tx pgx.Tx, repos []string, read *verifiedHistory) error {
+	if _, err := tx.Exec(ctx, `update delivery_pull_requests
+		set attribution_keys_head = $3, attribution_keys_base = $4, attribution_keys_version = $5
+		where repo = any($1::text[]) and number = $2`, repos, read.number, read.at.sha, read.at.base, wholeHistoryKeysVersion); err != nil {
+		return fmt.Errorf("mark the winning whole-history rows of %s#%d: %w", read.repo, read.number, err)
 	}
 	if _, err := tx.Exec(ctx, `update delivery_pull_requests
-		set attribution_keys_repository_id = nullif($8::bigint, 0), attribution_keys_pull_request_id = nullif($9::bigint, 0),
-			attribution_keys_held_repository_id = nullif($10::bigint, 0)
-		where lower(repo) = lower($1) and number = $2 and attribution_keys_head = $3 and attribution_keys_base = $4
-			and attribution_keys_version = $5 and attribution_commit_keys = $6 and attribution_commit_trailer_keys = $7`,
-		repoFull, number, mark.head, mark.base, wholeHistoryKeysVersion, nonNil(keys), nonNil(trailerKeys),
-		mark.ids.repositoryID, mark.ids.pullID, mark.ids.heldID()); err != nil {
-		return fmt.Errorf("mark the whole history's identity of %s#%d: %w", repoFull, number, err)
+		set attribution_keys_repository_id = nullif($3::bigint, 0), attribution_keys_pull_request_id = nullif($4::bigint, 0),
+			attribution_keys_held_repository_id = nullif($5::bigint, 0)
+		where repo = any($1::text[]) and number = $2`, repos, read.number, read.ids.repositoryID, read.ids.pullID, read.ids.heldID()); err != nil {
+		return fmt.Errorf("mark the winning whole-history identity of %s#%d: %w", read.repo, read.number, err)
 	}
 	return nil
 }
@@ -376,11 +526,12 @@ const deliveredCommitKeysQuery = `
 	select attribution_commit_keys, attribution_commit_trailer_keys from delivery_pull_requests
 	where lower(repo) = lower($1) and number = $2 and attribution_keys_head = $3 and attribution_keys_base = $4
 		and attribution_keys_version = $5 and attribution_commit_keys is not null and attribution_commit_trailer_keys is not null
+		and coalesce(attribution_keys_repository_id, 0) = $6 and coalesce(attribution_keys_pull_request_id, 0) = $7
 	order by repo limit 1`
 
-func deliveredCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string) (*commitKeys, error) {
+func deliveredCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string, ids pullIdentity) (*commitKeys, error) {
 	var keys commitKeys
-	err := db.QueryRow(ctx, deliveredCommitKeysQuery, repoFull, number, head, base, wholeHistoryKeysVersion).Scan(&keys.keys, &keys.trailerKeys)
+	err := db.QueryRow(ctx, deliveredCommitKeysQuery, repoFull, number, head, base, wholeHistoryKeysVersion, ids.repositoryID, ids.pullID).Scan(&keys.keys, &keys.trailerKeys)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil

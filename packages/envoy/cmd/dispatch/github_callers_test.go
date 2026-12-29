@@ -67,8 +67,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
-		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`'), ('HIST', 'HIST', 'alice', '`+historyRepo+`');
-		insert into project_repository_ids (project, repo, repository_id) values ('HIST', '`+historyRepo+`', `+strconv.FormatInt(historyRepositoryID, 10)+`);
+		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`'), ('HIST', 'HIST', 'alice', '`+historyRepo+`'),
+			('DEP', 'DEP', 'alice', '`+mergedIntakeRepo+`');
+		insert into project_repository_ids (project, repo, repository_id) values ('HIST', '`+historyRepo+`', `+strconv.FormatInt(historyRepositoryID, 10)+`),
+			('DEP', '`+mergedIntakeRepo+`', `+strconv.FormatInt(mergedIntakeRepositoryID, 10)+`);
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}');
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
@@ -86,16 +88,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		coreReset:      time.Now().Add(time.Hour).Unix(),
 		coreResetReady: make(chan struct{}),
 	}
-	ciResults := newCIResultsGitHub(func() int64 {
+	coreReset := func() int64 {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
 		return fake.coreReset
-	})
-	history := newWholeHistoryGitHub(func() int64 {
-		fake.mu.Lock()
-		defer fake.mu.Unlock()
-		return fake.coreReset
-	})
+	}
+	ciResults := newCIResultsGitHub(coreReset)
+	history := newWholeHistoryGitHub(coreReset)
 	var answered, requests, checkRunListings, workflowReads atomic.Int64
 	var repair ciRepairCensus
 	var pathsMu sync.Mutex
@@ -106,7 +105,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return paths[path]
 	}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !ciResults.serve(w, r) && !history.serve(w, r) {
+		if !ciResults.serve(w, r) && !history.serve(w, r) && !serveMergedIntakeCommits(w, r, coreReset) {
 			fake.serve(w, r)
 		}
 	}, Record: func(r *http.Request) {
@@ -437,9 +436,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			evaluator.Pass(t.Context())
 		}},
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
-			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
-				"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": "77", "author": "octocat",
-				"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
+			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(mergedIntakeNumber)), map[string]string{
+				"kind": "pr", "action": "closed", "merged": "true", "repo": mergedIntakeRepo, "number": strconv.Itoa(mergedIntakeNumber), "author": "octocat",
+				"head_repo": mergedIntakeRepo, "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", mergedIntakeNumber), "base_ref": "main",
+				"pull_repository_id": strconv.FormatInt(mergedIntakeRepositoryID, 10), "pull_request_id": strconv.FormatInt(mergedIntakePullRequestID, 10),
 			})
 			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
 				events := consumer(bus.DispatchDeliveryDurable)
@@ -1004,5 +1004,28 @@ func (g *wholeHistoryGitHub) serve(w http.ResponseWriter, r *http.Request) bool 
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
 	}
+	return true
+}
+
+const (
+	mergedIntakeRepo                = "acme/deploy"
+	mergedIntakeNumber              = 77
+	mergedIntakeRepositoryID  int64 = 4242
+	mergedIntakePullRequestID int64 = 4242077
+)
+
+func serveMergedIntakeCommits(w http.ResponseWriter, r *http.Request, reset func() int64) bool {
+	if r.Method != http.MethodGet || r.URL.Path != fmt.Sprintf("/repos/%s/pulls/%d/commits", mergedIntakeRepo, mergedIntakeNumber) {
+		return false
+	}
+	header := w.Header()
+	header.Set("X-RateLimit-Resource", githubrate.Core)
+	header.Set("X-RateLimit-Limit", "5000")
+	header.Set("X-RateLimit-Used", "250")
+	header.Set("X-RateLimit-Remaining", "4750")
+	header.Set("X-RateLimit-Reset", strconv.FormatInt(reset(), 10))
+	_ = json.NewEncoder(w).Encode([]any{map[string]any{"sha": fmt.Sprintf("%040d", mergedIntakeNumber), "commit": map[string]any{
+		"message": "A change.", "author": map[string]any{"date": "2026-11-27T12:57:00Z"},
+	}}})
 	return true
 }
