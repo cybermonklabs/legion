@@ -5,6 +5,7 @@ use crate::contrib::{self, Merge, UNVOUCHED, flag, merge, view};
 use crate::dec::{ANONYMOUS, Digest, prefixes, with_last};
 use crate::graph::{Graph, Node, side_by_side};
 use crate::project::Project;
+use crate::reach::{Bits, Reach};
 use incremental::Result;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
@@ -62,6 +63,13 @@ pub struct Heads {
     under: Option<HashMap<u64, Vec<usize>, Same>>,
     /// The modules whose records do not say all that their compile read, for the two kinds of importers.
     doubtful: [BTreeSet<usize>; 2],
+    /// The same, as bits, so that no compile walks what is below it to find them.
+    doubtful_bits: [Bits; 2],
+    /// The modules for some part of which nothing vouches.
+    marked: Bits,
+    /// The modules whose record leaves out what a search in an extension gives, by that extension. What is below a module
+    /// comes from the graph ([`Graph::reach`]), which no run changes.
+    unsearched: HashMap<u64, Bits, Same>,
 }
 
 const MANY: u32 = u32::MAX;
@@ -171,6 +179,10 @@ impl Heads {
             suspects: None,
             under: None,
             doubtful: Default::default(),
+            doubtful_bits: [Bits::none(count), Bits::none(count)],
+            // Of a module whose record was not read nobody knows what it gives.
+            marked: Bits::all(count),
+            unsearched: HashMap::default(),
         }
     }
 
@@ -206,7 +218,9 @@ impl Heads {
             // Who opens a module of Lean's that keeps others from its data can read past the records.
             let opens = graph.nodes[node].module.is_some() && self.opens_a_sealed_one(graph, node);
             let is_doubtful = self.of[node].as_ref().map_or([true; 2], |known| known.is_doubtful);
-            for (all, is_doubtful) in self.doubtful.iter_mut().zip(is_doubtful) {
+            let both = self.doubtful.iter_mut().zip(&mut self.doubtful_bits).zip(is_doubtful);
+            for ((all, bits), is_doubtful) in both {
+                bits.set(node, opens || is_doubtful);
                 if opens || is_doubtful {
                     all.insert(node);
                 } else {
@@ -220,7 +234,19 @@ impl Heads {
     fn take(&mut self, node: usize, known: Known) {
         (self.suspects, self.under) = (None, None);
         let number = u32::try_from(node).expect("there are not so many modules");
-        for (name, _) in self.of[node].take().into_iter().flat_map(|before| before.declared) {
+        // What the record said before this one says nothing any more.
+        let before = self.of[node].take();
+        for name in before.iter().flat_map(|before| &before.unsearched) {
+            if let Some(bits) = self.unsearched.get_mut(name) {
+                bits.set(node, false);
+            }
+        }
+        self.marked.set(node, known.is_marked);
+        for name in &known.unsearched {
+            let count = self.of.len();
+            self.unsearched.entry(*name).or_insert_with(|| Bits::none(count)).set(node, true);
+        }
+        for (name, _) in before.into_iter().flat_map(|before| before.declared) {
             match self.many.get_mut(&name) {
                 Some(all) => all.retain(|one| *one != number),
                 None => drop(self.names.remove(&name)),
@@ -268,9 +294,9 @@ impl Heads {
         self.suspects.as_deref().expect("it was made")
     }
 
-    /// Whether two of these modules declare a name of which the import can refuse two declarations.
-    fn shares(&self, is_below: &[bool]) -> bool {
-        let count = |name| self.many[name].iter().filter(|holder| is_below[**holder as usize]).count();
+    /// Whether two modules below `node` declare a name of which the import can refuse two declarations.
+    fn shares(&self, reach: &Reach, node: usize) -> bool {
+        let count = |name| self.many[name].iter().filter(|holder| reach.has(node, **holder as usize)).count();
         self.suspects.iter().flatten().any(|name| count(name) > 1)
     }
 
@@ -346,15 +372,12 @@ impl Heads {
         for node in nodes {
             let mut below = Below { has_lean: self.has_lean[*node], is_doubtful: false, clash: None };
             if !is_simple {
-                let order = graph.below(*node);
-                let mut is_below = vec![false; graph.nodes.len()];
-                for one in &order {
-                    is_below[*one] = true;
-                }
-                let doubtful = &self.doubtful[usize::from(graph.nodes[*node].is_strict)];
-                below.is_doubtful = doubtful.iter().any(|one| is_below[*one]);
-                if !graph.nodes[*node].is_module && self.shares(&is_below) {
+                let reach = graph.reach();
+                below.is_doubtful = reach.meets(*node, &self.doubtful_bits[usize::from(graph.nodes[*node].is_strict)]);
+                if !graph.nodes[*node].is_module && self.shares(reach, *node) {
                     self.read_whole(project, graph)?;
+                    // Only where the import can refuse two declarations does anybody need what is below in its order.
+                    let order = graph.below(*node);
                     let refused = self.refused(&order, &covered(&graph.nodes, *node, &order));
                     let names = |all: Vec<usize>| all.iter().map(|one| &*graph.nodes[*one].name).collect::<Vec<_>>();
                     below.clash = refused.map(|all| names(all).join(", "));
@@ -371,13 +394,15 @@ impl Heads {
     }
 
     /// The modules below this one that give something for which nothing vouches: of any kind, or to a search in one of these
-    /// extensions.
+    /// extensions. One whose record was not read gives what nobody knows, so it is one of them.
     pub fn unvouched(&self, graph: &Graph, node: usize, searched: &[u64]) -> Vec<usize> {
-        let mut found = graph.below(node);
-        found.retain(|one| {
-            let known = self.of[*one].as_ref();
-            known.is_none_or(|known| known.is_marked || searched.iter().any(|name| known.unsearched.contains(name)))
-        });
+        let reach = graph.reach();
+        let mut found: Vec<usize> = reach.each(node, &self.marked).collect();
+        for bits in searched.iter().filter_map(|name| self.unsearched.get(name)) {
+            found.extend(reach.each(node, bits));
+        }
+        found.sort_unstable();
+        found.dedup();
         found
     }
 }
@@ -514,7 +539,150 @@ mod tests {
             suspects: None,
             under: None,
             doubtful: Default::default(),
+            doubtful_bits: [Bits::none(count), Bits::none(count)],
+            marked: Bits::none(count),
+            unsearched: HashMap::default(),
         }
+    }
+
+    /// A chain of so many modules, each importing the two before it, as a project has them.
+    fn chain(count: usize) -> Graph {
+        let edge = |node: usize| Edge { node, all: false, public: true, meta: false };
+        let node = |at: usize| Node {
+            name: format!("M{at}"),
+            imports: (1..3).filter_map(|back| at.checked_sub(back)).map(edge).collect(),
+            ..Node::default()
+        };
+        Graph::of((0..count).map(node).collect())
+    }
+
+    /// A table in which these modules are below the seventh one, and nothing is below any of the six.
+    fn below_six(of_importer: &[usize]) -> Reach {
+        let edge = |node: &usize| Edge { node: *node, all: false, public: true, meta: false };
+        let mut all = nodes([&[]; 6]);
+        all.push(Node { imports: of_importer.iter().map(edge).collect(), ..Node::default() });
+        Reach::of(&all, &(0..all.len()).collect::<Vec<_>>())
+    }
+
+    /// The modules below this one that the walk and the filter of each record give, as they were found before the bits.
+    fn unvouched_by_walk(heads: &Heads, graph: &Graph, node: usize, searched: &[u64]) -> Vec<usize> {
+        let mut found = graph.below(node);
+        found.retain(|one| {
+            let known = heads.of[*one].as_ref();
+            known.is_none_or(|known| known.is_marked || searched.iter().any(|name| known.unsearched.contains(name)))
+        });
+        found.sort_unstable();
+        found
+    }
+
+    /// A record that says these of its module.
+    fn says(is_marked: bool, unsearched: &[u64]) -> Known {
+        Known { is_marked, unsearched: unsearched.to_vec(), ..Known::default() }
+    }
+
+    /// What `settle` puts in the bits of the doubtful, for a test that reads no records.
+    fn doubt(heads: &mut Heads, these: &[usize]) {
+        for one in these {
+            heads.doubtful[1].insert(*one);
+            heads.doubtful_bits[1].set(*one, true);
+        }
+    }
+
+    #[test]
+    fn with_every_record_marked_the_bits_give_what_the_walk_gives() {
+        let graph = chain(1000);
+        let mut heads = unread(graph.nodes.len());
+        (0..graph.nodes.len()).for_each(|at| heads.take(at, says(true, &[])));
+        for node in (0..graph.nodes.len()).step_by(37) {
+            assert_eq!(heads.unvouched(&graph, node, &[]), unvouched_by_walk(&heads, &graph, node, &[]), "M{node}");
+        }
+        assert_eq!(heads.unvouched(&graph, 999, &[]).len(), 999);
+    }
+
+    #[test]
+    fn with_every_record_leaving_out_a_search_the_bits_give_what_the_walk_gives() {
+        let graph = chain(500);
+        let mut heads = unread(graph.nodes.len());
+        // Each module leaves out two extensions of the ten, and none of them has anything else unvouched.
+        let left_out = |at: usize| [(at % 10) as u64, (at % 7) as u64];
+        (0..graph.nodes.len()).for_each(|at| heads.take(at, says(false, &left_out(at))));
+        for searched in [&[][..], &[3][..], &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9][..]] {
+            for node in (0..graph.nodes.len()).step_by(29) {
+                let by_walk = unvouched_by_walk(&heads, &graph, node, searched);
+                assert_eq!(heads.unvouched(&graph, node, searched), by_walk, "M{node} of {searched:?}");
+            }
+        }
+        assert!(heads.unvouched(&graph, 499, &[3]).len() > 100);
+        assert!(heads.unvouched(&graph, 499, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_record_that_changed_takes_its_module_out_of_the_bits() {
+        let graph = chain(8);
+        let mut heads = unread(graph.nodes.len());
+        (0..graph.nodes.len()).for_each(|at| heads.take(at, says(true, &[4])));
+        assert_eq!(heads.unvouched(&graph, 7, &[]), vec![0, 1, 2, 3, 4, 5, 6]);
+        // The compile of one of them wrote a record that vouches for all of it and searched the extension.
+        heads.take(3, says(false, &[]));
+        assert_eq!(heads.unvouched(&graph, 7, &[]), vec![0, 1, 2, 4, 5, 6]);
+        assert_eq!(heads.unvouched(&graph, 7, &[4]), vec![0, 1, 2, 4, 5, 6]);
+        // And then one that leaves the extension out again.
+        heads.take(3, says(false, &[4]));
+        assert_eq!(heads.unvouched(&graph, 7, &[4]), vec![0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(heads.unvouched(&graph, 7, &[5]), vec![0, 1, 2, 4, 5, 6]);
+    }
+
+    #[test]
+    fn with_every_record_doubtful_the_bits_say_what_the_walk_says() {
+        let graph = chain(1000);
+        let mut heads = unread(graph.nodes.len());
+        let reach = graph.reach();
+        doubt(&mut heads, &(0..graph.nodes.len()).collect::<Vec<_>>());
+        let by_walk = |node: usize, heads: &Heads| {
+            let mut is_below = vec![false; graph.nodes.len()];
+            graph.below(node).iter().for_each(|one| is_below[*one] = true);
+            heads.doubtful[1].iter().any(|one| is_below[*one])
+        };
+        for node in (0..graph.nodes.len()).step_by(37) {
+            assert_eq!(reach.meets(node, &heads.doubtful_bits[1]), by_walk(node, &heads), "M{node}");
+        }
+        // Only one module far below is doubtful, and only those above it are told so.
+        let mut heads = unread(graph.nodes.len());
+        doubt(&mut heads, &[2]);
+        for node in (0..graph.nodes.len()).step_by(37) {
+            assert_eq!(reach.meets(node, &heads.doubtful_bits[1]), by_walk(node, &heads), "M{node} of one");
+        }
+        assert!(!reach.meets(1, &heads.doubtful_bits[1]) && reach.meets(999, &heads.doubtful_bits[1]));
+    }
+
+    /// The bits and the table of what is below a module are of one graph: [`Heads::new`] sizes the bits by the graph that
+    /// the plug-in holds, and [`Graph::reach`] belongs to that graph. So the last module of a run has its bit, whatever the
+    /// run before it had, and `Bits::set` can not be asked for a place beyond them while both come from the same graph.
+    #[test]
+    fn the_bits_hold_every_module_of_the_graph_that_they_are_made_with() {
+        let graph = chain(130);
+        let last = graph.nodes.len() - 1;
+        let mut heads = Heads::new(&graph);
+        // Of a module whose record was not read nobody knows what it gives, so all of them are in the bits at the start.
+        assert_eq!(heads.unvouched(&graph, last, &[]).len(), last);
+        (0..=last).for_each(|at| heads.take(at, says(false, &[])));
+        assert!(heads.unvouched(&graph, last, &[]).is_empty());
+        // The last module of the graph has a bit of its own, in the words of the record and in those of the table.
+        heads.take(last, says(true, &[]));
+        assert!(heads.marked.has(last));
+        doubt(&mut heads, &[last - 1]);
+        assert!(graph.reach().meets(last, &heads.doubtful_bits[1]));
+    }
+
+    /// A table of a run with fewer modules belongs to another graph. Nothing of a run brings the two together, and if
+    /// anything did, it would be said: a module beyond the bits is not left out quietly.
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn a_module_beyond_the_bits_of_an_older_graph_is_not_left_out_quietly() {
+        let (older, now) = (chain(3), chain(130));
+        let mut heads = Heads::new(&older);
+        heads.of = std::iter::repeat_with(|| None).take(now.nodes.len()).collect();
+        heads.take(now.nodes.len() - 1, says(true, &[]));
     }
 
     fn declares(names: &[(u64, Option<Digest>)]) -> Known {
@@ -631,16 +799,17 @@ mod tests {
     #[test]
     fn whole_records_are_read_only_where_two_modules_can_clash() {
         let mut heads = six(DECLARED, &[]);
-        assert!(heads.shares(&[true, true, false, false, false, false]));
-        assert!(!heads.shares(&[true, false, false, true, true, true]));
+        let all_six = below_six(&[0, 1, 2, 3, 4, 5]);
+        assert!(heads.shares(&below_six(&[0, 1]), 6));
+        assert!(!heads.shares(&below_six(&[0, 3, 4, 5]), 6));
         // The same theorem again is no clash.
         heads.take(0, declares(&[(NAME, Some([1, 1]))]));
         heads.take(1, declares(&[(NAME, Some([1, 1]))]));
         heads.suspects();
-        assert!(!heads.shares(&[true; 6]));
+        assert!(!heads.shares(&all_six, 6));
         heads.take(1, declares(&[(NAME, Some([2, 2]))]));
         heads.suspects();
-        assert!(heads.shares(&[true; 6]));
+        assert!(heads.shares(&all_six, 6));
     }
 
     /// The names of which there can be a clash, after records came again and again, against the same from the records alone.

@@ -2681,3 +2681,69 @@ fn what_the_store_has_under_a_digest_has_it_also_where_the_output_is_written_mea
         assert!(store.restore(&content, &scratch.path("back")).unwrap().unwrap(), "{content} does not come back");
     }
 }
+
+/// A unit that needs one which no unit makes is refused before anything runs, as it was before.
+#[test]
+fn a_need_that_no_unit_makes_is_refused_before_anything_runs() {
+    let scratch = Scratch::new();
+    let ran = Cell::new(false);
+    let run = |name: &str| {
+        ran.set(true);
+        scratch.write(name, name);
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let units = vec![unit("w"), needs("a", &["nobody_makes_it"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap_err();
+    assert!(error.to_string().contains("there is no unit nobody_makes_it"), "{error}");
+    assert!(!ran.get(), "a unit ran, though one of them needs what nobody makes");
+}
+
+/// A unit kept while another ran is decided again at that one's end, by its NEW record: `a` writes a file that it never
+/// wrote before into the directory that `b` lists, and `b` was kept meanwhile. Without the second decision `b` would be
+/// kept on a list from before `a` wrote.
+#[test]
+fn a_unit_kept_while_another_ran_is_decided_again_by_what_that_one_then_made() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    scratch.write("d/one", "one");
+    let is_late = Cell::new(false);
+    let run = |name: &str| {
+        if name == "b" {
+            return done(name, vec![Asked::Alone(Question::Dir("d".to_owned()))]);
+        }
+        scratch.write("other/a.out", &scratch.read("in"));
+        let mut ran = with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "other/a.out");
+        if is_late.get() {
+            // A file that no record of `a` named before.
+            scratch.write("d/new", "new");
+            ran.outputs.insert("more".to_owned(), incremental::message::Output::Path("d/new".into()));
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    is_late.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["a"], End::Ran(..)), "{ends:?}");
+    assert!(ran_for(&ends["b"], &Question::Dir("d".to_owned())), "b was kept on the list from before: {ends:?}");
+}
+
+/// A circle of needs is refused before anything runs: `w` is ready at once, and a build that cannot end is no reason to
+/// compile anything.
+#[test]
+fn a_circle_of_needs_is_refused_before_anything_runs() {
+    let scratch = Scratch::new();
+    let ran = Cell::new(false);
+    let run = |name: &str| {
+        ran.set(true);
+        scratch.write(name, name);
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let units = vec![unit("w"), needs("a", &["b"]), needs("b", &["a"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap_err();
+    assert!(error.to_string().contains("need each other"), "{error}");
+    assert!(!ran.get(), "a unit ran, though the build can never end");
+}

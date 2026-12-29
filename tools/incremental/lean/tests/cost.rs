@@ -37,21 +37,33 @@ impl Drop for Project {
 
 impl Project {
     fn new(name: &str, fast: &str, count: usize) -> Self {
+        Self::of(name, fast, count, 1)
+    }
+
+    /// A project whose native library has `native` modules, so that the number of its native steps can be chosen.
+    fn of(name: &str, fast: &str, count: usize, native: usize) -> Self {
         let dir = std::env::temp_dir().join(format!("leanplug-cost-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("root/Use")).unwrap();
+        fs::create_dir_all(dir.join("root/Fast")).unwrap();
         fs::create_dir_all(dir.join("toolchain")).unwrap();
         let this = Self(dir.canonicalize().unwrap());
         for program in ["lakeside", "lean", "cc", "counted"] {
             symlink(env!("CARGO_BIN_EXE_stand-in"), this.0.join("toolchain").join(program)).unwrap();
         }
-        this.write_fast(fast);
+        let more: Vec<String> = (1..native).map(|at| format!("Fast.A{at}")).collect();
+        // Only what the root of a native library imports is part of it, so the root imports them all.
+        let imports: String = more.iter().map(|name| format!("import {name}\n")).collect();
+        this.write_fast(&format!("{imports}{fast}"));
+        for name in &more {
+            fs::write(this.source(name), format!("-- {name}\n")).unwrap();
+        }
         let names: Vec<String> = (0..count).map(|at| format!("Use.M{at}")).collect();
         for (at, name) in names.iter().enumerate() {
             let before = if at % 4 == 0 { String::new() } else { format!("import {}\n", names[at - 1]) };
             fs::write(this.source(name), format!("import Fast\n{before}")).unwrap();
         }
-        fs::write(this.0.join("root/project.json"), this.json(&names).to_string()).unwrap();
+        fs::write(this.0.join("root/project.json"), this.json(&names, &more).to_string()).unwrap();
         this
     }
 
@@ -93,8 +105,9 @@ impl Project {
         store.write(&Rc::new(maker), records).unwrap();
     }
 
-    /// What `lakeside` says of it.
-    fn json(&self, names: &[String]) -> Value {
+    /// What `lakeside` says of it: the modules `names` of the library that loads the native code, and the modules `more`
+    /// of the native library beside its root.
+    fn json(&self, names: &[String], more: &[String]) -> Value {
         let (root, toolchain) = (self.0.join("root"), self.0.join("toolchain"));
         let build = root.join(".lake/build");
         let lib = |name: &str, is_native: bool| {
@@ -127,15 +140,17 @@ impl Project {
         let _ = write!(files, "{}\t{}\t{}\t{}.{:09}", is.dev(), is.ino(), is.size(), changed.0, changed.1);
         let _ = writeln!(files, "\t{}.{:09}\tlean", state.0, state.1);
         let mut modules = vec![module("Fast", 0)];
+        modules.extend(more.iter().map(|name| module(name, 0)));
         modules.extend(names.iter().map(|name| module(name, 1)));
         json!({
             "root": root, "lean": toolchain.join("lean"), "sysroot": toolchain, "githash": "", "lean_path": "",
             "env": [["LOG", self.0.join("log")]], "compiler_digest": "1", "core_contrib_digest": "1",
             "runtime_digest": "02".repeat(32), "runtime_stamps": null, "toolchain_digest": "1", "toolchain_files": files,
-            "toolchain_graph": graph, "toolchain_graph_sha256": digest, "targets": names, "others": [], "programs": [],
+            "toolchain_graph": graph, "toolchain_graph_sha256": digest, "others": [], "programs": [],
+            "targets": names.iter().chain(more).collect::<Vec<_>>(),
             "places": [["lib p.0", ".lake/build/lib/lean"], ["ir p.0", ".lake/build/ir"], ["native p.0", ".lake/build/lib"]],
             "claims": [
-                {"dir": root, "roots": ["Fast"], "globs": [["one", "Fast"]]},
+                {"dir": root, "roots": ["Fast"], "globs": [["below", "Fast"], ["one", "Fast"]]},
                 {"dir": root, "roots": ["Use"], "globs": [["below", "Use"]]},
             ],
             "libs": [lib("Fast", true), lib("Use", false)],
@@ -153,8 +168,27 @@ impl Project {
         (ran, cost)
     }
 
+    /// How many tools the run read the start of, and how often it asked whether a step runs a script (`INCREMENTAL_PROFILE`).
+    fn looks_at_tools(&self) -> (u64, u64) {
+        let (_, _, said) = self.run_with(&[("INCREMENTAL_PROFILE", "1")]);
+        let profile: Value = said
+            .lines()
+            .find_map(|line| serde_json::from_str(line).ok())
+            .unwrap_or_else(|| panic!("no profile among what it said: {said}"));
+        let count = |name: &str| {
+            let count = profile["profile"]["counts"][name].as_u64();
+            count.unwrap_or_else(|| panic!("the profile says nothing of {name}: {profile}"))
+        };
+        (count("tools_looked_at"), count("steps_asked_for_scripts"))
+    }
+
     /// Builds it, and says what it told of the build as well.
     fn run_said(&self) -> (BTreeMap<String, String>, Cost, String) {
+        self.run_with(&[])
+    }
+
+    /// Builds it with these variables beside the short list.
+    fn run_with(&self, more: &[(&str, &str)]) -> (BTreeMap<String, String>, Cost, String) {
         let _ = fs::remove_file(self.0.join("log"));
         let mut command = Command::new(self.0.join("toolchain/counted"));
         command.arg(self.0.join("io")).arg(env!("CARGO_BIN_EXE_leanplug"));
@@ -171,6 +205,7 @@ impl Project {
             }
         }
         command.env("LAKESIDE", self.0.join("toolchain/lakeside"));
+        command.envs(more.iter().copied());
         let run = command.output().unwrap();
         let said = [run.stdout, run.stderr].map(|said| String::from_utf8_lossy(&said).into_owned());
         assert!(run.status.success(), "{said:?}");
@@ -330,4 +365,18 @@ fn a_module_that_looks_for_a_path_through_a_file_is_kept_while_that_is_one() {
     let ran = project.run_after(|_| fs::remove_dir_all(&item).unwrap());
     assert_eq!(names(&ran), ["Use.M0"], "nothing is on the way now");
     kept(&project);
+}
+
+/// Every compile that loads native code asks whether the steps that made it run a script. That answer is found once for each
+/// step and each tool, never for each compile. With ten times the modules in the native library, and so ten times the steps,
+/// the run reads the start of the same few tools; with four times the compiles, it asks the same steps as often as before.
+#[test]
+fn the_tools_are_read_once_however_many_steps_and_compiles_there_are() {
+    let (tools, asked) = Project::of("tools-few", "-- one\n", 4, 2).looks_at_tools();
+    let (tools_of_many, asked_of_many) = Project::of("tools-many", "-- one\n", 4, 20).looks_at_tools();
+    let (_, asked_by_many) = Project::of("tools-wide", "-- one\n", 16, 2).looks_at_tools();
+    println!("{tools} and {tools_of_many} tools, {asked}, {asked_of_many} and {asked_by_many} steps");
+    assert!(tools > 0 && asked_of_many > 5 * asked, "there are not many more steps, so this test could not fail");
+    assert_eq!(tools_of_many, tools, "tools read with 20 native modules and with 2");
+    assert_eq!(asked_by_many, asked, "steps asked by 16 compiles and by 4");
 }

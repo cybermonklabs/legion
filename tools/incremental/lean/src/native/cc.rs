@@ -17,12 +17,25 @@ use std::io::Read as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 type Res<T> = std::result::Result<T, String>;
 
 /// What this process found, by what it was asked.
 static MEMO: LazyLock<Mutex<HashMap<String, Res<String>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Whether the file at a real path is machine code, read once for each path in this process ([`is_machine_code`]).
+static IS_CODE: LazyLock<Mutex<HashMap<PathBuf, bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// How often the bytes at the start of a tool were read, for a test that holds it against the number of steps.
+static LOOKS: AtomicU64 = AtomicU64::new(0);
+
+/// How many tools this process read the start of ([`LOOKS`]). It is the number of files, not of the steps that ask.
+pub(super) fn looks() -> u64 {
+    LOOKS.load(Relaxed)
+}
 
 fn memo(key: String, find: impl FnOnce() -> Res<String>) -> Res<String> {
     if let Some(known) = MEMO.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
@@ -676,12 +689,26 @@ pub(super) fn linker(tools: &Tools, opts: &[String], sysroot: &Path, cwd: &Path)
 
 /// Whether the file starts as machine code does: ELF, Mach-O (of one architecture or of several) or PE
 /// (`isMachineCodeProgram`). A file that can not be read is not.
+///
+/// The bytes at the start are read once for each real path in this process, and the file is stamped before they are read.
+/// A tool that is written anew while the build runs is then one that [`replaced`] names, and the engine keeps no record of
+/// a step that ended after that, so the answer that is held here can not keep a stale one.
 fn is_machine_code(file: &Path) -> bool {
+    let path = real(file);
+    let mut held = IS_CODE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = held.get(&path) {
+        return *known;
+    }
+    stamp(file);
+    stamp(&path);
+    LOOKS.fetch_add(1, Relaxed);
     const MAGICS: [&[u8]; 6] =
         [b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf", b"MZ"];
     let mut head = [0u8; 4];
-    let read = std::fs::File::open(file).and_then(|mut from| from.read(&mut head)).unwrap_or(0);
-    MAGICS.iter().any(|magic| head[..read].starts_with(magic))
+    let read = std::fs::File::open(&path).and_then(|mut from| from.read(&mut head)).unwrap_or(0);
+    let is = MAGICS.iter().any(|magic| head[..read].starts_with(magic));
+    held.insert(path, is);
+    is
 }
 
 /// Why no record can hold what these tools of a step run and read, where that is so (`Internal.nativeReuse`): one of
@@ -691,4 +718,35 @@ fn is_machine_code(file: &Path) -> bool {
 pub(super) fn script(found: &[PathBuf], sysroot: &Path) -> Option<String> {
     let script = found.iter().find(|tool| !is_machine_code(tool) && !is_under(tool, sysroot))?;
     Some(format!("'{}' is a script outside the toolchain, and nobody can tell what it runs or reads", script.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{replaced, script};
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// A directory of this test's own, with the files it names.
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("leanplug-cc-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A tool that a script takes the place of while the build runs is one that [`replaced`] names, so the engine keeps
+    /// no record of a step that ended after it, and the next run reads the file anew. That is what lets the answer be
+    /// held for the run.
+    #[test]
+    fn a_tool_that_a_script_takes_the_place_of_is_named() {
+        let dir = dir("replaced");
+        let tool = dir.join("cc");
+        fs::write(&tool, b"\x7fELFand more").unwrap();
+        assert_eq!(script(std::slice::from_ref(&tool), &dir.join("elsewhere")), None, "machine code is no script");
+        assert!(!replaced().is_some_and(|file| file == tool), "nothing changed yet");
+        fs::write(&tool, b"#!/bin/sh\nexec cc \"$@\"\n").unwrap();
+        assert_eq!(script(std::slice::from_ref(&tool), &dir.join("elsewhere")), None, "the answer of this run stays");
+        assert_eq!(replaced(), Some(tool.canonicalize().unwrap()), "the tool that changed is not named");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -58,6 +58,9 @@ pub struct Graph {
     pub(crate) loads: OnceLock<crate::native::Loads>,
     /// What the setups of all compiles share, once there was one.
     pub(crate) entries: OnceLock<crate::compile::Entries>,
+    /// What is below each module, once somebody asked. The imports of a run do not change, so it is worked out once; a
+    /// graph that is read anew has its own.
+    reach: OnceLock<crate::reach::Reach>,
 }
 
 /// What the starts of sources say, by the SHA-256 of the source, kept in a file.
@@ -131,7 +134,13 @@ pub fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> 
 
 impl Graph {
     fn named(nodes: Vec<Node>, names: HashMap<String, usize>) -> Self {
-        Self { nodes, order: Vec::new(), names, loads: OnceLock::new(), entries: OnceLock::new() }
+        let (loads, entries, reach) = (OnceLock::new(), OnceLock::new(), OnceLock::new());
+        Self { nodes, order: Vec::new(), names, loads, entries, reach }
+    }
+
+    /// What is below each module. The first one to ask works it out for all.
+    pub(crate) fn reach(&self) -> &crate::reach::Reach {
+        self.reach.get_or_init(|| crate::reach::Reach::of(&self.nodes, &self.order))
     }
 
     /// Finds all modules that the targets of the project need. What the starts of the sources say is kept below `cache`.

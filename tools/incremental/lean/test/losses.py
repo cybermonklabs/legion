@@ -1467,6 +1467,110 @@ def beside : Nat := other
 # In this case and in `no-module-of-the-project` the old files that Lean finds are those of the program itself, which built the
 # project before the edit. A noted difference: the engine's program takes away only files that it made. In a build directory
 # that `lake build` filled, the old files of such a module stay, and the result is Lake's, not that of a build from nothing.
+# `Used` reads what the compile of `Give` left, without importing it: it waits for `Give`'s `.olean` and loads it by hand.
+# The wait is what gives the case one result from nothing whatever the order of the two compiles is, since the file is not
+# there before that compile made it. After the edit the old file is still there, so a decision taken while `Give` compiles
+# reads the old one, and a program that holds `Used` back until `Give` has ended reads the new one. `Give` sleeps, so that
+# the two compiles really overlap. Two compiles at once are needed, or the wait runs to its end and the case fails.
+case("import-by-hand-waiting", "deleted", "a definition is gone that compile-time code waits for and then loads itself", """
+== Give
+#eval (IO.sleep 2000 : BaseIO Unit)
+def give : Nat := 1
+== Used
+import Lean.Elab.Command
+open Lean Elab Command
+run_cmd do
+  let path : System.FilePath := ".lake/build/lib/lean/Losses/ImportByHandWaiting/Give.olean"
+  let mut env : Option Environment := none
+  for _ in [0:600] do
+    if env.isSome then
+      break
+    if ← path.pathExists then
+      env ← (try pure (some (← importModules #[{ module := `Losses.ImportByHandWaiting.Give }] {})) catch _ => pure none)
+    if env.isNone then
+      IO.sleep 100
+  match env with
+  | none => throwError "the file of `Give` never came"
+  | some loaded => logInfo m!"there: {loaded.contains `give}"
+""", [("Give", "def give : Nat := 1\n", "def given : Nat := 1\n")],
+     {"Used": "loads `Give` by itself and says whether `give` is there"})
+
+
+# `Used` lists the directory where the files of the modules are, and so reads what another compile wrote there without
+# importing it. It waits for `Give`'s file first, and the edit gives `Give` an import of a new module, whose file is
+# therefore written before `Give`'s: so the case has one result from nothing, whatever the order of the compiles is.
+#
+# It was written to show the second decision of a kept unit (`Drive::list_again`), and it does not: a program without that
+# second decision keeps nothing wrongly here. The reason is that the directory changes while `Used` itself runs, so the
+# engine marks its record as one that may miss something (`Engine::doubt`), and every program runs `Used` again for that.
+# The case stands as what it is: a module that reads a directory of the build, with one result from nothing.
+case("lists-the-build-directory", "made", "a module appears whose file lands in the directory that compile-time code of another one lists", """
+== Give
+#eval (IO.sleep 2000 : BaseIO Unit)
+def give : Nat := 1
+== Used
+import Lean.Elab.Command
+open Lean Elab Command
+run_cmd do
+  let dir : System.FilePath := ".lake/build/lib/lean/Losses/ListsTheBuildDirectory"
+  let mut there := false
+  for _ in [0:600] do
+    if there then
+      break
+    there ← (dir / "Give.olean").pathExists
+    if !there then
+      IO.sleep 100
+  unless there do
+    throwError "the file of `Give` never came"
+  let names ← dir.readDir
+  logInfo m!"more: {names.any (fun one => one.fileName == "More.olean")}"
+""", [("More", None, "def more : Nat := 2\n"),
+      ("Give", "#eval (IO.sleep 2000 : BaseIO Unit)\ndef give : Nat := 1\n",
+       "import More\n#eval (IO.sleep 2000 : BaseIO Unit)\ndef give : Nat := more\n")],
+     {"Used": "lists the directory where the files of the modules are"})
+
+
+# `Used` lists a directory that only the compile of `Give` writes to, and that no build tool knows. `Give` writes its
+# entries, waits, and writes the mark `done` last; `Used` waits for that mark and only then lists. The edit gives `Give`
+# one more entry.
+#
+# It was written to show the second decision of a kept unit (`Drive::list_again`), and it cannot. As the runner drives it,
+# `Used` is never kept at all: it has to wait for a path that is not there when it begins, or the build from nothing has
+# no one result, and a path that was missing while a unit ran leaves the record as one that may miss something. Built in
+# steps instead (build, a comment in `Used`, build), `Used` is kept where nothing changed, and then the edit keeps it on
+# the listing from before: that is the wrong keep of case 51, which every program of the gate shows, with and without the
+# early start. The second decision is a rule that only the engine's own tests can show, because no Lean plug-in names
+# what compile-time code writes.
+case("lists-a-directory-of-its-own", "made", "compile-time code writes one more entry into a directory that compile-time code of another module lists", """
+== Give
+import Lean.Elab.Command
+open Lean Elab Command
+run_cmd do
+  IO.FS.createDirAll "shared"
+  IO.FS.writeFile "shared/one" "one"
+  IO.sleep 2000
+  IO.FS.writeFile "shared/done" "done"
+def give : Nat := 1
+== Used
+import Lean.Elab.Command
+open Lean Elab Command
+run_cmd do
+  let dir : System.FilePath := "shared"
+  let mut there := false
+  for _ in [0:600] do
+    if there then
+      break
+    there ← (dir / "done").pathExists
+    if !there then
+      IO.sleep 100
+  unless there do
+    throwError "the mark of `Give` never came"
+  let names ← dir.readDir
+  logInfo m!"two: {names.any (fun one => one.fileName == "two")}"
+""", [("Give", '  IO.FS.writeFile "shared/one" "one"\n', '  IO.FS.writeFile "shared/one" "one"\n  IO.FS.writeFile "shared/two" "two"\n')],
+     {"Used": "lists the directory that `Give` writes to"})
+
+
 case("import-by-hand-gone", "deleted", "a module is gone that compile-time code of another one looks for by itself", """
 == Give
 def give : Nat := 1

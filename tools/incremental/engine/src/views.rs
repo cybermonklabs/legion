@@ -506,11 +506,6 @@ pub fn read_groups(bytes: &[u8]) -> Option<Vec<Group>> {
     (first == KEYS && left == 0).then_some(groups)
 }
 
-/// The questions among these notes, each once.
-pub fn questions(facts: &Facts, notes: &[NoteNo]) -> Set<QuestionNo> {
-    notes.iter().map(|note| facts.notes.get(*note).question).collect()
-}
-
 /// The answer of a note, or that there is none.
 pub fn answer(facts: &Facts, note: Option<NoteNo>) -> Answer {
     note.map_or(Answer::Absent, |note| facts.notes.get(note).answer.clone())
@@ -520,6 +515,11 @@ pub fn answer(facts: &Facts, note: Option<NoteNo>) -> Answer {
 mod tests {
     use super::*;
     use crate::message::Question;
+
+    /// The questions among these notes, each once.
+    fn questions(facts: &Facts, notes: &[NoteNo]) -> Set<QuestionNo> {
+        notes.iter().map(|note| facts.notes.get(*note).question).collect()
+    }
 
     fn note(facts: &mut Facts, name: &str, answer: &str) -> Item {
         Item::Note(facts.note(Question::File(name.to_owned()), Answer::Found(answer.to_owned())))

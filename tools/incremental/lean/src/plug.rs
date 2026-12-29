@@ -74,6 +74,36 @@ enum Work {
     Step(usize),
 }
 
+/// Why no record of a step can be kept, where that is so, for each step of the project. The answer of a step does not
+/// move within a run, so it is found once. It is held only where the tools of every step that it asked could be read: a
+/// failure that comes of the machine says nothing of the tools, and would else make a step look keepable for the rest of
+/// the run. The answer is held by the step, not by the library: the programs of a link come from the linker with that
+/// step's own options, so what one step of a library found says nothing of another.
+#[derive(Debug, Default)]
+struct Unbound(Vec<Mutex<Option<Option<String>>>>);
+
+impl Unbound {
+    /// One for each step.
+    fn of(steps: usize) -> Self {
+        Self((0..steps).map(|_| Mutex::default()).collect())
+    }
+
+    /// The answer of this step, and whether it was told: the one that is held, or else what `find` says, which is held
+    /// where it was told. Who asks while another finds it waits for that one: with the steps in the order of what they need,
+    /// none waits for itself.
+    fn answer(&self, step: usize, find: impl FnOnce() -> (Option<String>, bool)) -> (Option<String>, bool) {
+        let mut held = locked(&self.0[step]);
+        if let Some(why) = &*held {
+            return (why.clone(), true);
+        }
+        let (why, told) = find();
+        if told {
+            *held = Some(why.clone());
+        }
+        (why, told)
+    }
+}
+
 /// What the threads that compile share with the one that answers.
 struct Shared {
     project: Project,
@@ -81,6 +111,8 @@ struct Shared {
     /// The steps that make native code, and their places by name.
     steps: Vec<Step>,
     step_of: HashMap<String, usize>,
+    /// Why no record of a step can be kept, where that is so, for each step: found once in a run ([`Shared::unbound`]).
+    unbound_of: Unbound,
     /// What the compile of a module loads, where it loads something.
     loads: HashMap<usize, Arc<[Load]>>,
     /// See [`lists::led_by_meta`].
@@ -215,11 +247,32 @@ impl Shared {
     }
 
     /// Why no record of this step, or of a step that made one of its inputs, can hold all that made its output, where that
-    /// is so ([`native::unbound`]).
+    /// is so ([`native::unbound`]). Found once for each step in a run: every compile that loads the native code of a
+    /// library asks it of the same steps, and within a run only the files of the tools can move the answer, which
+    /// [`native::replaced`] sees for all that ended.
     fn unbound(&self, step: usize) -> Option<String> {
-        let of = &self.steps[step];
-        let made = of.needs.iter().filter_map(|need| self.step_of.get(need)).filter(|need| **need != step);
-        native::unbound(&self.project, of).or_else(|| made.copied().find_map(|need| self.unbound(need)))
+        self.unbound_told(step).0
+    }
+
+    /// What [`Shared::unbound`] says, and whether every step that it asked could tell. Only an answer that was told is
+    /// held for the run: a step whose tools could not be read this time asks anew the next time.
+    fn unbound_told(&self, step: usize) -> (Option<String>, bool) {
+        self.unbound_of.answer(step, || {
+            let of = &self.steps[step];
+            let mut told = match native::told(&self.project, of) {
+                Ok(None) => true,
+                Ok(why) => return (why, true),
+                Err(_) => false,
+            };
+            for need in of.needs.iter().filter_map(|need| self.step_of.get(need)).filter(|need| **need != step) {
+                let (why, need_told) = self.unbound_told(*need);
+                told &= need_told;
+                if why.is_some() {
+                    return (why, told);
+                }
+            }
+            (None, told)
+        })
     }
 
     /// Why this module can not be compiled here, where that is so.
@@ -511,11 +564,13 @@ impl Lake {
             loads.extend((0..graph.nodes.len()).filter(|node| graph.nodes[*node].module.is_some()).filter_map(of));
         }
         let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
+        let unbound_of = Unbound::of(steps.len());
         let shared = Arc::new(Shared {
             project,
             graph,
             steps,
             step_of,
+            unbound_of,
             loads,
             is_led,
             steady: OnceLock::new(),
@@ -811,6 +866,9 @@ impl Plugin for Lake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     /// The records name it, so another one would compile the whole project once.
     #[test]
@@ -822,5 +880,44 @@ mod tests {
             let asks = Asks { asks: asks.clone(), complete };
             assert_eq!(digest_of(&asks), sha256(serde_json::to_value(&asks).unwrap().to_string().as_bytes()));
         }
+    }
+
+    /// A step whose tools could not be read holds nothing: the next compile that asks gets the answer that was told, not
+    /// the silence of the failure. The answer that was told stays.
+    #[test]
+    fn an_answer_that_was_not_told_is_not_held() {
+        let (held, script) = (Unbound::of(1), Some("it runs a script".to_owned()));
+        assert_eq!(held.answer(0, || (None, false)), (None, false));
+        assert_eq!(held.answer(0, || (script.clone(), true)), (script.clone(), true), "a failure was held as 'none'");
+        assert_eq!(held.answer(0, || (None, true)), (script, true), "it was asked again");
+    }
+
+    /// The answer of one step says nothing of another, even of the same library: a link runs other programs than a
+    /// compile of an object does.
+    #[test]
+    fn each_step_holds_its_own_answer() {
+        let (held, script) = (Unbound::of(2), Some("it runs a script".to_owned()));
+        assert_eq!(held.answer(0, || (None, true)), (None, true));
+        assert_eq!(held.answer(1, || (script.clone(), true)), (script, true));
+        assert_eq!(held.answer(0, || unreachable!("it is held")), (None, true));
+    }
+
+    /// Compiles that ask one step at the same time get one answer, which one of them finds while the others wait.
+    #[test]
+    fn a_step_that_many_ask_at_once_is_asked_once() {
+        let (held, asked, together) = (Unbound::of(1), AtomicUsize::new(0), Barrier::new(8));
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    together.wait();
+                    held.answer(0, || {
+                        asked.fetch_add(1, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(100));
+                        (None, true)
+                    })
+                });
+            }
+        });
+        assert_eq!(asked.into_inner(), 1, "each of them did the work");
     }
 }
