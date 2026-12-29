@@ -40,7 +40,7 @@ import {
   heldNotifier,
   noInterest,
   recordingClient,
-  sessionOptions,
+  optionsWithoutRecords as sessionOptions,
   settled,
   useScratchState,
   waitFor,

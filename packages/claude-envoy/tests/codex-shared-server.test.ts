@@ -15,12 +15,18 @@ import { codexInboxDirectory, inboxDeliveries } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner, registerServer } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { dispatchCommandEnv, runDispatchCommand } from "../src/codex/codex-server"
-import { readSharedCodexState } from "../src/codex/codex-session-record"
+import {
+  codexSessionRecordFile,
+  readSharedCodexState,
+  sharedCodexRecordFile,
+} from "../src/codex/codex-session-record"
 import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { transcriptReader } from "../src/codex/codex-transcript"
+import { writeAtomicStateFile } from "../src/session-state"
+import { codexWrites, inputRows } from "./codex-record-fixture"
+import { recordedTakes } from "./codex-recorded-takes"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
-import { recordedTakes } from "./recorded-takes"
 
 const { makeDirectory, makePreloadDirectory, startSharedAppServer } = sharedCodexFixture()
 const POD_SESSION = "019c0000-1234-7000-8000-000000000001"
@@ -242,7 +248,7 @@ test("a pod side question forks the Codex thread, not the recorded session", asy
     `,
     { mode: 0o755 },
   )
-  await run.record(A, "alpha", "startup", null, codex)
+  await run.record(A, "alpha", "startup", undefined, codex)
   await run.until("the pod session to register", () => run.live(POD_SESSION))
   const topic = legacyAgentSubject(POD_SESSION)
   const messageId = "e5b5dd2b-14e5-4410-a477-0c3a133a211d"
@@ -282,6 +288,35 @@ test("a pod side question forks the Codex thread, not the recorded session", asy
   await run.until("the child Codex to receive thread/fork", () => existsSync(fork))
   expect(JSON.parse(readFileSync(fork, "utf8"))).toMatchObject({ threadId: A })
 })
+
+test.each([true, false])(
+  "a session file that names no rollout starts no session, and the log names it once (own process: %s)",
+  async (legacy) => {
+    const run = await startSharedAppServer(1, { legacy })
+    const state = join(run.root, "state")
+    const { pid } = run.app
+    await writeAtomicStateFile(
+      legacy ? codexSessionRecordFile(state, pid) : sharedCodexRecordFile(state, pid, A),
+      JSON.stringify({
+        codex_executable: null,
+        codex_home: join(run.root, "codex-home"),
+        codex_started: processStarted(pid),
+        cwd: run.root,
+        generation: "without-rollout",
+        session_id: A,
+        source: "startup",
+        transcript_path: null,
+      }),
+    )
+    const told = () =>
+      run.stderr().split(" names no rollout, so its session does not start").length - 1
+    await run.until("the log to name the session file", () => told() > 0)
+    expect(run.registrations).toEqual([])
+    await run.record(A, "alpha")
+    await run.until("the session to register from its rollout", () => run.live(A))
+    expect(told()).toBe(1)
+  },
+)
 
 test("the launched Codex can serve the pod through its embedded app server", async () => {
   const run = await startSharedAppServer(1, { podSession: POD_SESSION, legacy: true })
@@ -396,6 +431,10 @@ function isSeparateStandby(pid: number): boolean {
   return commandLine(pid).includes("--codex-standby")
 }
 
+function writeInput(transcript: string, queued: readonly string[] | undefined): void {
+  codexWrites(transcript, ...inputRows((queued?.[3] ?? "").slice("--message=".length)))
+}
+
 describe("under Codex's shared app server", () => {
   // If this test fails because it is brittle, delete it.
   test("the owner registers each recorded thread as its own session, titled by its directory and short id, before any tool call", async () => {
@@ -449,7 +488,10 @@ describe("under Codex's shared app server", () => {
     )
     expect(holding("nonce-for-alpha")).toEqual([A])
     expect(holding("nonce-for-beta")).toEqual([B])
-    for (const call of run.queued()) expect(call.slice(0, 2)).toEqual(["queue", "--thread"])
+    for (const call of run.queued()) {
+      expect(call.slice(0, 2)).toEqual(["queue", "--thread"])
+      writeInput(join(run.root, `${call[2]}.jsonl`), call)
+    }
     const answers = (reply: string): string[] =>
       run.hub.published.filter((frame) => frame.subject === reply).map((frame) => frame.payload)
     await run.until(
@@ -591,6 +633,8 @@ describe("under Codex's shared app server", () => {
       transcript,
       '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}\n',
     )
+    await run.until("the late transcript's delivery queued", () => run.queued().length > 0)
+    writeInput(transcript, run.queued()[0])
     await run.until("the late transcript's delivery completed", () =>
       run.hub.published.some(
         (frame) => frame.subject === "_INBOX.late" && frame.payload === "done",
@@ -623,7 +667,9 @@ describe("under Codex's shared app server", () => {
     }
     writeFileSync(transcript, "{}\n")
     send(4)
-    await run.until("the message answered once the transcript is read", () =>
+    await run.until("the message queued once the transcript is read", () => run.queued().length > 0)
+    writeInput(transcript, run.queued()[0])
+    await run.until("the message answered once the transcript has its row", () =>
       answers().includes("done"),
     )
 
@@ -655,6 +701,8 @@ describe("under Codex's shared app server", () => {
     )
     writeFileSync(transcript, "{}\n")
     run.send(B, 1, "only-live-thread", "_INBOX.live")
+    await run.until("thread B's message queued", () => run.queued().length > 0)
+    writeInput(join(run.root, `${B}.jsonl`), run.queued()[0])
     await run.until("thread B's delivery completed", () =>
       run.hub.published.some(
         (frame) => frame.subject === "_INBOX.live" && frame.payload === "done",
