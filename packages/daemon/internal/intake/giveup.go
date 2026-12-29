@@ -150,13 +150,10 @@ func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.Ms
 }
 
 func (r consumerRun) mayHaveFailed(metadata *jetstream.MsgMetadata) bool {
-	return metadata != nil && (metadata.NumDelivered >= 2 || r.remade.has(logicalConsumer(metadata), metadata.Sequence.Stream))
+	return metadata.NumDelivered >= 2 || r.remade.has(logicalConsumer(metadata), metadata.Sequence.Stream)
 }
 
 func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed bool) *streamPosition {
-	if metadata == nil {
-		return nil
-	}
 	return &streamPosition{project: r.spec.Project, consumer: logicalConsumer(metadata), seq: metadata.Sequence.Stream,
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
@@ -180,11 +177,6 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 	var attributes []any
 	if errors.Is(decodeErr, errIssueNameInNeitherForm) {
 		attributes = append(attributes, "neither_form_count", r.names.neither.Add(1))
-	}
-	if metadata == nil {
-		nakResolve(spec, message, metadata, "", nakOutcome("a message that does not decode has no metadata to record it under",
-			"nak the message that does not decode", decodeErr))
-		return false
 	}
 	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr, attributes)
 	if terminate {
@@ -252,11 +244,7 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 
 func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, outcome messageOutcome) bool {
 	spec := r.spec
-	delivered := deliveredCount(metadata)
-	if metadata == nil {
-		nakResolve(spec, message, metadata, decoded.EventID, outcome)
-		return false
-	}
+	delivered := metadata.NumDelivered
 	now := spec.Clock.Now()
 	wait, _ := retryDelay(delivered, spec, outcome.err)
 	retention := retentionEnds(metadata.Timestamp, now.Add(wait), r.maxAge, spec.RetentionMargin)
@@ -348,7 +336,7 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 		return err
 	}
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
-	delivered := deliveredCount(metadata)
+	delivered := metadata.NumDelivered
 	pg.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole, attributes...) })
 	return nil
 }
@@ -393,15 +381,8 @@ func termMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream
 		logMessage(logger, slog.LevelError, "intake: a given-up message was not terminated; it comes back and is terminated then", message, "error", err)
 		return false
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckGiveUp).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckGiveUp).Write()
 	return true
-}
-
-func deliveredCount(metadata *jetstream.MsgMetadata) uint64 {
-	if metadata == nil {
-		return 0
-	}
-	return metadata.NumDelivered
 }
 
 type failureSweep struct {

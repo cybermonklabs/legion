@@ -215,6 +215,17 @@ class PackagePartsStepTest(BuildAndTestStep):
             if ran.returncode:
                 raise AssertionError(f"{part}: {ran.stdout}{ran.stderr}")
 
+    def test_only_the_completed_split_can_skip_disk_cleanup(self):
+        setup = 'PATH=/dev/null; df() { :; }; sudo() { echo cleanup; exit 0; }\n'
+        complete = dict(LEGION_PLAN_RESULT="success", LEGION_PART_RESULT="success")
+        for changed in [{}, {"GITHUB_JOB": "package-part"}, {"GITHUB_JOB": "main-cache"},
+                        {"LEGION_PACKAGE_PARTS": ""}, {"LEGION_PACKAGE_TESTS": "larger"},
+                        {"LEGION_PLAN_RESULT": "failure"}, {"LEGION_PART_RESULT": "cancelled"}]:
+            with self.subTest(changed=changed):
+                ran = self.bash(setup + STEPS["Free disk space"], self.temp, **(complete | changed))
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(ran.stdout, "cleanup\n" if changed else "")
+
     @classmethod
     def metadata(cls, part):
         receipt = f"{cls.environment['GITHUB_RUN_ID']}:{cls.environment['GITHUB_RUN_ATTEMPT']}:{part}"
@@ -245,6 +256,33 @@ class PackagePartsStepTest(BuildAndTestStep):
         self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
         self.assertFalse(list(runner.glob("*.args")), "ci ran Bazel instead of checking the workers' results")
         return ran.stdout + ran.stderr
+
+    def test_only_a_worker_can_take_a_part_even_if_an_earlier_step_sets_the_environment(self):
+        runner = self.collector()
+        shutil.rmtree(runner / "package-results")
+        self.collect(runner, LEGION_PACKAGE_PART="web")
+        self.assertEqual(self.selection, (runner / "affected-targets.txt").read_text())
+        self.assertFalse((runner / "bazel-bep/part.json").exists())
+        self.collect(self.collector(), GITHUB_JOB="package-part", LEGION_PACKAGE_PART="")
+
+    def test_incomplete_pr_runs_stop_before_the_checkout(self):
+        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]
+        first = steps[0]
+        self.assertEqual("Check package job results", first["name"])
+        self.assertEqual(".", first["working-directory"])
+        self.assertEqual("always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'", first["if"])
+        for step in steps[1:]:
+            if step.get("if", "").startswith("always()") and step.get("name") != "Stop isolated test Docker":
+                self.assertIn(f"steps.{first['id']}.outcome != 'failure'", step["if"])
+        outcomes = ("success", "skipped", "failure", "cancelled", "")
+        for plan in outcomes:
+            for workers in outcomes:
+                for parts in ("", '["other"]'):
+                    with self.subTest(plan=plan, workers=workers, parts=parts):
+                        ran = self.step(first["name"], self.temp, LEGION_PLAN_RESULT=plan,
+                                        LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts)
+                        expected = plan == "success" and workers == ("success" if parts else "skipped")
+                        self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
 
     def test_workers_run_only_their_tests_and_ci_accepts_their_evidence_without_running_bazel(self):
         for part, labels in self.parts.items():

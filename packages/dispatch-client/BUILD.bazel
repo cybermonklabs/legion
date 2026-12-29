@@ -1,0 +1,65 @@
+load("//bazel/bun:defs.bzl", "bun_build", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+filegroup(
+    name = "dispatch_cli",
+    srcs = [
+        "//packages/envoy-client:dispatch_cli",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+bun_build(
+    name = "dispatch_cli_bundle",
+    srcs = [
+        ":dispatch_cli",
+        "//packages/envoy-client:srcs",
+    ],
+    command = [
+        "bash",
+        "../../packages/envoy-client/scripts/build-dispatch-cli.sh",
+        "bundle",
+    ],
+    out_dir = "bundle",
+    visibility = [
+        "//packages/dispatch:__subpackages__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//plugins/pi-dispatch:__pkg__",
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+alias(
+    name = "dispatch_js",
+    actual = ":dispatch_cli_bundle",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = ["test/bundle.test.ts"],
+    bun_args = ["./test/bundle.test.ts"],
+    data = [":dispatch_cli_bundle"],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
+    },
+    install = False,
+    script = None,
+)
+
+exports_files(
+    [
+        "ARCHITECTURE.md",
+        "package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+all_files()
+
+workspace_sources(name = "tree")
