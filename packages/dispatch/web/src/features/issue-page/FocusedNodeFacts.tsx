@@ -291,6 +291,7 @@ function ItemControls({
   });
   const [reading, setReading] = useState<readonly string[]>([]);
   const actions = useCommentActionQueue({
+    onError: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
     onSuccess: ({ id }) => {
       flushSync(() => setReading((ids) => [...ids, id]));
       void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }).finally(() =>

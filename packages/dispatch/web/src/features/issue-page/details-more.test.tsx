@@ -1673,6 +1673,49 @@ test("a suggestion decided in another session after ArrowDown on Accept leaves t
   await decidedElsewhere("after ArrowDown on Accept", () => userEvent.keyboard("{ArrowDown}"));
 });
 
+test("an Accept refused because the suggestion was already decided reads the comments again", async () => {
+  const suggested = bobsComment("comment-7", {
+    anchor: HELD_ANCHOR,
+    suggestion: { accepted: null, replace_with: "the drafts store" },
+  });
+  const decided = {
+    ...suggested,
+    resolved: true,
+    suggestion: { accepted: false, replace_with: "the drafts store" },
+  };
+  const listComments = spyOn(api, "listComments").mockResolvedValue([decided]);
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const client = readsHeld();
+  client.setQueryData(["comments", KEY], [suggested]);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <FocusedNodeProvider>
+          <Focus node={commentNode(suggested)} />
+          <DetailsFocusedNode issue={issue} state={undefined} />
+        </FocusedNodeProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: CONTROL_LABELS.accept }));
+    await screen.findByText("This suggestion was already decided.");
+    await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: CONTROL_LABELS.accept })).toBeNull()
+    );
+    expect(screen.queryByRole("button", { name: CONTROL_LABELS.reject })).toBeNull();
+    expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
+    expect(acceptComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    listComments.mockRestore();
+    acceptComment.mockRestore();
+  }
+});
+
 function drawCommentFacts(comment: Comment) {
   const client = readsHeld();
   client.setQueryData(["comments", KEY], [comment]);
