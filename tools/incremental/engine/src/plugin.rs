@@ -2,6 +2,7 @@
 
 use crate::clock::Clock;
 use crate::drive::End;
+use crate::foreseen::Entry;
 use crate::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Full, Given, Handed, Load, Named, Observer, Output, Part, Question, Ran,
     Reply, Request, SPEAKS, Use,
@@ -79,6 +80,20 @@ pub trait Plugin {
     /// These units have their end in this pass, and nobody had to run them. It comes as soon as that is so, for whoever shows
     /// how far the run is. A later pass can decide each of them again, and run it ([`crate::drive::drive`]).
     fn ended_without_run(&mut self, _units: Vec<WithoutRun>) -> Result<()> {
+        Ok(())
+    }
+    /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
+    /// what lies there then, each by its path below that place, the place itself by the empty path ([`World::foresee`]). It
+    /// comes before anything of a unit behind `unit` is asked, so that a plug-in that lists the output for an answer lists
+    /// it as the run finds it, and not as it lies there now. Where the output is a file, `file` is one of the store with its
+    /// content, which the plug-in may read and not change.
+    fn foresees(
+        &mut self,
+        _unit: &str,
+        _output: &str,
+        _entries: &[(PathBuf, Entry)],
+        _file: Option<&Path>,
+    ) -> Result<()> {
         Ok(())
     }
     /// Ends all that runs. The plug-in is then as new.

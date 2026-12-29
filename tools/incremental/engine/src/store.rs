@@ -565,6 +565,12 @@ impl Store {
         if own.exists() { own } else { of_others().unwrap_or(own) }
     }
 
+    /// Where the store has the object of this file, without a look at what is in it: `None` for a directory and a link.
+    pub fn file_of(&self, content: &str) -> Option<PathBuf> {
+        let (kind, digest) = world::kind_of(content);
+        matches!(kind, Kind::File | Kind::Program).then(|| self.object_of_any(digest)).filter(|object| object.exists())
+    }
+
     /// Where the store has a file with this content, if it has one that is as it was.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);

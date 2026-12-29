@@ -11,6 +11,7 @@ use incremental::aside;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
+use incremental::foreseen::Entry;
 use incremental::hidden::Key;
 use incremental::message::{
     Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Use, Why,
@@ -31,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -132,6 +133,8 @@ struct Inside {
     claims: bool,
     /// Whether the host wants to hear of a unit that ends without a run before `settle` returns.
     hears_ends: bool,
+    /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
+    foresees: bool,
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -360,6 +363,31 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn foresees(
+        &mut self,
+        unit: &str,
+        output: &str,
+        entries: &[(PathBuf, Entry)],
+        file: Option<&Path>,
+    ) -> Result<()> {
+        if !self.foresees {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        let files = entries
+            .iter()
+            .filter(|(_, entry)| !matches!(entry, Entry::Tree(..)))
+            .map(|(below, _)| below.as_os_str())
+            .collect::<Vec<_>>();
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("foresees", (unit, output, files, file.map(Path::as_os_str)))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
     fn restart(&mut self) -> Result<()> {
         // Trial: the units of a host cannot be ended from here yet.
         Err(python("it cannot start anew"))
@@ -449,6 +477,7 @@ fn whole(
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
     let hears_ends =
         Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
+    let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
     let put_back = || store.put_back(world.root());
@@ -514,6 +543,7 @@ fn whole(
         clock,
         claims,
         hears_ends,
+        foresees,
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
@@ -563,6 +593,12 @@ fn whole(
 ///
 /// A call that runs nothing keeps the digests of the files that it had to read, so that the next one does not read them
 /// again, but where `saves` is false: a host's dry run may promise that it writes nothing.
+///
+/// A call that runs nothing says to a host that has the method `foresees` what the outputs hold that a run would put back:
+/// `host.foresees(unit, output, files, file)`, with the name of the output and each file and link in it by its path below
+/// the place of the output, or the empty path where the output is a file. Then `file` is one with its content, which the host
+/// may read and not change, and else `None`. It comes before the host is asked anything of a unit behind that one, so that a
+/// host that lists a directory for an answer lists it as the run finds it.
 ///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
