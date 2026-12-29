@@ -33,8 +33,9 @@ func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
 
 // startPlan is where a take-over starts its durable. pastEnd is the start the durable would have
 // had, set when the plan moved it to the first message the stream holds: that start lay past the
-// stream's end, or the stream was created after the durable (streamCreatedAfter). keep says the
-// take-over keeps the durable it found instead of creating it again.
+// stream's end, or the stream was created after the durable (streamCreatedAfter) and holds its
+// first message below that start. keep says the take-over keeps the durable it found instead of
+// creating it again.
 type startPlan struct {
 	start, pastEnd uint64
 	keep           bool
@@ -75,13 +76,28 @@ func filterOf(config natsgo.ConsumerConfig) string {
 // delivered nothing. A floor past the read's end moves to the first message the stream holds
 // (withinStream), as a start recorded for a durable that is gone does (createStart). When the read
 // shows that the stream was created after the durable (streamCreatedAfter), the take-over starts
-// at the first message the stream holds whatever the floor, and keeps nothing.
+// at the first message the stream holds where that lies below the start the floor rule gives, and
+// keeps nothing (createdAfterStart).
 //
 // The rule: for the same read, the start is never later than the floor rule alone gives it
 // (withinStream after the floor, or the stream's next sequence for a durable that delivered
-// nothing), except where a stream created after the durable moves a start within the read up to
-// the first message the stream holds, above it. The stream holds no message between those two
-// sequences, so the take-over skips no message the stream holds.
+// nothing). A stream created after the durable only moves the start down. So when the stream is
+// created again between the read and the create, the take-over delivers each message that stream
+// holds from that start up, as it does under the floor rule alone.
+//
+// A start below the first message of a stream created after the durable is kept, as withinStream
+// keeps one: the take-over records it in the hold's token (intakeHoldToken) and creates the durable
+// there, and JetStream delivers from the first message the stream holds at or after it. It names
+// no moved start (pastEnd), so it logs and counts nothing, since the floor rule alone gives that
+// start. It records no gap either: the old stream's messages after the floor, which no durable
+// delivered, were deleted with that stream, and no start can deliver them. The merge window's
+// repair records the stream's creation again as a gap, from the stream's identity
+// (WindowReconcile.startWindowEvents).
+//
+// What it misses: the read of the durable, the read of the stream's ends and the create are
+// separate requests by the stream's name. A stream created again between the read of its ends and
+// the create loses its messages below the start that read gave, as it would under the floor rule
+// alone.
 //
 // The take-over decides from that one read and reads the stream's ends no more. A later read can
 // describe a stream other than the one the durable's floor counts: one created again, or one whose
@@ -93,24 +109,38 @@ func filterOf(config natsgo.ConsumerConfig) string {
 //
 // A start at the first message hands again messages that were applied before. A push whose
 // hand-off an earlier delivery claimed (handlePushEnvelope, effectPushHandOff) is not handed over
-// again, so its replay makes no GitHub call; a push handed over by a build that wrote no claim, or
-// whose claim was not written, is handed over again.
+// again, so its replay makes no GitHub call; a push handed over by a build that wrote no claim is
+// handed over again, and one acknowledged with no hand-off committed, once its deliveries allowed
+// were spent, is handed over at the replay.
 func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
 	if startsAtTheTip(deployed) {
 		next := ends.last + 1
 		if streamCreatedAfter(deployed, ends) {
-			return startPlan{start: firstMessage(ends), pastEnd: next}
+			return createdAfterStart(next, ends)
 		}
 		return startPlan{start: next}
 	}
 	floor := bus.AckFloor(consumerPosition(deployed))
 	if streamCreatedAfter(deployed, ends) {
-		return startPlan{start: firstMessage(ends), pastEnd: floor + 1}
+		return createdAfterStart(floor+1, ends)
 	}
 	plan := withinStream(floor+1, ends)
 	delivered := deployed.Delivered.Stream
 	plan.keep = plan.pastEnd == 0 && delivered > floor+intakeMaxAckPending && delivered <= ends.last
 	return plan
+}
+
+// createdAfterStart is where a take-over starts a durable whose stream one read shows created
+// after it, from the start the floor rule names (from: after the floor, or the stream's next
+// sequence): at the floor rule's start for that read (withinStream), or at the first message the
+// stream holds where that lies below it. pastEnd is from when the start differs from it, and the
+// plan keeps nothing.
+func createdAfterStart(from uint64, ends streamEnds) startPlan {
+	start := min(withinStream(from, ends).start, firstMessage(ends))
+	if start == from {
+		return startPlan{start: start}
+	}
+	return startPlan{start: start, pastEnd: from}
 }
 
 // streamCreatedAfter says whether a read of the stream shows that the stream was created after
@@ -151,8 +181,9 @@ func createStart(recorded uint64, ends streamEnds) startPlan {
 }
 
 // withinStream keeps a start at or below the stream's next sequence (ends.last+1), also one below
-// the stream's first message: what the stream no longer holds there is the caller's gap to record.
-// A start past the end moves to the first message the stream holds.
+// the stream's first message: JetStream starts there at the first message the stream holds, and
+// the take-over records no gap for what the stream no longer holds below it. A start past the end
+// moves to the first message the stream holds.
 func withinStream(start uint64, ends streamEnds) startPlan {
 	if start <= ends.last+1 {
 		return startPlan{start: start}

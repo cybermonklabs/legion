@@ -32,23 +32,23 @@ const owedReadMost = 3 * time.Second
 // primary key that takes milliseconds, the wait for a pooled connection included, so the bound
 // only cuts off a read that waits on a lock of the table or on a pool that has no connection to
 // give. At the default budget of a minute it is 3 s, which leaves at least 27 s of the 30 s a
-// delivery at the cap gives the authority transaction. A tenth keeps that split when a test
+// delivery past the park age gives the authority transaction. A tenth keeps that split when a test
 // shortens the budget.
 func owedReadWithin(messageTimeout time.Duration) time.Duration {
 	return min(messageTimeout/10, owedReadMost)
 }
 
 // applyGitHubAuthority runs the authority transaction within the delivery's budget
-// (messageTimeout). On a delivery that parks the envelope when the transaction fails (one numbered
-// headWriteMaxDeliveries or later, the count githubAuthorityHandBack reads), the transaction gets
-// half of that budget, so the park still has the other half. Every delivery before it keeps the
-// whole budget: Postgres's statement timeout bounds each statement, not the transaction, so a
-// transaction that needs more than half the budget can still commit there.
+// (messageTimeout). On a delivery that parks the envelope when the transaction fails, one whose
+// envelope's age has reached envelopeParkAge (pastParkAge, the rule githubAuthorityHandBack asks
+// too), the transaction gets half of that budget, so the park still has the other half. Every
+// delivery before it keeps the whole budget: Postgres's statement timeout bounds each statement,
+// not the transaction, so a transaction that needs more than half the budget can still commit there.
 //
 // A delivery of an envelope a delivery before parked (its acknowledgement did not reach the
 // server) applies it as the reconcile's replay does: first it reads the envelope's row in
 // delivery_owed_envelopes, and with a row it carries the time of the park
-// (withConnectionsWrittenBy), so a revocation leaves a connection written after the park. The row
+// (withConnectionsWrittenBy), so a revocation leaves a connection linked after the park. The row
 // stays; the reconcile's replay then finds the delivery applied before and deletes it.
 //
 // The read gets owedReadWithin of the budget. A read that fails, or does not answer within that
@@ -69,7 +69,7 @@ func owedReadWithin(messageTimeout time.Duration) time.Duration {
 // the other (A) parks the envelope. B then applies it with no time of the park, so a link the user
 // completed between A's park and B's apply is ended.
 func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.Envelope, repo string) error {
-	if deliveriesOf(ctx) >= in.tuning.headWriteMaxDeliveries {
+	if _, canPark, err := in.pastParkAge(ctx, envelope); err == nil && canPark {
 		parkable, cancel := context.WithTimeout(ctx, in.tuning.messageTimeout/2)
 		defer cancel()
 		ctx = parkable
@@ -91,7 +91,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 // intake parked in delivery_owed_envelopes (replayOwedDelivery). A revocation the intake delivers
 // ends every connection of its user. One the reconcile replays, or the intake delivers again after
 // it was parked, carries the time of the park (withConnectionsWrittenBy), so it leaves a connection
-// written after the park (store.GitHubAuthorityChange.ConnectionsWrittenBy).
+// linked after the park (store.GitHubAuthorityChange.ConnectionsWrittenBy).
 func applyGitHubAuthority(ctx context.Context, pool *store.Pool, broker *events.Broker, log *slog.Logger, envelope *contracts.Envelope, repo string) error {
 	event, ok, err := contracts.DecodeGitHubAuthorityEvent(*envelope)
 	if err != nil {
