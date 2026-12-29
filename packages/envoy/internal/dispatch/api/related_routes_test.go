@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"slices"
@@ -75,22 +76,20 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 }
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestRelatedSuggestionConcealsANowPrivatePlanBinding(t *testing.T) {
+func TestRelatedSuggestionPreservesANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
-	producer := rig.issue(t, privateTestProject, "First producer", nil)
+	const privateTask = "hidden-input"
+	producer := privatePlanProducer(t, rig, privateTask)
 	public := rig.issue(t, brokerTestProject, "Second producer", nil)
 	consumer := rig.issue(t, brokerTestProject, "Assembly plan", nil)
-	const privateTask = "hidden-input"
-	createIssueDocument(t, rig.handler, producer, "plan.md",
-		":::plan_task{#"+privateTask+" role=\"implementer\"}\nPrepare the first input.\n:::\n")
 	createIssueDocument(t, rig.handler, public, "plan.md",
 		":::plan_task{#public-input role=\"implementer\"}\nPrepare the second input.\n:::\n")
 	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-" + privateTask
 	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-input"
 	const publicProse = "ledger before assembly."
 	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
-		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\n"+
+		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\" issue=\"dispatch://"+producer+"\"}\n"+
 			"Record the orrery "+publicProse+"\n:::\n")
 	settleServed(t, rig.served)
 	refreshTermStats(t, rig.database, brokerTestProject)
@@ -117,14 +116,14 @@ func TestRelatedSuggestionConcealsANowPrivatePlanBinding(t *testing.T) {
 			if !strings.Contains(part.text, publicProse) || !strings.Contains(part.text, publicRef) {
 				t.Errorf("%s lost the public prose or visible binding %q: %s", part.name, publicRef, part.text)
 			}
-			if seesPrivate {
-				if !strings.Contains(part.text, privateRef) {
-					t.Errorf("%s lost the authorized binding %q: %s", part.name, privateRef, part.text)
-				}
-			} else if strings.Contains(part.text, producer) || strings.Contains(part.text, privateTask) {
-				t.Errorf("%s exposes the now-private plan binding %q: %s", part.name, privateRef, part.text)
+			if !strings.Contains(part.text, privateRef) {
+				t.Errorf("%s lost the typed binding %q: %s", part.name, privateRef, part.text)
+			}
+			if !strings.Contains(html.UnescapeString(part.text), "dispatch://"+producer+`"`) {
+				t.Errorf("%s lost the typed issue attribute: %s", part.name, part.text)
 			}
 		}
+		assertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 	}
 
 	requireTaken(t, "outsider can initially read the producer",
