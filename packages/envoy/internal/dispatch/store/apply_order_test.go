@@ -798,11 +798,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "delivery_settings_singleton_check, one row; delivery_settings_production_job_names_check, at least one job",
 		rows:  []map[string]string{{"production_job_names": "'{deploy}'"}},
 	},
-	"deploys.commit_sha":   {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
-	"deploys.image_digest": {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
-	"deploys.program":      {meets: "deploys_program_check", literal: "'dispatch'"},
-	"deploys.source":       {meets: "deploys_source_check", literal: "'route'"},
-	"design_gates.step":    {meets: "design_gates_step_check", literal: "'spec'"},
+	"deploy_receipts.archive_digest": {meets: "deploy_receipts_archive_digest_check", literal: "'sha256:' || repeat('0', 64)"},
+	"deploy_receipts.record_key":     {meets: "deploy_receipts_record_key_check", literal: "'apply-receipt'"},
+	"deploys.commit_sha":             {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
+	"deploys.image_digest":           {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
+	"deploys.program":                {meets: "deploys_program_check", literal: "'dispatch'"},
+	"deploys.source":                 {meets: "deploys_source_check", literal: "'route'"},
+	"design_gates.step":              {meets: "design_gates_step_check", literal: "'spec'"},
 	"doc_room_state": {
 		meets: "doc_room_state_check, removed exactly where removed_at is set: a live document's row and a removed one's",
 		rows: []map[string]string{
