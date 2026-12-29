@@ -450,6 +450,131 @@ func TestAStaleRevisionIsRefusedNamingTheCurrentOne(t *testing.T) {
 	}
 }
 
+func (r nodeOperationsRig) presentText(node nodeOperationAnswer) string {
+	r.t.Helper()
+	var text string
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		select to_id from graph_tuples where from_kind = 'requirement' and from_id = $1 and kind = 'text' and asserted
+		order by seq desc limit 1`, node.Address[len(node.Address)-36:]).Scan(&text); err != nil {
+		r.t.Fatal(err)
+	}
+	return text
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAgentReplacesNoWordsAPersonWroteWithoutNamingTheRevision(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	proposal := rig.requirement(nodeOperationsAgent, rig.source())
+	personWords := "Every row stays, archived rows too."
+	edited := rig.write("alice rewords the agent's proposal", "alice", nodeOp("text", proposal, "text", personWords))[0]
+	if edited.State != graphstore.StateProposed {
+		t.Fatalf("alice's edit of a proposal answers %+v, want it still proposed", edited)
+	}
+	agentWords := "Only active rows stay."
+	rig.refused("the agent's edit at the revision it read", rig.send(nodeOperationsAgent, nodeOp("text", proposal, "text", agentWords)),
+		http.StatusConflict, "NODE_CHANGED")
+	blind := rig.send(nodeOperationsAgent, map[string]any{"op": "text", "node": proposal.Address, "text": agentWords})
+	rig.refused("the agent's edit naming no revision", blind, http.StatusConflict, "NODE_CHANGED")
+	body := decodeBody[struct {
+		Error           string `json:"error"`
+		Node            string `json:"node"`
+		CurrentRevision string `json:"current_revision"`
+	}](t, blind)
+	if body.Node != proposal.Address || body.CurrentRevision != edited.Revision || !strings.Contains(body.Error, "read the node") {
+		t.Fatalf("the edit naming no revision answers %+v, want the node at revision %s and words telling the caller to read it", body, edited.Revision)
+	}
+	if text := rig.presentText(proposal); text != personWords {
+		t.Fatalf("the requirement reads %q after the refused edit, want alice's words", text)
+	}
+
+	seen := rig.write("the agent edits at the revision alice's edit left", nodeOperationsAgent, nodeOp("text", edited, "text", agentWords))[0]
+	own := rig.write("the agent rewords its own words naming no revision", nodeOperationsAgent,
+		map[string]any{"op": "text", "node": proposal.Address, "text": agentWords + " For now."})[0]
+	if seen.State != graphstore.StateProposed || own.State != graphstore.StateProposed || rig.presentText(proposal) != agentWords+" For now." {
+		t.Fatalf("the agent's edits answer %+v and %+v, want both proposed and its last words held", seen, own)
+	}
+	settled := rig.write("alice accepts the agent's words", "alice", nodeOp("settle", own))[0]
+	rewritten := rig.write("bob, who holds approve, rewords it naming no revision", "bob",
+		map[string]any{"op": "text", "node": proposal.Address, "text": personWords})[0]
+	if settled.State != graphstore.StateSettled || rewritten.State != graphstore.StateSettled {
+		t.Fatalf("the settle and bob's edit answer %+v and %+v, want both settled", settled, rewritten)
+	}
+	rig.refused("the agent rewords bob's settled words naming no revision",
+		rig.send(nodeOperationsAgent, map[string]any{"op": "text", "node": proposal.Address, "text": agentWords}), http.StatusConflict, "NODE_CHANGED")
+	again := rig.write("the agent rewords them at their revision", nodeOperationsAgent, nodeOp("text", rewritten, "text", agentWords))[0]
+	if again.State != graphstore.StateProposed {
+		t.Fatalf("the agent's edit of a settled requirement at its revision answers %+v, want it proposed again", again)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAgentReplacesNoFieldOrServesAPersonWroteWithoutNamingTheRevision(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	first, second := rig.requirement("alice", source), rig.requirement("alice", source)
+	check := rig.check(nodeOperationsAgent, first.Address)
+	both := rig.write("alice makes the agent's check serve both requirements", "alice",
+		nodeOp("set", check, "serves", []string{first.Address, second.Address}))[0]
+	rig.refused("the agent narrows serves naming no revision",
+		rig.send(nodeOperationsAgent, map[string]any{"op": "set", "node": check.Address, "serves": []string{first.Address}}),
+		http.StatusConflict, "NODE_CHANGED")
+	run := rig.write("the agent sets a field no person wrote, naming no revision", nodeOperationsAgent,
+		map[string]any{"op": "set", "node": check.Address, "fields": map[string]string{"run": "go test ./..."}})[0]
+	if run.Revision == both.Revision {
+		t.Fatalf("the agent's field write kept the revision %s", both.Revision)
+	}
+	rewritten := rig.write("alice rewrites that field", "alice", nodeOp("set", run, "fields", map[string]string{"run": "go test -count=1 ./..."}))[0]
+	rig.refused("the agent clears alice's field naming no revision",
+		rig.send(nodeOperationsAgent, map[string]any{"op": "set", "node": check.Address, "fields": map[string]string{"run": ""}}),
+		http.StatusConflict, "NODE_CHANGED")
+	rig.write("the agent clears it at the revision alice's write left", nodeOperationsAgent, nodeOp("set", rewritten, "fields", map[string]string{"run": ""}))
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARevisionAnEarlierOpOfTheWriteNamedCoversItsLaterOps(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	proposal := rig.requirement(nodeOperationsAgent, source)
+	edited := rig.write("alice rewords the agent's proposal", "alice", nodeOp("text", proposal, "text", "Every row stays."))[0]
+	other := rig.message("alice", map[string]any{"body": "Rows are kept for a year."})
+	written := rig.write("the agent moves it at its revision and rewords it in the same write", nodeOperationsAgent,
+		nodeOp("move", edited, "under", other), map[string]any{"op": "text", "node": proposal.Address, "text": "Rows stay a year."})
+	if rig.presentText(proposal) != "Rows stay a year." || written[1].State != graphstore.StateProposed {
+		t.Fatalf("the write answers %+v and the requirement reads %q, want the agent's words", written, rig.presentText(proposal))
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnApproversEditOfASettledNodeNamesThemItsSettler(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	proposal := rig.requirement(nodeOperationsAgent, rig.source())
+	settled := rig.write("alice accepts the agent's proposal", "alice", nodeOp("settle", proposal))[0]
+	settler := func() string {
+		t.Helper()
+		held, found, err := graphstore.ReadConversationNode(context.Background(), rig.database.Pool, graphstore.KindRequirement,
+			proposal.Address[len(proposal.Address)-36:])
+		if err != nil || !found || held.State != graphstore.StateSettled {
+			t.Fatalf("read the requirement: %+v found=%t err=%v, want it settled", held, found, err)
+		}
+		return held.StatedBy.ID
+	}
+	if got := settler(); got != "alice" {
+		t.Fatalf("the accepted requirement names %q its settler, want alice", got)
+	}
+	edited := rig.write("bob, who holds approve, rewords the settled requirement", "bob",
+		nodeOp("text", settled, "text", "Writes keep the order they were sent in."))[0]
+	if edited.State != graphstore.StateSettled {
+		t.Fatalf("bob's edit answers %+v, want it settled", edited)
+	}
+	if got := settler(); got != "bob" {
+		t.Fatalf("the requirement bob reworded names %q its settler, want bob, whose act made its present words stand", got)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestARefusedOpWritesNothingAndAClosedIssueTakesNoWrite(t *testing.T) {
 	t.Parallel()

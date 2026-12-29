@@ -8,6 +8,7 @@ package conversationnodes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -47,8 +48,11 @@ const (
 // stand under the first requirement it serves), serves and fields; text takes node and text; set
 // takes node and fields, serves or both, serves replacing the whole list and an empty field value
 // clearing the field; move takes node and under; settle, unsettle, delete and restore take node.
-// Every op but create takes the node's revision, and a revision that is not the node's current
-// one refuses the write.
+// Every op but create may take the node's revision, and a revision that is not the node's current
+// one refuses the write. A text or set by a writer without approve that names none, where no
+// earlier op of the write named the node's revision, is refused the same way when it would replace
+// a value whose newest tuple a person's act that held approve wrote: an agent never replaces a
+// person's words unseen.
 type NodeOperation struct {
 	Op       string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore"`
 	Kind     string            `json:"kind,omitempty" enum:"requirement,check"`
@@ -97,6 +101,7 @@ type batch struct {
 	issue   string
 	project string
 	at      time.Time
+	checked map[nodeKey]bool
 }
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
@@ -106,7 +111,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	if len(ops) == 0 || len(ops) > MaxOperations {
 		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
 	}
-	b := &batch{tx: tx, writer: writer, issue: issue}
+	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
@@ -239,6 +244,7 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 				Detail: fmt.Sprintf("node %s changed: revision %s is not its current revision %s", op.Node, op.Revision, current),
 			}
 		}
+		b.checked[key] = true
 	}
 	if err := refuseHeldState(op, key, held); err != nil {
 		return key, err
@@ -434,15 +440,69 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 	if len(changes) == 0 {
 		return nil
 	}
+	approve := graphstore.MaySettleConversationNode(b.writer)
+	if !approve && !b.checked[key] && op.Op != OpMove {
+		if err := b.refuseUnseen(ctx, key, changes); err != nil {
+			return err
+		}
+	}
 	var nodes []graphstore.Node
-	if held.State == graphstore.StateSettled && !graphstore.MaySettleConversationNode(b.writer) {
+	switch {
+	case held.State == graphstore.StateSettled && !approve:
 		node, err := b.stateNode(ctx, key, graphstore.StateProposed)
 		if err != nil {
 			return err
 		}
 		nodes = []graphstore.Node{node}
+	case held.State == graphstore.StateSettled && op.Op != OpMove:
+		node, err := b.stateNode(ctx, key, graphstore.StateSettled)
+		if err != nil {
+			return err
+		}
+		nodes = []graphstore.Node{node}
+		changes = append(changes, b.tuple(key, graphstore.AttributeState, graphstore.KindValue, graphstore.StateSettled, true))
 	}
 	return b.write(nodes, changes)
+}
+
+func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphstore.Tuple) error {
+	var kinds []string
+	for _, change := range changes {
+		if !slices.Contains(kinds, change.Kind) {
+			kinds = append(kinds, change.Kind)
+		}
+	}
+	rows, err := b.tx.Query(ctx, graphstore.NewestWritersSQL, key.kind, key.id, kinds)
+	if err != nil {
+		return fmt.Errorf("read who wrote the values of %s %s: %w", key.kind, key.id, err)
+	}
+	var kind, approved string
+	var who []byte
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &who}, func() error {
+		var writer model.Actor
+		if err := json.Unmarshal(who, &writer); err != nil {
+			return fmt.Errorf("decode the writer of the %s of %s %s: %w", kind, key.kind, key.id, err)
+		}
+		if approved == "" && graphstore.ActedWithApprove(writer) {
+			approved = kind
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read who wrote the values of %s %s: %w", key.kind, key.id, err)
+	}
+	if approved == "" {
+		return nil
+	}
+	current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	if err != nil {
+		return err
+	}
+	address := Address(key.kind, key.id)
+	return &Refusal{
+		Code: apicode.NodeChanged, Node: address, CurrentRevision: current,
+		Detail: fmt.Sprintf("a person who holds approve wrote the %s of node %s, and this op names no revision: read the node, "+
+			"then send the op again with its revision, now %s", approved, address, current),
+	}
 }
 
 func (b *batch) stateNode(ctx context.Context, key nodeKey, state string) (graphstore.Node, error) {

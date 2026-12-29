@@ -194,27 +194,102 @@ func TestTheGuardsStateIsTheStateAWriteStores(t *testing.T) {
 	ctx := context.Background()
 	seedSupertags(t, ctx, database, authorOnlyTestKind)
 	at := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
-	states := []string{StateProposed, StateSettled, StateGone}
-	for _, held := range states {
-		for _, written := range states {
-			for _, restates := range []bool{false, true} {
-				node := Node{
-					Kind: authorOnlyTestKind, ID: fmt.Sprintf("STATE-%s-%s-%t", held, written, restates), Supertag: authorOnlyTestKind,
-					Visibility: VisibilityProject, State: held, Project: "CORE", MadeAt: at, MadeBy: model.Actor{Kind: "user", ID: "alice"},
-					SourceEvent: NoEvent,
-				}
-				writeNode(t, ctx, database, node)
-				node.State, node.Restates, node.MadeAt = written, restates, at.Add(time.Minute)
-				writeNode(t, ctx, database, node)
-				var stored string
-				if err := database.Pool.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, node.Kind, node.ID).Scan(&stored); err != nil {
-					t.Fatal(err)
-				}
-				if want := storedState(held, written, restates); stored != want {
-					t.Errorf("a write naming %s with restates %t over %s stores %s, and storedState answers %s", written, restates, held, stored, want)
-				}
-			}
+	for _, row := range []struct {
+		held, written string
+		restates      bool
+		stored        string
+	}{
+		{StateProposed, StateProposed, false, StateProposed},
+		{StateProposed, StateProposed, true, StateProposed},
+		{StateProposed, StateSettled, false, StateSettled},
+		{StateProposed, StateSettled, true, StateProposed},
+		{StateProposed, StateGone, false, StateGone},
+		{StateProposed, StateGone, true, StateGone},
+		{StateSettled, StateProposed, false, StateProposed},
+		{StateSettled, StateProposed, true, StateSettled},
+		{StateSettled, StateSettled, false, StateSettled},
+		{StateSettled, StateSettled, true, StateSettled},
+		{StateSettled, StateGone, false, StateGone},
+		{StateSettled, StateGone, true, StateGone},
+		{StateGone, StateProposed, false, StateProposed},
+		{StateGone, StateProposed, true, StateProposed},
+		{StateGone, StateSettled, false, StateSettled},
+		{StateGone, StateSettled, true, StateSettled},
+		{StateGone, StateGone, false, StateGone},
+		{StateGone, StateGone, true, StateGone},
+	} {
+		node := Node{
+			Kind: authorOnlyTestKind, ID: fmt.Sprintf("STATE-%s-%s-%t", row.held, row.written, row.restates), Supertag: authorOnlyTestKind,
+			Visibility: VisibilityProject, State: row.held, Project: "CORE", MadeAt: at, MadeBy: model.Actor{Kind: "user", ID: "alice"},
+			SourceEvent: NoEvent,
 		}
+		writeNode(t, ctx, database, node)
+		node.State, node.Restates, node.MadeAt = row.written, row.restates, at.Add(time.Minute)
+		writeNode(t, ctx, database, node)
+		var stored string
+		if err := database.Pool.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, node.Kind, node.ID).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored != row.stored {
+			t.Errorf("a write naming %s with restates %t over %s stores %s, want %s", row.written, row.restates, row.held, stored, row.stored)
+		}
+		if judged := storedState(row.held, row.written, row.restates); judged != row.stored {
+			t.Errorf("the guard judges a write naming %s with restates %t over %s as %s, want %s", row.written, row.restates, row.held, judged, row.stored)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestOnePersonAtTheBrowserIsOneWriterAndNoAgentOrTokenIsThem(t *testing.T) {
+	t.Parallel()
+	browser := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	byToken := model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{TokenID: "tok_0123456789", Scopes: []string{model.ScopePerson}}}
+	commandBar := func(run string) model.Actor {
+		return model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{Agent: model.ActAgentCommandBar, Run: run}}
+	}
+	byCommandBar := commandBar("run-0123")
+	byAgent := agentOfPerson("alice", "ses_a1b2c3d4e5f6").Recorded()
+	unrecorded := model.Actor{Kind: "session", ID: "ses_named0123456"}
+	for _, row := range []struct {
+		name            string
+		written, writer model.Actor
+		same            bool
+	}{
+		{"a person at the browser on both acts", browser, browser, true},
+		{"a token of that person after the person at the browser", browser, byToken, false},
+		{"an agent of that person after the person at the browser", browser, byAgent, false},
+		{"the person at the browser after the agent", byAgent, browser, false},
+		{"the command bar for that person after the person at the browser", browser, byCommandBar, false},
+		{"the person at the browser after the command bar", byCommandBar, browser, false},
+		{"two runs of the command bar for that person", byCommandBar, commandBar("run-4567"), false},
+		{"one run of the command bar on both acts", byCommandBar, byCommandBar, false},
+		{"a recorded act that names nothing, after the person at the browser", model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{}}, browser, true},
+		{"two acts of one agent session whose session no credential proved", unrecorded, unrecorded, false},
+		{"another person at the browser", browser, model.Actor{Kind: "user", ID: "bob", Proven: true}, false},
+	} {
+		if got := sameWriter(row.written, row.writer); got != row.same {
+			t.Errorf("%s: sameWriter answers %t, want %t", row.name, got, row.same)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAPersonWithoutApproveDeletesTheProposalTheyWroteAtTheBrowser(t *testing.T) {
+	t.Parallel()
+	r := newConversationRules(t)
+	writes := func(login string) model.Actor {
+		return model.Actor{Kind: "user", ID: login, Proven: true, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}
+	}
+	proposal := r.requirement(r.comment(), StateProposed, writes("alice"))
+	var permission *ConversationPermissionError
+	if err := r.moved(proposal, StateGone, writes("bob")); !errors.As(err, &permission) {
+		t.Fatalf("another person without approve deletes alice's proposal: %v, want a ConversationPermissionError", err)
+	}
+	if err := r.moved(proposal, StateGone, writes("alice")); err != nil {
+		t.Fatalf("alice, without approve, deletes the proposal she wrote: %v", err)
+	}
+	if err := r.moved(proposal, StateProposed, writes("alice")); err != nil {
+		t.Fatalf("alice restores the proposal she deleted: %v", err)
 	}
 }
 
@@ -515,5 +590,37 @@ func TestAWriterStatesNoStateOfARequirementByATuple(t *testing.T) {
 	held, _, err := ReadConversationNode(r.ctx, r.database.Pool, KindRequirement, id)
 	if err != nil || held.State != StateProposed || held.WasSettled {
 		t.Fatalf("the proposal is %s, settled once %t (%v), want proposed and never settled", held.State, held.WasSettled, err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestOnlyAnApproverRestatesASettledRequirementAsItsSettler(t *testing.T) {
+	t.Parallel()
+	r := newConversationRules(t)
+	alice, bob, agent := model.BrowserActor("alice"), model.BrowserActor("bob"), agentOfPerson("alice", "ses_a1b2c3d4e5f6")
+	id := r.requirement(r.comment(), StateSettled, alice)
+	restate := func(node, tuple model.Actor) error {
+		return r.moved(id, StateSettled, node, r.tuple(id, AttributeState, KindValue, StateSettled, true, tuple))
+	}
+	for _, row := range []struct {
+		name        string
+		node, tuple model.Actor
+	}{
+		{"an agent without approve restates the settled requirement", agent, agent},
+		{"bob writes the node and states alice as its settler", bob, alice},
+	} {
+		if err := restate(row.node, row.tuple); err == nil || !strings.Contains(err.Error(), "takes no state tuple from its writer") {
+			t.Fatalf("%s: %v, want a refusal", row.name, err)
+		}
+	}
+	if err := r.write(nil, []Tuple{r.tuple(id, AttributeState, KindValue, StateProposed, true, bob)}); err == nil {
+		t.Fatal("bob's state tuple naming the settled requirement proposed, with no node, is written")
+	}
+	if err := restate(bob, bob); err != nil {
+		t.Fatalf("bob, who holds approve, restates the settled requirement: %v", err)
+	}
+	held, _, err := ReadConversationNode(r.ctx, r.database.Pool, KindRequirement, id)
+	if err != nil || held.State != StateSettled || held.StatedBy.ID != "bob" {
+		t.Fatalf("the requirement is %s, stated by %q (%v), want settled by bob", held.State, held.StatedBy.ID, err)
 	}
 }
