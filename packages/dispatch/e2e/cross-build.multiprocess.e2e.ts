@@ -1600,12 +1600,12 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
     const sentAt = Date.now();
     await sendUpdate(replayer, id, edit);
     const take = () => crossProcessSample(id, edit, others, { replayer });
+    await gate.commit();
     const held = await sampleUntil(
       sentAt + crossProcessHeldMs,
       take,
       sampledEnough(sentAt + crossProcessHeldFloorMs, crossProcessHeldSamples)
     );
-    await gate.commit();
     const releasedAt = Date.now();
     const released = await sampleUntil(
       releasedAt + crossProcessReleasedMs,
