@@ -182,3 +182,75 @@ func TestConcurrentDeployFanOutRevalidatesItsCursor(t *testing.T) {
 		})
 	}
 }
+
+func TestADeployFanOutRereadsRecipientsWhenOnlyItsRunAttemptChanges(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	broker := events.NewBroker()
+	issues := []string{seedLiveCheck(t, ctx, pool, 2960, ""), seedLiveCheck(t, ctx, pool, 2961, "")}
+	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	for _, number := range []int64{100, 200, 300} {
+		seedDeployRunAttempt(t, ctx, pool, number, new(1), base, base.Add(time.Duration(number/100)*time.Hour), DeliveryJobConclusionSuccess)
+		if n, err := RecordProductionDeploys(ctx, pool, broker, settings); err != nil || n != 1 {
+			t.Fatalf("record run %d = %d, %v; want one", number, n, err)
+		}
+	}
+	deployOf := func(number int64) displaymodel.Deploy {
+		t.Helper()
+		deploy, err := scanDeploy(pool.QueryRow(ctx, `select `+deployColumns+` from deploys where run_id = $1`, number))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return deploy
+	}
+	earlier, newer := deployOf(200), deployOf(300)
+	holder := holdIssueOwnerLock(t, ctx, pool, issues[0])
+	writer, pid := oneConnectionPool(t, pool)
+	done, finished := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, err := FanOutDeploys(ctx, writer, broker)
+		done <- err
+	}()
+	defer func() {
+		_ = holder.Rollback(ctx)
+		testwait.Receive(t, "the attempt-changed fanout to stop before its pool closes", finished)
+	}()
+	requireIssueWindowWithoutXID(t, pool, holder, pid, done)
+	issues = append(issues, seedLiveCheck(t, ctx, pool, 2962, ""))
+	run, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = $1 and run_id = 200`, deliveryRepo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.RunAttempt, run.CompletedAt, run.Conclusion = new(2), nil, nil
+	if err := UpsertRun(ctx, pool, run); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := RecordProductionDeploys(ctx, pool, broker, settings); err != nil || n != 1 {
+		t.Fatalf("record only the earlier deployment's new attempt = %d, %v; want one", n, err)
+	}
+	replaced := deployOf(200)
+	if replaced.ID != earlier.ID || replaced.Commit != earlier.Commit || !replaced.DeployedAt.Equal(earlier.DeployedAt) ||
+		replaced.RunAttempt == nil || *replaced.RunAttempt != 2 {
+		t.Fatalf("earlier deployment after its attempt changed = %+v, want the same commit and time with attempt 2: %+v", replaced, earlier)
+	}
+	var reset bool
+	if err := pool.QueryRow(ctx, `select fan_out_cursor is null and fanned_out_at is null from deploys where id = $1`, earlier.ID).Scan(&reset); err != nil || !reset {
+		t.Fatalf("the earlier deployment's cursor is reset = %t, %v", reset, err)
+	}
+	before := issueWindowEvents(t, pool)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "fanout after only the earlier run's attempt changed", done); err != nil {
+		t.Fatal(err)
+	}
+	var added []model.Event
+	for _, deploy := range []displaymodel.Deploy{replaced, newer} {
+		for _, issue := range issues {
+			added = append(added, deployIssueWindowEvent(issue, deploy))
+		}
+	}
+	requireIssueWindowEvents(t, pool, before, added...)
+}

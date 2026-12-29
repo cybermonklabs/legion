@@ -55,8 +55,9 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var cursor *string
-	deploy, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
-		where fanned_out_at is null order by id limit 1`), &cursor)
+	var version string
+	deploy, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor, xmin::text from deploys
+		where fanned_out_at is null order by id limit 1`), &cursor, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -78,9 +79,9 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	if err := broker.LockOwners(ctx, tx, owners...); err != nil {
 		return 0, false, err
 	}
-	var currentCursor *string
-	current, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
-		where id = $1 and fanned_out_at is null for no key update skip locked`, deploy.ID), &currentCursor)
+	var currentVersion string
+	current, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, xmin::text from deploys
+		where id = $1 and fanned_out_at is null for no key update skip locked`, deploy.ID), &currentVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var stillOwed bool
 		if err := tx.QueryRow(ctx, `select exists (select from deploys where id = $1 and fanned_out_at is null)`, deploy.ID).Scan(&stillOwed); err != nil {
@@ -91,8 +92,7 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	if err != nil {
 		return 0, false, err
 	}
-	if !sameText(cursor, currentCursor) || current.Repo != deploy.Repo || current.Program != deploy.Program ||
-		current.Commit != deploy.Commit || !current.DeployedAt.Equal(deploy.DeployedAt) {
+	if currentVersion != version {
 		return 0, true, nil
 	}
 	deploy = current
