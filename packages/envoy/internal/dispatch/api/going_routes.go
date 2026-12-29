@@ -72,6 +72,7 @@ type goingCapability struct {
 	ModelConfigured bool                  `json:"model_configured"`
 	Answer          goingAnswerCapability `json:"answer"`
 	CanChange       bool                  `json:"can_change"`
+	CanAnswer       bool                  `json:"can_answer"`
 }
 
 type goingAnswerCapability struct {
@@ -460,6 +461,7 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 		ModelConfigured: configured,
 		Answer:          goingAnswerCapability{Configured: configured, Model: s.deps.AnswerModel},
 		CanChange:       s.plansChanges(),
+		CanAnswer:       s.answersQuestions(),
 	})
 }
 

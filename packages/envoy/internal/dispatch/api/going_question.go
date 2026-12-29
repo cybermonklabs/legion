@@ -92,6 +92,10 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 	return question.Read{Step: w.step, Status: answer.Status, Body: answer.Body}, nil
 }
 
+func (s *server) answersQuestions() bool {
+	return s.plansChanges() && s.agentReads != nil
+}
+
 func (a *AgentListener) readsMounted(ctx context.Context, path string) bool {
 	probe, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {

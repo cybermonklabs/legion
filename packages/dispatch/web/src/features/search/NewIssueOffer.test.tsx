@@ -87,6 +87,7 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({} as Message);
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_answer: false,
     can_change: false,
     model_configured: false,
   });

@@ -2523,6 +2523,7 @@ async function askAfterAPause(answerCard: boolean) {
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_answer: false,
     can_change: false,
     model_configured: false,
   });
@@ -2628,6 +2629,7 @@ async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): P
   if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_answer: false,
     can_change: false,
     model_configured: false,
   });
