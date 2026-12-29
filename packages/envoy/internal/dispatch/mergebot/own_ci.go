@@ -14,8 +14,10 @@ const (
 	// lists each step that must run as often as that copy holds it, each a success, and the head's
 	// copy lets no job or step fail that that copy does not. The head's steps are matched to that
 	// copy's by name (by id, action or script for a step with no name) and if: text; a step that
-	// may fail, or whose if: is other than always(), must stay the same YAML node, and a step that
-	// must run keeps its shell.
+	// may fail, or whose if: is other than always(), must stay the same YAML node under the same
+	// shell and working directory; a step that must run keeps its name, if:, shell and working
+	// directory; and no other step does its work under another if:, shell, directory or tolerance.
+	// What a step that must run does, its script, action, inputs and environment, is not judged.
 	OwnCIPassed OwnCIState = "passed"
 	// OwnCIStoppedAtLimit is that run's job ci, of one attempt, failed only because its step Build
 	// and test reached its limit, as the run's own records show, with the record of the event that
