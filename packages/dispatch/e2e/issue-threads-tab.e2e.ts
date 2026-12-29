@@ -6,6 +6,7 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -14,16 +15,28 @@ import {
   createProject,
   getComment,
 } from "./api";
-import { replyRowId } from "./inbox-threads";
+import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-const agent = {
-  actor: { id: "e2e-threads-agent", kind: "session" as const },
-  as: "agent" as const,
-};
+const ISSUE_TITLE = "Mirror catch-up after a restart";
 
-const LONG_REPLIES = 40;
+const LONG_THREAD: readonly string[] = [
+  "Which window does the mirror replay after a restart? This morning it read the whole ledger again, and the catch-up took about forty minutes.",
+  "It replays from the last checkpoint it wrote, not from the start. The ledger read you saw is the checkpoint check itself: on start it walks back until it finds a checkpoint whose digest matches.\n\nThree things decide how far back that goes:\n\n- how often the mirror writes a checkpoint (every 500 entries today);\n- whether the last checkpoint finished before the restart;\n- whether the digest of that checkpoint still matches the ledger.\n\nThis morning the second one failed: the restart came during a checkpoint write, so the mirror fell back to the checkpoint before it.",
+  "Can we make the checkpoint write atomic, so a restart never leaves half of one behind?",
+  "Yes. The writer can write to a temporary name and rename it into place, since a rename on the same disk is atomic:\n\n`os.Rename(tmp, path)`\n\nIt also needs a sync of the directory after the rename, or a power loss can still lose the new name.",
+  "Do it. What does that do to the catch-up time?",
+  "On the restart from this morning the replay would have started 500 entries later instead of 1,000. I ran the same restart against a copy of the ledger with the change:\n\n1. stop the mirror during a checkpoint write;\n2. start it again;\n3. time the catch-up.\n\nIt took 19 minutes against 41 before. The graph of both runs: [catch-up time, before and after](https://example.com/mirror/catch-up.png).",
+  "Good. Is 500 still the right interval, or should it be smaller now?",
+  "A smaller interval costs write time: each checkpoint takes about two seconds. At 250 the mirror spends twice as long writing checkpoints, and a catch-up after a bad restart drops to about ten minutes. I would keep 500 until a restart like this one happens again.",
+  "Keep 500, and put the interval in the mirror's configuration so we can change it without a release.",
+  "Done in the same change: `checkpoint_interval` in the mirror's configuration, 500 by default. The release notes say what it does and that a smaller value costs write time.",
+  "Thanks. Ship it after the nightly build is green.",
+  "The nightly build is green and the change is out. The first checkpoint under the new writer finished in 2.1 seconds, and a test restart during a checkpoint write caught up from the checkpoint before it in 18 minutes.",
+];
+
+const LAST_TURN = LONG_THREAD[LONG_THREAD.length - 1] ?? "";
 
 interface Seeded {
   readonly ask: string;
@@ -35,27 +48,39 @@ interface Seeded {
 }
 
 async function seed(): Promise<Seeded> {
+  await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Threads of one issue" });
-  const long = await createComment(issue.key, { body: "Which window does the mirror replay?" });
-  for (let index = 1; index <= LONG_REPLIES; index += 1) {
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const [root = "", ...turns] = LONG_THREAD;
+  const long = await createComment(issue.key, { body: root });
+  for (const [index, body] of turns.entries()) {
     await createComment(
       issue.key,
-      {
-        body: `Window note ${index}: the replay budget is three attempts per lease, and each attempt reads the whole ledger.`,
-        reply_to: long.id,
-      },
-      agent
+      { body, reply_to: long.id },
+      index % 2 === 0 ? asSession() : undefined
     );
   }
-  const comment = await createComment(issue.key, { body: "Should the mirror keep a clock?" });
+  const comment = await createComment(issue.key, {
+    body: "Should the mirror keep its own clock, or read the ledger's time for each entry?",
+  });
   const reply = await createComment(
     issue.key,
-    { body: "Yes, one clock per mirror.", reply_to: comment.id },
-    agent
+    {
+      body: "Its own clock, one per mirror. The ledger's time is the writer's, and two writers can disagree by a few seconds.",
+      reply_to: comment.id,
+    },
+    asSession()
   );
-  const message = await createMessage(issue.key, { body: "The ledger is rebuilt." }, agent);
-  const ask = await createAsk(issue.key, { question: "Ship the mirror today?" }, agent);
+  const message = await createMessage(
+    issue.key,
+    { body: "The ledger copy for the restart test is rebuilt and matches the live digest." },
+    asSession()
+  );
+  const ask = await createAsk(
+    issue.key,
+    { question: "Ship the atomic checkpoint writer today, after the nightly build?" },
+    asSession()
+  );
   return {
     ask: ask.id,
     comment: comment.id,
@@ -91,11 +116,17 @@ async function expectAt(page: Page, path: string): Promise<void> {
 }
 
 interface Fit {
+  readonly barBottom: number;
+  readonly barTop: number;
+  readonly headingBottom: number;
   readonly paneBottom: number;
   readonly paneScrolls: boolean;
   readonly pageScrolls: boolean;
+  readonly scrollY: number;
   readonly sideways: boolean;
+  readonly tabBottom: number;
   readonly tabRight: number;
+  readonly tabTop: number;
   readonly viewport: number;
   readonly viewportHeight: number;
 }
@@ -108,8 +139,14 @@ async function fit(page: Page): Promise<Fit> {
       "#issue-threads-panel [data-testid='inbox-pane']"
     );
     const scroller = shown?.querySelector<HTMLElement>("[data-testid='inbox-pane-scroller']");
-    const tab = document.getElementById("issue-threads-panel");
+    const tab = document.querySelector<HTMLElement>("[data-issue-threads]");
+    const bar = document.querySelector<HTMLElement>("[data-shell-bar]")?.getBoundingClientRect();
+    const heading = document.querySelector("h1")?.getBoundingClientRect();
+    const box = tab?.getBoundingClientRect();
     return {
+      barBottom: bar?.bottom ?? 0,
+      barTop: bar?.top ?? 0,
+      headingBottom: heading?.bottom ?? Number.POSITIVE_INFINITY,
       paneBottom: shown === null ? Number.POSITIVE_INFINITY : shown.getBoundingClientRect().bottom,
       pageScrolls:
         root.scrollHeight > root.clientHeight + 1 ||
@@ -120,8 +157,11 @@ async function fit(page: Page): Promise<Fit> {
         scroller !== null &&
         scroller !== undefined &&
         scroller.scrollHeight > scroller.clientHeight + 1,
+      scrollY: window.scrollY,
       sideways: root.scrollWidth > root.clientWidth + 1,
-      tabRight: tab === null ? Number.POSITIVE_INFINITY : tab.getBoundingClientRect().right,
+      tabBottom: box?.bottom ?? Number.POSITIVE_INFINITY,
+      tabRight: box?.right ?? Number.POSITIVE_INFINITY,
+      tabTop: box?.top ?? Number.NEGATIVE_INFINITY,
       viewport: window.innerWidth,
       viewportHeight: window.innerHeight,
     };
@@ -132,7 +172,16 @@ async function picture(page: Page, testInfo: TestInfo, name: string): Promise<vo
   await page.screenshot({ path: testInfo.outputPath(name) });
 }
 
-// SLOW(>=2s): it seeds a thread of 40 replies and four other threads, and opens the tab at four widths.
+async function expectBelowBar(page: Page, width: number): Promise<void> {
+  await expect
+    .poll(async () => {
+      const opened = await fit(page);
+      return Math.abs(opened.tabTop - opened.barBottom);
+    }, `the tab opens below the app bar at ${width} px`)
+    .toBeLessThanOrEqual(1);
+}
+
+// SLOW(>=2s): it seeds a thread of twelve turns and three other threads, and opens the tab at four widths.
 test("the Threads tab lists every thread of the issue with the Inbox's rows, opens one beside the list, replies in it, lands a comment's link on its thread, and fits each width", async ({
   browser,
 }, testInfo) => {
@@ -165,69 +214,119 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     expect(order).toEqual(
       [seeded.ask, seeded.message, seeded.comment, seeded.long].map((id) => replyRowId(id))
     );
+    await expect(list(page).locator("input[type='checkbox']")).toHaveCount(0);
+    await expect(list(page).locator("[data-inbox-row-context]")).toHaveCount(0);
+    await expect(list(page)).not.toContainText(ISSUE_TITLE);
+    await expect(list(page).locator("[data-inbox-row-head] [data-copy-ref]")).toHaveCount(4);
 
     await row(page, seeded.comment).locator("time").first().click();
     await expectAt(page, threadsAt(seeded.key, seeded.comment));
     await expect(row(page, seeded.comment)).toHaveAttribute("data-inbox-selected", "true");
-    await expect(pane(page).getByText("Yes, one clock per mirror.", { exact: true })).toBeVisible();
+    await expect(pane(page).getByText(/^Its own clock, one per mirror\./)).toBeVisible();
+    await expect(pane(page).getByText("Release bot").first()).toBeVisible();
+    await expect(pane(page)).not.toContainText(`on ${seeded.key}`);
+    await expect(pane(page).getByRole("link", { name: "Open page" })).toBeVisible();
+    await expect(pane(page).getByRole("link", { name: new RegExp(ISSUE_TITLE) })).toHaveCount(0);
     const box = pane(page).getByRole("textbox", { name: "Reply" });
-    await box.fill("Then the clock moves with the lease.");
+    await box.fill(
+      "Then each mirror keeps its clock in its checkpoint, so a restart reads it back."
+    );
     await pane(page).getByRole("button", { name: "Send" }).click();
     await expect(
-      pane(page).getByText("Then the clock moves with the lease.", { exact: true })
+      pane(page).getByText(
+        "Then each mirror keeps its clock in its checkpoint, so a restart reads it back.",
+        { exact: true }
+      )
     ).toBeVisible();
     await expect
       .poll(async () =>
         ((await getComment(seeded.comment)).replies ?? []).map((written) => written.body)
       )
-      .toContain("Then the clock moves with the lease.");
+      .toContain("Then each mirror keeps its clock in its checkpoint, so a restart reads it back.");
 
     await page.goto(
       `${buildIssuePath({ id: seeded.reply, key: seeded.key, kind: "comment" })}?threads=1`
     );
     await expectAt(page, threadsAt(seeded.key, seeded.comment));
-    await expect(pane(page).getByText("Yes, one clock per mirror.", { exact: true })).toBeVisible();
+    await expect(pane(page).getByText(/^Its own clock, one per mirror\./)).toBeVisible();
 
     for (const width of [1440, 1024, 800, 390]) {
+      const phone = width < 1024;
       await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+      await page.goto(threadsAt(seeded.key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(4);
+      await picture(page, testInfo, `threads-${width}-list.png`);
+      if (phone) {
+        expect((await fit(page)).scrollY, `the list opens at the page's top at ${width} px`).toBe(
+          0
+        );
+        await row(page, seeded.comment).locator("time").first().click();
+        await expectAt(page, threadsAt(seeded.key, seeded.comment));
+        await expect(pane(page).getByText(/^Its own clock, one per mirror\./)).toBeVisible();
+        await expectBelowBar(page, width);
+      }
+
       await page.goto(threadsAt(seeded.key, seeded.long));
-      const last = `Window note ${LONG_REPLIES}: the replay budget is three attempts per lease, and each attempt reads the whole ledger.`;
-      await expect(pane(page).getByText(last, { exact: true })).toBeVisible();
+      await expect(pane(page).getByText(LAST_TURN, { exact: true })).toBeVisible();
+      if (phone) await expectBelowBar(page, width);
+      await pane(page)
+        .getByRole("button", { name: /^Show \d+ earlier replies$/ })
+        .click();
+      await expect(pane(page).getByText(/It took 19 minutes against 41 before\./)).toBeVisible();
       await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
         "data-issue-threads",
         width >= 1024 ? "columns" : "single"
       );
-      if (width >= 1024) await expect(list(page)).toBeVisible();
-      else {
+      if (phone) {
         await expect(list(page)).toHaveCount(0);
         await expect(
           page.getByRole("button", { name: "Back to the issue's threads" })
         ).toBeVisible();
+        expect((await fit(page)).scrollY).toBeGreaterThan(0);
+      } else {
+        await expect(list(page)).toBeVisible();
       }
-      await picture(page, testInfo, `threads-${width}.png`);
+      await picture(page, testInfo, `threads-${width}-thread.png`);
+
+      const placed = await fit(page);
+      expect(placed.sideways, `sideways scroll at ${width} px`).toBe(false);
+      expect(placed.paneScrolls, `the pane scrolls inside at ${width} px`).toBe(true);
+      expect(placed.tabRight, `the tab's right edge at ${width} px`).toBeLessThanOrEqual(
+        placed.viewport
+      );
+      expect(placed.paneBottom, `the pane's bottom edge at ${width} px`).toBeLessThanOrEqual(
+        placed.viewportHeight + 1
+      );
+      if (phone) {
+        expect(placed.barTop, `the app bar stays on top at ${width} px`).toBe(0);
+        expect(
+          Math.abs(placed.tabTop - placed.barBottom),
+          `the tab starts below the app bar at ${width} px`
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(placed.tabBottom - placed.viewportHeight),
+          `the tab ends at the window's bottom at ${width} px`
+        ).toBeLessThanOrEqual(1);
+        expect(
+          placed.headingBottom,
+          `the issue's header is one scroll up at ${width} px`
+        ).toBeLessThanOrEqual(placed.barBottom);
+      } else {
+        expect(placed.pageScrolls, `the page scrolls at ${width} px`).toBe(false);
+        expect(placed.scrollY, `the page's own scroll at ${width} px`).toBe(0);
+      }
+
       const scroller = pane(page).getByTestId("inbox-pane-scroller");
       await scroller.evaluate((element) => {
         element.scrollTop = 0;
       });
       await scroller.hover();
-      await page.mouse.wheel(0, 600);
+      await page.mouse.wheel(0, 300);
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-      const measured = await fit(page);
-      expect(measured, `the page at ${width} px`).toMatchObject({
-        pageScrolls: false,
-        paneScrolls: true,
-        sideways: false,
-      });
-      expect(measured.tabRight, `the tab's right edge at ${width} px`).toBeLessThanOrEqual(
-        measured.viewport
-      );
-      expect(measured.paneBottom, `the pane's bottom edge at ${width} px`).toBeLessThanOrEqual(
-        measured.viewportHeight
-      );
       expect(
-        await page.evaluate(() => window.scrollY),
-        `the page's own scroll at ${width} px`
-      ).toBe(0);
+        (await fit(page)).scrollY,
+        `the page stands while the pane scrolls at ${width} px`
+      ).toBe(placed.scrollY);
     }
 
     await page.mouse.wheel(0, -2000);

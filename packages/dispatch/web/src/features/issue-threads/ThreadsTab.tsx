@@ -18,6 +18,8 @@ import {
   useListWidth,
 } from "../inbox/useInboxLayout";
 import { buildIssuePath } from "../refs/page-routes";
+import { useShellBarHeight } from "../shell/shell-bar";
+import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { IssueOfThreads } from "./issue-thread-rows";
 import { useIssueThread, useIssueThreads } from "./useIssueThreads";
 
@@ -25,7 +27,11 @@ const DIVIDER_ROOM = 32;
 
 export const SPLIT_WIDTH = LIST_MIN_WIDTH + PANE_MIN_WIDTH + DIVIDER_ROOM;
 
-function useBoxWidth(): [(box: HTMLDivElement | null) => void, number | undefined] {
+function useBox(): [
+  HTMLDivElement | null,
+  (box: HTMLDivElement | null) => void,
+  number | undefined,
+] {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState<number | undefined>(undefined);
   useLayoutEffect(() => {
@@ -36,7 +42,23 @@ function useBoxWidth(): [(box: HTMLDivElement | null) => void, number | undefine
     observer.observe(box);
     return () => observer.disconnect();
   }, [box]);
-  return [setBox, width];
+  return [box, setBox, width];
+}
+
+function usePlaceOnOpen(
+  box: HTMLDivElement | null,
+  bar: number | undefined,
+  phone: boolean,
+  record: string | undefined
+): void {
+  const placed = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (record === undefined) placed.current = undefined;
+    if (!phone || box === null || bar === undefined || record === undefined) return;
+    if (placed.current === record) return;
+    placed.current = record;
+    box.scrollIntoView({ block: "start" });
+  }, [bar, box, phone, record]);
 }
 
 function threadRow(thread: MyReplyRow): InboxListRow {
@@ -57,10 +79,12 @@ export default function ThreadsTab({
   const listed =
     record === undefined ? undefined : list.rows.find((row) => row.thread_id === record);
   const opened = useIssueThread(issue, record, listed);
-  const [boxRef, width] = useBoxWidth();
+  const [box, boxRef, width] = useBox();
   const columns = width !== undefined && width >= SPLIT_WIDTH;
+  const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const bar = useShellBarHeight(phone);
+  usePlaceOnOpen(box, bar, phone, record);
   const [listWidth, setListWidth] = useListWidth();
-  const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
   const more = useRef<PhoneMore | null>(null);
   const navigate = useNavigate();
   const open = (threadId: string | undefined) =>
@@ -82,14 +106,6 @@ export default function ThreadsTab({
           <ThreadShortRow
             group="threads"
             key={id}
-            marked={marked.has(id)}
-            onMark={(markId) =>
-              setMarked((was) => {
-                const next = new Set(was);
-                if (!next.delete(markId)) next.add(markId);
-                return next;
-              })
-            }
             onSelect={(selectId) => open(byRow.get(selectId)?.thread_id)}
             ordinal={undefined}
             phone={!columns}
@@ -137,9 +153,14 @@ export default function ThreadsTab({
   return (
     <InboxAskWrites>
       <div
-        className="flex min-h-0 min-w-0 flex-1 flex-col pt-3"
+        className={`flex min-w-0 flex-col pt-3 ${phone ? "" : "min-h-0 flex-1"}`}
         data-issue-threads={columns ? "columns" : "single"}
         ref={boxRef}
+        style={
+          phone
+            ? { height: `calc(100dvh - ${bar ?? 0}px)`, scrollMarginTop: `${bar ?? 0}px` }
+            : undefined
+        }
       >
         {columns ? (
           <div

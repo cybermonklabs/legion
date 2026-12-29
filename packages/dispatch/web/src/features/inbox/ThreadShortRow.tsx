@@ -111,7 +111,7 @@ export function shortRowMark(row: InboxListRow, part: ShortRowPart): ReactNode {
  *  one. An Agent row's owner already names the session that answered. */
 export function ThreadShortRow({
   group: groupKey,
-  marked,
+  marked = false,
   onMark,
   onRelease,
   onSelect,
@@ -122,7 +122,8 @@ export function ThreadShortRow({
   thread,
   titleOpensRow,
   withinIssue,
-}: InboxRowProps &
+}: Omit<InboxRowProps, "marked" | "onMark"> &
+  Partial<Pick<InboxRowProps, "marked" | "onMark">> &
   ShortRowProps & {
     thread: MyReplyRow;
     /** Below 1280 px a plain click on the title opens the row in place, as a click anywhere
@@ -170,7 +171,7 @@ export function ThreadShortRow({
           case "after":
             return after;
           case "check":
-            return (
+            return onMark === undefined ? null : (
               <ThreadMarkCheckbox
                 marked={marked}
                 onMark={onMark}

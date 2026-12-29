@@ -107,6 +107,7 @@ import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
+import { SHELL_BAR_ATTRIBUTE } from "./features/shell/shell-bar";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -684,11 +685,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             ? shellRightRailInset
             : "";
   const inboxFillsViewport = useInboxFillsViewport();
+  const phoneViewport = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, location.search);
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
-    (!issueFrame && threadsTabRoute(location.pathname, location.search)) ||
+    (threadsTab && !phoneViewport) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  const inboxOnPhone = phoneViewport && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
   const holdNavigation = useCallback(() => {
     setPageNavigation((count) => count + 1);
@@ -703,7 +706,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       : "px-5 pb-32"
     : fillsViewport
       ? pageInset
-      : `${pageInset} pb-32 xl:pb-6`;
+      : threadsTab
+        ? `${pageInset} pb-0`
+        : `${pageInset} pb-32 xl:pb-6`;
   const { pathname } = location;
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
@@ -1013,7 +1018,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         {}
         {isCompactViewport && !issueFrame && !inboxBarOnPhone ? (
           <header
-            className={`flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
+            className={`flex items-center justify-between border-b px-3 xl:hidden ${threadsTab ? "sticky top-0 z-20" : ""} ${railBorder} ${railBg} ${railText}`}
+            {...{ [SHELL_BAR_ATTRIBUTE]: "" }}
           >
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
