@@ -15,7 +15,153 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
 )
+
+const (
+	ciBuildStep     = "Build and test"
+	ciInventoryStep = "Check test inventory against the comparison base"
+	ciSelectionStep = "Select affected targets with bazel-diff"
+	ciOOMStep       = "Check for runner out-of-memory kills"
+)
+
+func TestCurrentSingleJobInventory(t *testing.T) {
+	t.Parallel()
+	text := readRepositoryCIWorkflow(t)
+	const (
+		waitLine      = "      - wait: free-disk\n"
+		oomLine       = "      - name: " + ciOOMStep + "\n"
+		freeDiskLine  = "      - name: Free disk space\n"
+		buildLine     = "      - name: " + ciBuildStep + "\n"
+		inventoryLine = "      - name: " + ciInventoryStep + "\n"
+		selectionLine = "      - name: " + ciSelectionStep + "\n"
+		ignoresError  = "        continue-on-error: true\n"
+		skipLine      = "        if: false\n"
+	)
+	for _, tc := range []struct {
+		name, old, replacement string
+		want                   []string
+	}{
+		{"wait_for_unstarted_step", waitLine, "      - wait: never-started\n", []string{`wait "never-started" has no earlier background step`}},
+		{"missing_free_disk_wait", waitLine, "", []string{`ci has no wait for "free-disk"`}},
+		{"oom_continues_on_error", oomLine, oomLine + ignoresError, []string{`step "Check for runner out-of-memory kills" continues on error`}},
+		{"build_continues_on_error", buildLine, buildLine + ignoresError, []string{`step "Build and test" continues on error`}},
+		{"build_skips_successful_runs", buildLine, buildLine + "        if: ${{ false }}\n", []string{`step "Build and test" must use the default success condition`}},
+		{"inventory_continues_on_error", inventoryLine, inventoryLine + ignoresError, []string{`step "Check test inventory against the comparison base" continues on error`}},
+		{"inventory_skips_successful_runs", inventoryLine, inventoryLine + skipLine, []string{`step "Check test inventory against the comparison base" must use the default success condition`}},
+		{"selection_continues_on_error", selectionLine, selectionLine + ignoresError, []string{`step "Select affected targets with bazel-diff" continues on error`}},
+		{"selection_skips_successful_runs", selectionLine, selectionLine + skipLine, []string{`step "Select affected targets with bazel-diff" must use the default success condition`}},
+		{"renamed_build_step", buildLine, "      - name: Replacement build\n", []string{`ci has no step "Build and test"`}},
+		{"added_executable_step", freeDiskLine, "      - name: Check something new\n        run: 'true'\n" + freeDiskLine, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if count := strings.Count(text, tc.old); count != 1 {
+				t.Fatalf("control found %d occurrences of %q in ci.yaml, want one", count, tc.old)
+			}
+			changed := strings.Replace(text, tc.old, tc.replacement, 1)
+			got := checkCurrentSingleJobInventory(t, changed)
+			if len(got.unknown) != 0 || !slices.Equal(got.failures, tc.want) {
+				t.Fatalf("inventory failures %q, unknown %q, want %q", got.failures, got.unknown, tc.want)
+			}
+			if len(got.failures) > 0 {
+				t.Log(got.failures[0])
+			}
+		})
+	}
+	if t.Failed() {
+		return
+	}
+	t.Run("intact", func(t *testing.T) {
+		got := checkCurrentSingleJobInventory(t, text)
+		if len(got.unknown) != 0 {
+			t.Fatalf("UNKNOWN: %s", strings.Join(got.unknown, "\n"))
+		}
+		if len(got.failures) != 0 {
+			t.Fatalf("FAIL: %s", strings.Join(got.failures, "\n"))
+		}
+		record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+		withCI(text)(&record)
+		code, output := runRequiredSet(t, record, nil)
+		checkResult(t, fixtureCase{code: 0}, code, output)
+	})
+}
+
+func checkCurrentSingleJobInventory(t *testing.T, text string) result {
+	t.Helper()
+	workflow, err := evidence.FromYAML(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evidenceVerdict(func(out *result) {
+		steps := workflow.Field("jobs").Field("ci").Field("steps").Items(false, "ci has no steps")
+		started := make(map[string]bool)
+		requiredSteps := []string{ciInventoryStep, ciSelectionStep, ciBuildStep, ciOOMStep}
+		seenSteps := make(map[string]bool, len(requiredSteps))
+		var waitedForFreeDisk bool
+		for _, step := range steps {
+			if wait := step.Field("wait"); !wait.Missing() {
+				id := wait.Text()
+				if !step.Field("run").Missing() || !step.Field("uses").Missing() {
+					out.fail("wait %q also declares run or uses", id)
+					return
+				}
+				if !started[id] {
+					out.fail("wait %q has no earlier background step", id)
+					return
+				}
+				waitedForFreeDisk = waitedForFreeDisk || id == "free-disk"
+				continue
+			}
+			if background := step.Field("background"); !background.Missing() && background.Boolean() {
+				started[step.Field("id").Text()] = true
+			}
+			if name := step.Field("name").OptionalText(); slices.Contains(requiredSteps, name) {
+				seenSteps[name] = true
+				if tolerate := step.Field("continue-on-error"); !tolerate.Missing() && tolerate.Boolean() {
+					out.fail("step %q continues on error", name)
+					return
+				}
+				if name != ciOOMStep && !usesDefaultSuccessCondition(step.Field("if")) {
+					out.fail("step %q must use the default success condition", name)
+					return
+				}
+			}
+		}
+		if !waitedForFreeDisk {
+			out.fail(`ci has no wait for "free-disk"`)
+		}
+		for _, name := range requiredSteps {
+			if !seenSteps[name] {
+				out.fail("ci has no step %q", name)
+			}
+		}
+	})
+}
+
+func usesDefaultSuccessCondition(condition evidence.Value) bool {
+	if condition.Missing() {
+		return true
+	}
+	if !condition.IsText() {
+		return condition.Boolean()
+	}
+	text := strings.TrimSpace(condition.Text())
+	const open, close = "${{", "}}"
+	if strings.HasPrefix(text, open) && strings.HasSuffix(text, close) {
+		text = strings.TrimSpace(text[len(open) : len(text)-len(close)])
+	}
+	return strings.EqualFold(text, "true") || strings.EqualFold(text, "success()")
+}
+
+func readRepositoryCIWorkflow(t *testing.T) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", "ci.yaml"))
+	if err != nil {
+		t.Fatalf("read the repository's ci.yaml (the test's data names //:.github/workflows/ci.yaml): %v", err)
+	}
+	return string(text)
+}
 
 const testDispatchApp int64 = 5341305
 

@@ -52,19 +52,20 @@ const (
 )
 
 type Config struct {
-	Revision         string
-	SourceDigest     [sha256.Size]byte
-	Project          string
-	Port             int
-	Bind             string
-	AdvertiseHost    string
-	PostgresDSN      string
-	ConfigFile       string
-	StateDir         string
-	Runtime          Runtime
-	AdmissionCap     int
-	AdmissionP0Bound *int
-	FactScope        string
+	Revision                string
+	SourceDigest            [sha256.Size]byte
+	Project                 string
+	Port                    int
+	Bind                    string
+	TLSCertFile, TLSKeyFile string
+	AdvertiseHost           string
+	PostgresDSN             string
+	ConfigFile              string
+	StateDir                string
+	Runtime                 Runtime
+	AdmissionCap            int
+	AdmissionP0Bound        *int
+	FactScope               string
 
 	DaemonURL               string
 	OmpInvocation           string
@@ -145,6 +146,11 @@ type Config struct {
 	Warnings                    []string
 }
 
+// APITLSRequested treats a partial pair as TLS so the daemon cannot fall back to plaintext.
+func (c *Config) APITLSRequested() bool {
+	return c.TLSCertFile != "" || c.TLSKeyFile != ""
+}
+
 const (
 	defaultPort                 = 13370
 	defaultBind                 = "127.0.0.1"
@@ -214,6 +220,8 @@ type fileConfig struct {
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
+	TLSCertFile      *string
+	TLSKeyFile       *string
 	OmpInvocation    *string
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
@@ -1266,6 +1274,16 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 			return err
 		}
 		cfg.DaemonURL = normalized
+	}
+	if (file.TLSCertFile == nil) != (file.TLSKeyFile == nil) {
+		return errors.New("tls_cert_file and tls_key_file must be set together")
+	}
+	if file.TLSCertFile != nil {
+		if !strings.HasPrefix(cfg.DaemonURL, "https://") {
+			return errors.New("tls_cert_file and tls_key_file require an https:// daemon_url")
+		}
+		cfg.TLSCertFile = underConfig(*file.TLSCertFile, configDir)
+		cfg.TLSKeyFile = underConfig(*file.TLSKeyFile, configDir)
 	}
 
 	if file.OmpInvocation != nil {
