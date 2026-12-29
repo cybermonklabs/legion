@@ -120,7 +120,7 @@ func run() error {
 		if *before > 0 {
 			_, err = telemetry.MigrateBefore(ctx, schema, *before)
 		} else {
-			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+			_, err = telemetry.Migrate(ctx, schema, telemetry.Unlocked)
 		}
 		if err != nil {
 			return err
