@@ -44,6 +44,7 @@ func requireNativeMergeKept(t *testing.T, stage string, w workflowstore.TaskWork
 func TestNativeApprovalStandingOnAMergedHeadEndsTheReviewRound(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"),
 		map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"review"}})
+	f.recordCurrentPullProof(t, taskWorkflowHead)
 	producer := f.take(t, "join", f.team)
 	f.reportJoin(t, producer, taskWorkflowHead, taskWorkflowHead)
 	review := f.take(t, "review", f.team)
@@ -79,6 +80,7 @@ func TestNativeApprovalStandingOnAMergedHeadEndsTheReviewRound(t *testing.T) {
 func TestNativeRejectionOfMergedWorkRecordsOneDefectAndNeverReopensIt(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"),
 		map[string]any{"id": "dependent", "role": "reviewer", "needs": []string{"join"}})
+	f.recordCurrentPullProof(t, taskWorkflowHead)
 	producer := f.take(t, "join", f.team)
 	joiner := f.reportJoin(t, producer, taskWorkflowHead, taskWorkflowHead)
 	review := f.take(t, "review", f.team)

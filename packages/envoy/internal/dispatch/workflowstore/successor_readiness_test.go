@@ -21,7 +21,6 @@ func TestCurrentGitHubReadinessControlsTheReviewSuccessor(t *testing.T) {
 			Attempts: []TaskAttempt{{ID: "review-run", Task: "review", TaskKey: reviewKey, Definition: report.AttemptPlanTask(review), Report: accepted, Decision: "pass", PassStands: true,
 				Launches: []AttemptLaunch{{Number: 1, Placement: &report.Placement{Repository: repo, PullRequest: 17, Revision: head}}}},
 				{ID: "accept-run", Task: "accept", TaskKey: acceptKey, Definition: report.AttemptPlanTask(successor), Current: true, Inputs: []AttemptInput{{Attempt: "review-run"}}}},
-			PullRequests: []TaskPull{{Repository: repo, Number: 17, Head: head, State: "open"}},
 		},
 		Plan:      &Plan{Tasks: []PlanTask{review, successor}},
 		byTaskKey: map[string]taskSlotState{reviewKey: {index: 0, resultAttempt: "review-run"}, acceptKey: {index: 1}},
@@ -29,18 +28,37 @@ func TestCurrentGitHubReadinessControlsTheReviewSuccessor(t *testing.T) {
 		byAttempt: map[string]taskAttemptState{"review-run": {index: 0}, "accept-run": {index: 1}},
 	}
 	for _, tc := range []struct {
-		name string
-		read *report.GitHubReadiness
-		want bool
+		name  string
+		read  *report.GitHubReadiness
+		other *TaskPull
+		want  bool
 	}{
-		{"unconfigured repository", nil, true},
-		{"current denial", &report.GitHubReadiness{Head: head, State: "NO"}, false},
-		{"old approval", &report.GitHubReadiness{Head: old, State: "YES"}, false},
-		{"unread", &report.GitHubReadiness{State: "UNKNOWN"}, false},
-		{"current approval", &report.GitHubReadiness{Head: head, State: "YES"}, true},
+		{"unconfigured repository", nil, nil, true},
+		{"current denial", &report.GitHubReadiness{Head: head, State: "NO"}, nil, false},
+		{"old approval", &report.GitHubReadiness{Head: old, State: "YES"}, nil, false},
+		{"unread", &report.GitHubReadiness{State: "UNKNOWN"}, nil, false},
+		{"current approval", &report.GitHubReadiness{Head: head, State: "YES"}, nil, true},
+		{
+			name: "another pull request at the same head cannot hold the successor",
+			read: &report.GitHubReadiness{Head: head, State: "YES"},
+			other: &TaskPull{Repository: repo, Number: 16, Head: head, State: "open",
+				GitHubReadiness: &report.GitHubReadiness{Head: head, State: "NO"}},
+			want: true,
+		},
+		{
+			name: "another pull request at the same head cannot deliver the review",
+			read: &report.GitHubReadiness{Head: head, State: "NO"},
+			other: &TaskPull{Repository: repo, Number: 16, Head: head, State: "merged", Protected: true,
+				Merge: old, GitHubReadiness: &report.GitHubReadiness{Head: head, State: "YES"}},
+			want: false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w.PullRequests[0].GitHubReadiness = tc.read
+			reviewPull := TaskPull{Repository: repo, Number: 17, Head: head, State: "open", GitHubReadiness: tc.read}
+			w.PullRequests = []TaskPull{reviewPull}
+			if tc.other != nil {
+				w.PullRequests = []TaskPull{*tc.other, reviewPull}
+			}
 			_, ready := w.CurrentInputs(successor)
 			launchable := w.LaunchAllowed(w.Attempt("accept-run"))
 			if ready != tc.want || launchable != tc.want {
