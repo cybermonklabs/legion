@@ -262,10 +262,15 @@ fn a_unit_whose_result_is_lost_runs_once_after_an_output_was_put_back() {
     for (from, is_known, asks) in [("out/a", true, false), ("link", false, false), ("out/a", true, true)] {
         let scratch = Scratch::new();
         std::os::unix::fs::symlink("out/a", scratch.path("link")).unwrap();
+        // Each run of `b` makes other bytes, as one that writes the time does. With the same ones its older record would hold
+        // again and hide a second run.
+        let runs = Cell::new(0);
         let run = |name: &str| {
             let (from, asks) = if name == "a" { ("in", false) } else { (from, asks) };
             let text = std::fs::read_to_string(scratch.path(from)).unwrap_or_else(|_| "none".to_owned());
-            scratch.write(&format!("out/{name}"), &format!("{name} of {text}"));
+            runs.set(runs.get() + usize::from(name == "b"));
+            let made = if name == "b" { format!("b of {text}, run {}", runs.get()) } else { format!("a of {text}") };
+            scratch.write(&format!("out/{name}"), &made);
             let asked = if asks { got(own("text", from), &text) } else { Asked::Alone(file(from)) };
             with_path(done(name, vec![asked]), "text", &format!("out/{name}"))
         };
@@ -277,10 +282,11 @@ fn a_unit_whose_result_is_lost_runs_once_after_an_output_was_put_back() {
         let mut plugin = Closures::new(vec![unit("a"), b], answer, run);
         scratch.write("in", "1");
         (0..3).for_each(|_| drop(scratch.drive(&mut plugin)));
-        assert_eq!(scratch.read("out/b"), "b of a of 1");
+        let (made, before) = (scratch.read("out/b"), runs.get());
+        assert_eq!(made, format!("b of a of 1, run {before}"));
         std::fs::remove_dir_all(scratch.path("out")).unwrap();
         let objects = scratch.store_dir().join("objects");
-        let is_lost = |name: &&String| std::fs::read(objects.join(name)).unwrap() == b"b of a of 1";
+        let is_lost = |name: &&String| std::fs::read(objects.join(name)).unwrap() == made.as_bytes();
         let lost: Vec<String> = names(&objects).iter().filter(is_lost).cloned().collect();
         assert_eq!(lost.len(), 1);
         std::fs::remove_file(objects.join(&lost[0])).unwrap();
@@ -288,8 +294,9 @@ fn a_unit_whose_result_is_lost_runs_once_after_an_output_was_put_back() {
         let ends = scratch.drive(&mut plugin);
         assert_eq!(ends["a"], RESTORED, "{from}: {ends:?}");
         assert!(matches!(ends["b"], End::Ran(..)), "{from}: {ends:?}");
-        assert_eq!(scratch.read("out/b"), "b of a of 1", "{from}: {ends:?}");
+        assert_eq!(scratch.read("out/b"), format!("b of a of 1, run {}", before + 1), "{from}: {ends:?}");
         let ends = scratch.drive(&mut plugin);
+        assert_eq!(runs.get(), before + 1, "{from}: it ran once more, as its new record does not hold: {ends:?}");
         assert!(ends.values().all(|end| *end == KEPT), "{from}: {ends:?}");
     }
 }
