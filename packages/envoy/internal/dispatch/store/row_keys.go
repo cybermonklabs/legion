@@ -159,7 +159,11 @@ func (l RowSecurityList) fillRows(name string) string {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
 	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared +
-		`) and coalesce(t.ctid, t.ctid) = t.ctid and coalesce(t.ctid, t.ctid, t.ctid) = t.ctid`
+		`) and ` + plannedAsFewRows("t")
+}
+
+func plannedAsFewRows(t string) string {
+	return strings.ReplaceAll("coalesce(t.ctid, t.ctid) = t.ctid and coalesce(t.ctid, t.ctid, t.ctid) = t.ctid", "t.ctid", t+".ctid")
 }
 
 func (l RowSecurityList) ownSources(name string) (waits, follows []string) {

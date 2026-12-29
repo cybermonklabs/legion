@@ -669,6 +669,13 @@ Both place a session before they fill a row that takes its project from it, beca
 A request waits for `Store.FillSources`, so that one stops after 5 seconds and says which sources still have no keys: one slow row alone can take three and a half, and the placing of a session that another transaction holds a minute.
 It makes no row for an address that no session has written from, because such a row would say that Dispatch knows a session of that name.
 
+The error text of a delivery belongs to whoever wrote it, and `error_author` says who that is.
+A text from before that column gets its author from the newest receipt in `events` (`comment.delivery`, `message.delivery`) of the same attempt that has the same text.
+The steps `comment_deliveries_error_author` and `message_deliveries_error_author` do that just before the step of their table, and so before `events`, which takes projects from the deliveries.
+Nobody knows who wrote a text without such a receipt, so its delivery gets the project `*`, which only a reader who sees every project passes. The fill counts and logs those rows.
+Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
+No comment list shows the author, so this leaves a list's mark and its ETag as they were (`comment_side_table_watermark`).
+
 Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
 With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, the worker takes turns with the key fill.

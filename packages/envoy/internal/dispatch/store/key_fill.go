@@ -69,6 +69,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 		if name == "search_opened_hits" {
 			add("search_records")
 		}
+		if receipt, written := errorReceipts[name]; written {
+			fills = append(fills, receipt.authorsIn(name))
+		}
 		fill := keyFill{table: name, rowLimit: table.FillRowLimit, unsourced: l.unsourcedRow(name)}
 		if len(table.CustomKeyColumns) != 0 {
 			fill.statement = `with changed as (
@@ -199,6 +202,48 @@ const sessionTitleWritersOfEvents = `
 	)
 	select count(*) from changed
 `
+
+type errorReceipt struct{ event, post string }
+
+var errorReceipts = map[string]errorReceipt{
+	"comment_deliveries": {event: "comment.delivery", post: "comment_id"},
+	"message_deliveries": {event: "message.delivery", post: "message_id"},
+}
+
+func (r errorReceipt) of(delivery, event string) string {
+	on := event + ".type = '" + r.event + "' and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
+		" and " + event + ".payload ->> 'attempt' = " + delivery + ".attempt::text and " + event + ".payload ->> 'error' = " + delivery + ".error"
+	if r.post == "comment_id" {
+		on += " and " + event + ".payload ->> 'target' = " + delivery + ".target"
+	}
+	return on
+}
+
+func (r errorReceipt) authorsIn(table string) keyFill {
+	return keyFill{table: table, progress: table + "_error_author", unsourced: "t.error is not null and t.error_author is null", statement: `
+	with named as materialized (
+		select delivery.ctid as row_place, delivery.error, receipt.actor
+		from public.` + table + ` delivery
+		left join lateral (
+			select event.actor
+			from public.events event
+			where ` + r.of("delivery", "event") + `
+			order by event.id desc
+			limit 1
+		) receipt on true
+		where delivery.ctid >= $1::tid and delivery.ctid < $2::tid and delivery.error is not null and delivery.error_author is null
+			and ` + plannedAsFewRows("delivery") + `
+	), changed as (
+		update public.` + table + ` delivery set error_author = named.actor,
+			copied_project_keys = case when named.actor is null then array_append(delivery.copied_project_keys, '` + EveryProjectTarget + `') else delivery.copied_project_keys end
+		from named
+		where delivery.ctid = named.row_place and delivery.error = named.error and delivery.error_author is null
+			and (named.actor is not null or array_position(delivery.copied_project_keys, '` + EveryProjectTarget + `') is null)
+		returning 1
+	)
+	select count(*) from changed
+`}
+}
 
 const keyFillMarkSeen = `select not exists (
 	select from pg_snapshot_xip(pg_current_snapshot()) earlier(id)

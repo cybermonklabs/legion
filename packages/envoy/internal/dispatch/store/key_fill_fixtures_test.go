@@ -197,6 +197,23 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"message_id": keyFillSource("messages", "n")}
 	case "message_deliveries":
 		fixture.row = map[string]string{"accepted_at": `null`, "accepted_as": `null`, "command_outcome": `null`, "command_outcome_at": `null`}
+	case "comment_deliveries_error_author", "message_deliveries_error_author":
+		const silent = 1000
+		written := errorReceipts[fill.table]
+		posts := strings.TrimSuffix(written.post, "_id") + "s"
+		words := `'Words of the agent ' || n`
+		fixture.row = map[string]string{written.post: keyFillSource(posts, "n"), "attempt": `1`, "state": `'failed'`, "error": words, "error_author": `null`}
+		if written.post == "comment_id" {
+			fixture.row["target"] = `'role:tester'`
+		}
+		receipt := maps.Clone(event)
+		receipt["type"] = QuoteLiteral(written.event)
+		receipt["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, "n") + `, 'target', 'role:tester', 'attempt', 1, 'error', ` + words + `)`
+		later := maps.Clone(receipt)
+		later["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, fmt.Sprint(place)) + `, 'target', 'role:tester', 'attempt', 1)`
+		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
+		fixture.sources = 1
 	case "messages":
 		fixture.row = map[string]string{"body": keyFillWords}
 		fixture.dearest = map[string]string{"in_reply_to": keyFillSource("messages", "1"), "replies_to_quote": `'quoted words'`, "target": `'session:catalog-session'`}
