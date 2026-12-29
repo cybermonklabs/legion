@@ -190,9 +190,23 @@ func ValidEngineHash(s string) bool { return hashPattern.MatchString(s) }
 // ValidGeneration reports whether s is a lowercase UUID in the engine's store format.
 func ValidGeneration(s string) bool { return generationPattern.MatchString(s) }
 
-// ValidRepo reports whether s is a normalized origin and safe as three path components.
+// ValidRepo reports whether s is a normalized repository origin.
 func ValidRepo(s string) bool {
-	return repoPattern.MatchString(s) && !strings.Contains(s+"/", "/./") && !strings.Contains(s+"/", "/../")
+	return ValidateRepo(s) == nil
+}
+
+// ValidateRepo checks a normalized origin before it can identify a repository in the store.
+func ValidateRepo(s string) error {
+	host, _, _ := strings.Cut(s, "/")
+	host = strings.ToLower(host)
+	switch host {
+	case "list", "grant-probe":
+		return fmt.Errorf("reserved repository host %q", host)
+	}
+	if !repoPattern.MatchString(s) || strings.Contains(s+"/", "/./") || strings.Contains(s+"/", "/../") {
+		return fmt.Errorf("invalid normalized repository %q", s)
+	}
+	return nil
 }
 
 func validRepositoryID(id int64) bool {
@@ -236,7 +250,10 @@ func GenerationPrefix(repo string, repositoryID int64, engineHash, generation st
 
 // RepositoryObjectPrefix returns the versioned prefix for a verified repository.
 func RepositoryObjectPrefix(area, repo string, repositoryID int64) (string, error) {
-	if !ValidRepo(repo) || !validRepositoryID(repositoryID) {
+	if err := ValidateRepo(repo); err != nil {
+		return "", fmt.Errorf("invalid repository identity %q/%d: %w", repo, repositoryID, err)
+	}
+	if !validRepositoryID(repositoryID) {
 		return "", fmt.Errorf("invalid repository identity %q/%d", repo, repositoryID)
 	}
 	switch area {

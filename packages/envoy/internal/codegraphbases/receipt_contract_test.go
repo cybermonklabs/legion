@@ -52,6 +52,64 @@ func TestRunReceiptsAreCreateOnlyAndSeparateByPodUID(t *testing.T) {
 	}
 }
 
+func TestRepositoryRunKeysReserveTenantNamespaces(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	ctx := t.Context()
+	const job = "cgb-update-7f3a9c"
+	receipt := RunResult{
+		RepositoryID: objectTestRepositoryID, Job: job, PodUID: objectTestPodUID,
+		Attempt: 2, Generation: objectTestGeneration, Reason: "listed",
+	}
+	for _, host := range []string{"list", "grant-probe", "LiSt", "GRANT-PROBE", "github.com"} {
+		t.Run(host, func(t *testing.T) {
+			repo := host + "/example/widget"
+			prefix := "runs/v1/" + host + "/example/widget/repositories/123456789/"
+			name := prefix + objectTestEngineHash + "/" + job + "/" + objectTestPodUID + ".json"
+			version := fake.putJSON(name, receipt)
+			before := len(fake.history())
+			gotPrefix, prefixErr := RepositoryObjectPrefix("runs", repo, objectTestRepositoryID)
+			gotName, keyErr := RunResultObjectName(repo, objectTestRepositoryID, objectTestEngineHash, job, objectTestPodUID)
+			latest, latestErr := store.ReadRunResult(ctx, objectTestBucket, repo, objectTestRepositoryID, objectTestEngineHash, job, objectTestPodUID)
+			listed, listedErr := store.ReadRunResultVersion(ctx, objectTestBucket, repo, objectTestRepositoryID, objectTestEngineHash, job, objectTestPodUID, version)
+			sourceErr := validateSources(Sources{Revision: 2, Sources: []Source{
+				{RepositoryID: objectTestRepositoryID, Repo: repo, DefaultBranch: "main"},
+			}})
+			if host == "github.com" {
+				if !ValidRepo(repo) || sourceErr != nil {
+					t.Errorf("ordinary repository %q failed validation: %v", repo, sourceErr)
+				}
+				if gotPrefix != prefix || prefixErr != nil || gotName != name || keyErr != nil {
+					t.Errorf("normal run prefix and key = %q %v, %q %v", gotPrefix, prefixErr, gotName, keyErr)
+				}
+				if latestErr != nil || listedErr != nil || latest.Reason != receipt.Reason || listed.Reason != receipt.Reason {
+					t.Errorf("normal receipt reads = %+v %v, %+v %v", latest, latestErr, listed, listedErr)
+				}
+				if requests := fake.history()[before:]; len(requests) != 2 {
+					t.Errorf("normal reads made %d requests, want 2", len(requests))
+				}
+				return
+			}
+			if ValidRepo(repo) {
+				t.Errorf("repository validator accepted reserved host %q", host)
+			}
+			want := `reserved repository host "` + strings.ToLower(host) + `"`
+			for name, err := range map[string]error{
+				"source": sourceErr, "prefix": prefixErr, "key": keyErr, "latest read": latestErr, "listed read": listedErr,
+			} {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s accepted reserved host or omitted its name: %v, want %s", name, err, want)
+				}
+			}
+			if requests := fake.history()[before:]; len(requests) > 0 {
+				t.Errorf("reserved host caused Cloud Storage requests: %v", requests)
+			}
+			if _, err := IndexObjectName(repo, objectTestRepositoryID, objectTestEngineHash); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("index constructor error = %v, want %s", err, want)
+			}
+		})
+	}
+}
+
 const listReceiptRun = "2bd1f467-0f52-4bfb-8368-443829cd10d5"
 const listReceiptJob = "cgb-list-7f3a9c"
 const listReceiptPrefix = "runs/v1/list/2bd1f467-0f52-4bfb-8368-443829cd10d5/cgb-list-7f3a9c/"
