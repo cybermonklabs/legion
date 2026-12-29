@@ -172,7 +172,7 @@ func judgedContinuationRun(t *testing.T, answers map[string]fakeAnswer, unlinked
 	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		agent := r.Header.Get("User-Agent")
-		if _, err := log.WriteString(withFields(template, map[string]string{"user_agent": agent}) + "\n"); err != nil {
+		if _, err := log.WriteString(withMembers(t, template, map[string]any{"user_agent": agent}) + "\n"); err != nil {
 			t.Error(err)
 		}
 		switch strings.TrimPrefix(agent, continuationAgent) {

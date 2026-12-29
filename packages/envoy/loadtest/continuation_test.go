@@ -36,6 +36,22 @@ func readContinuationFixture(t *testing.T, name string) []byte {
 	return b
 }
 
+func withMembers(t *testing.T, line string, set map[string]any) string {
+	t.Helper()
+	members := map[string]any{}
+	decoder := json.NewDecoder(strings.NewReader(line))
+	decoder.UseNumber()
+	if err := decoder.Decode(&members); err != nil {
+		t.Fatalf("the captured request line %q is no JSON object: %v", line, err)
+	}
+	maps.Copy(members, set)
+	written, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(written)
+}
+
 type fakeAnswer struct{ total, issues, status int }
 
 type fakeContinuationLists struct {
@@ -522,10 +538,10 @@ func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 				ms = e
 			}
 			for i := range n {
-				b.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + form, "elapsed_ms": strconv.Itoa(ms(i)), "status": "200"}) + "\n")
+				b.WriteString(withMembers(t, template, map[string]any{"user_agent": continuationAgent + form, "elapsed_ms": ms(i), "status": 200}) + "\n")
 			}
 		}
-		b.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + "walk-issues"}) + "\n")
+		b.WriteString(withMembers(t, template, map[string]any{"user_agent": continuationAgent + "walk-issues"}) + "\n")
 		return b.String()
 	}
 	verdict := judgeContinuationLines(judgedLines(t, log(nil, nil)))
@@ -614,7 +630,7 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 	answered := func(form string, ms func(int) int, statuses ...string) string {
 		var b strings.Builder
 		for i, status := range statuses {
-			b.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + form, "elapsed_ms": strconv.Itoa(ms(i)), "status": status}) + "\n")
+			b.WriteString(withMembers(t, template, map[string]any{"user_agent": continuationAgent + form, "elapsed_ms": ms(i), "status": json.Number(status)}) + "\n")
 		}
 		return b.String()
 	}
@@ -730,7 +746,7 @@ func TestTheContinuationFilteredGroupKeepsEachTotalItsFirstPagesAnswered(t *test
 	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
 	var log strings.Builder
 	for i := range continuationFilteredRequests {
-		log.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + form, "elapsed_ms": strconv.Itoa(map[bool]int{true: 320, false: 60}[i >= 45]), "status": "200"}) + "\n")
+		log.WriteString(withMembers(t, template, map[string]any{"user_agent": continuationAgent + form, "elapsed_ms": map[bool]int{true: 320, false: 60}[i >= 45], "status": 200}) + "\n")
 	}
 	verdict := judgeContinuationLines(nil)
 	verdict.addFilteredGroups(judgedLines(t, log.String()), []continuationFilteredGroup{g})
@@ -772,7 +788,7 @@ func TestAGroupCountedAboveItsLimitIsJudgedWhateverItsFirstPagesAnswer(t *testin
 			}
 			var log strings.Builder
 			for range continuationFilteredRequests {
-				log.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + c.form, "elapsed_ms": "320", "status": "200"}) + "\n")
+				log.WriteString(withMembers(t, template, map[string]any{"user_agent": continuationAgent + c.form, "elapsed_ms": 320, "status": 200}) + "\n")
 			}
 			verdict := judgeContinuationLines(nil)
 			verdict.addFilteredGroups(judgedLines(t, log.String()), cost.summary.FilteredGroups)
@@ -1370,11 +1386,11 @@ var (
 // as first-<list>-dirty10, reads pg_stat_wal again and puts autovacuum back, in that order and
 // with no vacuum; the reading reaches summary.json with the rows dirtied and report.md in one
 // line, and the WAL between the two readings reaches summary.json and report.md as the group's
-// own; and autovacuum goes back when the group fails (its first pages answer no link), when a
-// statement of it fails (the update, whose failure ends the group before any reading), and when
-// the reset itself fails beside a failed group (both errors named), every one a harness failure,
-// no verdict. A group that fails, or that is not the last, sets no log_autovacuum_min_duration and
-// reads no autovacuum_count.
+// own; and autovacuum goes back when the group's first pages answer no link, which ends it as a
+// list that is not whole (the run's failed verdict), and when a statement of it fails (the update,
+// whose failure ends the group before any reading), a harness failure; a reset that fails beside a
+// failed group leaves both errors named. A group that fails, or that is not the last, sets no
+// log_autovacuum_min_duration and reads no autovacuum_count.
 func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing.T) {
 	ctx := context.Background()
 	pages := []relationVisibility{{Pages: 10_000, AllVisible: 8_950}}
@@ -1420,8 +1436,9 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 
 	failed, failedCalls := dirtyScenario(t, &fakeWindowDB{pages: pages, dirtied: 1_000}, map[string]int{"/api/v2/issues": 100})
 	err := failed.dirtyGroup(ctx, withTotal(continuationIssues, 100), true)
-	if err == nil || !strings.Contains(err.Error(), "first-issues-dirty10") {
-		t.Errorf("a dirty group whose first pages made no continuation ended with %v, want a harness failure naming its form", err)
+	var wrong *wrongListError
+	if !errors.As(err, &wrong) || !strings.Contains(err.Error(), "first-issues-dirty10") {
+		t.Errorf("a dirty group whose first pages made no continuation ended with %v, want a list that is not whole, naming its form", err)
 	}
 	if got, want := callRuns(*failedCalls), []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", walBefore, "request:first-issues-dirty10×200", callAutovacuumReset}; !slices.Equal(got, want) {
 		t.Errorf("the failed dirty group ran %v, want %v: no WAL reading after the failed group, autovacuum put back, no setting of log_autovacuum_min_duration and no wait for an autovacuum", got, want)
@@ -2140,7 +2157,7 @@ func nineFormsWithinTheLimits(t *testing.T) []accessLine {
 	var b strings.Builder
 	for _, form := range continuationForms {
 		for i := range continuationRequests {
-			b.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + form, "elapsed_ms": strconv.Itoa(5 + i%40), "status": "200"}) + "\n")
+			b.WriteString(withMembers(t, template, map[string]any{"user_agent": continuationAgent + form, "elapsed_ms": 5 + i%40, "status": 200}) + "\n")
 		}
 	}
 	return judgedLines(t, b.String())
