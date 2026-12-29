@@ -269,4 +269,42 @@ describe("the independent codex-envoy package", () => {
       expect(fronted).toContain(name)
     }
   })
+
+  test("the prepack applies the codexSkill transform to disable-model-invocation skills", () => {
+    // The prepack runs: fronted-pack-skills.sh (stages raw copies) then prepack-skills.ts (transforms)
+    expect(pkg.scripts.prepack).toContain("prepack-skills.ts")
+    expect(existsSync(resolve(pluginRoot, "scripts", "prepack-skills.ts"))).toBe(true)
+
+    // Verify the transform produces the right output for each actual skill
+    const repoSkills = resolve(packageRoot, "..", "..", "skills")
+    for (const name of Object.keys(CODEX_EXPLICIT_SKILLS)) {
+      const source = readFileSync(join(repoSkills, name, "SKILL.md"), "utf8")
+      expect(source).toContain("disable-model-invocation: true")
+
+      const { skill, openaiYaml } = codexSkill(name, source)
+      // The transform removes disable-model-invocation from the SKILL.md
+      expect(skill).not.toContain("disable-model-invocation")
+      // The transform generates an openai.yaml with policy
+      expect(openaiYaml).not.toBeNull()
+      expect(openaiYaml).toContain("allow_implicit_invocation: false")
+      expect(openaiYaml).toContain("interface:")
+      expect(openaiYaml).toContain("policy:")
+    }
+  })
+
+  test("the existing source openai.yaml is replaced by the codexSkill transform, not shipped as-is", () => {
+    const repoSkills = resolve(packageRoot, "..", "..", "skills")
+    for (const name of Object.keys(CODEX_EXPLICIT_SKILLS)) {
+      // The source has a bare top-level allow_implicit_invocation (the Claude format)
+      const sourceYaml = readFileSync(join(repoSkills, name, "agents", "openai.yaml"), "utf8")
+      expect(sourceYaml.trim()).toBe("allow_implicit_invocation: false")
+
+      // The codexSkill transform produces a richer format with interface + policy
+      const source = readFileSync(join(repoSkills, name, "SKILL.md"), "utf8")
+      const { openaiYaml } = codexSkill(name, source)
+      expect(openaiYaml).not.toBe(sourceYaml.trim())
+      expect(openaiYaml).toContain("display_name:")
+      expect(openaiYaml).toContain("short_description:")
+    }
+  })
 })

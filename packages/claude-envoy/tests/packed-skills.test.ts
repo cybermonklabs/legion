@@ -309,13 +309,23 @@ test("shippedSkills ignores a .gitkeep symlink to a file in the linked directory
   expect(result.map(([name]) => name)).not.toContain(".gitkeep-target")
 })
 
-test("shippedSkills includes a symlink to a directory as a linked skill", async () => {
+test("shippedSkills includes a directory symlink to a non-fronted skill", async () => {
   const repoSkills = join(repoRoot, "skills")
   const linked = join(scratch, "dir-symlink", "skills")
   await mkdir(linked, { recursive: true })
-  await symlink(join(repoSkills, "envoy"), join(linked, "envoy"))
+  await symlink(join(repoSkills, "legion-fast-feedback"), join(linked, "legion-fast-feedback"))
   const result = shippedSkills("codex-envoy", linked, repoSkills)
-  expect(result.map(([name]) => name)).toContain("envoy")
+  expect(result.map(([name]) => name)).toContain("legion-fast-feedback")
+})
+
+test("shippedSkills refuses a directory symlink to a fronted skill", async () => {
+  const repoSkills = join(repoRoot, "skills")
+  const linked = join(scratch, "fronted-dir-symlink", "skills")
+  await mkdir(linked, { recursive: true })
+  await symlink(join(repoSkills, "envoy"), join(linked, "envoy"))
+  expect(() => shippedSkills("codex-envoy", linked, repoSkills)).toThrow(
+    `skills/envoy is a link, and the front matter of ${join(repoSkills, "envoy", "SKILL.md")} names codex-envoy too`,
+  )
 })
 
 test("shippedSkills throws on a broken symlink", async () => {
