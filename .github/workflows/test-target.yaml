@@ -78,9 +78,9 @@ jobs:
 
       - name: Choose whether the tested commit gets the shared cache
         id: cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" cache --output "$BEP_DIR"
+        run: |
+          printf 'use=false\n' >> "$GITHUB_OUTPUT"
+          printf '{"tested_sha":"%s","shared_cache":false}\n' "$TESTED_SHA" > "$BEP_DIR/cache.json"
 
       - name: Upload the request and the decision
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
