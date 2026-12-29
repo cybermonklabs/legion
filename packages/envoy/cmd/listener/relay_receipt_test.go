@@ -70,9 +70,7 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	seq := storeOwed(t, rig, holder, item, header)
 	requireFrames(t, session.receive(t, 1), item)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	fake.Set(backoff)
 	probe := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{probe}, item)
@@ -130,9 +128,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 	original := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, item)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	var entered chan time.Duration
 	var sent chan error
 	var release func()
@@ -455,9 +451,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	original := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, item)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 
 	reading, resume := make(chan struct{}), make(chan struct{})
 	block := sync.OnceFunc(func() {
@@ -538,9 +532,7 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 	original := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, item)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	fake.Set(backoff)
 	probe := session.receive(t, 1)[0]
 	if probe.seq != seq || probe.msg.Reply != original.msg.Reply {
