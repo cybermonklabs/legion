@@ -101,6 +101,7 @@ type ownResult struct {
 
 type bridge struct {
 	cfg              Config
+	ctx              context.Context
 	log              *log.Logger
 	toShim, toClaude *output
 	frames           *shimwire.Writer
@@ -137,7 +138,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	if logOut == nil {
 		logOut = io.Discard
 	}
-	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
+	b := &bridge{cfg: cfg, ctx: ctx, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
 	stop := make(chan struct{})
@@ -439,6 +440,12 @@ func (b *bridge) fromDaemon(line []byte) {
 }
 
 func (b *bridge) prompt(p shimwire.Prompt) {
+	if p.TaskLaunch != nil {
+		if err := b.reports.checkTaskDelivery(b.ctx, p.DeliveryID, *p.TaskLaunch); err != nil {
+			b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: false, Error: err.Error()})
+			return
+		}
+	}
 	b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: true})
 	if b.turn != "" {
 		b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: false, Error: busyWords,
