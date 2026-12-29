@@ -53,6 +53,13 @@ func (s *server) rereadOldestAnswers(ctx context.Context) {
 	}
 }
 
+// rereadStoredAnswers is one turn of the backstop, at most perAccount answers of each account.
+func (s *server) rereadStoredAnswers(ctx context.Context, perAccount int) {
+	if _, err := delivery.RereadOldestCommitPullAnswers(ctx, s.deps.Store.Pool, s.resultsNow(), perAccount); err != nil {
+		slog.Warn("dispatch: release the oldest stored answers of result commits for a new read", "error", err)
+	}
+}
+
 const resultsReadConcurrency = ciHeadReadConcurrency
 
 const resultsComputationConcurrency = 8

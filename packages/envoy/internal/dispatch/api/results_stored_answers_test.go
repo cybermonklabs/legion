@@ -1,33 +1,220 @@
 package api
 
 import (
+	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// heldRigInstallation is the installation the read-through stand-in's App answers for every
+// repository (newReadThroughStandInWithChecks).
+const heldRigInstallation = 77
+
+func execHeld(t *testing.T, database *store.Store, what, sql string, args ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+// spendTheBudget leaves the stand-in's installation no commit-pulls read in the database's minute.
+func spendTheBudget(t *testing.T, database *store.Store) {
+	t.Helper()
+	execHeld(t, database, "forget the permits taken", `delete from commit_pull_read_minutes`)
+	execHeld(t, database, "spend the commit-pulls budget",
+		`insert into commit_pull_read_minutes values ($1::bigint, date_trunc('minute', now()), $2)`,
+		heldRigInstallation, delivery.CommitPullReadsPerHour)
+}
+
+// permitsTaken is every commit-pulls permit the budget holds.
+func permitsTaken(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var used int64
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(sum(used), 0) from commit_pull_read_minutes`).Scan(&used); err != nil {
+		t.Fatalf("read the commit-pulls budget: %v", err)
+	}
+	return used
+}
+
+func commitStandingOf(t *testing.T, read issueResults, resultID, what string) model.ResultCommitStands {
+	t.Helper()
+	result := resultRead(t, read, "k1", resultID)
+	if result.CommitStands == nil {
+		t.Fatalf("%s carries no commit_stands", what)
+	}
+	return *result.CommitStands
+}
+
 // A read past the installation's budget of commit-pulls reads asks GitHub nothing and stores no
-// answer: the commit reads as one whose answer another process holds, from the stored facts. The
-// first read once the budget has room asks (INFRA-3663).
+// answer, and its result stands as it stands where another process holds the commit's answer: from
+// the stored facts, with no reason of its own. The first read once the budget has room asks
+// (INFRA-3663).
 func TestAPacedReadAsksNothingUntilTheBudgetHasRoom(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "PACE", true)
-	if _, err := rig.database.Pool.Exec(t.Context(), `
-		insert into commit_pull_read_minutes (account, minute, used) values ('acme', date_trunc('minute', $1::timestamptz), $2)
-	`, rig.stamps.Now(), delivery.CommitPullReadsPerHour); err != nil {
-		t.Fatal(err)
-	}
-	rig.requireAsks(t, rig.handler, "a read with the budget spent", 0)
+	spendTheBudget(t, rig.database)
+	paced := commitStandingOf(t, rig.requireAsks(t, rig.handler, "a read with the budget spent", 0), rig.recorded.Result.ID,
+		"the read with the budget spent")
 	if until, held := heldUntil(t, rig.database, headCommit); held {
 		t.Fatalf("a paced read stored an answer held until %s, want none", until)
 	}
-	rig.stamps.Advance(time.Hour + time.Minute)
+	if err := delivery.RecordCommitPullAnswered(t.Context(), rig.database.Pool, "acme/widgets", headCommit,
+		delivery.CommitPullHeldForGood, rig.stamps.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	held := commitStandingOf(t, rig.requireAsks(t, rig.handler, "a read of a commit whose answer another process holds", 0),
+		rig.recorded.Result.ID, "the read of a commit whose answer another process holds")
+	if !reflect.DeepEqual(paced, held) {
+		t.Fatalf("the result at a paced commit stands %+v, want %+v, as where another process holds the commit's answer", paced, held)
+	}
+	execHeld(t, rig.database, "forget the other process's answer", `delete from commit_pull_reads`)
+	execHeld(t, rig.database, "age the spent minute past the hour", `update commit_pull_read_minutes set minute = minute - interval '61 minutes'`)
+	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
 	rig.requireAsks(t, rig.handler, "the first read once the budget has room", 1)
 	requireHeldUntil(t, rig.database, headCommit, "after the read that asked", delivery.CommitPullHeldForGood)
 }
 
-// A result recorded at a commit a day or more after its stored answer makes the next read ask
+// A budget no permit can be taken from, as when its table is missing while a release rolls out,
+// sends no commit-pulls request: neither the results read nor the record of a result asks GitHub,
+// and nothing is stored. Once the budget can be read again, the next read asks (INFRA-3663).
+func TestABudgetThatCannotBeReadSendsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "FAIL", true)
+	execHeld(t, rig.database, "hide the budget", `alter table commit_pull_read_minutes rename to commit_pull_read_minutes_away`)
+	rig.requireAsks(t, rig.handler, "a read while the budget cannot be read", 0)
+	if until, held := heldUntil(t, rig.database, headCommit); held {
+		t.Fatalf("a read with no budget to read stored an answer held until %s, want none", until)
+	}
+	spent := rig.standIn.fake.asks("acme/widgets")
+	if response := recordResult(t, rig.handler, rig.issue.Key, resultBody("k1", "pass", strayCommit, nil)); response.Code != http.StatusCreated {
+		t.Fatalf("record a result while the budget cannot be read: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if asked := rig.standIn.fake.asks("acme/widgets") - spent; asked != 0 {
+		t.Fatalf("recording a result while the budget cannot be read asked GitHub for the commit's pull requests %d times, want 0", asked)
+	}
+	execHeld(t, rig.database, "show the budget again", `alter table commit_pull_read_minutes_away rename to commit_pull_read_minutes`)
+	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
+	if _, asked := rig.read(t, rig.handler); asked == 0 {
+		t.Fatal("the first read once the budget can be read asked GitHub nothing, want its commits asked")
+	}
+}
+
+// The budget counts each permit in the database's minute, not the reading process's: a process
+// whose clock runs two hours ahead charges the minute the database is in (INFRA-3663).
+func TestTheBudgetCountsOnTheDatabasesClock(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "DBCK", true)
+	execHeld(t, rig.database, "forget the permits taken", `delete from commit_pull_read_minutes`)
+	rig.stamps.Set(rig.stamps.Now().Add(2 * time.Hour))
+	databaseMinute := func() time.Time {
+		t.Helper()
+		var minute time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select date_trunc('minute', clock_timestamp())`).Scan(&minute); err != nil {
+			t.Fatal(err)
+		}
+		return minute
+	}
+	before := databaseMinute()
+	rig.requireAsks(t, rig.handler, "a read on a clock two hours ahead", 1)
+	after := databaseMinute()
+	rows, err := rig.database.Pool.Query(t.Context(), `select minute from commit_pull_read_minutes`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	minutes := 0
+	for rows.Next() {
+		var minute time.Time
+		if err := rows.Scan(&minute); err != nil {
+			t.Fatal(err)
+		}
+		minutes++
+		if minute.Before(before) || minute.After(after) {
+			t.Fatalf("the read charged the minute %s, want the database's, from %s to %s", minute, before, after)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if minutes == 0 {
+		t.Fatal("the read that asked charged no minute, want the database's")
+	}
+}
+
+// A read-only results read writes no row but the budget's, and only for a request it sends: with its
+// installation's rate limit held, its read sends nothing and takes no permit; with the limit free,
+// its one request takes one permit. No row of the state the results read keeps changes
+// (INFRA-3663; the route's read-only contract).
+func TestAReadOnlyReadTakesPermitsOnlyForTheRequestsItSends(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "ROBG", true)
+	rig.requireAsks(t, rig.handler, "the writer's first read", 1)
+	awaitBackgroundWrites(t, rig.served)
+	forgetCommitPullReads(t, rig.served)
+	execHeld(t, rig.database, "forget the permits taken", `delete from commit_pull_read_minutes`)
+	stored := parityStored(t, rig.database)
+
+	rig.requireReadOnlyAsks(t, rig.handler, "a read-only read", 1)
+	if taken := permitsTaken(t, rig.database); taken != 1 {
+		t.Fatalf("a read-only read that sent one request took %d permits, want 1", taken)
+	}
+	if left := parityStored(t, rig.database); left != stored {
+		t.Fatalf("a read-only read changed the rows the results read keeps; it found\n%s\nand left\n%s", stored, left)
+	}
+
+	if _, err := ratelimit.New(rig.database.Pool).Record(t.Context(), githubapp.InstallationScope(heldRigInstallation), time.Hour, githubrate.CausePrimaryLimit); err != nil {
+		t.Fatalf("hold the installation's rate limit: %v", err)
+	}
+	rig.requireReadOnlyAsks(t, rig.handler, "a read-only read while the installation's rate limit is held", 0)
+	if taken := permitsTaken(t, rig.database); taken != 1 {
+		t.Fatalf("a read-only read that sent nothing left %d permits taken, want the 1 before it", taken)
+	}
+	if left := parityStored(t, rig.database); left != stored {
+		t.Fatalf("a read-only read changed the rows the results read keeps; it found\n%s\nand left\n%s", stored, left)
+	}
+}
+
+// A result at a commit that was the head of a pull request now open or merged at another head is
+// answered by the stored former head, and the results read asks GitHub nothing about it. A closed
+// pull request's former heads are dropped, so a result at one is asked about, as a commit no head
+// was (INFRA-3663).
+func TestAFormerHeadOfAnOpenOrMergedPullRequestAsksNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		pull  string
+		state string
+		asks  int
+	}{
+		{"an open pull request", "open", 0},
+		{"a merged pull request", "merged", 0},
+		{"a closed pull request", "closed", 1},
+		{"no pull request", "", 1},
+	} {
+		t.Run(row.pull, func(t *testing.T) {
+			t.Parallel()
+			rig := newHeldRig(t, "FRMR", true)
+			if row.state != "" {
+				writeHead(t, rig.database, "acme/widgets", 97, newHeadCommit, "open", "")
+				execHeld(t, rig.database, "store the pull request's former head",
+					`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 97, $1)`, headCommit)
+				if row.state != "open" {
+					writeHead(t, rig.database, "acme/widgets", 97, newHeadCommit, row.state, "")
+				}
+			}
+			rig.requireAsks(t, rig.handler, "a read of a result at a former head of "+row.pull, row.asks)
+		})
+	}
+}
+
+// A result recorded at the commit a day or more after its stored answer makes the next read ask
 // GitHub once: a pull request opened at the commit while its event was lost is found then. A result
 // recorded within the day asks nothing (INFRA-3663).
 func TestAResultRecordedADayAfterTheAnswerReadsTheCommitOnce(t *testing.T) {
@@ -37,12 +224,10 @@ func TestAResultRecordedADayAfterTheAnswerReadsTheCommitOnce(t *testing.T) {
 	requireHeldUntil(t, rig.database, headCommit, "after the first read", delivery.CommitPullHeldForGood)
 	answeredBefore := func(gap string) {
 		t.Helper()
-		if _, err := rig.database.Pool.Exec(t.Context(), `
+		execHeld(t, rig.database, "date the answer", `
 			update commit_pull_reads set answered_at = (select max(created_at) from check_results where commit_sha = $1) - $2::interval
 			where sha = $1
-		`, headCommit, gap); err != nil {
-			t.Fatal(err)
-		}
+		`, headCommit, gap)
 	}
 	answeredBefore("23 hours")
 	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
@@ -53,10 +238,31 @@ func TestAResultRecordedADayAfterTheAnswerReadsTheCommitOnce(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "the read after that", 0)
 }
 
-// The backstop releases the oldest stored answers first, only of commits with a result recorded in
-// the last 30 days, at most the number it is given per account and once an hour; the next read asks
-// about a released commit (INFRA-3663).
-func TestTheBackstopRereadsTheOldestAnswerFirstOnceAnHour(t *testing.T) {
+// A result recorded a day after the answer at the same commit of another repository leaves the
+// answer held: only a result whose commit is of the answer's repository, or names none, asks again
+// (INFRA-3663).
+func TestAResultOfAnotherRepositoryAtTheCommitLeavesTheAnswerHeld(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "RERO", true)
+	rig.requireAsks(t, rig.handler, "the first read", 1)
+	execHeld(t, rig.database, "date the answer a day before the result", `
+		update commit_pull_reads set answered_at = (select max(created_at) from check_results where commit_sha = $1) - interval '23 hours'
+		where sha = $1
+	`, headCommit)
+	execHeld(t, rig.database, "record a result at the commit of another repository", `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor, created_at, commit_repo)
+		select issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor,
+			(select answered_at from commit_pull_reads where sha = $1) + interval '25 hours', 'upstream/widgets'
+		from check_results where commit_sha = $1 limit 1
+	`, headCommit)
+	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
+	rig.requireAsks(t, rig.handler, "a read after a result of another repository at the commit", 0)
+}
+
+// The backstop asks GitHub by itself, with no results read, about the oldest answer held for good
+// whose commit has a result in the last 30 days, at most the number it is given per account, and
+// once an hour across processes; each answer it reads is held again from then (INFRA-3663).
+func TestTheBackstopAsksGitHubAboutTheOldestStoredAnswerByItself(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "BKST", true)
 	rig.requireAsks(t, rig.handler, "the first read", 1)
@@ -68,32 +274,49 @@ func TestTheBackstopRereadsTheOldestAnswerFirstOnceAnHour(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := pool.Exec(ctx, `
+	execHeld(t, rig.database, "record a result at the younger answer's commit", `
 		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor, created_at)
 		select issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, $2, verdict, actor, now() - interval '29 hours'
 		from check_results where commit_sha = $1 limit 1
-	`, headCommit, younger); err != nil {
-		t.Fatal(err)
-	}
+	`, headCommit, younger)
 	for sha, age := range map[string]string{headCommit: "48 hours", younger: "30 hours", noResult: "72 hours"} {
-		if _, err := pool.Exec(ctx, `update commit_pull_reads set answered_at = now() - $2::interval where sha = $1`, sha, age); err != nil {
+		execHeld(t, rig.database, "date the answer", `update commit_pull_reads set answered_at = now() - $2::interval where sha = $1`, sha, age)
+	}
+	answeredLately := func(sha string) bool {
+		t.Helper()
+		var lately bool
+		if err := pool.QueryRow(ctx, `select answered_at > now() - interval '1 hour' from commit_pull_reads where sha = $1`, sha).Scan(&lately); err != nil {
 			t.Fatal(err)
 		}
+		return lately
 	}
-	due := rig.stamps.Now().Add(time.Hour)
-	released, err := delivery.RereadOldestCommitPullAnswers(ctx, pool, due, 1)
-	if err != nil {
-		t.Fatal(err)
+	pass := func(served *server, what string, want int) {
+		t.Helper()
+		spent := rig.standIn.fake.asks("acme/widgets")
+		served.rereadStoredAnswers(ctx, 1)
+		if asked := rig.standIn.fake.asks("acme/widgets") - spent; asked != want {
+			t.Fatalf("%s asked GitHub for a commit's pull requests %d times, want %d", what, asked, want)
+		}
 	}
-	if released != 1 {
-		t.Fatalf("the backstop released %d answers, want 1", released)
+
+	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
+	pass(rig.served, "the backstop's first pass", 1)
+	if !answeredLately(headCommit) {
+		t.Fatal("the first pass did not read the oldest answer with a recent result again")
 	}
-	requireHeldUntil(t, rig.database, headCommit, "the oldest answer with a result, after the backstop", due)
-	requireHeldUntil(t, rig.database, younger, "a younger answer, after the backstop", delivery.CommitPullHeldForGood)
-	requireHeldUntil(t, rig.database, noResult, "an older answer with no result, after the backstop", delivery.CommitPullHeldForGood)
-	if again, err := delivery.RereadOldestCommitPullAnswers(ctx, pool, due.Add(30*time.Minute), 1); err != nil || again != 0 {
-		t.Fatalf("the backstop half an hour later released %d answers (%v), want 0", again, err)
+	requireHeldUntil(t, rig.database, headCommit, "after the backstop read it again", delivery.CommitPullHeldForGood)
+	for _, sha := range []string{younger, noResult} {
+		if answeredLately(sha) {
+			t.Fatalf("the first pass read %s again, want only the oldest answer with a recent result", sha)
+		}
 	}
-	rig.stamps.Set(due.Add(delivery.CommitPullReadStaleAfter))
-	rig.requireAsks(t, rig.handler, "the read after the backstop released the answer", 1)
+	pass(rig.served, "a second pass within the hour", 0)
+	_, _, other := rig.standIn.process(t, rig.database)
+	pass(other, "another process's pass within the hour", 0)
+
+	execHeld(t, rig.database, "end the backstop's hour", `update commit_pull_answer_rereads set released_at = released_at - interval '1 hour'`)
+	pass(other, "another process's pass an hour later", 1)
+	if !answeredLately(younger) || answeredLately(noResult) {
+		t.Fatal("the pass an hour later did not read the next oldest answer with a recent result, or read the one with none")
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -326,6 +327,13 @@ func TakeCommitPullRead(ctx context.Context, pool *store.Pool, account string, n
 		return false, fmt.Errorf("commit a take from the commit-pulls budget of %s: %w", account, err)
 	}
 	return true, nil
+}
+
+// ErrCommitPullPaced is a commit-pulls read the installation's budget did not allow.
+var ErrCommitPullPaced = errors.New("the installation's commit-pulls budget allows no request now")
+
+func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation int64, at time.Time) (bool, error) {
+	return TakeCommitPullRead(ctx, pool, strconv.FormatInt(installation, 10), at)
 }
 
 // RereadOldestCommitPullAnswers is the backstop for a pull request event that never came. Once an
