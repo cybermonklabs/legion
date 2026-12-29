@@ -38,25 +38,47 @@ func contexts(required requiredSet) []string {
 // TestHoldsLeavesOutExactlyTheMergeOutputChecks holds the check to the journal's rule: Dispatch's
 // journal records a required run unless mergewindow.IsMergeOutputRun names it, which under rules
 // that pin no App is mergewindow.IsMergeOutputCheck, so a name added to that set leaves the
-// check's facts of a verdict too.
+// check's facts of a verdict too. Each expectation is written here rather than read from that
+// function, so a change to what it classifies fails this test instead of moving with it.
 func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
-	names := []string{"ci-ok", "merge-windows", checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck,
-		checknames.LegionVerdictCheck, checknames.MergeOrderCheck, checknames.MergeWindowCheck, checknames.MergeBotCheck}
+	cases := []struct {
+		name string
+		// held says the journal records a required run of this check as a fact of a verdict.
+		held bool
+	}{
+		{"ci-ok", true},
+		{"merge-windows", true},
+		{checknames.DispatchVerificationCheck, true},
+		{checknames.LegionVerificationCheck, true},
+		{checknames.LegionVerdictCheck, true},
+		// The window writes these three itself, so they are its output, not its input.
+		{checknames.MergeOrderCheck, false},
+		{checknames.MergeWindowCheck, false},
+		{checknames.MergeBotCheck, false},
+	}
+	names := make([]string, 0, len(cases))
+	for _, tc := range cases {
+		names = append(names, tc.name)
+	}
 	required := requiredChecks(requiring(names...).Rules)
 	var held, left int
-	for _, name := range names {
-		got := required.holds(verdictCheckRun{Name: name}, 903)
-		if want := !mergewindow.IsMergeOutputCheck(name); got != want {
-			t.Errorf("holds(%q) = %v, want %v: the journal leaves out exactly the merge-output checks", name, got, want)
+	for _, tc := range cases {
+		if got := required.holds(verdictCheckRun{Name: tc.name}, 903); got != tc.held {
+			t.Errorf("holds(%q) = %v, want %v: the journal leaves out exactly the merge-output checks", tc.name, got, tc.held)
 		}
-		if got {
+		if tc.held {
 			held++
 		} else {
 			left++
 		}
 	}
 	if held == 0 || left == 0 {
-		t.Fatalf("held %d and left out %d of %d required names; the cases must hold some and leave out some", held, left, len(names))
+		t.Fatalf("held %d and left out %d of %d required names; the cases must hold some and leave out some", held, left, len(cases))
+	}
+	for _, tc := range cases {
+		if got := mergewindow.IsMergeOutputCheck(tc.name); got == tc.held {
+			t.Errorf("mergewindow.IsMergeOutputCheck(%q) = %v: the journal's rule and this test's expectations have parted", tc.name, got)
+		}
 	}
 }
 
