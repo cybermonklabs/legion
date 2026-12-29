@@ -46,6 +46,24 @@ export function sha256(bytes: string | Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+export function moduleReaderGoEnv() {
+  return {
+    PATH: process.env.PATH ?? "",
+    HOME: process.env.HOME ?? "",
+    TMPDIR: process.env.TMPDIR ?? "/tmp",
+    ...(process.env.GOCACHE ? { GOCACHE: process.env.GOCACHE } : {}),
+    ...(process.env.GOCACHEPROG ? { GOCACHEPROG: process.env.GOCACHEPROG } : {}),
+    ...(process.env.GOMODCACHE ? { GOMODCACHE: process.env.GOMODCACHE } : {}),
+    GOWORK: "off",
+    GOENV: "off",
+    GOFLAGS: "",
+    GOTOOLCHAIN: "local",
+    GOPROXY: "off",
+    GOSUMDB: "off",
+    GOVCS: "*:off",
+  };
+}
+
 export function moduleReaderHarness(prefix: string) {
   const scratch = temporaryDirectories(prefix);
   const parserScratch = temporaryDirectory(`${prefix}-parser`);
@@ -54,19 +72,7 @@ export function moduleReaderHarness(prefix: string) {
     const result = Bun.spawnSync(argv, {
       cwd,
       env: {
-        PATH: process.env.PATH ?? "",
-        HOME: process.env.HOME ?? "",
-        TMPDIR: process.env.TMPDIR ?? "/tmp",
-        ...(process.env.GOCACHE ? { GOCACHE: process.env.GOCACHE } : {}),
-        ...(process.env.GOCACHEPROG ? { GOCACHEPROG: process.env.GOCACHEPROG } : {}),
-        ...(process.env.GOMODCACHE ? { GOMODCACHE: process.env.GOMODCACHE } : {}),
-        GOWORK: "off",
-        GOENV: "off",
-        GOFLAGS: "",
-        GOTOOLCHAIN: "local",
-        GOPROXY: "off",
-        GOSUMDB: "off",
-        GOVCS: "*:off",
+        ...moduleReaderGoEnv(),
         target_go_dir: parserScratch,
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
