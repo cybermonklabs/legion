@@ -43,10 +43,11 @@ A list of what is found today can hold two answers to one question.
 
 Such work sees a list of questions with their answers, and looks there under keys, such as names.
 Its run says which keys it used, and a plug-in says under which keys two answers give something else.
-The result is used again only when the run used none of these.
+The result is used again only when the run used none of these, and when no two answers that give something where it looked changed places.
 Two more things have to be so:
 
 - **The run says each key that it looked under, also where it found nothing, and whether it used the list itself.**
+  Where it puts together what several keys give, the rule has to count these keys as one for answers that changed places.
 
 - **The plug-in names each key under which the two answers do not give the same, also one that is gone.**
   Nothing but the question and its answer decides what is under a key.
