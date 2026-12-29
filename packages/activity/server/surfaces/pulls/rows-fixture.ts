@@ -17,9 +17,9 @@ export const fixtureRepo = "cybermonklabs/legion";
 /** The window of each publish; its end is the generation cutoff. */
 export const generationFrom = Date.parse("2026-12-22T21:03:41.187Z");
 export const generationTo = Date.parse("2026-12-23T21:03:41.187Z");
-/** The selection of a read that names none: root INFRA-8087 (in project INFRA, under INFRA-20), 24 hours. */
+/** The selection of a read that names none: root DEMO-8087 (in project DEMO, under DEMO-20), 24 hours. */
 export const fixtureSelection: Selection = {
-  scope: { kind: "roots", roots: ["INFRA-8087"] },
+  scope: { kind: "roots", roots: ["DEMO-8087"] },
   window: { hours: 24 },
 };
 
@@ -29,7 +29,7 @@ export const iso = (time: number) => new Date(time).toISOString();
 export const pullUrl = (number: number, repo = fixtureRepo) =>
   `https://github.com/${repo}/pull/${number}`;
 
-/** A credit of the census, to INFRA-8087 in project INFRA unless it names another. */
+/** A credit of the census, to DEMO-8087 in project DEMO unless it names another. */
 export type CreditRow = {
   repo?: string;
   number: number;
@@ -94,7 +94,7 @@ export type PullsRows = {
   prepareEach?: boolean;
 };
 
-/** A credit to INFRA-8087 of each pull request of the fixture's repository. */
+/** A credit to DEMO-8087 of each pull request of the fixture's repository. */
 export const credited = (...numbers: number[]): CreditRow[] =>
   numbers.map((number) => ({ number }));
 
@@ -123,11 +123,11 @@ const headers = { "Tailscale-User-Login": "tester@example.com" };
 const sources: Sources = {
   async *issues() {
     yield {
-      key: "INFRA-8087",
-      project: "INFRA",
+      key: "DEMO-8087",
+      project: "DEMO",
       title: "Known issue",
       status: "in_progress",
-      ancestors: ["INFRA-20"],
+      ancestors: ["DEMO-20"],
     };
   },
   async *memberships() {},
@@ -170,8 +170,8 @@ function writeRows(db: Database, rows: PullsRows, windowFrom: number) {
     credit.run(
       repo,
       row.number,
-      row.issue ?? "INFRA-8087",
-      row.project ?? "INFRA",
+      row.issue ?? "DEMO-8087",
+      row.project ?? "DEMO",
       row.terminal ?? null,
       row.terminalAt ?? null
     );
@@ -238,7 +238,7 @@ type HoldsOptions = Partial<Parameters<typeof readPullHolds>[2]>;
 export interface PublishedRows {
   db: Database;
   generation: string;
-  /** GET `/api/<path>`; the selection is root INFRA-8087 over 24 hours unless `params` names one. */
+  /** GET `/api/<path>`; the selection is root DEMO-8087 over 24 hours unless `params` names one. */
   get(path: string, params?: Record<string, string>): Promise<Response>;
   /** `readPullHolds` at the generation cutoff unless `options` names another, in `selection`. */
   holds(options?: HoldsOptions, selection?: Selection): PullHolds;
@@ -292,7 +292,7 @@ export async function publishRows<T>(
     const handler = createHandler(registry.routes({ model: writer, sources }));
     const get = (path: string, params: Record<string, string> = {}) => {
       const search = new URLSearchParams({
-        ...(params.project || params.scope ? {} : { root: "INFRA-8087" }),
+        ...(params.project || params.scope ? {} : { root: "DEMO-8087" }),
         ...(params.hours || params.from ? {} : { hours: "24" }),
         ...params,
       });

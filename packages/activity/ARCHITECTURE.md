@@ -391,11 +391,12 @@ At withdrawal, the writer records the affected issue keys and exact committed or
 Publication also records issue keys and committed origin identities that become covered by a hold that is still active.
 Each project and identity keeps its latest record, including after restoration.
 The writer advances the sequence in the same transaction as these records and retains them so the sequence can only advance.
-Ask checks holds for the query's projects, the selected issues' current projects and withdrawals that covered the saved scope or copied events after the original read.
-When a named key has no current issue row, Ask checks the latest issue-only archive entries for the same active receipt, including entries recorded before the read.
-That lookup does not change the evidence witnesses or force revalidation when no hold matches.
-A fresh all-projects answer can use a certified publication that already excluded a held project.
+Ask checks holds on the recorded projects and the committed current projects of named and selected issues.
+It also checks every archived issue membership for those keys against the active withdrawal for its project, even when the issue now belongs to a public project or the archive predates the read.
+Only certified restoration clears that hold.
+A fresh read of a certified publication can use the remaining public selection after an exclusion when none of its keys match an active archived issue membership.
 Replay also checks withdrawals that first applied after the read, including a hold on a project with no matched rows.
+The separate replay scan over newer archive entries checks copied event origins and also tracks changes to the saved evidence.
 A held project returns 503 `source_unavailable`.
 An Ask child revalidates the original witnesses and the digest of the original rows against one committed read-only snapshot.
 The main process checks holds before admitting the verifier and checks them again with the current snapshot after it replies.

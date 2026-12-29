@@ -1127,7 +1127,7 @@ export function createSources(
         host: null,
         through: null,
         state: "unknown",
-        detail: `${rejected} Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
+        detail: `${rejected} Claim-linked session coverage depends on the store.`,
       });
       return result;
     },

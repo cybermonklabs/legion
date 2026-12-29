@@ -234,14 +234,16 @@ async function issueEventsService({
   let demoIssueVisible = true;
   let openOrigin: EventsProject = "OPEN";
   let openEventVisible = true;
-  let openRelatedVisible = false;
+  let openRelatedProject: EventsProject | null = null;
   let pauseIssues: (() => Promise<void>) | undefined;
   const data = {
     async *issues() {
       await pauseIssues?.();
       for (const { project, issueKey } of [
         ...(demoIssueVisible ? [{ project: demoProject, issueKey: "DEMO-1" }] : []),
-        ...(openRelatedVisible ? [{ project: "OPEN", issueKey: "OPEN-2" }] : []),
+        ...(openRelatedProject === null
+          ? []
+          : [{ project: openRelatedProject, issueKey: "OPEN-2" }]),
         ...witnesses,
       ])
         yield { key: issueKey, project, title: issueKey, status: null, ancestors: [] };
@@ -419,8 +421,8 @@ async function issueEventsService({
     start,
     withdraw,
     refuseReceipt,
-    setOpenRelatedVisible(visible: boolean) {
-      openRelatedVisible = visible;
+    setOpenRelatedProject(project: EventsProject | null) {
+      openRelatedProject = project;
     },
     omitDemoIssue() {
       demoIssueVisible = false;
@@ -1451,7 +1453,7 @@ test("withdrawal scope covers a saved answer that copied zero events", async () 
   }
 });
 
-test("Ask withholds a mixed zero count when its named related issue enters an active hold", async () => {
+test("Ask keeps a saved mixed zero count held when its named related issue moves back to a public project", async () => {
   const fixture = await issueEventsService({
     selectionQuery: issueEventsSelection.replace("related=OPEN-1", "related=OPEN-2"),
   });
@@ -1463,7 +1465,7 @@ test("Ask withholds a mixed zero count when its named related issue enters an ac
     expect(related.get()).toBeNull();
     const saved = await fixture.completed(demoEventCountQuestion);
     expectEventAnswer(saved, [{ n: 0 }], "Recorded events: 0.");
-    fixture.setOpenRelatedVisible(true);
+    fixture.setOpenRelatedProject("OPEN");
     await fixture.publish(true, ["OPEN"]);
     expect(related.get()).toEqual({ project: "OPEN" });
     const processes = fixture.children.length;
@@ -1471,28 +1473,80 @@ test("Ask withholds a mixed zero count when its named related issue enters an ac
       await expectUnknownEvents(await fixture.replay(saved.id, route, demoEventCountQuestion));
     expect(fixture.children).toHaveLength(processes);
 
-    fixture.setOpenRelatedVisible(false);
+    fixture.setOpenRelatedProject(null);
     await fixture.publish(true, ["OPEN"]);
     expect(related.get()).toBeNull();
-    expect(
-      fixture.model.db
-        .query(
-          `SELECT 1 FROM issue_timeline_withdrawal_scope a
+    const activeArchive = fixture.model.db.query(
+      `SELECT a.withdrawal, a.sequence FROM issue_timeline_withdrawal_scope a
        JOIN issue_timeline_project_holds h USING (project, withdrawal)
        WHERE a.issue_key = 'OPEN-2' AND a.mark_id = '' AND h.active = 1`
-        )
-        .get()
-    ).not.toBeNull();
+    );
+    const held = activeArchive.get();
+    expect(held).toMatchObject({ withdrawal: expect.any(String), sequence: expect.any(Number) });
     for (const route of answerRoutes)
       await expectUnknownEvents(await fixture.replay(saved.id, route, demoEventCountQuestion));
     expect(fixture.children).toHaveLength(processes);
     const fresh = await fixture.completed(mixedEventCountQuestion);
     expect(fresh).toMatchObject({ status: "failed", error: { code: "source_unavailable" } });
     expect(fresh).not.toHaveProperty("answer");
+
+    fixture.setOpenRelatedProject("DEMO");
+    await fixture.publish(true, ["OPEN"]);
+    expect(related.get()).toEqual({ project: "DEMO" });
+    expect(activeArchive.get()).toEqual(held);
+    const beforeReplay = fixture.children.length;
+    for (const route of answerRoutes)
+      await expectUnknownEvents(await fixture.replay(saved.id, route, demoEventCountQuestion));
+    expect(fixture.children).toHaveLength(beforeReplay);
   } finally {
     fixture.model.close();
   }
 });
+
+test.each([
+  ["named", issueEventsSelection.replace("related=OPEN-1", "related=OPEN-2")],
+  ["resolved", issueEventsSelection.replace("root=DEMO-1&related=OPEN-1", "project=DEMO")],
+])(
+  "a fresh Ask refuses a %s issue with an active archived hold in another project",
+  async (_, selectionQuery) => {
+    const fixture = await issueEventsService({ selectionQuery });
+    try {
+      fixture.omitDemoEvent();
+      fixture.omitOpenEvent();
+      fixture.setOpenRelatedProject("OPEN");
+      await fixture.publish(true, ["OPEN"]);
+      fixture.setOpenRelatedProject("DEMO");
+      await fixture.publish(true, ["OPEN"]);
+      const { db } = fixture.model;
+      expect(db.query("SELECT project FROM issues WHERE issue_key = 'OPEN-2'").get()).toEqual({
+        project: "DEMO",
+      });
+      expect(
+        db
+          .query(
+            `SELECT a.project, h.active FROM issue_timeline_withdrawal_scope a
+           JOIN issue_timeline_project_holds h USING (project, withdrawal)
+           WHERE a.issue_key = 'OPEN-2' AND a.mark_id = ''`
+          )
+          .get()
+      ).toEqual({ project: "OPEN", active: 1 });
+      const children = fixture.children.length;
+      const fresh = await fixture.completed(mixedEventCountQuestion);
+      expect(fresh).toMatchObject({ status: "failed", error: { code: "source_unavailable" } });
+      expect(fresh).not.toHaveProperty("answer");
+      expect(fixture.children).toHaveLength(children + 1);
+
+      await fixture.publish();
+      expectEventAnswer(
+        await fixture.completed(mixedEventCountQuestion),
+        [{ n: 0 }],
+        "Recorded events: 0."
+      );
+    } finally {
+      fixture.model.close();
+    }
+  }
+);
 
 test("Ask withholds the deterministic Dispatch event read and replay under a hold", async () => {
   const fixture = await issueEventsService({ includeDispatch: true });

@@ -395,10 +395,19 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       const cte = scope?.cte ?? "WITH selected AS (SELECT issue_key FROM issues)";
       const params = scope ? eventSource.params : {};
       const project = scope?.whole?.kind === "project" ? scope.whole.project : undefined;
+      const issueKeys = scope
+        ? model.db
+            .query<{ issue_key: string }, [Record<string, Value>]>(
+              `${cte} SELECT DISTINCT issue_key FROM selected`
+            )
+            .all(params)
+            .map(({ issue_key }) => issue_key)
+        : [];
       const authorize = (projects: string[]) => {
         const result = issueTimelineReplayVisibility(model.db, projects, undefined, {
           wholeScope,
           namedScope,
+          issueKeys,
         });
         if (result.held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
         return result;
@@ -413,14 +422,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
         projects,
         wholeScope,
         namedScope,
-        issueKeys: scope
-          ? model.db
-              .query<{ issue_key: string }, [Record<string, Value>]>(
-                `${scope.cte} SELECT DISTINCT issue_key FROM selected`
-              )
-              .all(eventSource.params)
-              .map(({ issue_key }) => issue_key)
-          : [],
+        issueKeys,
         revision,
         witnesses,
         withdrawalSequence,

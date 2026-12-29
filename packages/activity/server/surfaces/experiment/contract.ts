@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { receiptSchema, sessionCutCoverageSchema, timestampSchema } from "../../../shared/contract";
+import { receiptSchema, timestampSchema } from "../../../shared/contract";
 import { experimentWindowSchema } from "../../../shared/experiment-window";
 import { timePartsSchema } from "../../../shared/timeline";
 
@@ -132,7 +132,6 @@ const sessionSchema = z.strictObject({
   usdReason: reasonSchema,
   /** The session's three classes of tool call with the most time. */
   tools: z.array(classTime),
-  cutCoverage: sessionCutCoverageSchema.optional(),
 });
 
 const gradeSchema = z.strictObject({

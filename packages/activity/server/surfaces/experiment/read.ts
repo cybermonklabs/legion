@@ -701,13 +701,14 @@ export function readExperimentWithCost(
     const cost = sessionCost(row.host, row.sessionId);
     const sessionGaps = workGapsBySession.get(`${row.host}\u0000${row.sessionId}`);
     const workReason =
-      sessionGaps === undefined ? null : hostList.format([...sessionGaps].map(workSessionGapText));
+      sessionGaps === undefined
+        ? (cutCoverage?.detail ?? null)
+        : hostList.format([...sessionGaps].map(workSessionGapText));
     const through = cutoffByHost.get(row.host);
     role.top.push({
       measured: parts?.work ?? 0,
       session: {
         ...row,
-        ...(cutCoverage && { cutCoverage }),
         workMs: workReason === null ? Math.round(parts?.work ?? 0) : null,
         workMsReason: workReason,
         workMeasuredThrough: workReason === null && through !== undefined ? iso(through) : null,

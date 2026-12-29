@@ -180,8 +180,8 @@ await withFixture(async (fixture) => {
     assert.equal(nearby.totals.sessions, 1);
     assert.equal(nearby.issues.rows[0]?.key, "DEMO-999998");
     // One root takes `root`; each further root takes `related`.
-    const pair = await readTimeline(base, "root=LINUX-1000&related=LINUX-1001&hours=168");
-    assert.deepEqual(pair.receipt.scope, { kind: "roots", roots: ["LINUX-1000", "LINUX-1001"] });
+    const pair = await readTimeline(base, "root=BENCH-1000&related=BENCH-1001&hours=168");
+    assert.deepEqual(pair.receipt.scope, { kind: "roots", roots: ["BENCH-1000", "BENCH-1001"] });
     assert.equal(pair.totals.issues, 2);
     assert.equal(pair.totals.sessions, 304);
     await assertDenied(base, `/api/timeline?${largeQuery}`);

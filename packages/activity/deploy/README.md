@@ -70,7 +70,7 @@ A restart and a rollback change only the artifact. The read model, the candidate
 The first useful paint of the Timeline, from `packages/activity` with `agent-browser` on `PATH`:
 
 ```bash
-bun perf/hosted.ts http://127.0.0.1:8790 "$revision" 'root=VLX-5003&related=VLX-5011&hours=168' 2000 result
+bun perf/hosted.ts http://127.0.0.1:8790 "$revision" 'root=DEMO-1&related=DEMO-2&hours=168' 2000 result
 ```
 
 It waits for the rows and the density chart's bars (`rows` for a window with no activity, `empty` for the empty result). `ACTIVITY_HOSTED_DELAY_ROWS_MS=3000` or `ACTIVITY_HOSTED_DELAY_CHART_MS=3000` delays the rows or the chart, and must make the check fail. The Bazel test `preview_api_budget` is a budget for the API read on the built artifact, not the page's speed.

@@ -334,12 +334,7 @@ function RoleRows({
             <Figure
               value={session.workMs === null ? "Unknown" : hours(session.workMs)}
               reason={session.workMsReason}
-              notes={[
-                ...(session.workMs === null ? [] : measuredThrough(session.workMeasuredThrough)),
-                ...(session.cutCoverage
-                  ? [`${session.cutCoverage.state}. ${session.cutCoverage.detail}`]
-                  : []),
-              ]}
+              notes={session.workMs === null ? [] : measuredThrough(session.workMeasuredThrough)}
             />
           </td>
           <td colSpan={2} />

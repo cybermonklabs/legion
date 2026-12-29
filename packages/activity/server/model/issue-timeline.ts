@@ -148,30 +148,27 @@ function sameWitnesses(saved: VisibleProject[] | null, current: VisibleProject[]
   );
 }
 
-function namedIssueScopeHeld(db: Database, named: NamedIssueScope | undefined) {
-  if (!named?.issueKeys.length || !hasModelObject(db, "issue_timeline_project_holds")) return false;
+function issueScopeHeld(db: Database, resolvedKeys: readonly string[], named?: NamedIssueScope) {
+  const issueKeys = [...new Set([...(named?.issueKeys ?? []), ...resolvedKeys])];
+  if (issueKeys.length === 0 || !hasModelObject(db, "issue_timeline_project_holds")) return false;
   return (
     db
       .query(
-        `WITH current AS (
-           SELECT k.value AS issue_key, i.project
-           FROM json_each(?1) k LEFT JOIN issues i ON i.issue_key = k.value
-         )
+        `WITH keys AS (SELECT value AS issue_key FROM json_each(?1))
          SELECT 1 FROM issue_timeline_project_holds h
          WHERE h.active = 1 AND (
-           h.project IN (SELECT value FROM json_each(?2) UNION ALL SELECT project FROM current)
+           h.project IN (
+             SELECT value FROM json_each(?2)
+             UNION ALL SELECT i.project FROM keys JOIN issues i USING (issue_key)
+           )
            OR EXISTS (
-             SELECT 1 FROM current c
+             SELECT 1 FROM keys
              CROSS JOIN issue_timeline_withdrawal_scope s USING (issue_key)
-             WHERE c.project IS NULL AND s.mark_id = '' AND s.project = h.project
-               AND s.withdrawal = h.withdrawal AND s.sequence = (
-                 SELECT max(sequence) FROM issue_timeline_withdrawal_scope
-                 WHERE issue_key = c.issue_key AND mark_id = ''
-               )
+             WHERE s.mark_id = '' AND s.project = h.project AND s.withdrawal = h.withdrawal
            )
          ) LIMIT 1`
       )
-      .get(JSON.stringify(named.issueKeys), JSON.stringify(named.projects)) !== null
+      .get(JSON.stringify(issueKeys), JSON.stringify(named?.projects ?? [])) !== null
   );
 }
 
@@ -180,9 +177,9 @@ export function issueTimelineReplayVisibility(
   db: Database,
   projects: readonly string[],
   saved?: IssueTimelineReplayProof,
-  initial?: Pick<IssueTimelineReplayProof, "wholeScope" | "namedScope">
+  initial?: Pick<IssueTimelineReplayProof, "wholeScope" | "namedScope" | "issueKeys">
 ): IssueTimelineReplayVisibility {
-  const { wholeScope, namedScope } = saved ?? initial ?? {};
+  const { wholeScope, namedScope, issueKeys = [] } = saved ?? initial ?? {};
   const recorded = new Set(projects);
   if (wholeScope?.kind === "project") recorded.add(wholeScope.project);
   const current = saved?.issueKeys.length
@@ -217,7 +214,7 @@ export function issueTimelineReplayVisibility(
              FROM copied c
              CROSS JOIN issue_timeline_withdrawal_scope s USING (issue_key, mark_id)
              LEFT JOIN issue_timeline_project_holds h
-               ON h.project = s.project AND h.withdrawal = s.withdrawal
+               ON s.mark_id <> '' AND h.project = s.project AND h.withdrawal = s.withdrawal
              WHERE s.sequence > ?3`
           )
           .get(
@@ -231,7 +228,7 @@ export function issueTimelineReplayVisibility(
     saved !== undefined &&
     (saved.revision !== revision || missingIssue || addedProjects.length > 0);
   const visibility = {
-    held: scoped.held || scope?.held === 1 || namedIssueScopeHeld(db, namedScope),
+    held: scoped.held || scope?.held === 1 || issueScopeHeld(db, issueKeys, namedScope),
     revision,
     generation,
     withdrawalSequence,

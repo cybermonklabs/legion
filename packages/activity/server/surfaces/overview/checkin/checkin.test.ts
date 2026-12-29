@@ -41,21 +41,23 @@ const changeIds = (checkin: Pick<Checkin, "changes">) =>
   checkin.changes.rows.map((row) => row.commentId ?? row.kind);
 
 test("one Dispatch link builder links an issue, and one of its objects only by a usable id, on the web origin or as a dispatch link", () => {
-  const comment = new URL(dispatchLink(origin, "VLX-5003", "comment", "a/b c"));
+  const comment = new URL(dispatchLink(origin, "DEMO-5003", "comment", "a/b c"));
   expect(comment.origin).toBe(origin);
   expect(comment.pathname.split("/").map(decodeURIComponent)).toEqual([
     "",
     "issues",
-    "VLX-5003",
+    "DEMO-5003",
     "comments",
     "a/b c",
   ]);
-  expect(new URL(dispatchLink(origin, "VLX-5003")).pathname).toBe("/issues/VLX-5003");
-  expect(dispatchLink(origin, "VLX-5003", "comment", "..")).toBe(dispatchLink(origin, "VLX-5003"));
-  const fallback = new URL(dispatchLink("javascript:alert(1)", "VLX-5003", "ask", "ask-1"));
+  expect(new URL(dispatchLink(origin, "DEMO-5003")).pathname).toBe("/issues/DEMO-5003");
+  expect(dispatchLink(origin, "DEMO-5003", "comment", "..")).toBe(
+    dispatchLink(origin, "DEMO-5003")
+  );
+  const fallback = new URL(dispatchLink("javascript:alert(1)", "DEMO-5003", "ask", "ask-1"));
   expect(fallback.protocol).toBe("dispatch:");
-  expect(fallback.href).toBe(dispatchLink(undefined, "VLX-5003", "ask", "ask-1"));
-  expect(fallback.href).toContain("VLX-5003");
+  expect(fallback.href).toBe(dispatchLink(undefined, "DEMO-5003", "ask", "ask-1"));
+  expect(fallback.href).toContain("DEMO-5003");
   expect(fallback.href).toContain("ask-1");
 });
 
@@ -101,7 +103,7 @@ test("check-in uses the scoped author's last surviving comment, separates bounde
       "comment.created",
       27,
       { id: "outside", body: "Outside the roots" },
-      { actor: caller, actorKind: "user", issueKey: "VLX-5500" }
+      { actor: caller, actorKind: "user", issueKey: "DEMO-5500" }
     ),
     dispatch("13", "comment.created", 201, { id: "future", body: "After the event cutoff" }),
     dispatch("14", "issue.created", 0, { title: "Root A", status: "todo" }),
@@ -118,8 +120,8 @@ test("check-in uses the scoped author's last surviving comment, separates bounde
       at: iso(10),
       comment: {
         id: "checkpoint",
-        issueKey: "VLX-5003",
-        href: dispatchLink(origin, "VLX-5003", "comment", "checkpoint"),
+        issueKey: "DEMO-5003",
+        href: dispatchLink(origin, "DEMO-5003", "comment", "checkpoint"),
       },
     });
     expect(section.changes.rows.map((row) => row.id)).toEqual([
@@ -137,7 +139,7 @@ test("check-in uses the scoped author's last surviving comment, separates bounde
     expect(section.changes.rows.find((row) => row.commentId === "report")?.text).toBe(full);
     expect(section.changes.rows.at(-1)).toMatchObject({ previousStatus: "todo", status: "done" });
     expect(section.doneByIssue?.rows.map(({ key, done }) => [key, done])).toEqual([
-      ["VLX-5003", true],
+      ["DEMO-5003", true],
     ]);
     expect(section.counts).toMatchObject({
       changes: 10,
@@ -273,8 +275,8 @@ test("a change page continues once, and a continuation repeats the first page's 
   );
   try {
     const base = {
-      root: "VLX-5003",
-      related: "VLX-5011",
+      root: "DEMO-5003",
+      related: "DEMO-5011",
       ...bounds,
       since: iso(10),
       observedAt: iso(250),
@@ -374,7 +376,7 @@ test("the summary heading pattern reads a long run of Markdown marks in linear t
       3,
       { id: "bold", body: "**Status:** ok" },
       {
-        issueKey: "VLX-5011",
+        issueKey: "DEMO-5011",
       }
     ),
   ]);
@@ -617,7 +619,7 @@ test("a read model from before ask ids gains the ask id column and keeps its row
   const path = join(directory(), "activity.sqlite");
   const before = openModel(path, checkinMigrations.slice(0, 1));
   before.db.run(`INSERT INTO checkin_dispatch (seq, issue_key, kind, at, observed, actor_kind, text, summary)
-    VALUES (1, 'VLX-5003', 'comment.created', 1, 2, 'user', 'Kept', 0)`);
+    VALUES (1, 'DEMO-5003', 'comment.created', 1, 2, 'user', 'Kept', 0)`);
   before.close();
   const upgraded = openModel(path, checkinMigrations);
   try {

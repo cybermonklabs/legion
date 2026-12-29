@@ -1401,7 +1401,7 @@ test("issue link coverage counts the links the membership read rejected, and sen
   ).toEqual(["kept"]);
   const rows = await source.coverage(cut, signal);
   expect(rows.find((row) => row.source === "issue links")?.detail).toBe(
-    "Rejected membership rows with invalid issue keys: 2. Rejected membership rows without a transcript host: 2. Membership rows this version could not read: 0. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32)."
+    "Rejected membership rows with invalid issue keys: 2. Rejected membership rows without a transcript host: 2. Membership rows this version could not read: 0. Claim-linked session coverage depends on the store."
   );
   expect(coverageReads.map(({ params }) => params.linkHosts)).toEqual([
     [host, "fixture-only-rejected"],
@@ -1528,7 +1528,7 @@ test("the coverage read takes the writer's account of the window's links when it
     hosts: ["kept-host", "rejected-host"],
   });
   expect(rows.find((row) => row.source === "issue links")?.detail).toBe(
-    "Rejected membership rows with invalid issue keys: 3. Rejected membership rows without a transcript host: 1. Membership rows this version could not read: 2. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32)."
+    "Rejected membership rows with invalid issue keys: 3. Rejected membership rows without a transcript host: 1. Membership rows this version could not read: 2. Claim-linked session coverage depends on the store."
   );
   expect(linkHosts).toEqual([["kept-host", "rejected-host"]]);
 });

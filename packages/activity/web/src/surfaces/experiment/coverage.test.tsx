@@ -6,6 +6,15 @@ import {
   type ExperimentList,
   toolCostCoverageSource,
 } from "../../../../server/surfaces/experiment/contract";
+import {
+  day,
+  experimentModel,
+  hour,
+  measured,
+  read,
+  uncounted,
+  workHour,
+} from "../../../../server/surfaces/experiment/read.fixture";
 import { replicaStatusUnavailable, type Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import type { SurfaceProps } from "../../surface";
@@ -358,49 +367,31 @@ test("Experiment shows the store cutoff limit beside tool totals, session tools,
 });
 
 test.each([
-  ["approximate", "The transcript times were clipped to the cut."],
-  ["held", "The page shows the data of 1 Jan, 00:00 UTC."],
-  ["unknown", "The store holds no committed row of this session at the cut."],
-] as const)("the Experiment session row shows its %s state and reason", (state, detail) => {
-  const session = {
-    host: "fixture-host",
-    sessionId: "session-with-note",
-    role: "worker",
-    issueKey: null,
-    title: "Session with a coverage note",
-    workMs: 1_500,
-    parts: null,
-    usd: null,
-    tools: [],
-    cutCoverage: { state, detail },
-  };
-  const exact = {
-    ...session,
-    title: "Exact session",
-    sessionId: "session-exact",
-    cutCoverage: undefined,
-  };
-  const markup = page({
-    ...emptyPage,
-    total: { sessions: 2, parts: null, unmeasured: 0 },
-    roles: [
-      {
-        role: "worker",
-        sessions: 2,
-        parts: null,
-        states: {},
-        top: [session, exact],
-        usd: null,
-        unmeasured: 0,
-      },
-    ],
-  });
-  const rows = [...markup.matchAll(/<tr\b[^>]*>(.*?)<\/tr>/gs)].map(([, row]) => row ?? "");
-  expect(rows.find((row) => row.includes("Session with a coverage note"))).toContain(
-    `${state}. ${detail}`
-  );
-  expect(rows.find((row) => row.includes("Exact session"))).not.toContain(detail);
-});
+  ["approximate", "approximate", null, /could not prove.*at the cut/i],
+  ["held", "membership", day.to - hour, /membership.*could not be proved/i],
+  ["unknown", "rowless", null, /holds no session row.*unknown/i],
+] as const)(
+  "Experiment renders unknown work and its reason in the %s top session row",
+  (state, reason, dataAt, detail) => {
+    using model = experimentModel();
+    model.db.run("DELETE FROM uncounted_work");
+    workHour(model, measured, day.from + hour);
+    workHour(model, uncounted, day.from + hour);
+    model.db.run("INSERT INTO session_cut_notes VALUES ('box-1', 'measured', 'g', ?, ?, ?)", [
+      state,
+      reason,
+      dataAt,
+    ]);
+
+    const markup = page(read(model));
+    const rows = [...markup.matchAll(/<tr\b[^>]*>(.*?)<\/tr>/gs)].map(([, row]) => row ?? "");
+    const workCell = (session: string) =>
+      rows.find((row) => row.includes(`>${session}<`))?.match(/<\/td><td[^>]*>(.*?)<\/td>/s)?.[1];
+    expect(workCell("measured")).toMatch(/^Unknown<span/);
+    expect(workCell("measured")).toMatch(detail);
+    expect(workCell("uncounted")).toBe("1 h");
+  }
+);
 
 test("the Experiment summary names the unknown host and does not report zero sessions", () => {
   const detail = "On fixture-host, the span at the cut is unknown for session-a.";

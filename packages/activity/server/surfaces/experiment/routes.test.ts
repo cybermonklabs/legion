@@ -852,6 +852,47 @@ function measuredPair() {
 }
 
 test.each([
+  ["approximate", "approximate", null, /could not prove.*at the cut/i],
+  ["held", "membership", day.to - hour, /membership.*could not be proved/i],
+  ["unknown", "rowless", null, /holds no session row.*unknown/i],
+] as const)(
+  "the Experiment top row reports unknown work for %s session coverage",
+  async (state, reason, dataAt, detail) => {
+    using model = measuredPair();
+    const before = await item(model, fullWindow);
+    expect(before.status).toBe(200);
+    expect(sessionOf(before.body, "measured")).toMatchObject({
+      workMs: hour,
+      parts: { work: hour },
+      usd: 11,
+    });
+
+    model.db.run("INSERT INTO session_cut_notes VALUES ('box-1', 'measured', 'g', ?, ?, ?)", [
+      state,
+      reason,
+      dataAt,
+    ]);
+    const { status, body } = await item(model, fullWindow);
+    expect(status).toBe(200);
+    const affected = sessionOf(body, "measured");
+    expect(affected).toMatchObject({
+      workMs: null,
+      workMsReason: expect.stringMatching(detail),
+      parts: null,
+      usd: 11,
+      usdReason: null,
+    });
+    expect(affected).not.toHaveProperty("cutCoverage");
+    expect(sessionOf(body, "uncounted")).toMatchObject({
+      workMs: hour,
+      workMsReason: null,
+      parts: { work: hour },
+      usd: 7,
+    });
+  }
+);
+
+test.each([
   ["positive half a micro-dollar", 0.0000005, 0, 0.000001],
   ["one micro-dollar", 0.000001, 0, 0.000001],
   ["two quarter micro-dollars", 0.00000025, 0.00000025, 0.000001],

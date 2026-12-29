@@ -614,17 +614,17 @@ test("a project's missing stage marks show only in a selection that can hold its
   // The store's answer to a read past its per-query memory limit.
   const refused = () => new StoreResponseError(500, 241);
   try {
-    // INFRA's and DEMO's stage marks reads fail; OPS's works.
+    // FIXTURE's and DEMO's stage marks reads fail; OPS's works.
     await model.refresh(
       {
         async *issues() {
-          yield { key: "INFRA-1", project: "INFRA", title: null, status: null, ancestors: [] };
+          yield { key: "FIXTURE-1", project: "FIXTURE", title: null, status: null, ancestors: [] };
           yield {
-            key: "INFRA-2",
-            project: "INFRA",
+            key: "FIXTURE-2",
+            project: "FIXTURE",
             title: null,
             status: null,
-            ancestors: ["INFRA-1"],
+            ancestors: ["FIXTURE-1"],
           };
           yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
           yield { key: "OPS-1", project: "OPS", title: null, status: null, ancestors: [] };
@@ -656,11 +656,11 @@ test("a project's missing stage marks show only in a selection that can hold its
       );
     const cause = readFailureCause(refused());
     const demo = stageMarksMissingDetail("DEMO", 100, cause);
-    const infra = stageMarksMissingDetail("INFRA", 100, cause);
-    expect(notes({ kind: "project", project: "INFRA" })).toEqual([infra]);
-    expect(notes({ kind: "roots", roots: ["INFRA-2"] })).toEqual([infra]);
-    expect(notes({ kind: "roots", roots: ["INFRA-1", "OPS-1"] })).toEqual([infra]);
-    expect(notes({ kind: "all" })).toEqual([demo, infra]);
+    const fixtureStage = stageMarksMissingDetail("FIXTURE", 100, cause);
+    expect(notes({ kind: "project", project: "FIXTURE" })).toEqual([fixtureStage]);
+    expect(notes({ kind: "roots", roots: ["FIXTURE-2"] })).toEqual([fixtureStage]);
+    expect(notes({ kind: "roots", roots: ["FIXTURE-1", "OPS-1"] })).toEqual([fixtureStage]);
+    expect(notes({ kind: "all" })).toEqual([demo, fixtureStage]);
     expect(notes({ kind: "project", project: "OPS" })).toEqual([]);
     expect(notes({ kind: "roots", roots: ["OPS-1"] })).toEqual([]);
     expect(notes(experimentScope)).toEqual([]);
