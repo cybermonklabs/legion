@@ -140,7 +140,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       expect(unseen.settled(first)).toEqual(["done"]);
       expect(unseen.shown("Where is the dashboard?")).toEqual([]);
       expect(unseen.typed.map(({ text }) => text)).toEqual(["Where is the dashboard?"]);
-      expect(unseen.dispatch.accepts).toEqual([RECORDED_MESSAGE]);
+      expect(unseen.dispatch.accepts).toEqual([`${RECORDED_MESSAGE}#1`]);
       expect(attemptsIn(unseen.journal().rows)).toEqual(
         ["aside", "steer"].map((mode) =>
           expect.objectContaining({

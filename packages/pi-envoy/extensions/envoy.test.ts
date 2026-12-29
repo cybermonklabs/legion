@@ -5053,7 +5053,16 @@ describe("envoy OMP extension", () => {
             expect(existsSync(join(cwd, "ran"))).toBe(false);
           }
           expect(fixture.userMessages).toEqual([]);
-          expect(fixture.deliveries.filter(({ content }) => content.includes(body))).toEqual([]);
+          expect(fixture.deliveries.filter(({ content }) => content.includes(body))).toEqual(
+            kind === "shell"
+              ? [expect.objectContaining({
+                  customType: "envoy-message",
+                  content: expect.stringContaining("The command printed nothing."),
+                  details: { dispatchMessageId: DIRECT_MESSAGE_ID, localNotice: true },
+                  options: { deliverAs: "nextTurn", triggerTurn: false },
+                })]
+              : []
+          );
         } finally {
           releaseTrade.resolve();
           await fixture.handlers.get("session_shutdown")?.({}, context);

@@ -4667,7 +4667,8 @@ function installDelivery(
           returnBtw,
           outcome.input,
           held,
-          held?.mayBeRepeat === true
+          held?.mayBeRepeat ??
+            owner.earlier.cards.some((card) => repeats(heldAs(card, STILL_HELD), identity, 0))
         );
       });
       owner.handoff = handoff.catch(() => undefined);
