@@ -41,6 +41,7 @@ type Deps struct {
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
 	Lists            func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Label            func() (label func(kind, id string) string, unread ReadResult)
+	Ended            func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	Now              func() time.Time
 	Clock            clock.Clock
 	Log              *slog.Logger
@@ -525,6 +526,8 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 	}
 	return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection answer ran out before the decision ended").because(err)
 }
+
+const endLimit = 200 * time.Millisecond
 
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
