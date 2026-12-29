@@ -86,9 +86,6 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	return token, machine
 }
 
-// asTheIssueWorkerReads is fact as the issue worker applies the event of a status move: with the
-// move the event itself shows, which a re-admission or re-entry records as its proof, and, where the
-// record is of a root that has run, with the read of its event log that found no close since.
 func asTheIssueWorkerReads(t *testing.T, pool *store.Pool, fact intake.DispatchIssue) intake.DispatchIssue {
 	t.Helper()
 	fact.StatusChanged = true
@@ -199,8 +196,6 @@ func (r *todoMoveRig) startFirstPhase(key string) {
 	startFirstPhaseOf(r.t, r.pool, r.engine, key)
 }
 
-// startFirstPhaseOf starts the first phase of an admitted issue. Its admission starts none: the issue
-// waits for the read of its tasks.
 func startFirstPhaseOf(t *testing.T, pool *store.Pool, engine *workflow.Engine, key string) {
 	t.Helper()
 	issue := readIssue(t, pool, key)

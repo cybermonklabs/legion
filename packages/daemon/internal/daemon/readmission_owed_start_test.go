@@ -13,7 +13,7 @@ import (
 // Once the root was closed and re-admitted, the reviewer's undelivered start is gone, so no older start
 // starts the work again. The re-admission asks for one new read of the child's tasks, from which the
 // reviewer starts: it queues no start by the child's phase, and so records nothing that the reviewer took.
-func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAgain(t *testing.T) {
+func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredReadsTheChildsTasksAndQueuesNoStart(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRigOn(t, newsModelStepsBefore, 4, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
