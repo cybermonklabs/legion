@@ -463,7 +463,7 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 		select repo, sha, issue from (
 			select held.repo, held.sha, latest.check_issue_key as issue, taken.reread_at as last_taken, row_number() over (
 				partition by lower(split_part(held.repo, '/', 1))
-				order by greatest(held.answered_at, held.reread_at), held.repo, held.sha
+				order by greatest(held.answered_at, held.reread_at) desc, held.repo, held.sha
 			) as place
 			from commit_pull_reads held
 			cross join lateral (
