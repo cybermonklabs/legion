@@ -1,0 +1,13 @@
+# nats-people-contact-ignores-legacy-limits: contact loss leaves limited legacy connections alive.
+# package: ./internal/login/people/
+# must fail: TestALostContactAndAFirstListReachTheOldPathByThePersonAlone
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -201,6 +201,6 @@
+ 			case c.list != nil:
+ 				return held[c.list].forKind(c.member)
+ 			default:
+-				return !c.oldPath || c.member == rights.MemberLimited || c.limited || c.onHold
++				return !c.oldPath
+ 			}
+ 		}
