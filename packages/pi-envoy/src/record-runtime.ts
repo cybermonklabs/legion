@@ -100,6 +100,7 @@ export interface RecordRuntime {
   answering(): boolean;
   untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
+  takeBack(work: DeliveryWork<unknown>): boolean;
   showCard(
     identity: HandledIdentity,
     message: CardMessage,
@@ -355,6 +356,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       void work.effect.then(settle, settle);
       return work;
     },
+    takeBack: (work) => coordinator.takeBack(work),
     showCard,
     shown,
     async saveEntry(customType, data) {

@@ -224,15 +224,19 @@ test.skipIf(skip)(
   }
 );
 
-test.skipIf(skip)(
-  "a Stop while Dispatch has not answered a Send's accept ends the turn at once, withdraws the Send once it is accepted, and the Send never becomes a turn",
-  async () => {
+test.skipIf(skip).each([
+  { sent: "a Send", line: (file: string) => `Withdraw this Send once it is accepted: ${file}` },
+  { sent: "a shell command", line: (file: string) => `!touch '${file}'` },
+])(
+  "a Stop while Dispatch has not answered the accept of $sent ends the turn at once, withdraws it once it is accepted, and it never runs",
+  async ({ line }) => {
     const session = await startSession();
     await session.send("Hold this turn until stopped.");
     await session.nextModel("the request the stop will abort");
     const turnId = await session.runningAfter(1);
     const accept = session.holdNextAccept();
-    const late = `Withdraw this Send once it is accepted: ${randomUUID()}`;
+    const ran = join(session.root, `ran-${randomUUID()}`);
+    const late = line(ran);
     const lateID = await session.send(late);
     expect(await accept.asked).toBe(lateID);
 
@@ -258,6 +262,7 @@ test.skipIf(skip)(
         return user.success && user.data.message.tag === lateID;
       })
     ).toBe(false);
+    expect(await Bun.file(ran).exists()).toBe(false);
   }
 );
 
