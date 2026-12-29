@@ -25,6 +25,7 @@ go_test(
     deps = [
         ":staticcensus",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

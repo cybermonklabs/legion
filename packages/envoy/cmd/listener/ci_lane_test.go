@@ -646,7 +646,7 @@ func TestAWebhookListenerUnderTheListenerGrantEndsItsStartNamingTheRefusal(t *te
 	t.Parallel()
 	const machineID = "ci-lane-listener-grant"
 	seed, public := testnats.User(t)
-	grant := natsgrant.Listener(machineID)
+	grant := natsgrant.Listener(machineID, storeWords)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},

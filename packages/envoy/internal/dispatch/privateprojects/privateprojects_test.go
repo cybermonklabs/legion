@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -40,7 +41,7 @@ type rig struct {
 // dispatchAnswer is what the auth service answers Dispatch with: natsgrant.Dispatch, then the
 // private-projects bucket's writes.
 func dispatchAnswer() natsgrant.Permissions {
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
 	return grant
 }
@@ -218,7 +219,7 @@ func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 
 // A writer whose NATS user holds only Dispatch's static grant logs the refusal once.
 func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
-	r := newRig(t, natsgrant.Dispatch("example-dispatch"))
+	r := newRig(t, natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords()))
 	writer := r.writer(time.Hour, nil)
 	for pass := range 10 {
 		writer.pass(t.Context())
