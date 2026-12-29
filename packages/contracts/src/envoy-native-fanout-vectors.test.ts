@@ -41,6 +41,15 @@ test("copy bodies read and write in the form that their kind gives", () => {
     expect(() => bodyCodec(kind)(text), `${kind} ${text}`).toThrow();
 });
 
+test("a gap entry with a reason that fan-out does not list is read, and never written", () => {
+  expect(vectors.unlisted_gap_reasons.length).toBeGreaterThan(0);
+  for (const text of vectors.unlisted_gap_reasons) {
+    const gap = copy.decodeFanoutGap(text);
+    expect(gap.reason, text).toBe(JSON.parse(text).reason);
+    expect(() => copy.encodeFanoutGap(gap as never), text).toThrow();
+  }
+});
+
 test("copy headers read and write the shared values", () => {
   for (const lines of vectors.headers.valid) {
     const decoded = copy.parseCopyHeader(lines as [string, string][]);
@@ -103,9 +112,6 @@ function jsonWalk(
   };
 }
 
-const HEADER_FIELD = new Map(copy.COPY_HEADER_FIELDS.map((field) => [field.header, field.name]));
-const HEADER_NAME = new Map(copy.COPY_HEADER_FIELDS.map((field) => [field.name, field.header]));
-
 const walks: Readonly<Record<string, Walk>> = {
   ...Object.fromEntries(
     (Object.keys(codecs) as (keyof typeof codecs)[]).map((name) => {
@@ -124,60 +130,83 @@ const walks: Readonly<Record<string, Walk>> = {
     (v) => copy.encodeRemovalBody(v as never)
   ),
   CopyHeader: {
-    docs: vectors.headers.valid.map((lines) =>
-      Object.fromEntries(lines.map(([name, value]) => [HEADER_FIELD.get(name as never), value]))
-    ),
+    docs: vectors.headers.valid.map((lines) => Object.fromEntries(lines)),
     read: (doc) =>
-      copy.parseCopyHeader(
-        Object.entries(doc).map(([name, value]) => [
-          HEADER_NAME.get(name as never) ?? name,
-          String(value),
-        ])
-      ),
+      copy.parseCopyHeader(Object.entries(doc).map(([name, value]) => [name, String(value)])),
     write: (v) => copy.copyHeaderLines(v as never),
   },
 };
 
+const ZERO_ALLOWED = [
+  "CopyHeader before",
+  "CopyHeader change",
+  "CopyBody first_at",
+  "RemovalBody first_at",
+  "FanoutGap since",
+  "FanoutRow copy",
+  "FanoutRow change",
+  "FanoutRow steps.0",
+  "FanoutPlace log_seq",
+  "FanoutPlace began.log_seq",
+  "FanoutPlace mailbox_seq",
+  "FanoutPlace named_seq",
+  "FanoutPlace empty_at",
+  "FanoutBehind log_seq",
+  "FanoutBehind list_count_from",
+  "FanoutBehind change",
+  "FanoutBehind new_session.counts.0.count",
+  "FanoutBehind new_session.counts.0.last_seq",
+  "FanoutLoss through",
+];
+
+test("the number fields that hold 0 are the ones the contract names", () => {
+  expect(
+    numbers.numbers
+      .filter((c) => c.zero)
+      .map((c) => `${c.form} ${c.path.join(".")}`)
+      .sort()
+  ).toEqual([...ZERO_ALLOWED].sort());
+});
+
 for (const c of numbers.numbers) {
+  const docPath = c.header === undefined ? c.path : [c.header];
   const stored = (text: string) => (c.kind === "ms" ? Number(text) : text);
   const held = (text: string) => (c.kind === "ms" ? Number(text) : BigInt(text));
   test(`${c.form} ${c.path.join(".")} holds ${c.zero ? 0 : 1} to ${c.most} and nothing past`, () => {
     const walk = walks[c.form];
     if (walk === undefined) throw new Error(`no codec reads ${c.form}`);
-    const docs = walk.docs.filter((doc) => at(doc, c.path) !== undefined);
-    const reads = (doc: Doc, text: string) => {
+    const docs = walk.docs.filter((doc) => at(doc, docPath) !== undefined);
+    const decode = (doc: Doc, text: string) =>
+      at(walk.read(put(doc, docPath, stored(text)) as Doc), c.path);
+    const encode = (doc: Doc, text: string) => walk.write(put(walk.read(doc), c.path, held(text)));
+    const holds = (doc: Doc, text: string) => {
       try {
-        return at(walk.read(put(doc, c.path, stored(text)) as Doc), c.path) === held(text);
-      } catch {
-        return false;
-      }
-    };
-    const writes = (doc: Doc, text: string) => {
-      try {
-        walk.write(put(walk.read(doc), c.path, held(text)));
+        if (decode(doc, text) !== held(text)) return false;
+        encode(doc, text);
         return true;
       } catch {
         return false;
       }
     };
-    const doc = docs.find((d) => reads(d, "1"));
+    const doc = docs.find((d) => holds(d, "1"));
     if (doc === undefined) throw new Error("no valid vector holds the field with 1");
-    for (const [text, valid] of [
-      ["1", true],
-      [c.most, true],
-      [c.past, false],
-    ] as const) {
-      expect(reads(doc, text), `read ${text}`).toBe(valid);
-      expect(writes(doc, text), `write ${text}`).toBe(valid);
+    for (const text of ["1", c.most]) {
+      expect(decode(doc, text), `read ${text}`).toBe(held(text));
+      expect(() => encode(doc, text), `write ${text}`).not.toThrow();
     }
-    expect(
-      docs.some((d) => reads(d, "0")),
-      "read 0"
-    ).toBe(c.zero);
-    expect(
-      docs.some((d) => writes(d, "0")),
-      "write 0"
-    ).toBe(c.zero);
+    expect(() => decode(doc, c.past), `read ${c.past}`).toThrow();
+    expect(() => encode(doc, c.past), `write ${c.past}`).toThrow();
+    if (c.zero) {
+      expect(
+        docs.some((d) => holds(d, "0")),
+        "read and write 0"
+      ).toBe(true);
+      return;
+    }
+    for (const d of docs) {
+      expect(() => decode(d, "0"), `read 0 into ${JSON.stringify(d)}`).toThrow();
+      expect(() => encode(d, "0"), `write 0 from ${JSON.stringify(d)}`).toThrow();
+    }
   });
 }
 

@@ -158,7 +158,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "copy",
       go: "Copy",
       kind: "uint",
-      zero: "design.md line 143",
+      zero: "v105 design, Lists, historical chains and move starts: behind mark, row move note, then first copy",
       doc: "The number of the session's newest copy or gap entry in its mailbox, 0 before the first.",
     },
     {
@@ -290,13 +290,28 @@ export const FANOUT_WIRE_FORMS = {
       doc: "When it first stood still, in nanoseconds since 1970.",
     },
   ],
+  FanoutBegan: [
+    {
+      name: "log_id",
+      go: "LogID",
+      kind: "store",
+      doc: "The log identity of the slice's first place under this bucket.",
+    },
+    {
+      name: "log_seq",
+      go: "LogSeq",
+      kind: "uint",
+      zero: "v105 design, Rows, places and behind marks: the log place; a first place on an empty log is 0",
+      doc: "That place's log number.",
+    },
+  ],
   FanoutPlace: [
     { name: "log_id", go: "LogID", kind: "store", doc: "The log identity of log_seq." },
     {
       name: "log_seq",
       go: "LogSeq",
       kind: "uint",
-      zero: "design.md line 182",
+      zero: "v105 design, Rows, places and behind marks: the log place",
       doc: "The log number up to which every recipient has its row or behind mark.",
     },
     {
@@ -305,6 +320,12 @@ export const FANOUT_WIRE_FORMS = {
       kind: "time",
       when: "log_seq",
       doc: "That message's server stored time, in nanoseconds since 1970.",
+    },
+    {
+      name: "began",
+      go: "Began",
+      kind: "FanoutBegan",
+      doc: "Where the slice began under this bucket: its first place there, which the writer sets once and never changes (calls v81).",
     },
     {
       name: "mailbox_id",
@@ -316,14 +337,14 @@ export const FANOUT_WIRE_FORMS = {
       name: "mailbox_seq",
       go: "MailboxSeq",
       kind: "uint",
-      zero: "design.md line 176",
+      zero: "v105 design, Rows, places and behind marks: the mailbox place",
       doc: "The mailbox number through which the rows' copy numbers are right.",
     },
     {
       name: "named_seq",
       go: "NamedSeq",
       kind: "uint",
-      zero: "design.md line 186",
+      zero: "v105 design, Rows, places and behind marks: the mailbox place",
       doc: "The highest log number that a copy at or below mailbox_seq names.",
     },
     {
@@ -344,7 +365,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "empty_at",
       go: "EmptyAt",
       kind: "time",
-      zero: "design.md line 182",
+      zero: "v105 design, Rows, places and behind marks: the log place records whether nothing remained",
       doc: "0 unless this write found nothing left to read; then when it wrote, in nanoseconds since 1970. A place that moved on after an empty one holds 0.",
     },
     {
@@ -369,14 +390,14 @@ export const FANOUT_WIRE_FORMS = {
       name: "count",
       go: "Count",
       kind: "uint",
-      zero: "design.md line 130",
+      zero: "v105 design, Rows, places and behind marks: the behind key's new-session counts",
       doc: "How many messages to the name waited at the session's first list.",
     },
     {
       name: "last_seq",
       go: "LastSeq",
       kind: "uint",
-      zero: "design.md line 130",
+      zero: "v105 design, Rows, places and behind marks: the behind key's new-session counts",
       doc: "The name's last log number then.",
     },
   ],
@@ -401,7 +422,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "log_seq",
       go: "LogSeq",
       kind: "uint",
-      zero: "design.md lines 153, 174, 180",
+      zero: "v105 design, Rows, places and behind marks: after recovery the owed position is the resume point, 0 after a rebuild",
       doc: "The session's own place in the log.",
     },
     {
@@ -433,6 +454,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "list_count_from",
       go: "ListCountFrom",
       kind: "uint",
+      zero: "v105 design, Rows, places and behind marks: a moved stay's first list counts from its capped from; Lists, historical chains and move starts: the start is the least of n and the caps",
       doc: "The position in the log from which that list entry counts.",
     },
     {
@@ -506,15 +528,15 @@ export const FANOUT_WIRE_FORMS = {
       name: "through",
       go: "Through",
       kind: "uint",
-      zero: "design.md line 145",
+      zero: "v105 design, Rows, places and behind marks: the loss keys, through 0 at first use and after a rebuild",
       zeroUnless: "before",
-      doc: "The store's last number up to which nothing was lost under before, 0 at the first draw.",
+      doc: "The store's last number up to which nothing was lost under before, 0 at the first draw and after a rebuild that lost it.",
     },
     {
       name: "at",
       go: "At",
       kind: "uint",
-      doc: "The server stored time of the store's entry at through, or, where that entry no longer stands, of the nearest lower entry that does, in milliseconds since 1970. Where no entry stands at or below through, or through is 0, the earlier of 144 hours before the value is drawn and 72 hours before the oldest writing among fan-out's places, the server's time of each place's key; after a bucket rebuild no place stands, so the first time alone counts.",
+      doc: "The server stored time of the store's entry at through, or, where that entry no longer stands, of the nearest lower entry that does, in milliseconds since 1970. Where no entry stands at or below through, or through is 0, 72 hours before the newest time that any of fan-out's places holds for that store under the lost identity: log_at for the log, named_at for the mailboxes, where 0 or an absent named_at counts as none and a place that already names the new identity does not count. Only where no place holds one, as after a bucket rebuild, is it 144 hours before the draw (calls v73).",
     },
     {
       name: "stream_id",

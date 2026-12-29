@@ -60,6 +60,7 @@ export interface FormField<Name extends string = string> {
   readonly zero?: string;
   readonly uint64?: string;
   readonly words?: readonly string[];
+  readonly openWords?: string;
   readonly wordPrefix?: string;
   readonly max?: number;
   readonly exactly?: number;
@@ -81,15 +82,17 @@ type Scalar<K> = K extends "uint" | "time"
           ? Readonly<Record<string, string>>
           : string;
 type Table<T> = Forms<Extract<keyof T, string>>;
-type FieldValue<T extends Table<T>, F> = F extends { readonly words: readonly (infer W)[] }
-  ? W
-  : F extends { readonly kind: infer K extends keyof T; readonly exactly: number }
-    ? readonly FormValue<T, K>[]
-    : F extends { readonly kind: infer K extends keyof T }
-      ? FormValue<T, K>
-      : F extends { readonly kind: infer K }
-        ? Scalar<K>
-        : never;
+type FieldValue<T extends Table<T>, F> = F extends { readonly openWords: string }
+  ? string
+  : F extends { readonly words: readonly (infer W)[] }
+    ? W
+    : F extends { readonly kind: infer K extends keyof T; readonly exactly: number }
+      ? readonly FormValue<T, K>[]
+      : F extends { readonly kind: infer K extends keyof T }
+        ? FormValue<T, K>
+        : F extends { readonly kind: infer K }
+          ? Scalar<K>
+          : never;
 type MayBeAbsent<F> = F extends
   | { readonly optional: true }
   | { readonly when: string }
@@ -114,6 +117,14 @@ export type FormValue<T extends Table<T>, N extends keyof T> = {
 
 const SEQ_MAX = BigInt(JSON_SEQUENCE_MAX);
 
+/** @internal The most characters of a word that a reader takes although its table does not list
+ *  it. A word field's `openWords` cites the line that lets its reader take such a word, which
+ *  its writer still refuses. */
+export const OPEN_WORD_MAX_BYTES = 64;
+
+/** @internal Such a word: 1 to `OPEN_WORD_MAX_BYTES` of `[a-z0-9_-]`. */
+export const OPEN_WORD_PATTERN = new RegExp(`^[a-z0-9_-]{1,${OPEN_WORD_MAX_BYTES}}$`);
+
 /** @internal The least and the most that a number field holds. */
 export interface NumberRange {
   readonly least: bigint;
@@ -122,8 +133,9 @@ export interface NumberRange {
 
 /** @internal The range of a number field, which TypeScript's engine and the Go generator both
  *  read: 1 to 2^53 − 1 for `uint` and the items of `uints`, 1 to the int64 bound for `time`, and 0
- *  to 2^53 − 1 for `ms`. A field's `zero` cites the line that lets it hold 0, and its `uint64` the
- *  line that lets a `uint` hold any uint64. Undefined for a field of no number kind. */
+ *  to 2^53 − 1 for `ms`. A field's `zero` cites the part of the contract that lets it hold 0, and
+ *  its `uint64` the line that lets a `uint` hold any uint64. Undefined for a field of no number
+ *  kind. */
 export function numberRange(field: FormField): NumberRange | undefined {
   const least = field.zero === undefined ? 1n : 0n;
   switch (field.kind) {
@@ -159,7 +171,9 @@ function formOf(forms: Forms, name: string): readonly FormField[] {
   return fields;
 }
 
-function standsAlways(field: FormField): boolean {
+/** @internal Whether a field stands in every value of its form: Go holds a nested form that does
+ *  by value, and one that may be absent by pointer. */
+export function standsAlways(field: FormField): boolean {
   return (
     !field.optional &&
     field.when === undefined &&
@@ -186,12 +200,28 @@ function takesZero(forms: Forms, field: FormField): boolean {
   }
 }
 
+const STANDINGS = new WeakMap<Forms, Map<string, readonly Standing[]>>();
+
 /** @internal How each field of form `name` stands. It throws for a table that the two readings
  *  would split: a field that may stand without having to must take no zero value, a field that
  *  `unless` or `optionalWith` names must be one that may be absent and takes no zero value, a
  *  field that `zeroUnless` names must always stand, `when` must name a `uint`, and `zero` and
  *  `uint64` must stand on a number kind that has them. */
 export function standingsOf(forms: Forms, name: string): readonly Standing[] {
+  let byName = STANDINGS.get(forms);
+  if (byName === undefined) {
+    byName = new Map();
+    STANDINGS.set(forms, byName);
+  }
+  let standings = byName.get(name);
+  if (standings === undefined) {
+    standings = readStandings(forms, name);
+    byName.set(name, standings);
+  }
+  return standings;
+}
+
+function readStandings(forms: Forms, name: string): readonly Standing[] {
   const fields = formOf(forms, name);
   const refuse = (field: FormField, why: string): never => {
     throw new Error(`${name}.${field.name} ${why}`);
@@ -212,10 +242,15 @@ export function standingsOf(forms: Forms, name: string): readonly Standing[] {
     if (field.zero !== undefined && (numberRange(field) === undefined || field.kind === "ms"))
       refuse(field, "allows 0 on a kind that has no lower bound to lift");
     if (field.uint64 !== undefined && field.kind !== "uint" && field.kind !== "uints")
-      refuse(field, "takes any uint64 on a kind that is no uint");
+      refuse(field, "takes any uint64 on a kind that holds no uint64");
     const gate = field.when === undefined ? undefined : earlier(field, field.when);
     if (gate !== undefined && gate.kind !== "uint")
-      refuse(field, `stands by ${gate.name}, no uint`);
+      refuse(field, `stands by ${gate.name}, which is no uint`);
+    if (
+      field.openWords !== undefined &&
+      (field.kind !== "word" || !wordsOf(field).every((word) => OPEN_WORD_PATTERN.test(word)))
+    )
+      refuse(field, "reads open words but is no word field whose words are open words");
     const zeroUnless =
       field.zeroUnless === undefined ? undefined : earlier(field, field.zeroUnless);
     if (zeroUnless !== undefined && !standsAlways(zeroUnless))
@@ -308,8 +343,10 @@ function readValue(
         )
       );
     }
-    case "ms":
-      return reader.integer(name);
+    case "ms": {
+      const range = rangeOf(field);
+      return reader.integer(name, Number(range.most), Number(range.least));
+    }
     case "store":
       return reader.matching(name, isStoreIdentity, "a store identity");
     case "stream":
@@ -330,7 +367,13 @@ function readValue(
       return text;
     }
     case "word":
-      return reader.oneOf(name, wordsOf(field));
+      return field.openWords === undefined
+        ? reader.oneOf(name, wordsOf(field))
+        : reader.matching(
+            name,
+            (text) => OPEN_WORD_PATTERN.test(text),
+            `a word of 1 to ${OPEN_WORD_MAX_BYTES} of [a-z0-9_-]`
+          );
     case "true":
       if (reader.value(name) !== true) reader.fail(`${name} must be true when present`);
       return true;
@@ -437,6 +480,10 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
     case "mentions":
       if (!isObject(value)) throw new TypeError(`${field.name} is not an object`);
       return mentionsText(value as Record<string, string>);
+    case "word":
+      if (typeof value !== "string" || !wordsOf(field).includes(value))
+        throw new TypeError(`${field.name} ${JSON.stringify(value)} is no word of its list`);
+      return JSON.stringify(value);
     case "true":
     case "ms":
     case "store":
@@ -445,7 +492,6 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
     case "prior_id":
     case "digest":
     case "text":
-    case "word":
     case "subject":
     case "project":
     case "project_key":
@@ -490,7 +536,9 @@ export function plainTextMaxBytes(field: FormField): number {
     case "digest":
       return DIGEST_HEX_LENGTH;
     case "word":
-      return Math.max(...wordsOf(field).map((word) => word.length));
+      return field.openWords === undefined
+        ? Math.max(...wordsOf(field).map((word) => word.length))
+        : OPEN_WORD_MAX_BYTES;
     case "project":
     case "project_key":
       return PROJECT_KEY_MAX_BYTES;
@@ -513,7 +561,7 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
     case "project_key":
       return quoted(plainTextMaxBytes(field));
     case "ms":
-      return String(JSON_SEQUENCE_MAX).length;
+      return rangeOf(field).most.toString().length;
     case "text":
       return quoted(2 * maxOf(field));
     case "list":
