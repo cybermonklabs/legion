@@ -120,7 +120,7 @@ func commandCallOf(command string, given map[string]any) commandCall {
 			if link.Document != "" {
 				call.linked.Document = link.Project + "/" + link.Document
 			}
-		} else if id, whole := commandUUID(call.text(kind)); whole {
+		} else if id, respelled := canonicalUUIDSpelling(call.text(kind)); respelled {
 			call.arguments[kind] = id
 		}
 	}

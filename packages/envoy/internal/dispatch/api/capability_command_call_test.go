@@ -539,16 +539,24 @@ func TestAWholeIDIsReadAsTheCommandReadsIt(t *testing.T) {
 		if read, whole := commandUUID(taken); !whole || read != id {
 			t.Errorf("%q reads as %q, %t; want %s", taken, read, whole, id)
 		}
-		for _, kind := range []string{"ask", "comment", "message"} {
-			if sent := commandCallOf("dispatch_edit_"+kind, map[string]any{kind: taken}); sent.text(kind) != id {
-				t.Errorf("the %s %q is sent as %q, want %s", kind, taken, sent.text(kind), id)
-			}
-		}
 	}
 	for _, refused := range []string{"", id[:13], "{" + digits + "}", "(" + id + ")", "urn:uuid:{" + id + "}", "urn:uuid:urn:uuid:" + id,
 		"5b8e-4a10-7c3d-4e2f-9a61-0d2c-4b6e-8f13", id + " "} {
 		if read, whole := commandUUID(refused); whole {
 			t.Errorf("%q reads as the whole id %s, and the command refuses it", refused, read)
+		}
+	}
+}
+
+func TestATargetIDIsShownInTheSpellingItsRouteReads(t *testing.T) {
+	t.Parallel()
+	const id, digits = "5b8e4a10-7c3d-4e2f-9a61-0d2c4b6e8f13", "5b8e4a107c3d4e2f9a610d2c4b6e8f13"
+	for given, want := range map[string]string{id: id, digits: id, strings.ToUpper(id): id, "{" + id + "}": id, "urn:uuid:" + id: id,
+		"urn:uuid:" + digits: "urn:uuid:" + digits, id[:13]: id[:13]} {
+		for _, kind := range []string{"ask", "comment", "message"} {
+			if sent := commandCallOf("dispatch_edit_"+kind, map[string]any{kind: given}); sent.text(kind) != want {
+				t.Errorf("the %s %q is sent as %q, want %s", kind, given, sent.text(kind), want)
+			}
 		}
 	}
 }
