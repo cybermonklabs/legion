@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"net/http"
@@ -575,6 +576,14 @@ var shardSuffix = regexp.MustCompile(`_shard_[0-9]+$`)
 
 func declaredMemoryTests(t *testing.T, binary string) map[string]bool {
 	t.Helper()
+	declared, err := testsDeclaredBy(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return declared
+}
+
+func testsDeclaredBy(binary string) (map[string]bool, error) {
 	memoryTestList.once.Do(func() {
 		unset := []string{"GO_TEST_WRAP", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "XML_OUTPUT_FILE", "LEGION_GO_CASE_RECORD"}
 		command := exec.Command(binary, "-test.list", "^(Test|Fuzz|Example)")
@@ -606,10 +615,103 @@ func declaredMemoryTests(t *testing.T, binary string) map[string]bool {
 		}
 		memoryTestList.declared = declared
 	})
-	if memoryTestList.err != nil {
-		t.Fatal(memoryTestList.err)
+	return memoryTestList.declared, memoryTestList.err
+}
+
+func init() {
+	testMainRefusals = append(testMainRefusals, emptyMemorySelection)
+}
+
+func emptyMemorySelection() error {
+	if _, given := os.LookupEnv(memorySelectorsEnv); !given || flag.Lookup("test.list").Value.String() != "" {
+		return nil
 	}
-	return memoryTestList.declared
+	target := os.Getenv("TEST_TARGET")
+	run, skip := flag.Lookup("test.run").Value.String(), flag.Lookup("test.skip").Value.String()
+	runs, err := regexp.Compile(topLevelPattern(run, false))
+	if err != nil {
+		return fmt.Errorf("%s: -test.run %q: %w", target, run, err)
+	}
+	var skips *regexp.Regexp
+	if pattern := topLevelPattern(skip, true); pattern != "" {
+		if skips, err = regexp.Compile(pattern); err != nil {
+			return fmt.Errorf("%s: -test.skip %q: %w", target, skip, err)
+		}
+	}
+	binary := os.Args[0]
+	declared, err := testsDeclaredBy(binary)
+	if err != nil {
+		return err
+	}
+	for test := range declared {
+		if runs.MatchString(test) && (skips == nil || !skips.MatchString(test)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s runs -test.run %q -test.skip %q, which select none of the %d tests %s declares, so it would pass with no test run",
+		target, run, skip, len(declared), binary)
+}
+
+func topLevelPattern(pattern string, skip bool) string {
+	if pattern == "" {
+		return ""
+	}
+	var tops []string
+	start, firstEnd, elements, brackets, parens := 0, -1, 1, 0, 0
+	end := func(at int) {
+		if firstEnd < 0 {
+			firstEnd = at
+		}
+		if !skip || elements == 1 {
+			tops = append(tops, "(?:"+pattern[start:firstEnd]+")")
+		}
+	}
+	for i := 0; i < len(pattern); i++ {
+		switch c := pattern[i]; {
+		case c == '\\':
+			i++
+		case c == '[':
+			brackets++
+		case c == ']':
+			brackets = max(brackets-1, 0)
+		case c == '(' && brackets == 0:
+			parens++
+		case c == ')' && brackets == 0:
+			parens--
+		case c == '/' && brackets == 0 && parens == 0:
+			if elements == 1 {
+				firstEnd = i
+			}
+			elements++
+		case c == '|' && brackets == 0 && parens == 0:
+			end(i)
+			start, firstEnd, elements = i+1, -1, 1
+		}
+	}
+	end(len(pattern))
+	return strings.Join(tops, "|")
+}
+
+func TestAnEmptyMemorySelectionReadsPatternsAsTheTestingPackageSplitsThem(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		pattern string
+		skip    bool
+		want    string
+	}{
+		{"", false, ""},
+		{"", true, ""},
+		{"^(?:TestA|TestB)$", false, "(?:^(?:TestA|TestB)$)"},
+		{"TestA/sub", false, "(?:TestA)"},
+		{"TestA/sub|TestB", false, "(?:TestA)|(?:TestB)"},
+		{`Test[/|]A|Test\/B`, false, `(?:Test[/|]A)|(?:Test\/B)`},
+		{"TestA/sub", true, ""},
+		{"TestA|TestB/sub", true, "(?:TestA)"},
+	} {
+		if got := topLevelPattern(row.pattern, row.skip); got != row.want {
+			t.Errorf("topLevelPattern(%q, skip %v) = %q, want %q", row.pattern, row.skip, got, row.want)
+		}
+	}
 }
 
 func memorySelectors(t *testing.T) map[string]memorySelector {
