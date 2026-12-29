@@ -11,6 +11,7 @@ export function usePopupLayer(container?: PortalContainer | null) {
   return {
     container: container === undefined ? modal?.container : container,
     layer: modal ? "z-(--layer-popup-in-modal)" : "z-(--layer-popup)",
+    zIndex: modal ? "var(--layer-popup-in-modal)" : "var(--layer-popup)",
   };
 }
 

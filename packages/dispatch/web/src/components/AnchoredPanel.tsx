@@ -1,3 +1,4 @@
+import { usePopupLayer } from "@legion/design/ui";
 import {
   type CSSProperties,
   type ReactNode,
@@ -20,8 +21,6 @@ import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place"
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 
 const PANEL_WIDTH = 256;
-
-const PANEL_LAYER = 300;
 
 const EDGE: CSSProperties = {
   opacity: 0,
@@ -170,6 +169,7 @@ export function AnchoredPanel({
   const scrolled = useRef(false);
   const placeNow = useRef(() => {});
   const enclosing = useContext(EnclosingPanel);
+  const { zIndex } = usePopupLayer();
   const hold = useCallback<HoldPanel>(
     (panel) => {
       inner.add(panel);
@@ -376,7 +376,7 @@ export function AnchoredPanel({
               }
         }
         ref={panelRef}
-        style={{ overflowAnchor, position: "fixed", zIndex: PANEL_LAYER, ...position }}
+        style={{ overflowAnchor, position: "fixed", zIndex, ...position }}
         tabIndex={-1}
         {...named}
         {...PANEL_MARK}
