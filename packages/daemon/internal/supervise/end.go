@@ -19,6 +19,9 @@ func endFenced(c Claim, request RequestEnd) bool {
 	if request.PodUID != "" && locatorPod(c.Locator) != request.PodUID {
 		return true
 	}
+	if request.StartRow > 0 && request.StartRow < c.LastStartRow {
+		return true
+	}
 	at := request.TurnStart
 	return at != nil && c.LastTurnStart.Truncate(time.Microsecond).After(*at)
 }

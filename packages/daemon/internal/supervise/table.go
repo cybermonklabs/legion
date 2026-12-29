@@ -256,6 +256,7 @@ type RequestEnd struct {
 	ProjectRelease bool
 	PodUID         string
 	TurnStart      *time.Time
+	StartRow       int64
 }
 
 type RequestFreshSession struct {
