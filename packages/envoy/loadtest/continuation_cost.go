@@ -106,7 +106,7 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 	var walkedAt time.Time
 	for {
 		walkedAt = time.Now()
-		if walk, err = c.walk(ctx, list.firstTarget(), "walk-"+list.Name); err != nil {
+		if walk, err = c.walk(ctx, list.firstTarget(), "walk-"+list.Name, continuationLimit, list.FirstTotal); err != nil {
 			return timed, err
 		}
 		if err := walk.complete("walk-"+list.Name, list.FirstTotal); err != nil {
@@ -671,7 +671,7 @@ func (r *continuationCost) measure(ctx context.Context, expectTotal int) error {
 	}
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
-		walk, err := r.client.walk(ctx, list.firstTarget(), "measure-walk-"+list.Name)
+		walk, err := r.client.walk(ctx, list.firstTarget(), "measure-walk-"+list.Name, continuationLimit, list.FirstTotal)
 		if err != nil {
 			return err
 		}

@@ -163,7 +163,6 @@ type wrongListError struct{ why string }
 func (e *wrongListError) Error() string { return e.why }
 
 type continuationWalk struct {
-	Total  int
 	Keys   []string
 	Pages  int
 	Second string
@@ -173,9 +172,6 @@ type continuationWalk struct {
 func (w continuationWalk) complete(form string, expected int) error {
 	wrong := func(format string, args ...any) error {
 		return &wrongListError{form + ": " + fmt.Sprintf(format, args...)}
-	}
-	if w.Total != expected {
-		return wrong("the walk read a total of %d, expected %d", w.Total, expected)
 	}
 	if len(w.Keys) != expected {
 		return wrong("the walk read %d keys of the expected %d", len(w.Keys), expected)
@@ -200,7 +196,7 @@ func (w continuationWalk) complete(form string, expected int) error {
 	return nil
 }
 
-func (c *continuationClient) walk(ctx context.Context, first, form string) (continuationWalk, error) {
+func (c *continuationClient) walk(ctx context.Context, first, form string, limit, total int) (continuationWalk, error) {
 	var w continuationWalk
 	for target := first; ; {
 		page, err := c.get(ctx, target, form)
@@ -211,11 +207,8 @@ func (c *continuationClient) walk(ctx context.Context, first, form string) (cont
 		if page.Status != http.StatusOK {
 			return w, &wrongListError{fmt.Sprintf("page %d of the walk (%s) answered %s", w.Pages, form, page.answer())}
 		}
-		if w.Pages == 1 {
-			w.Total = page.Total
-		}
-		if page.Total != w.Total {
-			return w, &wrongListError{fmt.Sprintf("page %d of the walk (%s) answered a total of %d, and its first page %d", w.Pages, form, page.Total, w.Total)}
+		if err := newContinuationPageCheck(fmt.Sprintf("page %d of the walk (%s)", w.Pages, form), len(w.Keys), limit, total).hold(page); err != nil {
+			return w, err
 		}
 		if w.Pages == 2 {
 			w.Second = target
@@ -227,8 +220,8 @@ func (c *continuationClient) walk(ctx context.Context, first, form string) (cont
 		if page.Next == "" {
 			return w, nil
 		}
-		if w.Pages > w.Total {
-			return w, &wrongListError{fmt.Sprintf("the walk (%s) read %d pages of a list of %d and was still linked on", form, w.Pages, w.Total)}
+		if w.Pages > total {
+			return w, &wrongListError{fmt.Sprintf("the walk (%s) read %d pages of a list of %d and was still linked on", form, w.Pages, total)}
 		}
 		target = page.Next
 	}

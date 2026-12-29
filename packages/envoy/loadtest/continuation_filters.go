@@ -32,6 +32,7 @@ type continuationFilter struct {
 	mayBeShort bool
 	narrows    bool
 	keepsTenth bool
+	keepsAll   bool
 }
 
 func (f continuationFilter) with(other continuationFilter) continuationFilter {
@@ -120,10 +121,10 @@ func (r *continuationCost) planFilteredGroups(ctx context.Context) error {
 		label,
 		priority,
 		priorityNone,
-		{Name: "priority-every", Query: "priority=0&priority=1&priority=2&priority=3&priority=none"},
+		{Name: "priority-every", Query: "priority=0&priority=1&priority=2&priority=3&priority=none", keepsAll: true},
 		{Name: "priority-levels", Query: "priority=0&priority=1&priority=2&priority=3"},
 		advances,
-		{Name: "advances-every", Query: "advances=none&advances=any"},
+		{Name: "advances-every", Query: "advances=none&advances=any", keepsAll: true},
 		{Name: "advances-any", Query: "advances=any"},
 	}
 	for _, w := range []struct {
@@ -166,7 +167,7 @@ func (r *continuationCost) planFilteredGroups(ctx context.Context) error {
 			}
 		}
 		for _, sort := range []string{"-status", "-rank"} {
-			plan(list.continuationList, sort, continuationFilter{Name: "unfiltered"}, continuationLimit, list.FirstTotal)
+			plan(list.continuationList, sort, continuationFilter{Name: "unfiltered", keepsAll: true}, continuationLimit, list.FirstTotal)
 		}
 	}
 	rootProject := newContinuationProjectList(values.Subtree.Project)
@@ -217,8 +218,8 @@ func (r *continuationCost) countLimitedCaller(ctx context.Context) error {
 	if everyone.Status != http.StatusOK || readable.Status != http.StatusOK {
 		return fmt.Errorf("count the limited caller's issues: %s answered %s, and %s answered %s", r.summary.Caller, everyone.answer(), r.summary.Limited.Caller, readable.answer())
 	}
-	for _, page := range []continuationPage{everyone, readable} {
-		if err := newContinuationPageCheck(form, 0, continuationLimit, page.Total).hold(page); err != nil {
+	for i, page := range []continuationPage{everyone, readable} {
+		if err := newContinuationPageCheck(form, 0, continuationLimit, r.summary.Lists[i].FirstTotal).hold(page); err != nil {
 			return err
 		}
 	}
@@ -250,7 +251,11 @@ func (r *continuationCost) countFilteredGroups(ctx context.Context) error {
 		if page.Status != http.StatusOK {
 			return fmt.Errorf("count the keys of %s: it answered %s", p.form, page.answer())
 		}
-		if err := newContinuationPageCheck(form, 0, p.limit, page.Total).hold(page); err != nil {
+		total := page.Total
+		if p.filter.keepsAll {
+			total = p.listTotal
+		}
+		if err := newContinuationPageCheck(form, 0, p.limit, total).hold(page); err != nil {
 			return err
 		}
 		r.summary.Counted = append(r.summary.Counted, continuationCounted{Form: p.form, Keys: page.Total, Limit: p.limit})

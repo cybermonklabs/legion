@@ -33,7 +33,7 @@ func (d *peakMeasurementDB) sizes(_ context.Context, sent int) (continuationSize
 func TestContinuationMeasurementsRefuseAnIncompleteFreshWalk(t *testing.T) {
 	for _, c := range []struct{ mismatch, want string }{
 		{"missing later link", "read 500 keys of the expected 600"},
-		{"short later pages", "read 450 keys of the expected 600"},
+		{"short later pages", "page 2 of the walk (measure-walk-issues): the page at place 250 answered 100 issues of a total of 600, not 250 of 600"},
 	} {
 		t.Run(c.mismatch, func(t *testing.T) {
 			var later atomic.Int32
@@ -283,14 +283,18 @@ func TestTheContinuationRunFailsAListThatIsWrongOnEachPage(t *testing.T) {
 		why      string
 		wrong    []string
 	}{
-		{"short pages", each(fakeAnswer{total: 1450, issues: 200}), nil, "walk-issues: the walk read 1200 keys of the expected 1450", read},
-		{"another total", each(fakeAnswer{total: 1449, issues: 250}), nil, "walk-issues: the walk read a total of 1449, expected 1450", read},
+		{"short pages", each(fakeAnswer{total: 1450, issues: 200}), nil, "page 1 of the walk (walk-issues): the page at place 0 answered 200 issues of a total of 1450, not 250 of 1450", read},
+		{"another total", each(fakeAnswer{total: 1449, issues: 250}), nil, "page 1 of the walk (walk-issues): the page at place 0 answered 250 issues of a total of 1449, not 250 of 1450", read},
 		{"no link", nil, map[string]int{"first-issues": continuationRequests}, "no first page of /api/v2/issues (first-issues) answered 200 with a rel=\"next\" link", nil},
 		{"a preflight page with no issue", untimed("preflight-issues", fakeAnswer{total: 1450}), nil, "preflight-issues: the page at place 0 answered 0 issues of a total of 1450, not 250 of 1450", nil},
 		{"a preflight page of another total", untimed("preflight-project", fakeAnswer{total: 549, issues: 250}), nil, "preflight-project: the page at place 0 answered 250 issues of a total of 549, not 250 of 550", nil},
 		{"a short page that chooses a filter", untimed("choose-advances", fakeAnswer{total: 1450, issues: 249}), nil, "choose-advances: the page at place 0 answered 249 issues of a total of 1450, not 250 of 1450", nil},
-		{"a short page of the limited caller's count", untimed("limited-count", fakeAnswer{total: 550, issues: 1}), nil, "limited-count: the page at place 0 answered 1 issues of a total of 550, not 250 of 550", nil},
+		{"a count of the whole list as the limited caller's", untimed("limited-count", fakeAnswer{total: 550, issues: 250}), nil, "limited-count: the page at place 0 answered 250 issues of a total of 550, not 250 of 1450", nil},
+		{"a count of the limited caller's list as the whole", untimed("limited-count", fakeAnswer{total: 1450, issues: 250}), nil, "limited-count: the page at place 0 answered 250 issues of a total of 1450, not 250 of 550", nil},
 		{"a short page that counts a group", untimed("count-filtered-issues-status-label", fakeAnswer{total: 1450, issues: 1}), nil, "count-filtered-issues-status-label: the page at place 0 answered 1 issues of a total of 1450, not 250 of 1450", nil},
+		{"a reversed list that counts fewer than the list", untimed("count-filtered-issues-rank-desc-unfiltered", fakeAnswer{total: 1449, issues: 250}), nil, "count-filtered-issues-rank-desc-unfiltered: the page at place 0 answered 250 issues of a total of 1449, not 250 of 1450", nil},
+		{"every priority of fewer than the list", untimed("count-filtered-project-status-priority-every", fakeAnswer{total: 549, issues: 250}), nil, "count-filtered-project-status-priority-every: the page at place 0 answered 250 issues of a total of 549, not 250 of 550", nil},
+		{"both kinds of advances of fewer than the list", untimed("count-filtered-issues-status-advances-every", fakeAnswer{total: 1449, issues: 250}), nil, "count-filtered-issues-status-advances-every: the page at place 0 answered 250 issues of a total of 1449, not 250 of 1450", nil},
 		{"a short page of a group's plain total", untimed("total-filtered-issues-status-closed50", fakeAnswer{total: 1450, issues: 1}), nil, "total-filtered-issues-status-closed50: the page at place 0 answered 1 issues of a total of 1450, not 250 of 1450", nil},
 		{"a measured second page with no issue", untimed("measure-second-issues", fakeAnswer{total: 1450}), nil, "measure-second-issues: the page at place 250 answered 0 issues of a total of 1450, not 250 of 1450", nil},
 		{"a measured last page of another total", untimed("measure-last-project", fakeAnswer{total: 549, issues: 50}), nil, "measure-last-project: the page at place 500 answered 50 issues of a total of 549, not 50 of 550", nil},
@@ -327,7 +331,7 @@ func TestAContinuationWalkIsRefusedWhereItMissesOrRepeatsAKey(t *testing.T) {
 	for i := range keys {
 		keys[i] = "K-" + strconv.Itoa(i)
 	}
-	whole := continuationWalk{Total: 600, Keys: keys, Pages: 3, Second: "second", Last: "last"}
+	whole := continuationWalk{Keys: keys, Pages: 3, Second: "second", Last: "last"}
 	if err := whole.complete("walk-issues", 600); err != nil {
 		t.Fatalf("a whole walk was refused: %v", err)
 	}
@@ -335,7 +339,6 @@ func TestAContinuationWalkIsRefusedWhereItMissesOrRepeatsAKey(t *testing.T) {
 		name, want string
 		change     func(w *continuationWalk)
 	}{
-		{"another total", "a total of 599, expected 600", func(w *continuationWalk) { w.Total = 599 }},
 		{"a missing key", "599 keys of the expected 600", func(w *continuationWalk) { w.Keys = keys[:599] }},
 		{"a repeated key", "read K-3 twice", func(w *continuationWalk) {
 			w.Keys = slices.Clone(keys)

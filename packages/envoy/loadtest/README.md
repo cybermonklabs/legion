@@ -6183,13 +6183,13 @@ whole verdict where a reading of `issue_list_times` holds other than one row for
 as `loadgen accesslog`'s.
 
 A list with no whole walk has no last page to time, so the run ends there, with a failed verdict: where
-a walk's total, keys or pages are not the list's, where a page of it answers another status than 200 or
-another total than its first, where a page of status 200 holds no `items` with a total or an issue with
-no key, and where no first page of a group links on. So it ends at a page that no group times, one that
-plans or counts a group or whose reads are measured, that holds other than the issues its place leaves of
-its total (`continuationPageCheck.hold`): a measured page is held to its list's total before its counters
-are read. The verdict says which, and names each group that read wrong pages before it
-(`wrongListError`).
+a walk's keys or pages are not the list's, where a page of it answers another status than 200, where a
+page of status 200 holds no `items` with a total or an issue with no key, and where no first page of a
+group links on. So it ends at each page that no group times: one of a walk, one that plans or counts a
+group, or one whose reads are measured, before its counters are read again. Such a page is held to the
+issues that its place leaves of its list's total (`continuationPageCheck.hold`); where only the server
+knows a filter's total, of the total that it answers. The verdict says which, and names each group that
+read wrong pages before it (`wrongListError`).
 
 `testdata/continuation/table-counters.tsv` and `pg-stat-wal.tsv`, which the tests of the reading and
 of the judge read, are PostgreSQL's own output for the server's statements, captured in a database of

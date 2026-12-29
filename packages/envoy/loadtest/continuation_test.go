@@ -255,7 +255,7 @@ func TestTheContinuationClientFollowsTheLinkOfEachCapturedPage(t *testing.T) {
 	defer server.Close()
 
 	client := newContinuationClient(server.URL, "")
-	walk, err := client.walk(context.Background(), firstTarget, "walk-issues")
+	walk, err := client.walk(context.Background(), firstTarget, "walk-issues", 50, 120)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,8 +276,8 @@ func TestTheContinuationClientFollowsTheLinkOfEachCapturedPage(t *testing.T) {
 			keys = append(keys, item.Key)
 		}
 	}
-	if walk.Total != 120 || walk.Pages != 3 || !slices.Equal(walk.Keys, keys) || len(slices.Compact(slices.Sorted(slices.Values(keys)))) != 120 {
-		t.Errorf("the walk read %d keys over %d pages of a total of %d, want the captured pages' 120 keys, each once, over 3 pages", len(walk.Keys), walk.Pages, walk.Total)
+	if walk.Pages != 3 || !slices.Equal(walk.Keys, keys) || len(slices.Compact(slices.Sorted(slices.Values(keys)))) != 120 {
+		t.Errorf("the walk read %d keys over %d pages, want the captured pages' 120 keys, each once, over 3 pages", len(walk.Keys), walk.Pages)
 	}
 	if walk.Second != laterTarget || walk.Last != lastTarget {
 		t.Errorf("the walk names its second page %q and its last %q, want %q and %q", walk.Second, walk.Last, laterTarget, lastTarget)
@@ -317,7 +317,7 @@ func TestAMalformedPageFailsTheListAndACutAnswerFailsTheRun(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			_, err := newContinuationClient(server.URL, "").walk(context.Background(), target, "walk-issues")
+			_, err := newContinuationClient(server.URL, "").walk(context.Background(), target, "walk-issues", continuationLimit, 2)
 			var wrong *wrongListError
 			if err == nil || !strings.Contains(err.Error(), tc.want) || errors.As(err, &wrong) == tc.cut {
 				t.Errorf("the walk ended with %v (wrong list: %t), want %q as a wrong list: %t", err, errors.As(err, &wrong), tc.want, !tc.cut)
@@ -326,12 +326,18 @@ func TestAMalformedPageFailsTheListAndACutAnswerFailsTheRun(t *testing.T) {
 	}
 }
 
-func TestAWalkIsHeldToItsFirstPagesTotalAndAnEmptyListIsWhole(t *testing.T) {
-	const target = "/api/v2/issues?limit=250&continuation=true"
-	for _, tc := range []struct{ name, first, later, want string }{
-		{"a later page of another total", `{"items":[{"key":"K-1"}],"total":2}`, `{"items":[{"key":"K-2"}],"total":3}`, "page 2 of the walk (walk-issues) answered a total of 3, and its first page 2"},
-		{"a later page of the same total", `{"items":[{"key":"K-1"}],"total":2}`, `{"items":[{"key":"K-2"}],"total":2}`, ""},
-		{"an empty list", `{"items":[],"total":0}`, "", ""},
+func TestEachPageOfAWalkIsHeldToItsPlaceAndAnEmptyListIsWhole(t *testing.T) {
+	const target = "/api/v2/issues?limit=2&continuation=true"
+	for _, tc := range []struct {
+		name, first, later string
+		total              int
+		want               string
+	}{
+		{"whole", `{"items":[{"key":"K-1"},{"key":"K-2"}],"total":3}`, `{"items":[{"key":"K-3"}],"total":3}`, 3, ""},
+		{"a later page of another total", `{"items":[{"key":"K-1"},{"key":"K-2"}],"total":3}`, `{"items":[{"key":"K-3"}],"total":4}`, 3, "page 2 of the walk (walk-issues): the page at place 2 answered 1 issues of a total of 4, not 1 of 3"},
+		{"a short page that a longer one makes up for", `{"items":[{"key":"K-1"}],"total":3}`, `{"items":[{"key":"K-2"},{"key":"K-3"}],"total":3}`, 3, "page 1 of the walk (walk-issues): the page at place 0 answered 1 issues of a total of 3, not 2 of 3"},
+		{"another list's total", `{"items":[{"key":"K-1"}],"total":1}`, "", 3, "page 1 of the walk (walk-issues): the page at place 0 answered 1 issues of a total of 1, not 2 of 3"},
+		{"an empty list", `{"items":[],"total":0}`, "", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -340,12 +346,12 @@ func TestAWalkIsHeldToItsFirstPagesTotalAndAnEmptyListIsWhole(t *testing.T) {
 					return
 				}
 				if tc.later != "" {
-					w.Header().Set("Link", `</api/v2/issues?limit=250&page_token=tok>; rel="next"`)
+					w.Header().Set("Link", `</api/v2/issues?limit=2&page_token=tok>; rel="next"`)
 				}
 				_, _ = io.WriteString(w, tc.first)
 			}))
 			defer server.Close()
-			_, err := newContinuationClient(server.URL, "").walk(context.Background(), target, "walk-issues")
+			_, err := newContinuationClient(server.URL, "").walk(context.Background(), target, "walk-issues", 2, tc.total)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("the walk ended with %v, want a whole walk", err)
