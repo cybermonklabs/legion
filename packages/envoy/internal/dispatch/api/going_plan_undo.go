@@ -376,7 +376,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			}); err != nil {
 				return err
 			}
-			if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
+			if err := s.confirmGoingSignInOn(undo, tx, signIn); err != nil {
 				return err
 			}
 			current, err := s.goingPlanReader(ctx, tx, person)

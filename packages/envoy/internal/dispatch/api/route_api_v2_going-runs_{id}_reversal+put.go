@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules:            []store.OwnerRule{store.OwnerReadsGoingLaterWrites, store.OwnerReversesOwnRun},
+		OwnerRules:            []store.OwnerRule{store.OwnerReadsGoingRunGrant, store.OwnerReadsGoingLaterWrites, store.OwnerReversesOwnRun},
 		Method:                http.MethodPut,
 		Pattern:               "/going-runs/{id}/reversal",
 		Caller:                callerRule{Kind: callerSignInPerson},
