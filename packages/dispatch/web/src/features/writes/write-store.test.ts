@@ -3283,6 +3283,38 @@ test.each(["refused", "made"] as const)(
   }
 );
 
+test("a stopping write held for sign-out reports Dispatch's refusal without sending again", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    try {
+      const reply = Promise.withResolvers<never>();
+      const result = statusWrite(writes, () => reply.promise, { target: "CORE-1" }).catch(
+        (error: unknown) => error
+      );
+      await tick(SEND_DEADLINE_MS);
+      const late = row(writes);
+      if (late === undefined) throw new Error("The write did not start.");
+      expect(late).toMatchObject({ sent: true, status: "late", stopping: false });
+
+      writes.holdFor("alice");
+      expect(writes.stop(late.id)).toBe(true);
+      expect(row(writes)).toMatchObject({ signingOutElsewhere: true, status: "late", stopping: true });
+      reply.reject(new ApiError(429, { code: "RATE_LIMITED", error: "slow down" }));
+      await settle();
+
+      writes.release("alice");
+      await tick(1_000);
+      const refusal = await result;
+      expect(refusal).toMatchObject({ name: "ApiError", status: 429, code: "RATE_LIMITED" });
+      expect(row(writes)).toMatchObject({ key: late.key, refusal, status: "refused" });
+      expect(sends.calls).toHaveLength(1);
+    } finally {
+      writes.clear();
+      tab.close();
+    }
+  });
+});
+
 test("a write with a subject keeps it across a reload, and claim refuses a stopped write", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
