@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Task launch briefs include the evidence supplied for their dependencies,
+  such as the Dispatch event for a child issue's verified close.
+time: 2026-12-29T10:30:26Z
+custom:
+    Issue: INFRA-3570
