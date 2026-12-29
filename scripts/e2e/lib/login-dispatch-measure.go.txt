@@ -575,3 +575,30 @@ func followerApart(t *testing.T, s *followerSide, expectedFailure bool) {
 		t.Fatalf("%s: %d of %d new distant sessions admitted within two tries", s.name, successes, want)
 	}
 }
+
+func followerTCPStat(body, family, name string) (uint64, error) {
+	return 0, nil
+}
+
+func TestFollowerTCPStat(t *testing.T) {
+	for _, row := range []struct {
+		name, body, family, counter string
+		want                        uint64
+		bad                         bool
+	}{
+		{"overflows", "TcpExt: Other ListenOverflows ListenDrops\nTcpExt: 91 12 13\n", "TcpExt", "ListenOverflows", 12, false},
+		{"drops", "TcpExt: Other ListenOverflows ListenDrops\nTcpExt: 91 12 13\n", "TcpExt", "ListenDrops", 13, false},
+		{"reordered", "Ip: InReceives\nIp: 50\nTcp: RetransSegs ActiveOpens\nTcp: 17 20\n", "Tcp", "RetransSegs", 17, false},
+		{"zero", "Tcp: RetransSegs\nTcp: 0\n", "Tcp", "RetransSegs", 0, false},
+		{"absent", "Tcp: ActiveOpens\nTcp: 20\n", "Tcp", "RetransSegs", 0, true},
+		{"short", "Tcp: ActiveOpens RetransSegs\nTcp: 20\n", "Tcp", "RetransSegs", 0, true},
+		{"not-a-count", "Tcp: RetransSegs\nTcp: unknown\n", "Tcp", "RetransSegs", 0, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := followerTCPStat(row.body, row.family, row.counter)
+			if got != row.want || (err != nil) != row.bad {
+				t.Fatalf("%s.%s = %d, %v; want %d, error %t", row.family, row.counter, got, err, row.want, row.bad)
+			}
+		})
+	}
+}
