@@ -432,6 +432,8 @@ impl Shared {
         ran.ended = Ended::Done;
         ran.outputs = compiled.outputs;
         ran.asked = compiled.asked;
+        let at_root = |path| incremental::place::Below { place: String::new(), path };
+        ran.touched = compiled.touched.into_iter().map(at_root).collect();
         ran.asked.extend(loads.into_iter().map(Input::asked));
         ran.asked.push(Asked::Got(own("toolchain", ""), self.toolchain()));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));
@@ -726,6 +728,7 @@ fn not_done(unit: &str) -> Ran {
         asked: Vec::new(),
         parts: Vec::new(),
         used: None,
+        touched: Vec::new(),
         sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Unsaid,
@@ -777,6 +780,18 @@ impl Plugin for Lake {
         let file = self.shared.project.toolchain_files.written()?.display();
         self.unrecorded += ended.iter().filter(|unit| self.shared.node(unit).is_some()).count();
         Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))
+    }
+
+    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+        // `lake build` writes the setup file of a module with each compile, and an output that comes out of the store
+        // brings none, so the file of the source that made those outputs is written here, before they are in their
+        // places: a run that is killed after this leaves no outputs of a module without their setup file.
+        if let Some(node) = self.shared.node(unit)
+            && let Err(why) = crate::compile::write_setup(&self.shared.project, &self.shared.graph, node)
+        {
+            eprintln!("leanplug: {unit} has no setup file: {why}");
+        }
+        Ok(())
     }
 
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {

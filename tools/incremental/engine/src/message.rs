@@ -650,6 +650,12 @@ pub struct Ran<Q = Question> {
     /// such as a counter: the engine looks there once the unit ended, so it is not in `asked`.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<Q>,
+    /// The paths that it made or changed and that no output of it stands for, as an output's path is given. Compile-time
+    /// code of a language writes such files, and the plug-in names none of them. They count for one thing alone: a unit that
+    /// asks about such a path reads from this one, so it is decided again once this one has ended ([`crate::drive`]). They
+    /// are no outputs: nothing is kept of them, nothing is put back, and two units may write the same one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub touched: Vec<Below>,
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
@@ -673,10 +679,11 @@ pub struct Ran<Q = Question> {
 }
 
 impl<Q> Ran<Q> {
-    /// What the unit made or changed: its outputs, and the files in `sets`, whose path `file` gives.
+    /// What the unit made or changed: its outputs, the files in `sets`, whose path `file` gives, and `touched`.
     pub(crate) fn wrote_where(&self, file: impl Fn(&Q) -> Option<String>) -> Vec<Output> {
         let below = |path| Output::Path(Below { place: String::new(), path });
-        self.outputs.values().cloned().chain(self.sets.iter().filter_map(file).map(below)).collect()
+        let touched = self.touched.iter().cloned().map(Output::Path);
+        self.outputs.values().cloned().chain(self.sets.iter().filter_map(file).map(below)).chain(touched).collect()
     }
 }
 

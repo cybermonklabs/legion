@@ -108,6 +108,10 @@ pub struct Engine<'a> {
     settled_since: Vec<String>,
     /// The unit that each output in the project is of.
     made: Makers,
+    /// The unit that wrote at each path that no output stands for ([`Ran::touched`]), for the reads alone.
+    touched: Makers,
+    /// Those paths by the unit that wrote them, for [`Engine::reads`]. A unit that ran twice has them once.
+    touched_by: BTreeMap<String, Vec<PathBuf>>,
     /// How many decisions there were.
     turn: u64,
     /// The units that run whatever holds.
@@ -375,6 +379,7 @@ impl Ready {
     /// engine will have: a layer holds only for those. [`Engine::with`] reads it again itself where they differ.
     pub fn of(store: &mut Store, maker: Maker) -> Result<Self> {
         let _span = profile::Span::new(profile::Class::Open);
+        store.serve(&maker);
         let today = Today::open(store, &maker)?;
         let stamps = store.stamps()?;
         Ok(Self { maker, today, stamps })
@@ -432,6 +437,8 @@ impl<'a> Engine<'a> {
             settled: HashMap::new(),
             settled_since: Vec::new(),
             made: Makers::default(),
+            touched: Makers::default(),
+            touched_by: BTreeMap::new(),
             turn: 0,
             forced: BTreeSet::new(),
             forces_all: false,
@@ -1004,6 +1011,11 @@ impl<'a> Engine<'a> {
         self.settled.get(unit).map(|one| &one.outputs)
     }
 
+    /// Has to come before these units are ordered by what they read, and before they are decided ([`Store::meet`]).
+    pub fn meet<'u>(&mut self, units: impl IntoIterator<Item = &'u str>) {
+        self.store.meet(units);
+    }
+
     /// The units that make something that each of these units asked about by its path when it ran, as far as the results of
     /// all these units say what each makes. Every result counts that a decision can use, since an older one can come back.
     pub fn reads<'u>(
@@ -1014,7 +1026,22 @@ impl<'a> Engine<'a> {
         let _span = profile::Span::new(profile::Class::Reads);
         // It follows each path, and the decision after it looks at the same ones.
         self.begin_looks()?;
-        Ok(self.reads.of(&self.store, &self.world, units, makers))
+        let (store, world, today, held) = (&self.store, &self.world, &self.today, &self.held);
+        // The questions on which the answer to one rests, through other answers and through the layers that the store
+        // kept. Where nothing rests on it, which is every question of a project whose plug-in gives no such answer, the
+        // walk ends at the question itself: one look in what this attempt found, one in the layers, and no path.
+        let rests_on = |unit: &str, question| {
+            let asker = held.get(unit).and_then(|held| held.asker);
+            let rests = std::cell::RefCell::new(Vec::new());
+            today.rests_on_or_layered(&store.facts, asker, question, |one| {
+                if one != question {
+                    rests.borrow_mut().push(one);
+                }
+                false
+            });
+            rests.into_inner()
+        };
+        Ok(self.reads.of(store, world, units, makers, &self.touched_by, rests_on))
     }
 
     /// How many paths were followed to see whose output they lead to ([`World::followed`]).
@@ -1037,7 +1064,9 @@ impl<'a> Engine<'a> {
         let Some(record) = record else { return true };
         let is_theirs = |at: At| {
             let mut places = at.places();
-            places.any(|(place, _)| self.made.around(place).into_iter().any(|unit| others.contains(unit)))
+            let around =
+                |makers: &Makers, place: &Path| makers.around(place).into_iter().any(|unit| others.contains(unit));
+            places.any(|(place, _)| around(&self.made, place) || around(&self.touched, place))
         };
         let mut ways = Ways::new(&self.world);
         let mut notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
@@ -1238,6 +1267,7 @@ impl<'a> Engine<'a> {
         let _span = profile::Span::new(profile::Class::Compare);
         let given = std::mem::take(&mut self.given);
         let mut is_last = false;
+        self.meet(units.iter().map(|unit| unit.unit.as_str()));
         // What an asker is asked is stated anew with the moment of the looks, which an output that was put back is not older than.
         if self.world.has_put() && units.iter().any(|unit| unit.asker.is_some()) {
             self.look_anew()?;
@@ -1943,6 +1973,27 @@ impl<'a> Engine<'a> {
     }
 
     /// Notes that this unit makes what is at the paths of these outputs.
+    /// Notes the paths that a run of this unit wrote and that no output stands for. They are no outputs: the engine keeps
+    /// nothing of them and lets two units write the same one. They say only that whoever asks about such a path reads from
+    /// this unit, so [`crate::drive`] decides that one again once this one has ended.
+    fn note_touched(&mut self, unit: &str, touched: &[Below]) {
+        let paths = touched.iter().filter_map(|path| self.world.places().at(path));
+        let mut ways = Ways::new(&self.world);
+        let paths: Vec<PathBuf> =
+            paths.flat_map(|at| ways.of_output(&at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let name: Rc<str> = unit.into();
+        paths.iter().for_each(|path| self.touched.insert(path, &name));
+        let mine = self.touched_by.entry(unit.to_owned()).or_default();
+        for path in paths {
+            if !mine.contains(&path) {
+                mine.push(path);
+            }
+        }
+    }
+
     fn note_made(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) {
         let unit: Rc<str> = unit.into();
         let mut ways = Ways::new(&self.world);
@@ -2306,6 +2357,13 @@ impl<'a> Engine<'a> {
             Placing::Unplaced(unplaced) => return Ok(Err(Err(unplaced))),
             Placing::Puts(puts) => puts,
         };
+        // The plug-in hears of it before the first write, so that what it writes beside an output is there whatever
+        // kills this program after.
+        if !puts.is_empty()
+            && let Some(plugin) = self.plugin.as_deref_mut()
+        {
+            plugin.outputs_come_back(unit)?;
+        }
         let mut names = Vec::with_capacity(puts.len());
         for Put { name, at, content, chmod, dir_goes } in puts {
             self.writes_at(&at);
@@ -2345,32 +2403,41 @@ impl<'a> Engine<'a> {
             let is_its = !is_here(path) && self.other_maker(unit, &one).is_none();
             is_its.then(|| (name.clone(), path.clone(), content.clone()))
         };
-        self.store.records(unit).iter().flat_map(|record| &record.outputs).filter_map(of).collect()
+        let waiting = self.store.waiting(unit);
+        let own = self.store.records(unit).iter().map(|record| &record.outputs);
+        own.chain(&waiting).flatten().filter_map(of).collect()
     }
 
     /// Takes away the files of units that the project does not have any more, for a language whose tools find a file that no
     /// unit makes now. The language says which units these are: for others such a file is a person's result. Only a file goes
     /// that is still as a run of such a unit left it, and that no other unit has as an output. Gives how many went.
     pub fn clear_gone(&mut self, units: &BTreeSet<String>) -> Result<usize> {
-        let of = |unit: &String| self.store.records(unit).iter().flat_map(|record| record.outputs.values());
-        let mut others: Option<HashSet<(&str, &str)>> = None;
         let mut left: Vec<(Below, String)> = Vec::new();
-        for kept in units.iter().flat_map(of) {
-            let Kept::Path(path, content) = kept else { continue };
-            if !matches!(self.world.has(path, content), Ok(true)) {
-                continue;
+        for unit in units {
+            let waiting = self.store.waiting(unit);
+            let own = self.store.records(unit).iter().map(|record| &record.outputs);
+            for kept in own.chain(&waiting).flat_map(BTreeMap::values) {
+                if let Kept::Path(path, content) = kept
+                    && matches!(self.world.has(path, content), Ok(true))
+                {
+                    left.push((path.clone(), content.clone()));
+                }
             }
-            let others = others.get_or_insert_with(|| {
-                let stay = self.store.units().filter(|unit| !units.contains(*unit)).flat_map(of);
-                let paths = stay.filter_map(|kept| match kept {
-                    Kept::Path(path, _) => Some((path.place.as_str(), path.path.as_str())),
+        }
+        if !left.is_empty() {
+            let at = |path: &Below| (path.place.clone(), path.path.clone());
+            let theirs: HashSet<(String, String)> = left.iter().map(|(path, _)| at(path)).collect();
+            let mut stay: HashSet<(String, String)> = HashSet::new();
+            for unit in self.store.units().filter(|unit| !units.contains(*unit)) {
+                let waiting = self.store.waiting(unit);
+                let own = self.store.records(unit).iter().map(|record| &record.outputs);
+                let paths = own.chain(&waiting).flat_map(BTreeMap::values).filter_map(|kept| match kept {
+                    Kept::Path(path, _) => Some(at(path)),
                     Kept::Text(_) => None,
                 });
-                paths.collect()
-            });
-            if !others.contains(&(path.place.as_str(), path.path.as_str())) {
-                left.push((path.clone(), content.clone()));
+                stay.extend(paths.filter(|path| theirs.contains(path)));
             }
+            left.retain(|(path, _)| !stay.contains(&at(path)));
         }
         let mut gone = 0;
         for (path, content) in left {
@@ -2603,6 +2670,7 @@ impl<'a> Engine<'a> {
             self.out.remove(&unit);
             self.settle_with(&unit, outputs.clone());
         }
+        self.note_touched(&unit, &ran.touched);
         let (ended, word) = (ran.ended, ran.word.clone());
         self.ran.insert(unit.clone(), (ran, outputs, used));
         Ok(Heard::Ended { unit, ended, word })

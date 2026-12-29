@@ -1534,13 +1534,13 @@ run_cmd do
 # entries, waits, and writes the mark `done` last; `Used` waits for that mark and only then lists. The edit gives `Give`
 # one more entry.
 #
-# It was written to show the second decision of a kept unit (`Drive::list_again`), and it cannot. As the runner drives it,
-# `Used` is never kept at all: it has to wait for a path that is not there when it begins, or the build from nothing has
-# no one result, and a path that was missing while a unit ran leaves the record as one that may miss something. Built in
-# steps instead (build, a comment in `Used`, build), `Used` is kept where nothing changed, and then the edit keeps it on
-# the listing from before: that is the wrong keep of case 51, which every program of the gate shows, with and without the
-# early start. The second decision is a rule that only the engine's own tests can show, because no Lean plug-in names
-# what compile-time code writes.
+# It was written to show the second decision of a kept unit (`Drive::list_again`), and as the runner drives it, it cannot:
+# `Used` is never kept at all, because it has to wait for a path that is not there when it begins, or the build from
+# nothing has no one result, and a path that was missing while a unit ran leaves the record as one that may miss
+# something. The case `written-beside` of `surroundings.py` shows the second decision instead: there the mark is written
+# once and never again, so that `Used` is kept where nothing changed, and the next edit then keeps it wrongly on the
+# listing from before unless the engine decides it again. The plug-in names what compile-time code wrote
+# (`compile::reads_of`, `Ran::touched`), which is what lets the engine order the two.
 case("lists-a-directory-of-its-own", "made", "compile-time code writes one more entry into a directory that compile-time code of another module lists", """
 == Give
 import Lean.Elab.Command

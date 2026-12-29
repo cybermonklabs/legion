@@ -144,9 +144,9 @@ fn key_of(path: &Path) -> Result<Key> {
     Key::new(&bytes).ok_or_else(|| Error::new(format!("{} has not the 32 bytes of a key", path.display())))
 }
 
-fn open(options: &Options) -> Result<(World, Store)> {
+fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, Store)> {
     let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
-    let store = Store::open(dir)?;
+    let store = how(dir)?;
     for refused in &store.refused {
         eprintln!("not used: {refused}");
     }
@@ -160,7 +160,7 @@ fn open(options: &Options) -> Result<(World, Store)> {
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let _span = profile::Span::new(profile::Class::Open);
-    let (world, store) = open(options)?;
+    let (world, store) = open(options, Store::open_to_run)?;
     let lock = world.lock()?;
     put_back(&world, &store)?;
     Ok((world, store, lock))
@@ -303,7 +303,8 @@ fn check_beside(options: &Options) -> Result<bool> {
         return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
     }
     let (_, _, _lock) = enter(options)?;
-    let (mut open, mut start) = (|| open(options), |world: &World, store: &mut Store| start(options, world, store));
+    let (mut open, mut start) =
+        (|| open(options, Store::open_to_run), |world: &World, store: &mut Store| start(options, world, store));
     let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
     for one in &report.unsaid {
         let (file, changed, one) = (&one.file, one.change.text(), &one.answer);
@@ -349,7 +350,7 @@ fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
     let there = Options { root: root.to_owned(), ..options.clone() };
     let anew = Options { store: Some(store.clone()), ..there.clone() };
     let (world, mut moved_store, _lock) = enter(&there)?;
-    let (new_world, mut new_store) = open(&anew)?;
+    let (new_world, mut new_store) = open(&anew, Store::open_to_run)?;
     let mut plugin = start(&there, &world, &mut moved_store)?;
     let mut new_plugin = start(&anew, &new_world, &mut new_store)?;
     let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker.clone())?;
@@ -416,7 +417,7 @@ fn check(options: &Options) -> Result<bool> {
 }
 
 fn show(options: &Options) -> Result<()> {
-    let (_, store) = open(options)?;
+    let (_, store) = open(options, Store::open)?;
     for record in options.units.iter().flat_map(|unit| store.records(unit)) {
         let (asked, carried) = record.asked_and_carried();
         let facts = |lists: &[Notes]| -> Value {
@@ -494,7 +495,7 @@ fn withdraw(options: &Options) -> Result<()> {
         Withdrawal::Off { .. } => Withdrawal::Off { why: options.why.clone() },
         Withdrawal::On => Withdrawal::On,
     };
-    let (_, store) = open(options)?;
+    let (_, store) = open(options, Store::open)?;
     let withdrawal = match withdrawal {
         Withdrawal::Record { id, why } => {
             let record = store.record(&id).ok_or_else(|| Error::new(format!("the store has no record {id}")))?;
@@ -507,7 +508,7 @@ fn withdraw(options: &Options) -> Result<()> {
 }
 
 fn collect(options: &Options) -> Result<()> {
-    let (_, mut store) = open(options)?;
+    let (_, mut store) = open(options, Store::open)?;
     if options.drop_refused {
         store.drop_refused()?;
     }

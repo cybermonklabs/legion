@@ -112,7 +112,7 @@ fn run(options: Options) -> Result<u8> {
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
     let (lakeside, cache) = (beside("lakeside", "LAKESIDE")?, options.cache.clone());
     let loading = std::thread::spawn(move || load(&lakeside, &root, &cache));
-    let mut store = Store::open(&options.store)?;
+    let mut store = Store::open_to_run(&options.store)?;
     for refused in &store.refused {
         eprintln!("not used: {refused}");
     }
@@ -150,21 +150,9 @@ fn run(options: Options) -> Result<u8> {
     let modules = before.map(|before| Modules::of(&engine, &ends, &before));
     // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
     std::mem::forget(engine);
-    // Lake writes the setup file of a module with each compile, so a build from nothing leaves one for every module.
-    // Outputs that come from the store bring none, and a file of an earlier compile here is of the source that
-    // compiled then. A module that compiled or was kept has the file that belongs to its outputs, so only one that was
-    // put back is written (`compile::write_setup`), and a build where nothing changed writes and reads nothing.
-    let (project, graph) = (plugin.project(), plugin.graph());
-    for (unit, end) in &ends {
-        if !matches!(end, End::Restored(_)) {
-            continue;
-        }
-        if let Some(node) = graph.node(unit)
-            && let Err(why) = leanplug::compile::write_setup(project, graph, node)
-        {
-            eprintln!("leanplug: {unit} has no setup file: {why}");
-        }
-    }
+    // The setup file of a module that was put back is written where its outputs come back (`Plugin::outputs_come_back`
+    // of the plug-in), and not here: a run that is killed between the two would leave outputs without their file, and
+    // the next run, which keeps them, writes none. A build where nothing changed writes and reads no setup file.
     let lines: String = ends.iter().map(|(unit, end)| line(unit, end, "") + "\n").collect();
     std::io::stdout().write_all(lines.as_bytes()).on("what became of each module")?;
     let is_for_toolchain = |end: &&End| match end {
