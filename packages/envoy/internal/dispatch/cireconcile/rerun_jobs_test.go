@@ -793,7 +793,6 @@ func TestALaterRerunSettlesAfterARefusedJobList(t *testing.T) {
 					if listed := h.github.countPath(rerunJobsPath); listed == 0 || listed > 2 {
 						t.Fatalf("GitHub was asked for the run's jobs %d times, want 1, or 2 where the first changed the record", listed)
 					}
-					// The suite completion is delivered now. Its timestamp drives the held head's read deadline.
 					attempt := third(h.ciClock.Now())
 					h.rerunListed(attempt)
 					if row.lostEnd {
