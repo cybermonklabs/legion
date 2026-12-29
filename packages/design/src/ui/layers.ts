@@ -30,6 +30,10 @@ function focused() {
   return active instanceof HTMLElement ? active : null;
 }
 
+export function focusPanelWithin(positioner: Element) {
+  positioner.querySelector<HTMLElement>(PANEL)?.focus({ preventScroll: true });
+}
+
 function openPanels() {
   return [...document.querySelectorAll(PANEL)].filter(
     (panel) => panel.closest("[data-closed]") === null

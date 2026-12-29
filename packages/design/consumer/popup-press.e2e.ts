@@ -185,3 +185,24 @@ for (const [name, key, next, after] of [
     await expect(POPUPS[next].trigger(page)).toBeFocused();
   });
 }
+
+test("a popover that Tab leaves to its trigger closes at either end with the focus on the trigger, and the next Tab goes on from there", async ({
+  page,
+}) => {
+  await load(page, "mouse");
+  const trigger = page.getByRole("button", { name: "Open filters", exact: true });
+  const popup = page.getByRole("dialog", { name: "Filters" });
+  const first = popup.getByRole("button", { name: "Project" });
+  for (const keys of [["Tab", "Tab"], ["Shift+Tab"]]) {
+    await trigger.focus();
+    await trigger.press("Enter");
+    await expect(first).toBeFocused();
+    for (const key of keys) await page.keyboard.press(key);
+    await expect(trigger, keys.join(", ")).toBeFocused();
+    await expect(popup, keys.join(", ")).toHaveCount(0);
+    await nextFrames(page);
+    await expect(trigger, keys.join(", ")).toBeFocused();
+  }
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "After the filters" })).toBeFocused();
+});
