@@ -43,11 +43,19 @@ export async function performAct(
 ): Promise<GraphEntry> {
   const { act: judged } = parseJudgedAct(answer);
   let made = answer.state === "in_progress" ? judged : null;
+  // A resumed plan stays on each row that keeps its act, the newest plan once the act is
+  // planned again, so the next wake still tells a landed write from a person's change.
+  const resumed = answer.state === "in_progress" && answer.sha_expected !== null;
+  const { revision, sha_expected, reverse } = answer;
+  let plan: Partial<GraphEntry> = resumed ? { revision, sha_expected, reverse } : {};
   const record = async (over: Partial<GraphEntry>): Promise<GraphEntry> => {
     const at = deps.now().toISOString();
     const clear = { sha_after: null, sha_expected: null, reverse: null, cause: null };
     const entry = { ...answer, at, revision: item.revision, ...clear, ...over };
     await deps.appendEntry(entry);
+    if (resumed && entry.state === "in_progress" && entry.sha_expected !== null) {
+      plan = { revision: entry.revision, sha_expected: entry.sha_expected, reverse: entry.reverse };
+    }
     return entry;
   };
   // A row that keeps the act keeps the judgement's reason and gives its cause apart; a
@@ -55,7 +63,7 @@ export async function performAct(
   const unfinished = (cause: string) =>
     made === null
       ? record({ state: "retry", verdict: null, act: null, reason: cause })
-      : record({ state: "in_progress", verdict: made.type, act: made, cause });
+      : record({ state: "in_progress", verdict: made.type, act: made, cause, ...plan });
   const parked = (cause: string) =>
     made === null
       ? record({ state: "retry", verdict: null, act: null, reason: cause })
@@ -65,6 +73,7 @@ export async function performAct(
           act: made,
           sha_expected: item.revision,
           cause: `${cause}; ${PARKED}`,
+          ...plan,
         });
   // When the gate holds the write, a verdict nothing was made for is kept as a shadow one
   // on a change to shadow; an intent row already written is replaced by a true row.
@@ -94,23 +103,27 @@ export async function performAct(
   const read = await deps.graph(["read", "--path", item.item]);
   if (read.code !== 0) return unfinished(`graph.ts read exited ${read.code}`);
   const sha = stringField(read.json, "sha256");
-  if (sha !== item.revision) return unfinished("the record changed after it was listed");
-  // A resumed plan: when the record reads its hash, the write landed and the final row was
-  // lost; when it reads neither hash, someone changed it after the write, and no write goes
-  // over that change.
-  if (answer.state === "in_progress" && answer.sha_expected !== null) {
-    const { revision, sha_expected, reverse } = answer;
+  // A resumed plan, before the listed revision: when the record reads its hash, the write
+  // landed and the final row was lost; when it reads neither hash, someone changed it after
+  // the write, and no write goes over that change.
+  if (resumed) {
     if (sha === sha_expected) {
       return record({ state: "final", act: judged, revision, sha_after: sha, reverse });
     }
     if (sha !== revision) {
-      const kept = { revision, sha_expected, reverse, cause: CHANGED };
-      return record({ state: "unknown", act: judged, ...kept });
+      return record({ state: "unknown", act: judged, ...plan, cause: CHANGED });
     }
   }
+  if (sha !== item.revision) return unfinished("the record changed after it was listed");
 
   const calling = () =>
-    rows.ready({ state: "unknown", act: judged, sha_expected: item.revision, cause: CALLED });
+    rows.ready({
+      state: "unknown",
+      act: judged,
+      sha_expected: item.revision,
+      cause: CALLED,
+      ...plan,
+    });
   let act = judged;
   try {
     const project = itemProjectOf(
@@ -131,6 +144,7 @@ export async function performAct(
         act: judged,
         sha_expected: item.revision,
         cause: `${error.message}; nothing was written, so look for the act in Dispatch before settle-unknown judges the item again`,
+        ...plan,
       });
     }
     if (!(error instanceof ActRefused)) throw error;

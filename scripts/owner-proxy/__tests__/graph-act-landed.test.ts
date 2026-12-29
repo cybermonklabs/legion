@@ -67,7 +67,7 @@ test("a link the record already holds ends in a final row and makes no write", a
   expect(ctx.puts).toEqual([]);
 });
 
-test("a resumed plan whose write did not land is planned again, and a write that fails again leaves no plan in its row", async () => {
+test("a resumed plan whose write did not land is planned again, and a write that fails again keeps the new plan in its row", async () => {
   const { ctx, calls, rows, plans, deps } = world({ put: { timedOut: true }, showAfter: RECORD });
   const act = NEW_LINK as GraphAct;
   const old = { sha_expected: "d".repeat(64), reverse: "graph.ts reverse --path q/a.md" };
@@ -83,7 +83,9 @@ test("a resumed plan whose write did not land is planned again, and a write that
   );
   expect(plans).toEqual([sha256Hex(landed.ctx.text(PATH))]);
   expect(rows[0]).toMatchObject({ state: "in_progress", revision: H, sha_expected: plans[0] });
-  expect(last).toMatchObject({ state: "in_progress", act, sha_expected: null, reverse: null });
+  const { sha_expected, reverse } = rows[0] as GraphEntry;
+  expect(reverse).not.toBe(old.reverse);
+  expect(last).toMatchObject({ state: "in_progress", act, revision: H, sha_expected, reverse });
 });
 
 test("write --dry-run answers the hash and the reverse the write then gives, and puts nothing", async () => {
