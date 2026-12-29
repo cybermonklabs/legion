@@ -95,7 +95,7 @@ func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bo
 	w.say("host gets a gap of %s with %d", l, number)
 	key := gapName(l, at)
 	w.judgeGap(l, key, at)
-	place := uint64(1)
+	place := max(1, w.of[l].gapsKnown[at])
 	for _, x := range slices.Concat(w.of[l].open, w.of[l].underWay) {
 		place = max(place, x.place|1)
 	}

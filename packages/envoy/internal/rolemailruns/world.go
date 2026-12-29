@@ -185,7 +185,7 @@ type present struct {
 	worksUntil time.Time
 
 	gapsGiven []uint64
-	gapsKnown []uint64
+	gapsKnown map[uint64]uint64
 	unhanded  map[string]time.Time
 	savedHere []uint64
 
@@ -671,7 +671,7 @@ func (w *world) standing() standing { return standing{w.conn, w.reconnects} }
 
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]time.Time{}, began: map[string]time.Time{}, steppedAt: time.Now()}
+		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]time.Time{}, gapsKnown: map[uint64]uint64{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
 		waits: map[string]bool{}, untaken: map[string]bool{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},

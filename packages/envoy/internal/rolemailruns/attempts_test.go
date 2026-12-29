@@ -199,7 +199,7 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 		{
 			"a new hold brings a gap before the message that came first",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}, {"at": 10, "do": "gap", "role": "b"}, {"at": 20, "do": "break"}]}`, nil,
-			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {10200 * time.Millisecond, readsMail}, {22200 * time.Millisecond, soft.do}, {22400 * time.Millisecond, readsAnew}, {22600 * time.Millisecond, tellsTheGap}, {22700 * time.Millisecond, gives}, {32 * time.Second, gives}},
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {10200 * time.Millisecond, readsAnew}, {22200 * time.Millisecond, soft.do}, {22400 * time.Millisecond, readsAnew}, {22600 * time.Millisecond, tellsTheGap}, {22700 * time.Millisecond, gives}, {32 * time.Second, gives}},
 			[]string{"host answers gap b", "host answers b1: not now", "host gets b1"},
 			"a gap that it put off before has not come again", false,
 		},
@@ -300,6 +300,14 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			[]act{soft, {2200 * time.Millisecond, readsMail}, {5200 * time.Millisecond, soft.do}, {5500 * time.Millisecond, readsAnew}, {5900 * time.Millisecond, gives}, {6200 * time.Millisecond, readsMail}},
 			[]string{"catchup b: page", "it is up again", "fault: page_misses_one", "host gets b2", "catchup b epoch"},
 			"the next page of b's mail is read", false,
+		},
+		{
+			"a page left a message out, and the message comes before a gap that a later page named",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain", "plain"]}, {"at": 5, "do": "gap", "role": "b"}, {"at": 8, "do": "break"}]}`,
+			[]rolemailruns.At{fault("catchup b 1", "page_misses_one")},
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {5200 * time.Millisecond, readsMail}, {5400 * time.Millisecond, tellsTheGap}, {10200 * time.Millisecond, soft.do}, {10500 * time.Millisecond, readsAnew}, {13 * time.Second, gives}},
+			[]string{"fault: page_misses_one", "host gets b2", "host answers gap b", "it is up again", "host gets b1"},
+			"a gap that it put off before has not come again", false,
 		},
 		{
 			"a message was given, and only a later try to give it again fails",
