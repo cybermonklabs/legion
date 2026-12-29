@@ -805,7 +805,7 @@ function issueWriteTargets(
   if (created || closed || titleOrStatus) {
     targets.push({ exact: true, queryKey: ["agents", "issue-picker"] });
   }
-  if (!created && titleOrStatus) {
+  if (!created && (titleOrStatus || moved("rank"))) {
     targets.push(pinnedRow(key));
   }
   if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
@@ -876,6 +876,8 @@ function issueWriteTargets(
 
   if (moved("advances") || moved("status") || moved("parent")) {
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
+  } else if (moved("rank")) {
+    targets.push({ queryKey: ["issues", "advances"] });
   }
 
   if (moved("parent") || moved("blocked_by")) {
@@ -1117,6 +1119,8 @@ function changesSteps(event: DispatchEvent): boolean {
     case "issue.claimed":
     case "issue.closed":
     case "issue.released":
+    case "workflow.report.accepted":
+    case "workflow.task.changed":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);

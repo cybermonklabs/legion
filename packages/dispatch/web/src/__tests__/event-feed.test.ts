@@ -721,6 +721,18 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "steps"],
     spares: ["otherSteps", "summary"],
   },
+  "a board drag refreshes the work lists ordered by rank that hold the issue, and no priority read":
+    {
+      event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
+      refreshes: ["detail", "pinned", "advancesWork", "parkedWork", "noPriorityWork"],
+      spares: ["priorities", "prioritySummary", "summary", "steps"],
+    },
+  "a board drag leaves a Pinned list without the issue alone": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
+    page: { pinned: false },
+    refreshes: ["detail"],
+    spares: ["pinned"],
+  },
   "an assignee change naming nobody leaves an Inbox that lists no row of the issue alone": {
     event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
     page: { inboxHolds: false },
@@ -2540,7 +2552,8 @@ const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
   "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
   "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
-  "workflow.task.changed": ["detail", "labelledProjectList", "log", "projectList"],
+  "workflow.report.accepted": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "workflow.task.changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
   "workflow.task.github_readiness.changed": ["detail", "labelledProjectList", "log", "projectList"],
   "workflow.wait.acknowledged": ["detail", "labelledProjectList", "log", "projectList"],
   "workflow.wait.declared": ["detail", "labelledProjectList", "log", "projectList"],
