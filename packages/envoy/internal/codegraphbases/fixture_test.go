@@ -3,6 +3,7 @@ package codegraphbases
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const fixtureTestRegion = "example"
@@ -50,7 +52,9 @@ func TestPublishFixturePreservesEngineRowAndManifest(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
 			indexName := "v1/" + objectTestRepo + "/repositories/123456789/engines/" + wantEngine.Hash + "/index.json"
-			fake.putJSON(indexName, Index{Engine: wantEngine})
+			fake.putJSON(indexName, Index{Engine: wantEngine, Retired: []RetiredEntry{
+				{Generation: objectTestOtherGeneration, RunSequence: 42, LeftAt: time.Unix(100, 0).UTC()},
+			}})
 			consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
 			engineStore := t.TempDir()
 			sealed := filepath.Join(engineStore, objectTestRepo, "bases", objectTestGeneration)
@@ -66,7 +70,7 @@ func TestPublishFixturePreservesEngineRowAndManifest(t *testing.T) {
 				t.Fatalf("PublishFixture = %+v", result)
 			}
 
-			index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantEngine.Hash)
+			index, indexVersion, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantEngine.Hash)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,6 +79,40 @@ func TestPublishFixturePreservesEngineRowAndManifest(t *testing.T) {
 			}
 			if len(index.Entries) != 1 || index.Entries[0].Generation != objectTestGeneration || index.Entries[0].RepositoryID != objectTestRepositoryID {
 				t.Fatalf("published index entries = %+v, want one entry for %s", index.Entries, objectTestGeneration)
+			}
+			if index.Entries[0].RunSequence != 43 {
+				t.Fatalf("seed sequence = %d, want 43 above retired sequence 42", index.Entries[0].RunSequence)
+			}
+			receiptName := strings.TrimSuffix(indexName, "index.json") + "seed-receipts/" + objectTestGeneration + ".json"
+			receipt, generation, err := readStoreJSON[struct {
+				Generation string `json:"generation"`
+			}](t.Context(), store, objectTestBucket, receiptName)
+			if err != nil || generation <= 0 || receipt.Generation != objectTestGeneration {
+				t.Fatalf("successful fixture publication has no seed receipt for %s: result=%+v version=%d err=%v", objectTestGeneration, receipt, generation, err)
+			}
+			retry, err := consumer.PublishFixture(t.Context(), test.repo, engineStore, objectTestGeneration, test.row)
+			if err != nil || retry.Buckets[fixtureTestRegion] != "skipped" {
+				t.Fatalf("repeated fixture publication = %+v, %v; want skipped", retry, err)
+			}
+			fake.mu.Lock()
+			indexAfterRetry, receiptAfterRetry := fake.live[indexName], fake.live[receiptName]
+			fake.mu.Unlock()
+			if indexAfterRetry != indexVersion || receiptAfterRetry != generation {
+				t.Fatal("repeated fixture publication replaced its index or receipt")
+			}
+
+			serveFixtureObjectList(fake)
+			receiptURI := "gs://" + objectTestBucket + "/" + receiptName
+			receipts, err := store.ReadSeedReceipts(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantEngine.Hash)
+			if err != nil || !maps.Equal(receipts, map[string]string{receiptURI: objectTestGeneration}) {
+				t.Fatalf("seed receipt inventory = %+v, %v; want %s", receipts, err, receiptURI)
+			}
+			fake.mu.Lock()
+			fake.mediaGeneration[receiptName] = generation + 1
+			fake.mu.Unlock()
+			receipts, err = store.ReadSeedReceipts(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantEngine.Hash)
+			if !errors.Is(err, ErrObjectIntegrity) || receipts != nil {
+				t.Fatalf("wrong receipt version yielded inventory %+v, %v", receipts, err)
 			}
 			staging := t.TempDir()
 			if _, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantEngine.Hash, index.Entries[0], staging); err != nil {

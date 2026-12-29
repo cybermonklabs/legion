@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -75,6 +76,24 @@ func (b *codegraphBackend) ReadState(ctx context.Context, chain codegraphsched.C
 		}
 	}
 	return states, errors.Join(errs...)
+}
+
+func (b *codegraphBackend) ReadSeedReceipts(ctx context.Context, chain codegraphsched.Chain) (map[string]string, error) {
+	buckets, err := b.buckets(chain.Source.Test)
+	if err != nil {
+		return nil, err
+	}
+	receipts := make(map[string]string)
+	for _, region := range codegraphRegions {
+		read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+		regional, err := b.store.ReadSeedReceipts(read, buckets[region], chain.Source.Repo, chain.Source.RepositoryID, chain.Engine.Hash)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", region, err)
+		}
+		maps.Copy(receipts, regional)
+	}
+	return receipts, nil
 }
 
 func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, chain codegraphsched.Chain) (codegraphsched.BucketState, error) {

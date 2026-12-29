@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -164,6 +165,18 @@ func bestPredecessor(state [2]BucketState) *Entry {
 	return best
 }
 
+const seedReceiptUnjoined = "seed-receipt-unjoined"
+
+func checkSeedReceiptJoins(receipts map[string]string, state [2]BucketState) error {
+	var errs []error
+	for receipt, generation := range receipts {
+		if !slices.Contains(state[0].Generations, generation) && !slices.Contains(state[1].Generations, generation) {
+			errs = append(errs, fmt.Errorf("%s: %s names generation %s with no listed or retired index entry", seedReceiptUnjoined, receipt, generation))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 	chains, err := readChains(ctx, s.db, `where s.enabled and not s.authorization_only and e.state in ('preparing', 'active') and (not $1 or c.test)
 		and c.due_version > c.covered_version and `+noCurrentBuild, s.testOnly)
@@ -181,6 +194,19 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 		errs = append(errs, readErr)
 		if !state[0].Readable && !state[1].Readable {
 			continue
+		}
+		initializing := snapshot.lastSequence == 0
+		var unjoined error
+		if initializing {
+			if readErr != nil || !state[0].Readable || !state[1].Readable {
+				continue
+			}
+			receipts, err := s.ports.ReadSeedReceipts(ctx, snapshot.Chain)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("read seed receipts for chain %s: %w", snapshot.ID, err))
+				continue
+			}
+			unjoined = checkSeedReceiptJoins(receipts, state)
 		}
 		kind, predecessor := KindFull, ""
 		if entry := bestPredecessor(state); entry != nil {
@@ -203,8 +229,21 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			if err != nil || !chain.accepts(snapshot.request(kind)) || chain.coveredVersion >= snapshot.dueVersion {
 				return err
 			}
-			if chain.lastSequence == 0 && (!state[0].Readable || !state[1].Readable) {
-				return nil
+			if chain.lastSequence == 0 {
+				if !initializing {
+					return nil
+				}
+				if unjoined != nil {
+					_, err := tx.Exec(ctx, `update codegraph_chains set last_error = $3, state = 'failing' where test = $1 and chain_id = $2`,
+						chain.Source.Test, chain.ID, seedReceiptUnjoined)
+					return err
+				}
+				if chain.lastError == seedReceiptUnjoined {
+					if _, err := tx.Exec(ctx, `update codegraph_chains set last_error = '', state = 'ready' where test = $1 and chain_id = $2`,
+						chain.Source.Test, chain.ID); err != nil {
+						return err
+					}
+				}
 			}
 			if held, err := jobHeld(ctx, tx, chain.Source.Test, chain.ID, kind, s.now()); err != nil || held {
 				return err
@@ -239,6 +278,7 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 				request.Test, request.ChainID, snapshot.dueVersion, request.RunSequence)
 			return err
 		})
+		errs = append(errs, unjoined)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("start chain %s: %w", snapshot.ID, err))
 		}
