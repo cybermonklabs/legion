@@ -415,6 +415,7 @@ import {
 } from "../src/typed-shell";
 import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
+import { WRITE_RECEIPT_ENTRY, WriteReceipts } from "../src/write-receipts";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
@@ -619,6 +620,8 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
+
+const WRITE_RECEIPT_TIMEOUT_MS = 10_000;
 
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
@@ -998,6 +1001,7 @@ interface EnvoyExtensionLater {
   typedPictures: TypedPictures;
   cardWake: CardWake;
   unwritten: UnwrittenFrames;
+  writeReceipts: WriteReceipts;
   parentFollowSince: Map<string, number>;
   clearSubagentTopics: () => void;
   undoPendingFollows: () => void;
@@ -1678,6 +1682,8 @@ function installSessionRestore(
       entries,
     });
     later.ledger?.restore(replaySnapshot(entries));
+    later.writeReceipts.restore(entries, vars.sessionID);
+    void later.writeReceipts.flush(vars.sessionID, context.sessionManager);
     later.unwritten.requeueNotices(heldReplayNotices(entries));
     markPicturesShown(shownPictures(vars.sessionID), transcriptPictures(live));
     if (previousSessionID !== vars.sessionID) {
@@ -2088,7 +2094,25 @@ function installMessageTaken(scope: EnvoyExtensionSetup, later: EnvoyExtensionLa
     }
   };
 
-  return { recordTake };
+  const writeReceipts = new WriteReceipts({
+    record: (mark) => {
+      if (transcriptSessionID() !== mark.session_id) {
+        throw new Error("the session that promised the receipt is no longer open");
+      }
+      pi.appendEntry(WRITE_RECEIPT_ENTRY, mark);
+    },
+    send: async (mark) => {
+      const client = await timedDispatchClient(WRITE_RECEIPT_TIMEOUT_MS, () => mark.session_id);
+      if (client === undefined) throw new Error("Dispatch is not configured for this session");
+      await client.recordMessageWritten(mark.message_id, mark.attempt, {
+        actor: { id: mark.session_id, kind: "session" },
+      });
+    },
+    warn: (text, fields) => logger.warn(text, fields),
+  });
+  later.writeReceipts = writeReceipts;
+
+  return { recordTake, writeReceipts };
 }
 
 type MessageTakenPart = ReturnType<typeof installMessageTaken>;
@@ -2282,6 +2306,7 @@ function installPersonTurns(
     typedPictures,
     recordTake,
     unwritten,
+    writeReceipts,
   } = scope;
   const transcriptSessionID: EnvoyExtensionLater["transcriptSessionID"] = (...args) =>
     later.transcriptSessionID(...args);
@@ -2732,6 +2757,9 @@ function installPersonTurns(
       },
       handled: (key) => vars.handledDispatchAttempts.has(key),
       rendered,
+      ...(commandKind(rendered.delivery.body) === undefined && {
+        writeReceipt: "required" as const,
+      }),
       warn: (refusal) => {
         const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
         if (refusal.reason === "handled") {
@@ -2909,6 +2937,9 @@ function installPersonTurns(
         messageID: address.message_id,
       });
       return undefined;
+    }
+    if (accepted.writeReceipt === "pending") {
+      writeReceipts.promised(owner.sessionID, turn.messageId, delivery.attempt);
     }
     const kind = commandKind(turn.body);
     if (kind === undefined) {
@@ -6437,6 +6468,7 @@ function installAgentStream(
       () => context.sessionManager.getBranch?.() ?? []
     );
     if (mayMatchDispatch) await unwritten.written(message);
+    void later.writeReceipts.flush(host, context.sessionManager);
   });
   pi.on("session_compact", async (_event, context) => {
     const session = eventSessionID(context);
@@ -8989,6 +9021,7 @@ function installRunHooks(
     if (lastReply?.stopReason === "aborted") unwritten.runAborted();
     endInjectedUserTurns(vars.sessionID);
     await unwritten.textTurnsEnded();
+    void later.writeReceipts.flush(id, context.sessionManager);
     endRunAnnouncement({ vars, event, id, lastReply });
     const ask = sideTurn(context);
     if (
