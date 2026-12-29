@@ -19,7 +19,13 @@ type typedAddresses struct {
 	openLabels     int
 	bareUnderscore bool
 	openingTildes  map[int]bool
+	openingSigns   map[typedSign]bool
 	found          []typedAddress
+}
+
+type typedSign struct {
+	node   *Node
+	offset int
 }
 
 type typedAddress struct {
@@ -37,7 +43,7 @@ func (a *typedAddresses) reset() {
 	if a == nil {
 		return
 	}
-	*a = typedAddresses{bareUnderscore: a.bareUnderscore, found: a.found[:0]}
+	*a = typedAddresses{bareUnderscore: a.bareUnderscore, openingSigns: a.openingSigns, found: a.found[:0]}
 }
 
 func (a *typedAddresses) shift(after, by int) {
@@ -58,10 +64,10 @@ func holdsBlankOrBreak(written string) bool {
 }
 
 func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten string, escape bool) bool {
-	if HasMark(node, "link") {
-		return escape
-	}
 	typed := r.addresses
+	if HasMark(node, "link") {
+		return escape || typed.openingSigns[typedSign{node, offset}]
+	}
 	if offset == 0 {
 		typed.reader, typed.text, typed.end, typed.scanned = parser.NewContext(), []byte(node.Text), 0, 0
 		typed.openingTildes = tildesThatOpenAPair(typed.text, r.characterBefore(unwritten))
@@ -84,6 +90,7 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 		typed.scanned = typed.end
 	}
 	inside := offset < typed.end
+	escape = escape || !inside && typed.openingSigns[typedSign{node, offset}]
 	if char == '~' && !inside && !escape {
 		escape = typed.openingTildes[offset]
 	}
@@ -145,22 +152,87 @@ func tildesThatOpenAPair(text []byte, previous rune) map[int]bool {
 	return openers
 }
 
+func signsThatOpenAPair(nodes []*Node, label bool) map[typedSign]bool {
+	openers, waiting, marked, openLabels := map[typedSign]bool{}, map[byte][]typedSign{}, map[byte]bool{}, 0
+	for _, node := range nodes {
+		for _, mark := range node.Marks {
+			marked[markDelimiter(mark)] = true
+		}
+	}
+	for index, node := range nodes {
+		link := HasMark(node, "link")
+		if node.Type != "text" || HasMark(node, "inlineCode") || link && !label && literalLength(node.Text) == len(node.Text) {
+			continue
+		}
+		before := byte('!')
+		if len(node.Marks) == 0 && (index == 0 || nodes[index-1].Type == "hardbreak") {
+			before = '\n'
+		}
+		text, reader, previous := []byte(node.Text), parser.NewContext(), rune(before)
+		for start, end := 0, 0; start < len(text); start = end {
+			if start > 0 {
+				before = text[start-1]
+				previous, _ = utf8.DecodeLastRune(text[:start])
+			}
+			sign := text[start]
+			end = start + 1
+			if !link && openLabels == 0 && gfmAtext(sign) {
+				if length, _, _ := literalAddress(text[start:], previous, reader, start); length != 0 {
+					end = start + length
+					continue
+				}
+			}
+			switch {
+			case sign == '[' && !link:
+				openLabels++
+			case sign == ']' && !link:
+				openLabels = max(0, openLabels-1)
+			}
+			if sign != '*' && sign != '_' && sign != '~' {
+				continue
+			}
+			for end < len(text) && text[end] == sign {
+				end++
+			}
+			after := byte('!')
+			if end < len(text) {
+				after = text[end]
+			}
+			if sign != '~' && (isASCIIAlphaNumeric(before) || isASCIIAlphaNumeric(after)) {
+				continue
+			}
+			opens, closes := !isLineWhitespace(after), !isLineWhitespace(before)
+			if closes {
+				for _, opener := range waiting[sign] {
+					openers[opener] = true
+				}
+				waiting[sign] = nil
+			}
+			for at := start; at < end; at++ {
+				if marked[sign] && (opens || closes) {
+					openers[typedSign{node, at}] = true
+				} else if opens {
+					waiting[sign] = append(waiting[sign], typedSign{node, at})
+				}
+			}
+		}
+	}
+	return openers
+}
+
 func (r *renderer) addressTakes(unwritten, next string) bool {
 	at, written := r.addresses.found[len(r.addresses.found)-1].at, r.b.Bytes()
 	word := string(written[min(at, len(written)):]) + unwritten[max(0, at-len(written)):]
 	return literalLength(word+next) > len(word)
 }
 
-func (r *renderer) writeBesideAddresses(nodes []*Node, prefix string, context inlineContext, held delimiterEscapes) {
+func (r *renderer) writeBesideAddresses(nodes []*Node, prefix string, context inlineContext) {
 	from := r.b.Len()
 	addresses, spelling := newTypedAddresses(nodes), runSpelling{tildeBackslash: true}
 	fused := r.writeWithAddresses(addresses, nodes, prefix, context, spelling)
 	written := string(r.b.Bytes()[from:])
 	if !fused && addresses.needALink(written, from) {
-		if held != delimitersAsRuled {
-			spelling.escapes = delimitersAll
-		}
-		linked := &typedAddresses{}
+		linked := &typedAddresses{openingSigns: signsThatOpenAPair(nodes, false)}
 		r.b.Truncate(from)
 		r.writeWithAddresses(linked, nodes, prefix, context, spelling)
 		if r.linkAddressesThatTakeAnEscape(linked, from, context.tableCell) {
@@ -222,7 +294,10 @@ func (r *renderer) linkAddressesThatTakeAnEscape(addresses *typedAddresses, from
 			r.b.WriteByte('\\')
 		}
 		at := r.b.Len()
-		r.writeInlineNodes([]*Node{address.link}, "", inlineContext{tableCell: tableCell}, runSpelling{angleURLs: true, escapes: delimitersAll})
+		label := []*Node{address.link}
+		r.addresses = &typedAddresses{openingSigns: signsThatOpenAPair(label, true)}
+		r.writeInlineNodes(label, "", inlineContext{tableCell: tableCell}, runSpelling{angleURLs: true})
+		r.addresses = nil
 		if link := string(r.b.Bytes()[at:]); strings.HasPrefix(link, "[") && strings.HasSuffix(written[:start], "!") {
 			r.b.Truncate(at - len("!"))
 			r.b.WriteString(escaped('!') + link)
