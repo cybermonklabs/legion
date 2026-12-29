@@ -17,6 +17,9 @@ function titleLine(text: string): string {
   return text.replace(/\s*\n\s*/gu, " ");
 }
 
+const EDITOR_FILLS_BOX =
+  "[&_textarea]:-inset-x-[5px] [&_textarea]:-inset-y-px [&_textarea]:h-[calc(100%+2px)] [&_textarea]:w-[calc(100%+10px)] [&_textarea]:px-[5px] [&_textarea]:py-px";
+
 export function IssueTitleRow({
   drafts,
   isClosed,
@@ -147,13 +150,7 @@ export function IssueTitleRow({
         />
       )}
       {editing ? (
-        // biome-ignore lint/a11y/noStaticElementInteractions: a press on the frame's own edge must leave the focus in the text area, whose blur ends the edit.
-        <div
-          className={`${box} ${borderTransparent} ${focusWithinBorder}`}
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) event.preventDefault();
-          }}
-        >
+        <div className={`${box} ${borderTransparent} ${focusWithinBorder} ${EDITOR_FILLS_BOX}`}>
           <InlineTextarea
             aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
             disabled={isClosed}

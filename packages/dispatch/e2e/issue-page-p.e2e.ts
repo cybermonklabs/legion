@@ -1060,6 +1060,32 @@ test("the press that ends a title edit reaches the control under it @phone", asy
   });
 });
 
+test("a press at a side edge of the title's open editor moves the caret to that end of the line", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    const heading = issueHeader(page).getByRole("heading", { level: 1 });
+    const title = await heading.innerText();
+    const frame = await heading.boundingBox();
+    if (frame === null) throw new Error("the title is not drawn");
+    const middle = frame.y + frame.height / 2;
+
+    await editTitleButton(page).click();
+    const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
+    await expect(editor).toBeFocused();
+    const caret = () => editor.evaluate((box: HTMLTextAreaElement) => box.selectionStart);
+    await page.keyboard.press("Home");
+    await expect.poll(caret).toBe(0);
+    await page.mouse.click(frame.x + frame.width - 2, middle);
+    await expect.poll(caret, "the press at the right edge left the caret").toBe(title.length);
+    await page.mouse.click(frame.x + 2, middle);
+    await expect.poll(caret, "the press at the left edge left the caret").toBe(0);
+    await expect(editor, "a press at the edge took the focus").toBeFocused();
+  });
+});
+
 // SLOW(>=2s): 6.5 s (one worker on the two CPUs of an issue pod, at 16b96e0b): two loads, a
 // If this test fails because it is brittle, delete it.
 test("the title is clamped again after a key ends an edit whose words the reader dragged", async ({
