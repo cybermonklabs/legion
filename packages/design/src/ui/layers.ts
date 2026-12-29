@@ -1,4 +1,11 @@
-import { createContext, type KeyboardEvent, type RefObject, useContext, useRef } from "react";
+import {
+  createContext,
+  type FocusEvent,
+  type KeyboardEvent,
+  type RefObject,
+  useContext,
+  useRef,
+} from "react";
 
 export type PortalContainer = HTMLElement | ShadowRoot | RefObject<HTMLElement | ShadowRoot | null>;
 
@@ -36,6 +43,14 @@ export function panelWithin(positioner: Element) {
 
 export function isFocusGuard(element: Element) {
   return element.hasAttribute("data-base-ui-focus-guard");
+}
+
+export function goOnPastStuckGuard({ currentTarget, target }: FocusEvent<HTMLElement>) {
+  if (!isFocusGuard(target) || document.activeElement !== target) return;
+  const portal = currentTarget.parentElement?.id;
+  const place = portal && document.querySelector(`[aria-owns="${CSS.escape(portal)}"]`);
+  const next = place ? place.nextElementSibling : null;
+  if (next instanceof HTMLElement && isFocusGuard(next)) next.focus();
 }
 
 function openPanels() {

@@ -35,6 +35,23 @@ function Anchored() {
   );
 }
 
+function Usage() {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <span>
+      <Button aria-expanded={open} onClick={() => setOpen(!open)} ref={anchor}>
+        Usage
+      </Button>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverPopup aria-label="Usage panel" align="start" anchor={anchor} keepFocus>
+          Half of the window is in use.
+        </PopoverPopup>
+      </Popover>
+    </span>
+  );
+}
+
 export function Page() {
   return (
     <div className="flex max-w-md flex-col items-start gap-6 text-sm">
@@ -59,6 +76,8 @@ export function Page() {
           <Choices />
         </PopoverPopup>
       </Popover>
+      <Usage />
+      <Button>After the usage</Button>
       <section aria-label="Box" className="h-64 w-full overflow-y-auto border border-border">
         <div className="h-40" />
         <Anchored />
