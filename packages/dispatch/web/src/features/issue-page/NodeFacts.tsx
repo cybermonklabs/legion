@@ -7,7 +7,7 @@ import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { DispatchPicture } from "../refs/DispatchPicture";
 import { parseNodeReference } from "../refs/routes";
 import type { NodeFact } from "./issue-tree";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, nodeFactLabel } from "./page-words";
 import { useOutOfTabOrder } from "./RowText";
 
@@ -78,7 +78,7 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
 function Command({ command, tabStops }: { command: string; tabStops: boolean }): ReactNode {
   const { copy, status } = useCopyFeedback();
   return (
-    <span className="flex min-w-0 items-start gap-1">
+    <span className={`flex min-w-0 items-start gap-1 ${pressLine}`}>
       <code
         className={`min-w-0 flex-1 rounded px-1 font-mono break-all whitespace-pre-wrap ${pageMarkBg} ${pageMutedText}`}
         data-node-command=""

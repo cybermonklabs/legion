@@ -45,7 +45,7 @@ import type {
 import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { useOutlineWriter } from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";
@@ -573,7 +573,7 @@ function Turn({
         )}
       </div>
       {writer === undefined || threads || turn.deleted !== null ? null : (
-        <p>
+        <p className={pressLine}>
           <PaletteScope name="page">
             <Button
               data-history-reply={turn.id}

@@ -24,7 +24,7 @@ import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";
 import { type HandoffBodyLoader, handoffBodyQuery } from "./handoff-body-loader";
 import { handoffRows, jsonText } from "./handoff-rows";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, sentenceCase } from "./page-words";
 
 const handoffBox = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs ${pageMarkBg} ${pageMutedText}`;
@@ -105,15 +105,17 @@ export function HistoryHandoff({
   return (
     <span className="min-w-0 basis-full" ref={place}>
       <PaletteScope name="page">
-        <Button
-          aria-controls={expanded ? fieldsId : undefined}
-          aria-expanded={expanded}
-          onClick={() => onFold(expanded)}
-          variant="link"
-          {...pageChrome}
-        >
-          {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
-        </Button>
+        <span className={pressLine}>
+          <Button
+            aria-controls={expanded ? fieldsId : undefined}
+            aria-expanded={expanded}
+            onClick={() => onFold(expanded)}
+            variant="link"
+            {...pageChrome}
+          >
+            {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
+          </Button>
+        </span>
       </PaletteScope>
       {expanded ? <HandoffFields handoffId={handoffId} id={fieldsId} loader={loader} /> : null}
     </span>
