@@ -74,6 +74,14 @@ func checkCommandHelp(t *testing.T, asked string, fs *flag.FlagSet, stdout strin
 	})
 }
 
+func TestReadLimitsVerdictExitsTwoWithoutAVerdict(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code, _ := runLoadgen([]string{"read-limits-verdict"}, &stdout, &stderr); code != 2 || stderr.Len() != 0 {
+		t.Errorf("loadgen read-limits-verdict with no inputs: exit %d, stderr %q; want its own exit 2 and no second message", code, &stderr)
+	}
+}
+
 func TestAMissingOrUnknownLoadgenCommandPrintsTheUsageOnStderr(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{nil, {"no-such-command"}} {

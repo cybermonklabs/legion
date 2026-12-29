@@ -45,6 +45,14 @@ func init() {
 			run:         runSeedRefs,
 		},
 		{
+			name:     "seed-asks",
+			synopsis: "(-census FILE [-plan-only [-require-references]] | -verify) [flags]",
+			description: "add census-sized asks, threads and inbound references to that seed, or verify\n" +
+				"them through Dispatch's reads; writes seed-ask-ids.json and seed-readers.txt",
+			detail: seedAsksHelp,
+			run:    runSeedAsks,
+		},
+		{
 			name:     "seed-polls",
 			synopsis: "[flags]",
 			description: "add the polls run's fixtures to that seed (question blocks, copies, reply chains,\n" +
@@ -126,6 +134,21 @@ func init() {
 			synopsis:    "[flags]",
 			description: "write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)",
 			run:         runRefsFetch,
+		},
+		{
+			name:        "refs-census",
+			synopsis:    refsCensusSynopsis,
+			description: "measure ordinary and largest inbound references through Dispatch's API",
+			detail:      refsCensusHelp,
+			run:         runRefsCensus,
+		},
+		{
+			name: "read-limits-verdict",
+			synopsis: "-summary FILE -latency FILE -mix FILE -readers FILE -routes-v1 FILE -routes-v2 FILE " +
+				"[-subscribers judged|reported]",
+			description: "check delivered request counts and server latency against the read limits",
+			detail:      readLimitsVerdictHelp,
+			run:         func(args []string) error { return runReadLimitsVerdict(args, os.Stdout, os.Stderr) },
 		},
 		{
 			name:        "run",
@@ -262,9 +285,12 @@ func init() {
 		{
 			name:     "server-latency",
 			synopsis: "[flags]",
-			description: "the server's time per route from a step's dispatch.log request lines (count,\n" +
-				"p50, p95, p99, max, 5xx, mean db_ms) and a verdict per route; exit 1 on a fail",
-			run: runServerLatency,
+			description: "the server's time per route from a step's dispatch.log request lines, in a time\n" +
+				"window or of the requests of its window-requests.txt (count, p50, p95, p99, max,\n" +
+				"5xx, mean db_ms, and 429 with the latter) and a verdict per route; exit 1 on a\n" +
+				"fail or no verdict",
+			detail: serverLatencyHelp,
+			run:    runServerLatency,
 		},
 		{
 			name:        "codepaths",
@@ -283,6 +309,13 @@ func init() {
 			synopsis:    "[flags]",
 			description: "the backlog and duplicate report of one restart run (restart-step.sh)",
 			run:         runRestartReport,
+		},
+		{
+			name:        "listener-census",
+			synopsis:    "-listener URL -token-file FILE -out FILE [-reads 12] [-every 5m]",
+			description: "read a listener's sessions and interests repeatedly; writes counts as JSON",
+			detail:      listenerCensusHelp,
+			run:         runListenerCensus,
 		},
 		{
 			name:     "route-cost",
@@ -425,6 +458,7 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	err := cmd.run(args[1:])
 	var help commandHelp
 	var exit flagExitError
+	var status commandExit
 	switch {
 	case err == nil:
 		return 0, nil
@@ -434,6 +468,8 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 		return 0, help.flags
 	case errors.As(err, &exit):
 		return 2, nil
+	case errors.As(err, &status):
+		return int(status), nil
 	}
 	fmt.Fprintf(stderr, "loadgen %s: %v\n", cmd.name, err)
 	return 1, nil
@@ -496,6 +532,10 @@ func (commandHelp) Error() string { return flag.ErrHelp.Error() }
 func (commandHelp) Unwrap() error { return flag.ErrHelp }
 
 type flagExitError struct{ error }
+
+type commandExit int
+
+func (c commandExit) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
 
 func parseCommandFlags(fs *flag.FlagSet, args []string) error {
 	handling, usage := fs.ErrorHandling(), fs.Usage

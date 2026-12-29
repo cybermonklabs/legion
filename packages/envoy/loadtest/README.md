@@ -12,10 +12,11 @@ Never point a command of this package at production or at a pod's live listener:
 | [The series](#the-series) | Six steps from 0.25x to 10x, each from a fresh reset. | `run-series.sh` |
 | [The listener restart](#restarts) | A step whose listener is killed in the middle of its window. | `restart-step.sh` |
 | [The polls run](#the-polls-run) | Dispatch's two polls at ten times production's mean rates, at a base and a head commit. | `polls-limits.sh` |
+| [The read-limits run](#the-read-limits-run) | The ask, Inbox, comment-thread and references reads at one commit, each route judged on the read limits. | `read-limits.sh` |
 | [Replay](#replay) | A project's real write log, re-sent on a restored copy of that project. | `run-step.sh --replay` |
 | [Cluster copy](#cluster-copy) | The series, an hour, the replay and the open-documents drive on a full-size copy in a Kubernetes namespace. | `cluster/cluster.sh` |
 | [VM deployment](#vm-deployment) | The spec loop's load on virtual machines and a Cloud SQL instance of their own. | `vm/vm.sh` |
-| [Jobs](#steps-in-a-kubernetes-job) | The read-limit run and the issue list's checks in a Kubernetes Job. | `job/` |
+| [Jobs](#steps-in-a-kubernetes-job) | The agents lists' read limits and the issue list's checks in a Kubernetes Job. | `job/` |
 
 This guide says what each part is for, how the parts fit together and how to read what they write.
 Each command and flag is described by its own help ([Command help](#command-help)).
@@ -33,10 +34,13 @@ Each command and flag is described by its own help ([Command help](#command-help
 
 - A native PostgreSQL 18 installation with `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore` in one bin directory, whose extension directory supplies `vector`, contrib `btree_gin`, and `pg_textsearch` at default version 1.5.1.
   The default is `/usr/lib/postgresql/18/bin`, as in the worker image (`packages/daemon/docker/worker.Dockerfile`).
-  `setup` checks the extensions through that installation's own `pg_config`; the harness installs and changes none of these files, and needs no Docker, Python or `uv`.
+  `setup` checks the extensions through that installation's own `pg_config`; the local stack installs and changes none of these files, and needs no Docker, Python or `uv`.
+  The read-limits run needs contrib `pg_stat_statements` there too, and GNU `dd` with `iflag=nocache`.
 
 - `jq`, `curl` and `flock`; `taskset` when a CPU list is set; GNU `find` 4.9 or later.
   Without `git`, the build commit is recorded as `unknown`.
+
+- `python3` 3.9 or later for `cluster.sh up --stored-order-source` and for `cluster.test.sh`'s `stored-order-overlays` part.
 
 - Disk under `LOADTEST_ROOT` for the binaries, the Postgres data (the seed template and each step's copy of it) and the step directories.
   The `--corpus dispatch-seed` seed is about 15 GB and is held twice while a step runs, so that root needs about 40 GB.
@@ -65,7 +69,9 @@ Never copy a PostgreSQL 16 data directory, or its seed and replay records, into 
 | `LOADTEST_SERVER_CPUS`, `LOADTEST_GENERATOR_CPUS` | The CPU lists of the stack and of `loadgen`, as `taskset -c` reads them; the generator's may be `auto`. |
 | `LOADTEST_MAX_BUSY_BEFORE`, `LOADTEST_QUIET_WAIT` | The busiest the machine may be for a step to start (default `0.10`; `1` lets every reading through), and the seconds a step waits for it (default `900`). |
 | `LOADTEST_NO_RESUME` | `1` leaves the resume point out of every session's registration. |
-| `LOADTEST_ISSUE_LIST_PROFILE` | `tenfold` seeds the issue list's corpus at ten times the data. |
+| `LOADTEST_ISSUE_LIST_PROFILE` | `tenfold` seeds the issue list's corpus at ten times the data, `tenth` at a tenth, to try the harness. |
+| `LOADTEST_PG_STAT_STATEMENTS` | `1` has `setup` and `start` require `pg_stat_statements`, and `start` preload it, for `stack.sh pg-statements`. |
+| `LOADTEST_LISTENER_CENSUS` | The default of `loadgen run -listener-census` under `stack.sh loadgen`. |
 | `LOADTEST_REPLAY_ISSUE`, `DISPATCH_URL`, `DISPATCH_TOKEN_FILE` | The replay's inputs ([Replay](#replay)). |
 
 Every process listens on `127.0.0.1`.
@@ -115,6 +121,8 @@ Options add to it:
 
 - `--polls` adds the polls run's fixtures (`loadgen seed-polls`).
 
+- `--asks-census FILE` adds the asks, threads and inbound references that a counts-only census such as [asks-census-2026-12-03.json](asks-census-2026-12-03.json) gives (`loadgen seed-asks`); another census needs `--force`.
+
 - `--min-events N` clones comment events until the event log holds N rows; a stale socket needs 12,601.
 
 `seed` asks the built `loadgen` for the commands a corpus needs before it drops anything, so the old seed stays when it cannot finish.
@@ -150,7 +158,7 @@ Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this chec
 `stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
 
 Dispatch no longer runs ten one-time fills of earlier releases.
-A build that does not descend from `fd07553d` still runs them, so it needs a seed of its own; on a newer seed it would run them inside the window.
+A build that does not descend from `fd07553d` still runs them, so it needs a seed of its own; on the seed of a build that has dropped the fills' tables it cannot start, and on another newer seed it would run them inside the window.
 The stack, the cluster copy and the VM deployment refuse a seed that lacks a retired fill's creating migration that the build holds, and a build that lacks a migration the seed holds.
 Nothing checks that an older build's fills ended on its own seed: run the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed` first; it must answer `0`.
 On another answer, run that Dispatch on the template itself: after `stack.sh reset`, run `stack.sh stop dispatch`, set `dispatch_db` to `dispatch_seed` in `stack.json`, and run `stack.sh start-dispatch`; once the query answers `0`, stop Dispatch again before the steps.
@@ -187,7 +195,7 @@ packages/envoy/loadtest/run-step.sh <name> --events <writes/s> --sessions <n> --
 packages/envoy/loadtest/run-step.sh step-1x --events 4 --sessions 400 --requests 60
 ```
 
-The name holds letters, digits, `.`, `_` and `-`; to run a name again, remove its step directory.
+The name holds at most 184 letters, digits, `.`, `_` and `-`; to run a name again, remove its step directory.
 `run-step.sh --help` gives every flag.
 A step runs, under the root's run lock:
 
@@ -199,9 +207,9 @@ A step runs, under the root's run lock:
 
 4. The quiet-box gate, then `stack.sh reset`.
 
-5. A `--before-window` script, then `loadgen probe` under `--probe`.
+5. A `--preflight` command and a `--before-window` script, then `loadgen probe` under `--probe`.
 
-6. `loadgen run`, which writes the step's files.
+6. `loadgen run`, which runs a `--before-generators` command once its sessions are set up, and writes the step's files.
 
 7. Dispatch stops; the rest of the stack runs until `stack.sh stop`.
 
@@ -232,13 +240,16 @@ A `--schedule` varies the load over the window; the recovery after its last drop
 A route-mix file holds one route a line; blank and `#` lines are skipped:
 
 ```text
-<weight> <caller> <person|person:<login>|agent|token> GET <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]] [group=<n>]
-<weight> <caller> <person|person:<login>|agent|token> GET-IF <path template> [group=<n>]
+<weight> <caller> <person|person:<login>|agent|token> GET <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances] [whole]] [group=<n>|readers=<n>]
+<weight> <caller> <person|person:<login>|agent|token> GET-IF <path template> [trees] [group=<n>]
 ```
 
 Weights are relative.
-`person` sends one of `person-0` to `person-6` in the identity header, `person:<login>` that one person, `agent` the stack's bearer, and `token` one of those people's agent tokens from `tokens.json`.
+`person` sends one of the `--readers` logins (`person-0` to `person-6` by default) in the identity header, `person:<login>` that one person, `agent` the stack's bearer, and `token` one of `person-0` to `person-6`'s agent tokens from `tokens.json`.
 A line with an encoding is a form of the issue list, read to its last byte by a client of its own; `group=<n>` runs a line in its group's turn alone.
+`trees` asks for display trees (`Dispatch-Trees: 1`).
+`whole`, on a form of `GET /api/v1/issues`, checks each body's keys and count, and has the mix take its lines in turn, not at random; with `readers=<n>` and weight 0, n slow readers send the line through the window's last 5 minutes, at 1 MB a second each.
+The ask, comment, document and reference placeholders need a seed made with `--asks-census`.
 `GET-IF` sends the reader's last ETag, and its 304s are answers; the validators are primed before the load, unmeasured.
 `loadgen issue-list-forms` prints each line as the client renders it.
 
@@ -249,7 +260,8 @@ A line with an encoding is a form of the issue list, read to its last byte by a 
 | [routes-spec-loop-2026-11-03.txt](routes-spec-loop-2026-11-03.txt), [the sensitivity mix](routes-spec-loop-sensitivity-2026-11-07.txt) | The spec loop's driver reads, and the same with its meaning searches served by a cheaper route. |
 | [routes-polls.txt](routes-polls.txt) | The two polls. |
 | [routes-INFRA-7293.txt](routes-INFRA-7293.txt) | Every route of the read limits. |
-| [routes-INFRA-7548.txt](routes-INFRA-7548.txt), [v2 tenfold](routes-INFRA-7548-v2-tenfold.txt), [priority gate](routes-INFRA-7548-v2-priority-gate.txt) | The issue list's forms, its `/api/v2` forms at ten times the data with [their counts](routes-INFRA-7548-v2-tenfold.counts.sql), and the query-plan gate's forms. |
+| [routes-read-limits.txt](routes-read-limits.txt) | The read-limits run. |
+| [routes-INFRA-7548.txt](routes-INFRA-7548.txt), [v1 tenfold](routes-INFRA-7548-v1-tenfold.txt), [v2 tenfold](routes-INFRA-7548-v2-tenfold.txt), [priority gate](routes-INFRA-7548-v2-priority-gate.txt) | The issue list's forms, its `/api/v1` and `/api/v2` forms at ten times the data with their counts ([v1](routes-INFRA-7548-v1-tenfold.counts.sql), [v2](routes-INFRA-7548-v2-tenfold.counts.sql)), and the query-plan gate's forms. |
 
 A file whose weights are rates names their sum in its header: give that sum as `--requests`.
 
@@ -327,13 +339,22 @@ The negative control runs the head with its change uncommitted, and passes where
 A set-aside polls step runs once more.
 `LOADTEST_POLLS_DURATION` and `LOADTEST_WRITES_DURATION` set the steps' windows, `LOADTEST_REUSE_SEED=1` takes the kept seed, and `polls-limits.sh --help` lists its steps, files and verdicts.
 
+### The read-limits run
+
+`read-limits.sh <commit>` builds Dispatch at that commit, seeds the asks census, and runs one read-only 30-minute step of [routes-read-limits.txt](routes-read-limits.txt) from a cold page cache, while the listener holds the sessions of [listener-census-2026-12-03.json](listener-census-2026-12-03.json).
+Each route runs at ten times its rate on the baseline day, or at 1 read a second where that gives fewer than 1,000 requests in 30 minutes.
+Give each commit a `LOADTEST_ROOT` of its own.
+`loadgen server-latency --window` reduces the request lines of the requests the step sent; `loadgen read-limits-verdict` checks that the load was delivered and judges each route, and `verdict.md` ends with the verdict.
+`loadgen refs-census` and `loadgen listener-census` take a new census from a running Dispatch and listener, by counts alone.
+
 ### Reading the server's time
 
-- `loadgen server-latency` reduces Dispatch's request lines by route and judges each at p95 ≤ 300 ms, p99 ≤ 1,000 ms and at most one 5xx in 1,000; with `summary.json` it holds each listed route's 200s to its schedule.
+- `loadgen server-latency` reduces Dispatch's request lines by route and judges each at p95 ≤ 300 ms, p99 ≤ 1,000 ms and at most one 5xx in 1,000; with `summary.json` it holds each listed route's 200s to its schedule, and with `window-requests.txt` it reads the step's own requests alone and counts a 429 as an error.
 
 - `loadgen route-cost` writes `route-cost.json`, the server's p95 and status counts of seven reads over the requests that started in the window; a row with no request is missing, never a pass ([fixtures](testdata/route-cost/README.md)).
 
 - `loadgen accesslog` reports each route against what the generator offered; `-judge` holds each to p95 ≤ 300 ms, p99 ≤ 1,000 ms, one 5xx in 1,000 and 95% of its offer completed, and fails a route that served nothing or refused a request.
+  `-v1-forms` judges a mix of `whole` lines rule by rule.
 
 ### The probe and the roster front
 
@@ -349,7 +370,7 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
 - `job/lists-job.yaml` runs `job/lists-run.sh`: the ten-times corpus, the roster front at 22,890 sessions, a probed step of [routes-INFRA-7293.txt](routes-INFRA-7293.txt), and `loadgen accesslog -judge`.
   It exits 0 when every route meets the limits, 3 when one does not, 4 when the harness failed.
 
-- `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script, and `job/v1-evidence-build.sh` builds a source tree with a fixed clock for the `v1-same` mode's evidence.
+- `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script, and `job/v1-evidence-build.sh` builds a source tree with a fixed clock for the `v1-same` mode's evidence.
 
 The submitter fills the manifests' placeholders at render, the image and the bucket among them, which never go in this public repository.
 
@@ -363,6 +384,7 @@ A step writes `$LOADTEST_ROOT/runs/<name>/`:
 | `meta.json` | Mode 600: the arguments without credentials, the window, the builds, `GOMAXPROCS`, the CPU lists and quota, the quiet-box readings. |
 | `run.log` | The configuration, the guard, the window, failures, and each sampler's first failed reads. |
 | `samples.json` | 5 s samples of each process's CPU and memory, Postgres connections, goroutines, pool waiters and metrics. |
+| `window-requests.txt` | Each read sent in the window by the sequence number that its user agent, `loadgen/1 <step> <number> [<tag>]`, carries into Dispatch's request line. |
 | `arrivals.json`, `accept-backlog.json` | What the generators scheduled and sent each second, and the accept queue. |
 | `cpu.pprof`, `heap.pprof`, `heap.txt`, `goroutines.txt` | Dispatch's CPU over the window, and its heap and goroutines after it, so their cost falls outside the window. |
 | `dispatch.log`, `listener.log`, `nats.log` | The step's logs. |
@@ -383,7 +405,7 @@ Each table of `TABLES.md` has a row per step; "cores" are CPU-seconds a second; 
 | Generator pacing and accept backlog | What the generators sent against their schedule, and the accept queue. |
 | Write latency by kind | Each kind's latency from arrival to the end of its answer. |
 | Resources | Each process's cores and memory, connections, pool waiters and the pod's throttling. |
-| Pools and admission | Dispatch's pool metrics, empty for a Dispatch that serves `/metrics` on its HTTP port rather than `LOADTEST_METRICS_PORT`. |
+| Pools and admission | Dispatch's pool metrics, empty on the local stack for a Dispatch that serves `/metrics` on its HTTP port rather than `LOADTEST_METRICS_PORT`. |
 | Session delivery, listener and NATS | Consumers, relay frames and duplicates. |
 | Commit-order lock | Dispatch's advisory lock that orders event commits: held and waited on. |
 | Delivery from sending, and live socket frames | Delivery from the client's send, and the dashboard streams' frames. |
@@ -422,6 +444,7 @@ To make a seed that a current build takes:
 1. On a separate stack with a Dispatch from before the ten creating migrations, run `replay-get` with the default manifest.
 
 2. Migrate a disposable restored copy with `legion-envoy-v45.3.0`, or a later release that still runs the fills, until the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers 0.
+   Start a current build on it only then: that build drops the fills' tables, and no release can finish a fill after that.
    On the 2026-10-26 dump, migration `20261111210103_projects_default_assignee_not_null` first needs `update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null;` after migration `0116_project_default_assignee`.
 
 3. Move an id map held as `loadtest.replay_ids` and `loadtest.replay_anchors` into `public` as `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`.
@@ -449,7 +472,7 @@ The copy takes no production credential, and no credential is an argument of a p
 
 - Quota: at the 16-vCPU tier the copy requests about 47 CPUs, 121Gi, 9 pods, 8 Services and four claims; the open-documents Job adds 4 CPUs and 8Gi.
 
-- On the worker: `kubectl`, `jq`, `curl`, `gh` that reads the deployment repository, `go`, `git`, `setsid`, `timeout`, `tar`, `gzip`, `base64`, `sha256sum`, `uv`, and `dispatch` for uploads.
+- On the worker: `kubectl`, `jq`, `curl`, `gh` that reads the deployment repository, `go`, `git`, `python3` 3.9 or later for `up --stored-order-source`, `setsid`, `timeout`, `tar`, `gzip`, `base64`, `sha256sum`, `uv`, and `dispatch` for uploads.
 
 - An image of the Dispatch commit (`ghcr.io/cybermonklabs/legion/envoy:<full sha>` or `envoy:test-<full sha>`); `gh workflow run release.yaml --ref main -f source_commit=<full sha>` publishes one.
 
@@ -566,7 +589,7 @@ From `packages/envoy`:
 | `loadgen` | `go run ./loadtest --help` lists every command; `go run ./loadtest <command> --help` describes one. After `stack.sh setup`: `loadtest/stack.sh loadgen <command> --help`. |
 | `browsertype` | `go run ./loadtest/browsertype --help`: peers typing into documents over their rooms. |
 | `cmd/webhook-corpus` | `go run ./loadtest/cmd/webhook-corpus --help`, `mix --help`, `scan --help`; [its README](cmd/webhook-corpus/README.md) gives its inputs. |
-| `stack.sh`, `run-step.sh`, `run-series.sh`, `restart-step.sh`, `polls-limits.sh`, `polls-check.sh`, `replay.sh` | `loadtest/<script> --help` |
+| `stack.sh`, `run-step.sh`, `run-series.sh`, `restart-step.sh`, `read-limits.sh`, `polls-limits.sh`, `polls-check.sh`, `replay.sh` | `loadtest/<script> --help` |
 | `cluster/cluster.sh`, `cluster/render-nats.sh`, `vm/vm.sh`, `vm/sample.sh` | `loadtest/<path> --help` |
 | `job/lists-run.sh`, `job/issue-list-run.sh`, `job/v2-tenfold-start-state.sh`, `job/v1-evidence-build.sh` | `loadtest/<path> --help` |
 | [common.sh](common.sh) | None: a library the scripts source. |
@@ -585,5 +608,6 @@ bash loadtest/vm/vm.test.sh <part>
 ```
 
 The shell tests fake `kubectl`, `gh`, `ssh`, `docker`, Postgres, NATS and the rest, and need no cluster, machine or network; each part runs alone.
+Of `cluster.test.sh`'s parts, `render` uses the real `helm`, `module-archives` the real `git` and `go`, and `stored-order-overlays` those two and `python3`; `stack.test.sh`'s `nats-module` case uses the real `go`.
 The Postgres tests take a database of the server `DISPATCH_TEST_DATABASE_URL` names and skip without it; Bazel's `loadtest_postgres_test` sets `LOADTEST_PG_TESTS=required`, so they fail instead.
 `help_test.go` holds every `loadgen` command to a help that describes it and each of its flags.
