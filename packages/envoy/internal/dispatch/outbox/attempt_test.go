@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,12 +27,16 @@ type countingPublisher struct {
 	fail       error
 	failTopics map[string]error
 	topics     []string
+	published  func(topic string)
 }
 
 func (p *countingPublisher) Publish(item contracts.Envelope) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.topics = append(p.topics, item.Topic)
+	if p.published != nil {
+		p.published(item.Topic)
+	}
 	if err, ok := p.failTopics[item.Topic]; ok {
 		return err
 	}
@@ -110,8 +115,16 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	event := seedRoutedCommentReply(t, database, broker)
+	route := "role:reviewer"
+	seedIssue(t, database, "T-1", &route)
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "TT.victim"})
+	root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: "reply", IssueKey: new("T-1"), Body: "Reviewed", ReplyTo: &root,
+		}},
+	})
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_destination() returns trigger language plpgsql as $$
 		begin raise exception 'recording destinations is failing'; end $$;
@@ -220,6 +233,44 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	}
 }
 
+// A former holder's late record adds no recipient row to an event another holder has published
+// (recordBatch): the current holder publishes the event with one lookup-path row, then the former
+// holder records outcomes of the same event that carry others - one that reached every
+// destination, as a send the former holder made before it lost the hold, and one held back - and
+// only the publishing batch's row is written. A row written after the catch-up pass passed the
+// event would be listed by the session's full read and never by its after read.
+func TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	event := seedRoutedCommentReply(t, database, broker)
+	var logs lockedBuffer
+	deps := Deps{Store: database, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	former := holding(t, deps).instance
+	current := holding(t, deps).instance
+	row := func(session string) []eventRecipient {
+		return []eventRecipient{{Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonRoute, Place: 1}}
+	}
+	if held, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, recipients: row("publishing-session")}}, current, graphWrite{}); err != nil || !held {
+		t.Fatalf("publish under the current holder: held=%t, err=%v", held, err)
+	}
+	for _, state := range []outcomeState{published, blocked} {
+		if held, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: state, recipients: row("late-" + string(state))}}, former, graphWrite{}); err != nil || held {
+			t.Fatalf("record a late %s outcome under the former holder: held=%t, err=%v", state, held, err)
+		}
+	}
+	var addressees []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(addressee order by addressee), '{}') from event_recipients
+		where event_id = $1 and (addressee = 'publishing-session' or addressee like 'late-%')
+	`, event.ID).Scan(&addressees); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(addressees, []string{"publishing-session"}) {
+		t.Fatalf("the two batches' rows name %v, want the publishing batch's row alone", addressees)
+	}
+}
+
 func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event model.Event) error {
 	t.Helper()
 	raw, err := json.Marshal(event.Payload)
@@ -299,5 +350,57 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 				t.Fatalf("%s: publish returned %q, which does not name the denied destination as %s", tc.name, err, label)
 			}
 		}
+	}
+}
+
+// A row follows its destination. What a fast batch's answer alone covered counts only while the
+// batch's take holds the hold; what a send of its own reached counts whoever holds it.
+func TestARowOfABatchsAnswerNeedsTheHold(t *testing.T) {
+	t.Parallel()
+	const session = "session-reached"
+	subject := contracts.LegacyAgentSubject(session)
+	for _, tc := range []struct {
+		name                string
+		batched, lost, kept bool
+	}{
+		{"a batch's answer under the hold", true, false, true},
+		{"a batch's answer after the hold was lost", true, true, false},
+		{"a send of its own after the hold was lost", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			event := seedRoutedCommentReply(t, database, events.NewBroker())
+			unmark(t, database, event.ID)
+			deps := Deps{Store: database}
+			holder := holding(t, deps).instance
+			if tc.lost {
+				holding(t, deps)
+			}
+			sent := &batchEvent{
+				pendingEvent:   pendingEvent{event: event},
+				destinationsOf: []destination{{subject: subject, reason: model.RecipientReasonRoute}},
+				outcome:        outcome{id: event.ID, state: published, reached: []string{subject}},
+			}
+			if tc.batched {
+				sent.outcome.batched = sent.outcome.reached
+			}
+			sent.outcome.recipients = deps.lookupPathRecipients(sent)
+			if held, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, graphWrite{}); err != nil || held == tc.lost {
+				t.Fatalf("record the batch: held=%t, err=%v, want held=%t", held, err, !tc.lost)
+			}
+			var want []storetest.RecipientRow
+			var destinations []string
+			if tc.kept {
+				want = []storetest.RecipientRow{{Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonRoute, Place: 1, PersonWords: event.Actor.Kind == "user"}}
+				destinations = []string{subject}
+			}
+			row := readEventRow(t, database, event.ID)
+			if rows := storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID]; !slices.Equal(rows, want) ||
+				!slices.Equal(row.destinations, destinations) || (row.publishedAt != nil) != tc.kept {
+				t.Errorf("the event has the rows %+v, the destinations %v and published_at %v, want %+v, %v and published %t",
+					rows, row.destinations, row.publishedAt, want, destinations, tc.kept)
+			}
+		})
 	}
 }

@@ -149,6 +149,11 @@ The three share one module, which pins their dependency versions, and one image;
   Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
+- A write commits each event's static recipients and its mark in the event's transaction, so the outbox and a keyed replay do not choose recipients from later routing state.
+  A role recipient stays a role until delivery resolves its holder.
+  The answers view reads session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
+  During a rolling release, unmarked events keep the lookup path, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
+
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
   Run retirement outside migrations, since a concurrent drop can wait for transactions and maintenance on the table; it cannot retire an index that backs a constraint or is on a partitioned table, which PostgreSQL does not drop concurrently.
@@ -615,6 +620,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write made through the pool alone lands after the lease is lost, and nothing reports it.
   The check compares generations, never how fresh the fact is, since a guard on freshness needs its own rule for each kind of write and misses some of them.
   A generation orders the holders of one lease alone, so a write that a second loop or a request also makes, such as a workflow run's reading or the end of a sign-in, carries a condition of its own.
+  The merge bot's landing is fenced under the merge window's lease, but no fence reaches GitHub.
+  So the landing checks its fence right before each `merge-bot` success it posts and each failure a sweep posts, and a later landing takes back a success that a former holder still delivers within two minutes of its intent.
+  The sweep at the next start of a process takes back one that comes later.
+  What GitHub did with a merge is recorded without a fence, since the former holder that made the call may be the only process that knows it.
+  A merge on another commit than the one the bot read is recorded in one transaction with the stop of its landing, so no holder reads the merge without the stop.
   The keyword fill checks its hold's row in the transaction of each batch, and the outbox in the statement that records a publish.
   Other leased writes can run without such a check.
   Write there only what does no harm when it lands late: a claim, a compare-and-set, or a value that the next pass reads again.
