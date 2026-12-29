@@ -704,6 +704,8 @@ var noTextAtPath = map[string]map[string]string{
 		"changed.[].selected":     noAfterInTheWalk,
 		"changed.[].text":         noAfterInTheWalk,
 	},
+	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
 	"GET /api/v1/issues/{key}/messages": {
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,

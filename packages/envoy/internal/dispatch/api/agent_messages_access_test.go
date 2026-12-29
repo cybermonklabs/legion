@@ -37,6 +37,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	}, "alice")
 	awaitIntentsSettled(t, database, targeted.ID, delivered.ID)
 	seedExec(t, database, "a mention-only root", `delete from comment_deliveries where comment_id = $1`, targeted.ID)
+	seedExec(t, database, "a mention-only root is a message that was carried with no attempt", `update comments set moved = true where id = $1`, targeted.ID)
 	seedExec(t, database, "a delivery-only root", `delete from comment_mentions where comment_id = $1`, delivered.ID)
 	seedExec(t, database, "the delivery-only root sorts first", `update comments set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
 	makeMessageProjectPrivate(t, deps)

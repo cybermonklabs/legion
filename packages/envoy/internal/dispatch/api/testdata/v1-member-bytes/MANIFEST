@@ -1,3 +1,5 @@
+read-agent-comments	200	GET /api/v1/agents/{session_id}/comments
+read-agent-comments-trees	200	GET /api/v1/agents/{session_id}/comments
 read-agent-messages	200	GET /api/v1/agents/{session_id}/messages
 read-agent-messages-trees	200	GET /api/v1/agents/{session_id}/messages
 read-ambiguous-artifact	409	GET /api/v1/artifacts/{id}
@@ -76,6 +78,7 @@ read-search	200	GET /api/v1/search
 read-search-results	200	GET /api/v1/search/results
 read-search-results-trees	200	GET /api/v1/search/results
 read-search-trees	200	GET /api/v1/search
+write-agent-comment	201	POST /api/v1/agents/{session_id}/comments
 write-agent-message	201	POST /api/v1/agents/{session_id}/messages
 write-answer	200	POST /api/v1/asks/{id}/answer
 write-approval-create	201	POST /api/v1/artifacts/{id}/approval-requests
@@ -88,6 +91,7 @@ write-comment-reopen	200	POST /api/v1/comments/{id}/reopen
 write-comment-reply	201	POST /api/v1/comments/{id}/reply
 write-comment-resolve	200	POST /api/v1/comments/{id}/resolve
 write-decline	200	POST /api/v1/asks/{id}/decline
+write-direct-reply	201	POST /api/v1/comments/{id}/direct-replies
 write-document-ask	201	POST /api/v1/artifacts/{id}/asks
 write-document-comment	201	POST /api/v1/artifacts/{id}/comments
 write-issue-ask	201	POST /api/v1/issues/{key}/asks
