@@ -676,6 +676,11 @@ All take the earlier server and web app from
 `//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
+
+The regular dashboard shards run the two raw store cases with both servers built from this tree.
+The previous-release targets run the cross-build cases, including the two raw store cases with the released server as B.
+`//packages/dispatch:e2e_cross_build_roster` checks that each case has one owner for its server combination.
+
 To supply B yourself outside Bazel:
 
 ```bash
@@ -1195,7 +1200,15 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
 Both specs run only in `chromium-layout`.
 `bazel test //packages/dispatch:e2e_layout` runs every layout shard with the declared Chromium,
-PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
+PostgreSQL and contracts in a copy of the test inputs. A shard's copy holds the two specs' import
+closure (`:e2e_layout_closure`, as for the spec groups above) and, beside it, the files the stack
+and the harness open by path (`run-server.sh` and its files, `e2e/shard-weights.json`, the pmdoc
+`fixtures.json` and `schema/blocks.json`), the whole migrations directory, which the reset scans,
+the configs Bun and Playwright read, and the contracts, design, proof-editor and test-fixtures
+packages whole, since the closure does not walk into workspace packages. Opening any other source file
+fails in the copy, and a directory scan sees only the declared files of that directory. Declare a
+new by-path read in `_LAYOUT_DATA` in `BUILD.bazel`, or in `e2e/browser-reads.bzl` if a module of
+the closure opens it. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
 Each shard starts at most five server stacks, and no more stacks than the selected rows need.
 Bazel prepares one PostgreSQL template for all the shards. Each stack runs a private copy of it.

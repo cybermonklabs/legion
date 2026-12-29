@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
@@ -10,7 +11,6 @@ import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { useReadButton } from "../../components/read-button";
-import { stepButtonClass } from "../../components/StepButton";
 import {
   TableBody,
   TableCell,
@@ -27,27 +27,28 @@ import { settingsMonoInput } from "./classes";
 const pageSize = 100;
 
 function MembersStep({
+  busy,
   children,
-  held,
   onPress,
   read,
+  refused,
 }: {
+  readonly busy: boolean;
   readonly children: string;
-  readonly held: boolean;
   readonly onPress: () => void;
   readonly read: PageRead | undefined;
+  readonly refused: string | undefined;
 }): ReactNode {
   const button = useReadButton({
-    held,
+    held: busy || refused !== undefined,
     reads: read === undefined ? [] : [read],
     start: onPress,
     words: { busy: "Loading members…", idle: children },
   });
   return (
-    // biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged
-    <button className={stepButtonClass()} {...button.props} type="button">
+    <Button {...button.props} pending={busy || button.out} refused={refused}>
       {button.label}
-    </button>
+    </Button>
   );
 }
 
@@ -100,18 +101,15 @@ export function MembersSection(): ReactNode {
   if (page === undefined && (read.kind === "loading" || notOffered)) return null;
   const items = page?.items ?? [];
   const stepRead: PageRead = members.isPlaceholderData ? read : { ...read, fetchStatus: "idle" };
-  const held = save.isPending || read.replaced || members.isPlaceholderData;
+  const busy = save.isPending || members.isPlaceholderData;
+  const unread = read.replaced ? apiErrorMessage(read.error, "Could not load members.") : undefined;
+  const held = busy || read.replaced;
   return (
     <section aria-labelledby="members-heading">
       <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="members-heading">
         Members
       </h2>
-      {read.replaced ? (
-        <PageError
-          message={apiErrorMessage(read.error, "Could not load members.")}
-          reads={[read]}
-        />
-      ) : null}
+      {unread === undefined ? null : <PageError message={unread} reads={[read]} />}
       <RefreshFailed reads={[read]} what="the members" />
       {page === undefined ? null : (
         <>
@@ -156,17 +154,22 @@ export function MembersSection(): ReactNode {
               className={`mt-2 flex flex-wrap items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
             >
               <MembersStep
-                held={offset === 0 || held}
+                busy={busy}
                 onPress={() => setPage({ offset: offset - pageSize, step: "previous" })}
                 read={step === "previous" ? stepRead : undefined}
+                refused={unread ?? (offset === 0 ? "This is the first page." : undefined)}
               >
                 Previous members
               </MembersStep>
               <span>Page {Math.floor(offset / pageSize) + 1}</span>
               <MembersStep
-                held={offset + page.limit >= page.total || held}
+                busy={busy}
                 onPress={() => setPage({ offset: offset + pageSize, step: "next" })}
                 read={step === "next" ? stepRead : undefined}
+                refused={
+                  unread ??
+                  (offset + page.limit >= page.total ? "This is the last page." : undefined)
+                }
               >
                 Next members
               </MembersStep>
