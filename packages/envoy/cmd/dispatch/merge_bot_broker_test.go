@@ -301,7 +301,7 @@ func TestMergeBotWritingModeNeedsTheAppKey(t *testing.T) {
 
 func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{mergebot.ModeDrain, mergebot.ModePrint} {
+	for _, mode := range []string{mergebot.Drain("rollback-1"), mergebot.ModePrint} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
@@ -335,7 +335,7 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	env["DISPATCH_MERGE_WINDOW_REPOS"] = brokerBotRepo
 	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
-	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain
+	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.Drain("rollback-1")
 	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitExit(t, "its step-on boot in drain mode with no App key")
