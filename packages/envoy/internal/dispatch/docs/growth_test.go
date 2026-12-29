@@ -226,30 +226,6 @@ func titlesOf(tree *pmdoc.Node) []string {
 	return titles
 }
 
-func titledTree(t *testing.T, markdown string) *pmdoc.Node {
-	t.Helper()
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pmdoc.EnsureBlockIDs(tree)
-	return tree
-}
-
-func rebuildFrom(t *testing.T, service *Service, artifactID, markdown string) {
-	t.Helper()
-	if err := service.Evict(context.Background(), artifactID); err != nil {
-		t.Fatal(err)
-	}
-	corruptStoredHistory(t, service.store, artifactID)
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, _, err := service.RebuildDocument(ctx, artifactID, &markdown, editingSession, nil)
-		return err
-	}); err != nil {
-		t.Fatalf("the rebuild = %v, want it taken", err)
-	}
-}
-
 func TestATitlesLineFeedIsStoredOnEveryWritePath(t *testing.T) {
 	t.Parallel()
 	const titled = `[x](https://u.test "a&#10;b") ![x](https://u.test "a&#10;b") [x](https://u.test "a&#10;&#10;b") ![x](https://u.test "a&#10;&#10;b")`
@@ -261,10 +237,7 @@ func TestATitlesLineFeedIsStoredOnEveryWritePath(t *testing.T) {
 		}
 	}
 	typed := func(t *testing.T, service *Service, artifactID string) {
-		editLiveTree(t, service, artifactID, func(live *pmdoc.Node) *pmdoc.Node {
-			live.Children = append(live.Children, titledTree(t, blocks).Children...)
-			return live
-		})
+		editLiveTree(t, service, artifactID, appendBlocks(t, blocks))
 	}
 	settled := settleCurrentGeneration
 	for _, path := range []struct {
@@ -291,7 +264,14 @@ func TestATitlesLineFeedIsStoredOnEveryWritePath(t *testing.T) {
 			}
 		}, beside},
 		{"a rebuild", func(t *testing.T, service *Service, artifactID string) {
-			rebuildFrom(t, service, artifactID, blocks)
+			if err := service.Evict(context.Background(), artifactID); err != nil {
+				t.Fatal(err)
+			}
+			corruptStoredHistory(t, service.store, artifactID)
+			markdown := blocks
+			if _, _, err := rebuildDocument(t, service, artifactID, &markdown); err != nil {
+				t.Fatalf("the rebuild = %v, want it taken", err)
+			}
 		}, settled, blocks},
 	} {
 		t.Run(path.name, func(t *testing.T) {
@@ -316,7 +296,7 @@ func TestATitlesLineFeedIsStoredOnEveryWritePath(t *testing.T) {
 	}
 }
 
-func TestAWriteThatItsTitlesReferencesTakePastTheBoundIsRefused(t *testing.T) {
+func TestAWriteThatItsTitlesLineFeedsTakePastTheBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	const titled = "[x](https://u.test \"a&#10;b\")\n\n"
 	sent := strings.ReplaceAll(titled, "&#10;", "\n") + strings.Repeat("w", pmdoc.MaxDocumentBytes-len(titled)) + "\n"
