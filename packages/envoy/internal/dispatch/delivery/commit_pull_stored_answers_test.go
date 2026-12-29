@@ -338,3 +338,186 @@ func TestARetriedPageTakesAPermitForEachTry(t *testing.T) {
 		t.Fatalf("the budget holds %d permits after a page that took two tries, want 2", taken)
 	}
 }
+
+// A request the transport sends again below the permit takes a permit for each send: net/http sends
+// a GET again on a new connection where the reused one closed after the request went out and before
+// GitHub answered, and GitHub may have read both (INFRA-3663). The first read leaves a kept-alive
+// connection; the fake GitHub closes it on the second read's first send, after reading the request.
+func TestARequestTheTransportSendsAgainTakesAPermitForEachSend(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const kept = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
+	const sha = "aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae"
+	fake := newFakeGitHub(t)
+	var sends atomic.Int32
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("sha") == sha && sends.Add(1) == 1 {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("take the connection of the first send: %v", err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		mustEncode(t, w, []any{})
+	})
+	client := fake.newTestClient()
+	attributor := NewAttributor()
+	if _, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", kept, time.Now()); err != nil {
+		t.Fatalf("read the commit whose answer leaves a kept-alive connection: %v", err)
+	}
+	before := commitPullPermitsTaken(t, ctx, pool)
+	if _, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now()); err != nil {
+		t.Fatalf("read the commit whose first send lost its connection: %v", err)
+	}
+	if sent := sends.Load(); sent != 2 {
+		t.Fatalf("GitHub received the commit's request %d times, want 2: the send whose connection closed and the transport's own send again", sent)
+	}
+	if taken := commitPullPermitsTaken(t, ctx, pool) - before; taken != 2 {
+		t.Fatalf("the read took %d permits for the 2 sends GitHub received, want one for each send", taken)
+	}
+}
+
+// Two commit-pulls reads of one results read share its memo of a pull request's commits
+// (CommitMessageReads): one reads them and the other waits for that answer. Where the budget
+// refuses that one request, neither read answers the pull request: the read that waited on the
+// refused one is paced too, and answers no head attributed without its commit messages
+// (INFRA-3663). Each read has a permit for its own page, and GitHub answers neither page until both
+// are asked, so both reads reach the pull request's commits together.
+func TestReadsSharingARefusedCommitReadAreBothPaced(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 62
+	const before = "5555555555555555555555555555555555555555"
+	fake := newFakeGitHub(t)
+	var pages atomic.Int32
+	bothAsked := make(chan struct{})
+	fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		if pages.Add(1) == 2 {
+			close(bothAsked)
+		}
+		select {
+		case <-bothAsked:
+		case <-time.After(30 * time.Second):
+			t.Errorf("the other read's page never came: the two reads did not run side by side")
+		case <-r.Context().Done():
+			return
+		}
+		mustEncode(t, w, []any{headReadPullJSON(number, false)})
+	})
+	var commitReads atomic.Int32
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+		commitReads.Add(1)
+		mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work")})
+	})
+	leaveCommitPullPermits(t, ctx, pool, 1, 2)
+	client := fake.newTestClient()
+	messages := &CommitMessageReads{}
+	shas := []string{before, headReadX}
+	pulls := make([]CommitPulls, len(shas))
+	errs := make([]error, len(shas))
+	var reads sync.WaitGroup
+	for index, sha := range shas {
+		reads.Go(func() {
+			pulls[index], errs[index] = NewAttributor().ReadCommitPulls(ctx, pool, client, messages, gadgetsRepo, sha, time.Now())
+		})
+	}
+	reads.Wait()
+	for index, sha := range shas {
+		if !errors.Is(errs[index], ErrCommitPullPaced) || len(pulls[index].Heads) != 0 {
+			t.Errorf("the read at %s answered %d pull requests and %v, want none and ErrCommitPullPaced: #%d's commits were never read",
+				sha, len(pulls[index].Heads), errs[index], number)
+		}
+	}
+	if sent := commitReads.Load(); sent != 0 {
+		t.Errorf("GitHub was asked for #%d's commits %d times with no permit left, want 0", number, sent)
+	}
+}
+
+// A paced read's refusal is of its own permit, not GitHub's answer, so the memo keeps none of it:
+// the merge refresh of the same results read, which takes no permit, reads the pull request's
+// commits as it would with no paced read before it (INFRA-3663).
+func TestAPacedCommitReadLeavesNothingInTheMemo(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	own := seedGadgetsIssue(t, ctx, pool, 1)
+	const number = 63
+	fake := newFakeGitHub(t)
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, headReadPullJSON(number, false))
+	})
+	fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{headReadPullJSON(number, false)})
+	})
+	var commitReads atomic.Int32
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+		commitReads.Add(1)
+		mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+own)})
+	})
+	leaveCommitPullPermits(t, ctx, pool, 1, 1)
+	client := fake.newTestClient()
+	messages := &CommitMessageReads{}
+	attributor := NewAttributor()
+	if _, err := attributor.ReadCommitPulls(ctx, pool, client, messages, gadgetsRepo, headReadX, time.Now()); !errors.Is(err, ErrCommitPullPaced) {
+		t.Fatalf("a read with one permit for its page and its pull request's commits answered %v, want ErrCommitPullPaced", err)
+	}
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, messages, gadgetsRepo, number, time.Now()); err != nil {
+		t.Fatalf("refresh #%d after the paced read: %v", number, err)
+	}
+	if sent := commitReads.Load(); sent != 1 {
+		t.Fatalf("GitHub was asked for #%d's commits %d times, want once, by the refresh", number, sent)
+	}
+	if got := readHead(t, ctx, pool, gadgetsRepo, number); creditedTo(got.IssueKey) != own {
+		t.Errorf("#%d is credited to %q after the refresh, want %s, which its commit names", number, creditedTo(got.IssueKey), own)
+	}
+}
+
+// A former head answers for its commit only as its pull request's current row would: a row an
+// incomplete write left (attribution_complete false) may be the asking issue's pull request unless
+// it credits that issue, so its former heads answer nothing and the results read reads the commit
+// through (INFRA-3663).
+func TestAFormerHeadOfAnIncompletePullRequestIsNotAStoredHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 8)
+	const former = "2222222222222222222222222222222222222222"
+	const current = "3333333333333333333333333333333333333333"
+	at := time.Now()
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: "acme/widgets", Number: 8, HeadSHA: current, HeadRef: "topic-8", BaseRef: "main", State: "open",
+		AttributionSource: "none", Title: "the work", URL: "https://github.com/acme/widgets/pull/8", EventAt: &at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 8, $1)`, former); err != nil {
+		t.Fatal(err)
+	}
+	var none HeadAnswers
+	for _, row := range []struct {
+		what, credits, asking string
+		complete              bool
+		stored                bool
+	}{
+		{"an incomplete row crediting no issue", "", issue, false, false},
+		{"an incomplete row crediting the asking issue", issue, issue, false, true},
+		{"an incomplete row crediting another issue", issue, "HEAD-9", false, false},
+		{"a complete row crediting no issue", "", issue, true, true},
+	} {
+		var credits *string
+		if row.credits != "" {
+			credits = &row.credits
+		}
+		if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1, attribution_complete = $2
+			where repo = 'acme/widgets' and number = 8`, credits, row.complete); err != nil {
+			t.Fatal(err)
+		}
+		stored, _, err := HeadStoredAt(ctx, pool, "Acme/Widgets", former, row.asking, none)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored != row.stored {
+			t.Errorf("HeadStoredAt at the former head of %s, asked for %s = %v, want %v", row.what, row.asking, stored, row.stored)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"reflect"
 	"testing"
@@ -212,6 +213,33 @@ func TestAFormerHeadOfAnOpenOrMergedPullRequestAsksNothing(t *testing.T) {
 			rig.requireAsks(t, rig.handler, "a read of a result at a former head of "+row.pull, row.asks)
 		})
 	}
+}
+
+// A result at a former head of a pull request whose current row an incomplete write left, crediting
+// no issue, is read through: that pull request may be the issue's. GitHub names it at its current
+// head, whose commit names the issue, so the read credits it to the issue, the result stands behind
+// the issue's head, and the next read asks nothing (INFRA-3663).
+func TestAFormerHeadOfAnIncompletePullRequestIsReadThrough(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "FRMI", true)
+	writeHead(t, rig.database, "acme/widgets", 97, newHeadCommit, "open", "")
+	execHeld(t, rig.database, "leave the pull request as an incomplete write leaves it", `
+		update pull_request_heads set attribution_complete = false, checked_at = null, event_at = '2026-11-01T00:00:00Z'
+		where repo = 'acme/widgets' and number = 97`)
+	execHeld(t, rig.database, "store the pull request's former head",
+		`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 97, $1)`, headCommit)
+	rig.standIn.fake.answers(func(repo, _ string) string {
+		return fmt.Sprintf(`[{"number":97,"title":"Tidy the build","body":"","html_url":"https://github.com/%s/pull/97",
+			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
+			"head":{"ref":"legion/tidy","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+			repo, newHeadCommit, repo, repo)
+	})
+	rig.standIn.fake.listsCommits(func(_, _ string) string {
+		return fmt.Sprintf(`[{"sha":%q,"commit":{"message":%q}}]`, newHeadCommit, "fix: tidy the build\n\nDispatch: "+rig.issue.Key)
+	})
+	standsAt(t, rig.requireAsks(t, rig.handler, "a read of a result at a former head of an incomplete pull request", 1),
+		"k1", rig.recorded.Result.ID, "the result at a former head of the issue's pull request", model.CommitOtherCommit, false)
+	rig.requireAsks(t, rig.handler, "the read after the pull request was credited to the issue", 0)
 }
 
 // A result recorded at the commit a day or more after its stored answer makes the next read ask
