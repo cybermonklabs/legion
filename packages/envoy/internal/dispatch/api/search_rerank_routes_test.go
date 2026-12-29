@@ -342,6 +342,8 @@ func TestSearchRerankerReceivesNoPlanBindingToAPrivateIssue(t *testing.T) {
 	task := ":::plan_task{#assemble role=\"implementer\" issue=\"dispatch://" + producer + "\" needs=\"dispatch://" + producer + "/artifact/plan-md#b-" + privateTask + "\"}\n" + prose + "\n:::\n"
 	plain := rig.issue(t, brokerTestProject, "Orrery assembly plan", map[string]any{"spec": task})
 	afterAsk := rig.issue(t, brokerTestProject, "Orrery repair manual", map[string]any{"spec": "Write `:::ask{` to open a question.\n\n" + task})
+	braced := rig.issue(t, brokerTestProject, "Orrery brace ledger", map[string]any{"spec": "Write `:::ask{` to open a question.\n\n" +
+		":::plan_task{#brace role=\"implementer\" docs=\"[&#x22;docs/{name}.md&#x22;]\" issue=\"dispatch://" + producer + "\"}\n" + prose + "\n:::\n"})
 	rig.makePrivate(t)
 	var sent []rerank.Input
 	rig.served.deps.SearchReranking = SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
@@ -360,9 +362,9 @@ func TestSearchRerankerReceivesNoPlanBindingToAPrivateIssue(t *testing.T) {
 		for _, input := range sent {
 			held[input.OwnerKey+" "+input.Kind] = input.Text
 		}
-		if len(sent) != 4 || !strings.Contains(held[plain+" document"], prose) || !strings.Contains(held[afterAsk+" document"], prose) ||
-			indexed && !strings.Contains(held[plain+" issue"], prose) {
-			t.Fatalf("control, indexed=%t: the reranker got %+v, want both issues and their specs with the text of the plan tasks", indexed, sent)
+		if len(sent) != 6 || !strings.Contains(held[plain+" document"], prose) || !strings.Contains(held[afterAsk+" document"], prose) ||
+			!strings.Contains(held[braced+" document"], prose) || indexed && !strings.Contains(held[plain+" issue"], prose) {
+			t.Fatalf("control, indexed=%t: the reranker got %+v, want each issue and its spec with the text of the plan task", indexed, sent)
 		}
 		for item, text := range held {
 			if strings.Contains(text, producer) || strings.Contains(text, privateTask) {
@@ -584,5 +586,45 @@ func TestSearchRerankerReadsOnlyTheFusedPayload(t *testing.T) {
 			t.Fatalf("without reranking %d statements, with %d; reranker calls %d", without, with, calls)
 		}
 		t.Logf("provider inputs: %d, statements: %d without, %d with, read denial: %t", len(expected), without, with, blockReads)
+	}
+}
+
+func TestASearchWhosePageStartsAfterItsLastHitReranksNothing(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "PASTPAGE", "Mariner charts", "Tide tables for the mariner.")
+	calls := 0
+	served.deps.SearchReranking = SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		calls++
+		return reverseRerank(ctx, q, inputs)
+	})}
+	read := func(t *testing.T, target string, wantCalls int, want []string) displaymodel.SearchResponse {
+		t.Helper()
+		calls = 0
+		response := serveSearch(handler, searchAs(target, "alice", ""))
+		id := searchIDOf(t, target, response)
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if answer.RerankFallback != "" || calls != wantCalls {
+			t.Fatalf("%s answered fallback %q after %d reranker calls, want no fallback and %d calls", target, answer.RerankFallback, calls, wantCalls)
+		}
+		served.detached.Wait()
+		var outcomes []string
+		for _, step := range oneSearchRecord(t, database, "id = $1::uuid", id).Steps {
+			if step.Name == "rerank" {
+				outcomes = append(outcomes, step.Outcome)
+			}
+		}
+		if !slices.Equal(outcomes, want) {
+			t.Errorf("%s records the rerank steps %v, want %v", target, outcomes, want)
+		}
+		return answer
+	}
+	first := read(t, "/api/v1/search/results?q=mariner", 1, []string{"reranked"})
+	if len(first.Results) == 0 {
+		t.Fatalf("control: the query found nothing to rerank: %+v", first)
+	}
+	past := read(t, "/api/v1/search/results?q=mariner&offset=40", 0, []string{"skipped"})
+	if len(past.Results) != 0 || past.Total != first.Total {
+		t.Errorf("the page after the last hit answered %d of %d hits, want none of %d", len(past.Results), past.Total, first.Total)
 	}
 }

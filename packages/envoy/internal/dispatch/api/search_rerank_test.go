@@ -563,3 +563,30 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 		})
 	}
 }
+
+func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
+	t.Parallel()
+	const read, once = "    end as text\n  offset 0) txt on true", "    end || '' as text\n  offset 0) txt on true"
+	documents, held := parseSearchKinds([]string{"document"})
+	if !held {
+		t.Fatal("no kind document")
+	}
+	for _, kinds := range []searchKinds{0, documents} {
+		off, on := searchParameters{kinds: kinds}.statements(), searchParameters{kinds: kinds, rerank: true}.statements()
+		for name, pair := range map[string][2]string{
+			"keyword":                   {off.keyword, on.keyword},
+			"keyword, several projects": {off.keywordSeveral, on.keywordSeveral},
+			"meaning":                   {off.meaningEvery, on.meaningEvery},
+			"meaning, one project":      {off.meaningScoped, on.meaningScoped},
+			"meaning, filtered":         {off.meaningJoined, on.meaningJoined},
+		} {
+			where := fmt.Sprintf("%s, kinds %d", name, kinds)
+			if n := strings.Count(pair[0], read); n != 1 || strings.Contains(pair[0], once) {
+				t.Errorf("%s without the reranker holds %d hit texts, and reads one once=%t: want 1 and false", where, n, strings.Contains(pair[0], once))
+			}
+			if n := strings.Count(pair[1], once); n != 1 || strings.Contains(pair[1], read) {
+				t.Errorf("%s with the reranker reads %d hit texts once, and holds one read again=%t: want 1 and false", where, n, strings.Contains(pair[1], read))
+			}
+		}
+	}
+}

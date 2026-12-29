@@ -1320,7 +1320,7 @@ below `1s`, `azureTenantId` or `azureClientId` without the other, an `azureFeder
 without them or empty, and any of the three without `azureEmbedEndpoint`, `azureChatEndpoint` or
 `azureRerankEndpoint`; and, of the reranker's inputs, `azureRerankDeployment` or `rerankTimeout`
 without `azureRerankEndpoint`, that endpoint without either of them or without the keyless sign-in,
-and a `rerankTimeout` that is not a positive Go duration.
+and a `rerankTimeout` that is not a positive Go duration below `15s`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:

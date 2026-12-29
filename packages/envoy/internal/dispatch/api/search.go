@@ -313,10 +313,14 @@ func searchSnippetLaterals(texts string, seen int) string {
 `, texts, searchSourceWindowSQL, searchOriginLateralWithPlans(seen), searchSentinelLateralSQL, visibleBlock, searchHitRankChars)
 }
 
+var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n", "\n    end || '' as text\n", 1)
+
 func searchPresentPageAndTail(seen int, rerank bool) string {
 	pageStart, pageEnd := "", "limit $3 offset $6"
+	texts := searchPresentTexts
 	snippetColumns, lookup, payload, payloadInner, passagePage := "", "", "", "", ""
 	if rerank {
+		texts = searchRerankTexts
 		pageStart = "select h.*, row_number() over (order by " + searchPresentOrder("h") + ") as position from (\n  "
 		pageEnd = fmt.Sprintf("limit greatest(%d, $3::bigint + $6::bigint)) h", searchRerankDepth)
 		snippetColumns = "r.position, indexed.rerank_text, "
@@ -332,7 +336,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- search_items_queue_kind_item_id (20261218183802), so a long queue does not reach this read.
   left join lateral (
     select regexp_replace(left(case r.kind
-      when 'issue' then coalesce((select case when i.head !~ 'plan_task[{][^}]*\m(needs|issue)[[:blank:]]*=' then i.head end
+      when 'issue' then coalesce((select case when i.head !~ '\m(needs|issue)[[:blank:]]*=[[:blank:]]*"' then i.head end
                                     from (select left(si.text, %[1]d) as head from search_items si
                                            where si.kind = 'issue' and si.id = r.id
                                              and not exists (select from search_items_queue sq
@@ -395,7 +399,7 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
   left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'%[12]s
   ) p
  order by %[2]s
-`, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen), searchPartsSelectSQL,
+`, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(texts, seen), searchPartsSelectSQL,
 		pageStart, pageEnd, snippetColumns, lookup, payload, payloadInner, passagePage)
 	return statement
 }
@@ -861,9 +865,6 @@ func (r searchReads) queueBound(batch *pgx.Batch) error {
 	return nil
 }
 
-// openSnapshot begins a read-only snapshot under a statement_timeout of what is left of the reads'
-// bound and reads the caller's access again in it. The reads it answers run in that snapshot until
-// their end gives the connection back.
 func (s *server) openSnapshot(ctx context.Context, reads searchReads) (searchReads, model.Viewer, error) {
 	left := reads.left()
 	if left < time.Millisecond {

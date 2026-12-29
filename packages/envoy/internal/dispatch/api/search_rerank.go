@@ -44,8 +44,9 @@ func skipSearchRerank(ctx context.Context) {
 }
 
 func (r SearchReranking) finishPage(ctx context.Context, params searchParameters, page *searchPage) error {
-	if len(page.inputs) == 0 {
+	if len(page.inputs) == 0 || params.offset >= len(page.Results) {
 		skipSearchRerank(ctx)
+		page.cut(params)
 		return nil
 	}
 	started := time.Now()
@@ -76,13 +77,17 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 		page.RerankFallback = outcome
 		slog.Warn(searchRerankUnavailableLine, "search_id", trace.recordID(), "outcome", outcome, "error", err)
 	}
-	start := min(params.offset, len(page.Results))
-	end := min(params.offset+params.limit, len(page.Results))
-	page.Results = page.Results[start:end]
-	page.showRerankPassages(start)
+	page.cut(params)
 	step.end(outcome)
 	page.TookMS += time.Since(started).Milliseconds()
 	return nil
+}
+
+func (p *searchPage) cut(params searchParameters) {
+	start := min(params.offset, len(p.Results))
+	end := min(params.offset+params.limit, len(p.Results))
+	p.Results = p.Results[start:end]
+	p.showRerankPassages(start)
 }
 
 func applySearchRerank(page *searchPage, positions []int) bool {

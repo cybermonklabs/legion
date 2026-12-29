@@ -183,7 +183,7 @@ The search statement itself gives the reranker its input (each hit's kind, owner
 An issue's text there is its indexed text, or its title alone while a write of the issue still waits in `search_items_queue`, because the indexed text can then be older than the issue.
 A comment's text there is the text its reader may see, as in the snippet.
 A document's or an issue's text there leaves out the `needs` and `issue` values of a plan task for every reader, because they can name an issue that the reader may not open.
-If an issue's indexed text still holds one, the reranker gets the issue's title alone.
+If the first 600 characters of an issue's indexed text hold `needs="` or `issue="` anywhere, even in prose, the reranker gets the issue's title alone.
 The call ends at its timeout or 5 seconds before the search's own deadline, whichever comes first, so a slow search still has time to read its page's marks.
 If the reranker fails, answers no result or is out of time, the page keeps the fused order and the answer sets `rerank_fallback`, which says nothing about the meaning half (`degraded`).
 Keyword-only searches, past-time searches and pages from hit 51 on are never reranked.
@@ -256,7 +256,7 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
 Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, reranker or reranker timeout.
 Turning the reranker on or off changes it too.
-A search that could be reranked but has no hits makes no model call, and records its `rerank` step as `skipped`.
+A search that could be reranked but has no hits, or whose page starts after its last hit, makes no model call, and records its `rerank` step as `skipped`.
 In a record that a build from before the BM25 ranking stored, `broadened` marks a second search over the question's rarest words, whose steps are `rarest_words` and `broadened_statement`.
 The `fallback_reason` `embed_timeout` also marks a search that ended its embedding to keep `searchEmbedWaitReserve` for the page statement.
 `embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.
