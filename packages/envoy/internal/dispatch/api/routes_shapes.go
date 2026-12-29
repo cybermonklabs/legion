@@ -11,14 +11,14 @@ package api
 
 import (
 	"sort"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type StatusBody struct {
-	Status      int
-	Body        any
-	Advice      any
-	OtherAdvice []any
-}
+// StatusBody is routing.StatusBody: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type StatusBody = routing.StatusBody
 
 type routeShape struct {
 	Status             int

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type routeIndexV2Query struct {
@@ -26,10 +28,10 @@ type routeIndexV2Entry struct {
 	CrossProject bool                `json:"cross_project"`
 }
 
-type RouteIndexPosition struct {
-	Field string `json:"field"`
-	Type  string `json:"type"`
-}
+// RouteIndexPosition is routing.RouteIndexPosition: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type RouteIndexPosition = routing.RouteIndexPosition
 
 type RouteIndexList struct {
 	DefaultLimit *int `json:"default_limit"`

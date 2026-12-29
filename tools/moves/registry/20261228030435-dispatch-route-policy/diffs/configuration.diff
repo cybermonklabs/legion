@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/BUILD.bazel b/packages/envoy/internal/dispatch/platform/routing/BUILD.bazel
+index 6a81d905afe750a511ce167e822b73f4e6044401..044a55993cd6a2e5409ec449302198a9dbbf1d43 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/platform/routing/BUILD.bazel
+@@ -6,9 +6,15 @@ go_library(
+         "compare.go",
+         "doc.go",
+         "mount.go",
++        "policy.go",
+     ],
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
+     visibility = ["//packages/envoy:__subpackages__"],
++    deps = [
++        "//packages/envoy/internal/contracts",
++        "//packages/envoy/internal/dispatch/api/apicode",
++        "//packages/envoy/internal/dispatch/platform/absent",
++    ],
+ )
+ 
+ go_test(
