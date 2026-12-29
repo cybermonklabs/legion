@@ -36,6 +36,8 @@ type attemptKeyPosition struct {
 // batch let a later runner resume. Drain the source locks before writing any projection rows. A
 // busy source row refuses the batch immediately so the fill cannot wait behind a writer holding
 // one row of the batch while that writer waits for another.
+// Keep the scan in primary-key order so the limit stops the source scan before it reads the rest
+// of the window. The planner can otherwise choose a bitmap scan and sort near the ceiling.
 func (s *Store) FillWorkflowTaskAttemptKeys(ctx context.Context) error {
 	err := s.withSessionKey(ctx, advisorystore.WorkflowTaskAttemptKeysFillKey, attemptKeysFillLockName,
 		func(ctx context.Context, conn *pgxpool.Conn) error {
@@ -73,7 +75,9 @@ func (s *Store) fillWorkflowTaskAttemptKeys(ctx context.Context, conn *pgxpool.C
 }
 
 func fillAttemptKeyBatch(ctx context.Context, tx pgx.Tx) (bool, error) {
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, attemptKeysLockTimeout.String()); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true),
+		set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true)`,
+		attemptKeysLockTimeout.String()); err != nil {
 		return false, err
 	}
 	var after, ceiling attemptKeyPosition
