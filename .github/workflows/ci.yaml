@@ -385,12 +385,18 @@ jobs:
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
+            fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
+            base_module=$(git show "$LEGION_BASE_SHA:MODULE.bazel")
+            head_module=$(git show "$TESTED_SHA:MODULE.bazel")
+            if [[ "$base_module" == *'name = "legion_release_modules"'* && "$head_module" == *'name = "legion_release_modules"'* ]]; then
+              fine_grained_repos+=,@legion_release_modules
+            fi
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "--fineGrainedHashExternalRepos=$fine_grained_repos" \
               --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "--fineGrainedHashExternalRepos=$fine_grained_repos" \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
@@ -642,7 +648,7 @@ jobs:
                   if kind == 'started':
                       require(not started and event['started']['command'] == 'test', 'Expected one Bazel test command.')
                       started = True
-                  require(started, 'Missing Bazel test start.')
+                  require(started or kind in ('progress', 'fetch'), 'Missing Bazel test start.')
                   if kind == 'buildFinished':
                       exit_code = event['finished']['exitCode']
                       require(not finished and event['finished'].get('overallSuccess') is True
@@ -658,6 +664,10 @@ jobs:
                               if 'targetCompleted' in child or 'testResult' in child or 'testSummary' in child]
                   if kind not in payloads:
                       require(not children and not event.keys() & payloads.values(), f'Unexpected test evidence in {kind}')
+                      if not started:
+                          require(isinstance(identity, dict) and isinstance(event.get(kind), dict)
+                                  and event.keys() <= {'id', 'children', 'lastMessage', kind},
+                                  f'Malformed Bazel {kind} event before test start.')
                       continue
 
                   require(not finished and current in pending, f'Unexpected or duplicate test event: {current}')
