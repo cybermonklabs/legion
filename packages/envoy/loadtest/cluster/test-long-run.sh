@@ -1,0 +1,282 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2154
+
+readonly argument_bytes=131072
+long_loadgen=${CLUSTER_TEST_LOADGEN:-}
+[[ -z $long_loadgen || $long_loadgen == /* ]] || long_loadgen=$here/../../../../$long_loadgen
+
+shape_long_log() {
+  jq -nr --argjson sessions "$1" --argjson rebuilds "$2" --argjson t "$3" '
+    def line($s; $msg; $fields): "time=\($t + $s | todateiso8601) level=INFO msg=\"\($msg)\" \($fields)";
+    line(-3500; "dispatch: starting the index upkeep"; ""),
+    (range(0; $rebuilds) | "public.meaning_vectors_p_project\(1000 + .)" as $table
+      | line(-3400 + . * 4; "dispatch: index upkeep started"; "table=\($table) statement=rebuild index=\($table)_issue_hnsw busy_cores=3.5 current_cores=48"),
+        line(-3398 + . * 4; "dispatch: index upkeep rebuild"; "table=\($table) index=\($table)_issue_hnsw outcome=completed")),
+    (range(-100; 240) | line(. * 30; "dispatch: request"; "method=GET route=/api/v1/search path=/api/v1/search status=200 elapsed_ms=\(140 + . % 7)")),
+    (range(0; $sessions) | (if . < 90 then 19398656 + . else 0 end) as $read
+      | line(600 + . * 6; "dispatch: meaning vector prewarm session read";
+        "pass=\(54 + (. / 3 | floor)) session=\(. % 3) scope=rerank sequential_bytes=\($read * 2) sequential_seconds=0.689308973 probe_bytes=0 probe_seconds=0.137098835 graphs_recorded=18 graphs_left=0 read_bytes=\($read) read_ms=396"))'
+}
+
+shape_long_run() {
+  local from=$1 sessions=$2 rebuilds=$3 step dir window
+  shift 3
+  [ -x "$long_loadgen" ] || fail "this part runs the real loadgen: name its binary in CLUSTER_TEST_LOADGEN"
+  shape_setup
+  reset_fake
+  export FAKE_REAL_LOADGEN=$long_loadgen FAKE_STALL_LINES=$sessions FAKE_BUILD_SETTINGS="${production_settings[*]}"
+  for step in shape prewarm-stop prewarm-restart prewarm-restart-2; do
+    dir=$fake/runner/work/steps/$step window='[-60, 7200]'
+    [ "$step" != shape ] || window='[-3600, -30]'
+    mkdir -p "$dir"
+    jq -n --argjson t "$from" --argjson w "$window" '{window_start: ($t + $w[0] | todateiso8601), window_end: ($t + $w[1] | todateiso8601)}' >"$dir/meta.json"
+    jq -n --arg s "$step" '{step: $s, request_line_p95: {search: 0.8}}' >"$dir/judge-input.json"
+    jq -n --arg s "$step" '{config: {step: $s}}' >"$dir/summary.json"
+  done
+  shape_long_log "$sessions" "$rebuilds" "$from" >"$fake/followlog.dispatch-5d9c"
+  "$@" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" "${production_flags[@]}" --drop-neighbours \
+    --prewarm stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank,DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs,DISPATCH_MEANING_PREWARM_SESSIONS=3 \
+    --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 stop --prewarm-past-60-size 3m --prewarm-scope-bytes 10000000000
+}
+
+job_log_files() {
+  local out=$1 dir=$2 name
+  mkdir -p "$dir"
+  awk -v d="$dir" '$1 != "loadtest-file" { next }
+    $4 == "begin" {
+      sub_dir = $3
+      if (sub(/\/[^\/]*$/, "", sub_dir) && !made[sub_dir]++) system("mkdir -p \"" d "/" sub_dir "\"")
+      printf "" >(d "/" $3 ".b64")
+      close(d "/" $3 ".b64")
+      sums[$3] = $6
+    }
+    NF == 5 { print $5 >>(d "/" $3 ".b64"); close(d "/" $3 ".b64") }
+    END { for (name in sums) print sums[name] "  " name >(d "/.sums") }' "$out"
+  while read -r _ name; do
+    base64 -d <"$dir/$name.b64" >"$dir/$name" || fail "the Job's log holds a line of $name that is no base64"
+    rm -f -- "$dir/$name.b64"
+  done <"$dir/.sums"
+  (cd -- "$dir" && sha256sum --quiet -c .sums) || fail "the Job's log does not hold each file whole (above)"
+}
+
+shape_long_kept() {
+  local from=$1 sessions=$2 rebuilds=$3 got=$tmp/long-kept report=$tmp/long-report step id file runner=$fake/runner/work/steps next started line name
+  local -a files
+  local -A ended=()
+  ((RC == 0)) || fail "shape with $sessions prewarm sessions and $rebuilds rebuilds exited $RC: $(cat "$tmp/out")"
+  [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set stop start restart restart delete" ] || [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone stop start restart restart delete" ] ||
+    fail "the run did not stop and start its instance, restart it twice and delete it: $(scratch_verbs)"
+  job_log_files "$tmp/out" "$got"
+  for file in judge-input.json meta.json summary.json graphs-warm.json prewarm-log.txt prewarm-rate.json instance.json run-measured.json run.json verbs.json shape.json \
+    related-checks.json kept-lines.json kept-lines.jsonl.gz server-speed.json round-trip-before.json round-trip-after.json network-limit.json; do
+    cmp "$got/$file" "$runner/shape/$file" || fail "the Job's log lacks the measured step's $file, or holds other bytes than the runner's"
+  done
+  while IFS=' ' read -r line _ name _; do
+    [ -n "${ended[$name]:-}" ] || ended[$name]=${line%%:*}
+  done < <(grep -nE '^loadtest-file [^ ]+ [^ ]+ end$' "$tmp/out")
+  for step in prewarm-stop prewarm-restart prewarm-restart-2; do
+    id=${step#prewarm-}
+    files=("judge-input-$id.json" "meta-$id.json" "summary-$id.json" "prewarm-log-$id.txt" "prewarm-rate-$id.json" "graphs-warm-$id.json" "prewarm-$id.json" "prewarm-arm-$id.json")
+    [ "$id" != stop ] || files+=("prewarm-end-$id.json")
+    case $id in stop) next=prewarm-restart ;; restart) next=prewarm-restart-2 ;; *) next="" ;; esac
+    started=$(wc -l <"$tmp/out")
+    [ -z "$next" ] || started=$(grep -nF -m1 "replay-mix $next: mix " "$tmp/out" | cut -d: -f1)
+    for file in "${files[@]}"; do
+      cmp "$got/$file" "$runner/$step/$file" || fail "the Job's log lacks the restart step $step's $file, or holds other bytes than the runner's"
+      ((${ended[$file]:-999999999} < ${started:-0})) || fail "the restart step $step's $file did not go to the Job's log before the step ${next:-of the end} started"
+    done
+    jq -e --arg p "steps/$step/" '[.files[] | select(has("held_as") or has("left_out") | not) | .name] | length > 0 and all(.[]; startswith($p))' "$got/steps/$step/files.json" >/dev/null ||
+      fail "the restart step $step handed none of its other files over as it ended: $(cat "$got/steps/$step/files.json" 2>/dev/null)"
+    while IFS= read -r file; do
+      cmp "$got/$file" "$runner/${file#steps/}" || fail "the restart step $step handed $file over with other bytes than the runner's"
+    done < <(jq -r '.files[] | select(has("held_as") or has("left_out") | not) | .name' "$got/steps/$step/files.json")
+    ((${ended[steps/$step/files.json]:-999999999} < ${started:-0})) || fail "the restart step $step's other files did not go to the Job's log before the step ${next:-of the end} started"
+    jq -e --argjson s "$sessions" '.session_totals.lines == $s and (.session_reads | length) == $s and .session_totals.read_bytes > 0' "$got/prewarm-rate-$id.json" >/dev/null ||
+      fail "prewarm-rate-$id.json does not hold the $sessions sessions with their bytes: $(jq -c .session_totals "$got/prewarm-rate-$id.json")"
+    jq -e --arg id "$id" '.name == $id and ($id != "stop" or .to_prewarm_end.length_s > 0)' "$got/prewarm-$id.json" >/dev/null ||
+      fail "prewarm-$id.json is not the step's report: $(jq -c '{name, to_prewarm_end}' "$got/prewarm-$id.json")"
+  done
+  jq -e --slurpfile r "$got/prewarm-rate-stop.json" '.ended == "prewarm_end" and .bytes_read > 0 and .bytes_read == $r[0].session_totals.read_bytes
+    and .bytes_left == 10000000000 - .bytes_read and .projected_end == null and (has("bytes_missing") | not)' "$got/prewarm-end-stop.json" >/dev/null ||
+    fail "prewarm-end-stop.json does not hold the bytes that prewarm-rate-stop.json totals: $(cat "$got/prewarm-end-stop.json"), $(jq -c .session_totals "$got/prewarm-rate-stop.json")"
+  jq -e --argjson n "$rebuilds" '.index_upkeep.in_build == true and (.index_upkeep.started | length) == $n and (.index_upkeep.rebuilds | length) == $n
+    and ([.prewarm_steps[].step] == ["prewarm-stop", "prewarm-restart", "prewarm-restart-2"]) and all(.prewarm_steps[]; .restart_to_accepting_s > 5 and (has("skipped") | not))
+    and .prewarm_steps[0].past_60.ended == "prewarm_end" and .prewarm_rate_exit == {shape: 0, "prewarm-stop": 0, "prewarm-restart": 0, "prewarm-restart-2": 0}
+    and .void_step == null and .warmup.replay == null and ([.steps[].step] == ["graphs-warm-shape"]) and .settings != null and .hub_claim != null' "$got/shape.json" >/dev/null ||
+    fail "shape.json does not hold the run's $rebuilds rebuilds, its three restart steps and their exits: $(jq -c '{index_upkeep: (.index_upkeep | {in_build, started: (.started | length)}), prewarm_steps, prewarm_rate_exit, void_step, steps, warmup}' "$got/shape.json")"
+  mkdir -p "$report/run"
+  find "$got" -maxdepth 1 -type f ! -name .sums -exec cp -- {} "$report/run/" \;
+  jq '. + {layout: "A", server_commit: "c0ffee0"}' "$got/run.json" >"$report/run/run.json"
+  jq -n '{monthly_usd: {zonal: {total: 500}, regional: {total: 1000}}}' >"$report/run/price.json"
+  jq -n --slurpfile m "$got/meta.json" '{schema: 1, run: {window: {from: $m[0].window_start, to: $m[0].window_end}}, measures: [
+    {id: "db.cpu.p95_1m", gated: true, value: 0.5, limit: 1, state: "pass"}, {id: "family.search.read.p95", gated: true, value: 0.5, limit: 1, state: "pass"}]}' >"$report/run/report.json"
+  "$long_loadgen" shapes-report -recall-not-gating -run "long:alone:$report/run" -alone-extra "$report/run/price.json" -out "$report/out" >"$report/said" 2>&1 || true
+  jq -e --argjson n "$rebuilds" '.shapes[0].runs[0] | ([.prewarm[].step] | sort) == ["restart", "restart-2", "stop"] and all(.prewarm[]; .restart_to_ready_s >= 0)
+    and (.index_upkeep.rebuilds | length) == $n and all(.index_upkeep.rebuilds[]; .ended.outcome == "completed")' "$report/out/shapes.json" >/dev/null ||
+    fail "shapes-report does not read the three restart steps and the $rebuilds rebuilds of the run: $(cat "$report/said"); $(jq -c '.shapes[0].runs[0] | {prewarm, upkeep: (.index_upkeep.rebuilds | length)}' "$report/out/shapes.json" 2>/dev/null)"
+}
+
+part_shape_long_prewarm() {
+
+local from=$EPOCHSECONDS record=$fake/runner/work/steps/prewarm-stop/prewarm-rate-stop.json
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-long-prewarm
+shape_long_run "$from" 360 2 run_cluster
+[ -s "$record" ] && (($(wc -c <"$record") > argument_bytes)) ||
+  fail "loadgen prewarm-rate wrote no record over $argument_bytes bytes, the most that one argument takes: $(wc -c <"$record")"
+shape_long_kept "$from" 360 2
+pass "a shape run whose restarts each log 360 prewarm sessions, a prewarm-rate record over $argument_bytes bytes, ends after its three restart steps with prewarm-end-stop.json's bytes_read the record's own total, each step's files byte for byte in the Job's log before the next step starts, the run's last files (shape.json, related checks, kept lines, idle readings) too, and shapes-report reads its three restarts"
+}
+
+part_shape_long_upkeep() {
+
+local from=$EPOCHSECONDS record=$tmp/long-kept/shape.json
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-long-upkeep
+shape_long_run "$from" 12 800 run_cluster
+shape_long_kept "$from" 12 800
+(($(jq -c .index_upkeep "$record" | wc -c) > argument_bytes)) ||
+  fail "the index upkeep's record is not over $argument_bytes bytes, the most that one argument takes: $(jq -c .index_upkeep "$record" | wc -c)"
+pass "a shape run whose pods log 800 index rebuilds, an index_upkeep over $argument_bytes bytes, writes them all into shape.json after its three restart steps, goes on to its related checks, kept lines and idle readings and its instance's delete, and shapes-report reads the 800 rebuilds"
+}
+
+shape_failed_run() {
+  local from=$EPOCHSECONDS step=$fake/runner/work/steps/prewarm-stop got=$1 frames down
+  shape_long_run "$from" 360 2 run_cluster_override "$jq_fault"
+  ((RC == 1)) && grep -qF 'replay-mix prewarm-stop: writing ' "$tmp/out" || fail "the failure forced after prewarm-rate wrote its record did not end the run with its own status 1: exit $RC: $(cat "$tmp/out")"
+  [ -s "$step/prewarm-rate-stop.json" ] || fail "the forced failure came before prewarm-rate wrote its record"
+  job_log_files "$tmp/out" "$got"
+  frames=$(grep -n '^loadtest-file ' "$tmp/out" | tail -n1 | cut -d: -f1) down=$(grep -nF 'tearing run ' "$tmp/out" | cut -d: -f1 | tail -n1)
+  [ -n "$down" ] && ((frames < down)) || fail "the steps' files did not go to the Job's log before the teardown (the last frame's line $frames, the teardown's ${down:-none})"
+  [ -n "$(kline 'delete jobs -l dispatch-loadtest/run=' last)" ] && [ "$(scratch_verbs | tail -n1)" = "delete $inst" ] ||
+    fail "the failed run did not tear itself down and delete its instance: $(scratch_verbs)"
+}
+
+part_shape_failed_files() {
+
+local got=$tmp/failed-kept step=$fake/runner/work/steps/prewarm-stop file held secret secrets=0
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-failed-files
+CLUSTER_TEST_JQ_FAULT=projected_end shape_failed_run "$got"
+cmp "$got/steps/prewarm-stop/prewarm-rate-stop.json" "$step/prewarm-rate-stop.json" || fail "the failed run's prewarm-rate-stop.json is not in the Job's log byte for byte"
+for file in prewarm-log-stop.txt graphs-warm-stop.json meta.json; do
+  held=$(jq -r --arg n "steps/prewarm-stop/$file" '.files[] | select(.name == $n) | .held_as // .name' "$got/steps/files.json")
+  [ -n "$held" ] && cmp "$got/$held" "$step/$file" || fail "the failed run's $file is not in the Job's log byte for byte, there as '$held'"
+done
+in_order "handover=$(kline 'job-files -tree /work/steps ' last)" "down=$(kline 'delete jobs -l dispatch-loadtest/run=')"
+jq -e '[.files[] | select(.name == "steps/shape/judge-input.json" and .held_as == "judge-input.json")] | length == 1' "$got/steps/files.json" >/dev/null &&
+  [ ! -e "$got/steps/shape/judge-input.json" ] ||
+  fail "a file that the measured step's own frames hold went to the Job's log twice, or files.json does not name them: $(jq -c . "$got/steps/files.json")"
+jq -e 'map(.verb) | index("stop") != null and index("start") != null' "$got/steps-job/shape/verbs.json" >/dev/null || fail "the failed run's verbs.json is not in the Job's log"
+while IFS= read -r secret; do
+  secrets=$((secrets + 1))
+  ! grep -rqF -- "$secret" "$got" || fail "the handover carries a value of state.json's secrets into the Job's log"
+done < <(jq -r '.secrets | .. | strings | select(length > 11)' "$LOADTEST_CLUSTER_ROOT"/lt-*/state.json)
+((secrets > 3)) || fail "state.json held $secrets secret values, so the handover was not checked for them"
+pass "a shape run that fails right after loadgen prewarm-rate wrote its record hands the files that its steps wrote over to the Job's log, that record byte for byte, before it tears itself down and deletes its instance, names the files that the log held already, and exits with the first failure's status"
+}
+
+part_shape_failed_handover() {
+
+local got=$tmp/failed-kept elapsed out run_dir=$tmp/root-handover/run
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-failed-handover
+CLUSTER_TEST_JQ_FAULT=projected_end FAKE_HANDOVER_FAIL=1 shape_failed_run "$got"
+grep -qF 'container not found ("runner")' "$tmp/out" && grep -qF "shape: the runner pod's files of the steps were not handed over" "$tmp/out" ||
+  fail "a handover that the runner pod refused is not said with its cause: $(cat "$tmp/out")"
+[ ! -e "$got/steps/files.json" ] && jq -e '.files | length > 0' "$got/steps-job/files.json" >/dev/null || fail "the Job's own files of the steps were not handed over where the runner pod's could not be"
+mkdir -p "$run_dir/steps/shape"
+elapsed=$EPOCHSECONDS
+# shellcheck disable=SC2034
+out=$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  exec 2>&1
+  NS=$ns RUNNER_POD=$runner_pod RUN=lt-handover RUN_DIR=$run_dir CMD=shape LOADGEN=$long_loadgen FILES_SAVE_SECONDS=2
+  runner_exec() { "$real_sleep" 300; }
+  isolated run_files_save
+  echo "the teardown runs, $ISOLATED_RC"
+) || fail "a handover that hangs ended the exit before its teardown: $out"
+elapsed=$((EPOCHSECONDS - elapsed))
+[[ $out == *"did not end within 2 s"* && $out == *"the teardown runs, 0" ]] && ((elapsed < 20)) || fail "a handover that hangs was not stopped at its bound of 2 s and said: $elapsed s: $out"
+pass "a handover that the runner pod refuses is said with its cause and stops neither the handover of the Job's own files, the teardown nor the instance's delete, and leaves the exit status as it was; one that hangs is stopped at its bound in time and said"
+}
+
+lost_record_run() {
+  exec 2>&1
+  NS=$ns RUNNER_POD=$runner_pod RUN=lt-lost RUN_DIR=$lost_dir CMD=shape STATE=$lost_dir/state.json
+  copy_is_ours() { :; }
+}
+
+stored_order_evidence_kept() {
+
+local lost_dir=$tmp/root-stored-order/run got dir=$tmp/root-stored-order/run/steps/smoke
+reset_fake
+mkdir -p "$dir"
+printf '{}\n' >"$lost_dir/state.json"
+printf '{"window_start": "2026-12-22T10:00:00Z"}\n' >"$dir/meta.json"
+# shellcheck disable=SC2034
+got=$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  lost_record_run
+  STORED_ORDER_BIN=$lost_dir/envoy-dispatch
+  stored_order_checker() { echo checker; }
+  put_executable() { :; }
+  stored_order_run() { : >"$3" && echo 0; }
+  typing_stop() { :; }
+  stored_order_summary() { echo '{"exit": 1}'; }
+  stored_order_note() { :; }
+  stored_order_evidence() { jq -nc '[range(2000) | {artifact: "document-\(.)", files: {"doc_updates.csv.gz": 12, "doc_checkpoints.csv.gz": 3}, versions: []}]'; }
+  stored_order_check smoke "$dir"
+) || fail "the evidence of 2000 documents ended the stored-order check: $got"
+(($(jq -c .evidence "$dir/stored-order.json" | wc -c) > argument_bytes)) &&
+  jq -e '.exit == 1 and (.evidence | length) == 2000 and .evidence[1999].artifact == "document-1999"' "$dir/stored-order.json" >/dev/null ||
+  fail "stored-order.json does not hold the evidence of 2000 documents: $(head -c 300 "$dir/stored-order.json"); $got"
+pass "stored-order.json takes the evidence of 2000 documents, over $argument_bytes bytes"
+}
+
+part_shape_lost_records() {
+
+stored_order_evidence_kept
+local lost_dir=$tmp/root-lost-records/run got lost word step=$fake/runner/work/steps/prewarm-stop end
+reset_fake
+export FAKE_REAL_LOADGEN=1
+mkdir -p "$lost_dir/steps/shape" "$lost_dir/steps/prewarm-stop" "$step"
+printf '{}\n' >"$lost_dir/state.json"
+for lost in "absent|No such file" "cut|is no record with a total of the bytes read"; do
+  word=${lost#*|} end=$step/prewarm-end-stop.json
+  rm -f -- "$step/prewarm-rate-stop.json" "$end"
+  [ "${lost%%|*}" = absent ] || printf '{"session_totals": {"read_by' >"$step/prewarm-rate-stop.json"
+  # shellcheck disable=SC2034
+  got=$(
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    lost_record_run
+    PREWARM_STEP=stop SHAPE_PAST_60=stop SHAPE_PAST_60_ENDED=yield SHAPE_PAST_60_AT=2026-12-22T10:00:00Z SHAPE_SCOPE_BYTES=10
+    PREWARM_STEPS_JSON='[{"step": "prewarm-stop"}]'
+    shape_past_60_end prewarm-stop
+  ) || fail "a prewarm record that is ${lost%%|*} ended the step: $got"
+  jq -e --arg w "$word" '.ended == "yield" and .bytes_read == null and .bytes_left == null and .projected_end == null and (.bytes_missing | contains($w))' "$end" >/dev/null ||
+    fail "a prewarm record that is ${lost%%|*} does not read as missing with its cause: $(cat "$end")"
+done
+for lost in none SHAPE_UPKEEP=index_upkeep SCRATCH_STEPS=steps PREWARM_STEPS_JSON=prewarm_steps SCRATCH_SETTINGS=settings summary=warmup.replay; do
+  rm -f -- "$lost_dir/shape.json"
+  printf '{"warmup": null}\n' >"$lost_dir/steps/shape/summary.json"
+  # shellcheck disable=SC2034
+  if got=$(
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    lost_record_run
+    SHAPE_UPKEEP=null SCRATCH_STEPS='[]' SHAPE_GATE='{}'
+    case $lost in
+      none) ;;
+      summary=*) : >"$RUN_DIR/steps/shape/summary.json" ;;
+      *) printf -v "${lost%%=*}" '%s' "" ;;
+    esac
+    shape_record
+  ); then
+    [ "$lost" = none ] && jq -e 'has("index_upkeep") and .index_upkeep == null and .steps == []' "$lost_dir/shape.json" >/dev/null ||
+      fail "shape.json was written with its record ${lost#*=} lost: $(cat "$lost_dir/shape.json")"
+  else
+    [ "$lost" != none ] && [[ $got == *"shape.json's ${lost#*=} "* ]] || fail "a lost record ($lost) was not refused by its name: $got"
+  fi
+done
+pass "shape.json is refused where its index upkeep, its steps, its prewarm steps, its settings or its warm-up is lost, by the record's name, and takes a record that is null; a prewarm record that is absent or cut gives prewarm-end no bytes, never 0, and says why"
+}

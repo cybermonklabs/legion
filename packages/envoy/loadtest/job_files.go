@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,24 +27,53 @@ const jobFileChunkBytes = 48 * 1024
 
 func runJobFiles(args []string) error {
 	fs := newCommandFlagSet("job-files", "", "")
-	step := fs.String("step", "", "the step directory holding the files (required)")
+	step := fs.String("step", "", "the step directory holding the named files (required without -tree)")
 	run := fs.String("run", "", "the run id every framed line carries (required)")
+	tree := fs.String("tree", "", "in place of -step and names: the directory whose files are written, every one below it")
+	prefix := fs.String("prefix", "", "with -tree: what each file's name begins with, before its path below the directory (required)")
+	held := fs.String("held", "", "with -tree: a file of framed lines ('-' is standard input) whose whole files the log holds already")
+	maxBytes := fs.Int64("max-bytes", 0, "with -tree: the most bytes of files to write (required)")
+	maxTime := fs.Duration("max-time", 0, "with -tree: how long to go on taking files (required)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen job-files -step <step dir> -run <id> <name>...")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen job-files -tree <dir> -prefix <name> -max-bytes <n> -max-time <d> -run <id> [-held <file>]")
 		_, _ = fmt.Fprintln(fs.Output(), "Writes each named step file to standard output as framed lines Cloud Logging keeps whole: a")
 		_, _ = fmt.Fprintln(fs.Output(), "header 'loadtest-file <run> <name> begin <bytes> <sha256> <chunks>', then one")
 		_, _ = fmt.Fprintf(fs.Output(), "'loadtest-file <run> <name> <i>/<n> <base64>' per %d KiB, then 'loadtest-file <run> <name> end'.\n", jobFileChunkBytes/1024)
 		_, _ = fmt.Fprintln(fs.Output(), "A name outside the step directory is refused, so no credential leaves the step.")
+		_, _ = fmt.Fprintf(fs.Output(), "With -tree it writes the files below a directory, the smallest first, as <prefix>/<path>, then\n<prefix>/%s: every file with its bytes and,\n", jobTreeListFile)
+		_, _ = fmt.Fprintln(fs.Output(), "where it was not written, held_as (the name under which the log holds the same bytes) or left_out")
+		_, _ = fmt.Fprintln(fs.Output(), "(why: a bound, or a file that could not be read). A file left out is no failure; it is named on")
+		_, _ = fmt.Fprintln(fs.Output(), "standard error too.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
+	if *run == "" {
+		return errors.New("-run is required: the run id every framed line carries")
+	}
+	if *tree != "" {
+		_, prefixErr := stepFilePath(".", *prefix)
+		switch {
+		case *step != "":
+			return errors.New("-step and -tree are refused together: the named files of a step, or every file below a directory")
+		case fs.NArg() > 0:
+			return fmt.Errorf("unexpected argument %q: -tree writes every file below its directory", fs.Arg(0))
+		case prefixErr != nil:
+			return fmt.Errorf("-prefix: %w", prefixErr)
+		case *maxBytes <= 0:
+			return fmt.Errorf("-max-bytes must be above 0, not %d", *maxBytes)
+		case *maxTime <= 0:
+			return fmt.Errorf("-max-time must be above 0, not %s", *maxTime)
+		}
+		return writeJobTree(os.Stdout, newLogger("job-files"), jobTree{dir: *tree, prefix: *prefix, run: *run, heldFile: *held, maxBytes: *maxBytes, maxTime: *maxTime})
+	}
 	switch {
+	case *prefix != "" || *held != "" || *maxBytes != 0 || *maxTime != 0:
+		return errors.New("-prefix, -held, -max-bytes and -max-time belong to -tree")
 	case *step == "":
 		return errors.New("-step is required: the step directory holding the files")
-	case *run == "":
-		return errors.New("-run is required: the run id every framed line carries")
 	case fs.NArg() == 0:
 		return errors.New("name at least one file of the step to write")
 	}
@@ -65,9 +95,12 @@ func frameStepFile(w io.Writer, step, run, name string) error {
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(b)
+	return frameFile(w, run, name, b, sha256Hex(b))
+}
+
+func frameFile(w io.Writer, run, name string, b []byte, sum string) error {
 	chunks := (len(b) + jobFileChunkBytes - 1) / jobFileChunkBytes
-	if _, err := fmt.Fprintf(w, "%s %s %s begin %d %s %d\n", loadtestFilePrefix, run, name, len(b), hex.EncodeToString(sum[:]), chunks); err != nil {
+	if _, err := fmt.Fprintf(w, "%s %s %s begin %d %s %d\n", loadtestFilePrefix, run, name, len(b), sum, chunks); err != nil {
 		return err
 	}
 	for i := range chunks {
@@ -77,7 +110,7 @@ func frameStepFile(w io.Writer, step, run, name string) error {
 			return err
 		}
 	}
-	_, err = fmt.Fprintf(w, "%s %s %s end\n", loadtestFilePrefix, run, name)
+	_, err := fmt.Fprintf(w, "%s %s %s end\n", loadtestFilePrefix, run, name)
 	return err
 }
 
@@ -177,6 +210,9 @@ func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSo
 			refused = append(refused, fmt.Sprintf("%s: %v", name, perr))
 			continue
 		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
 		if err := os.WriteFile(path, files[name], 0o644); err != nil {
 			return err
 		}
@@ -185,9 +221,22 @@ func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSo
 	logger.Printf("read %d pages, %d lines; wrote %d files (%s)", lr.pages, lr.lines, len(written), strings.Join(written, ", "))
 	if len(refused) > 0 {
 		sort.Strings(refused)
-		return fmt.Errorf("%d of the Job's files could not be reassembled: %s", len(refused), strings.Join(refused, "; "))
+		return &jobFilesNotWholeError{refused: refused}
 	}
 	return nil
+}
+
+type jobFilesNotWholeError struct{ refused []string }
+
+func (e *jobFilesNotWholeError) Error() string {
+	return fmt.Sprintf("%d of the Job's files could not be reassembled: %s", len(e.refused), strings.Join(e.refused, "; "))
+}
+
+func onlyHandedOverLacks(err error) bool {
+	var e *jobFilesNotWholeError
+	return errors.As(err, &e) && !slices.ContainsFunc(e.refused, func(file string) bool {
+		return !strings.HasPrefix(file, "steps/") && !strings.HasPrefix(file, "steps-job/")
+	})
 }
 
 func jobFilesFilter(namespace, job, run string) string {
