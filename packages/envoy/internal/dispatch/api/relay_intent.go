@@ -134,6 +134,11 @@ func (s *server) tryIntent(
 		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
 		}
+		if intent.FirstTriedAt == nil {
+			if _, err := s.deps.Store.Pool.Exec(ctx, clearFirstTrySQL, intent.ID); err != nil {
+				return model.IntentOutcome{}, err
+			}
+		}
 		return model.IntentOutcome{}, model.ErrFencePassed
 	}
 	outcome.observeDelivered(fence)
@@ -265,7 +270,7 @@ func (s *server) settleRelayIntent(
 		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
 			return model.IntentOutcome{}, err
 		}
-		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in); err != nil {
+		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent, in); err != nil {
 			return model.IntentOutcome{}, err
 		}
 		intentState, lastError = in.intentState, in.failure
@@ -319,6 +324,12 @@ func (s *server) settleRelayIntent(
 			Role: routeRole(intent.Target), Known: *in.undelivered, Post: attempt.post(), Attempts: []int{intent.Attempt},
 		}); err != nil {
 			return model.IntentOutcome{}, err
+		}
+	}
+	if intentState == model.IntentQueued && lastError == nil && routeRole(intent.Target) != "" {
+		// What Envoy keeps can run out, and nothing else then says that an earlier try may have arrived.
+		if cause := rolesend.LastingCause(earlierCause(intent)); cause != "" {
+			lastError = &cause
 		}
 	}
 	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment); err != nil {
@@ -382,9 +393,9 @@ func commitSettledIntent(
 }
 
 func keptDeliveryExpired(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string, in relaySettle,
+	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, intent model.DeliveryIntent, in relaySettle,
 ) (relaySettle, error) {
-	role := routeRole(target)
+	role := routeRole(intent.Target)
 	if role == "" || in.attemptState != model.DeliveryStateQueued || in.envelopeID == nil {
 		return in, nil
 	}
@@ -394,7 +405,9 @@ func keptDeliveryExpired(
 		return in, err
 	}
 	in.intentState, in.attemptState, in.envelopeID = model.IntentFailed, model.DeliveryStateFailed, nil
-	in.failure, in.undelivered = new(model.KeptDeliveryExpiredError(forwardUnconfirmed)), new(rolesend.TellExpiry(forwardUnconfirmed))
+	kept := earlierCause(intent)
+	in.failure = new(cmp.Or(rolesend.LastingCause(kept), model.KeptDeliveryExpiredError(forwardUnconfirmed)))
+	in.undelivered = new(rolesend.TellExpiry(kept, forwardUnconfirmed))
 	return in, nil
 }
 
@@ -410,6 +423,12 @@ const settleIntentSQL = `
 const stampFirstTrySQL = `
 		update delivery_intents set first_tried_at = now()
 		where id = $1 and state = 'pending' and first_tried_at is null`
+
+// clearFirstTrySQL takes back the mark of a first try that never left: a first try with no recorded
+// outcome counts as one that may have arrived.
+const clearFirstTrySQL = `
+		update delivery_intents set first_tried_at = null
+		where id = $1 and state = 'pending' and attempt_count = 0 and last_error is null`
 
 const markCommentListSQL = `
 		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`

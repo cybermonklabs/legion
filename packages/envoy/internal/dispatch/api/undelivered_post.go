@@ -75,14 +75,23 @@ func intentFailure(intent model.DeliveryIntent, outcome sendOutcome) string {
 	if outcome.failure == "" || routeRole(intent.Target) == "" {
 		return outcome.failure
 	}
-	return outcome.told(deref(intent.LastError)).Failure
+	return outcome.told(earlierCause(intent)).Failure
+}
+
+// earlierCause is what intent's earlier tries came to. A process that stopped between a send and its
+// record leaves a first try with no outcome, and that send may have arrived.
+func earlierCause(intent model.DeliveryIntent) string {
+	if intent.FirstTriedAt != nil && deref(intent.LastError) == "" {
+		return rolesend.UnconfirmedCause
+	}
+	return deref(intent.LastError)
 }
 
 func undeliveredOnAnswer(intent model.DeliveryIntent, outcome sendOutcome) *rolesend.Account {
 	if outcome.failure == "" || outcome.answer == nil && !waitsForItsLimit(outcome) {
 		return nil
 	}
-	return undeliveredToRole(intent, outcome.told(deref(intent.LastError)))
+	return undeliveredToRole(intent, outcome.told(earlierCause(intent)))
 }
 
 func undeliveredToRole(intent model.DeliveryIntent, known rolesend.Account) *rolesend.Account {
