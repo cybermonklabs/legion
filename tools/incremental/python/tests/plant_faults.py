@@ -444,6 +444,21 @@ FAULTS = {
         "        if (swapped)",
         "rename_reads_the_old_name",
     ),
+    "a cut that keeps some of the file is noted as a cut to nothing": (
+        "note_at(length ? 'b' : 'w', CUTS, AT_FDCWD, path, from);",
+        "note_at('w', CUTS, AT_FDCWD, path, from);",
+        "truncate-keep or cut_that_python_announces",
+    ),
+    "os.truncate is not announced": (
+        'else if (!strcmp(rest, "truncate")) now = CUTS;',
+        "else if (0) now = CUTS;",
+        "cut_that_python_announces",
+    ),
+    "syscall() with the number of truncate notes nothing": (
+        "case SYS_truncate: cut(answer, first, (long long)a[1], from); break;",
+        "case SYS_truncate: break;",
+        "syscall-truncate",
+    ),
 }
 
 

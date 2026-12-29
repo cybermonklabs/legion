@@ -20,14 +20,15 @@
 //
 //   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call;
 //                          w only where it worked. w is also the new name of a rename or a link, after the call, where
-//                          it worked
+//                          it worked, and the r before it its old name. A truncate is w where it cut to nothing, else b
 //   d                      a directory listed, after the call; by fts, as fts_read gives the directory. Also one that a
 //                          call failed to take away or to put in place of, since it was not empty
 //   s                      a look at a path that found nothing (ENOENT, ENOTDIR), after the call. Also a name that a call
 //                          failed to make, change or take away, where nothing is there after the call
 //   l                      a look at a path that found something, a link or a real path that was read, or the directory
 //                          of an unnamed file (O_TMPFILE), after the call. Also a name that a call failed to make, change
-//                          or take away, where something is there after the call
+//                          or take away, where something is there after the call, and a symbolic link that an open for
+//                          writing went through: its w or b is for the file that it led to
 //   m                      a directory that was made, after the call, where it was
 //   g                      a file or directory that was removed, or the old name of a rename, after the call, where it
 //                          worked
@@ -50,12 +51,13 @@
 //   A <words>              the words of a docker, podman or nerdctl that is started, separated by \x1f
 //
 // A path is whole: one that was relative begins with the directory that it was relative to; where that directory has no
-// path (it was removed), the note is lost. A note is written after the call, but X, C, v and n before it. What the caller
-// gave is read only where the call did not fail with EFAULT, or by a copy that the kernel makes (process_vm_readv), so
-// that a pointer that can't be read fails as it would without this library. In the process that called watch_begin (and
-// its forks), a call from the interpreter itself, the main program or libpython, is left out where Python's own hooks hear
-// it: a look always, an open, listing, mkdir, rename, link or removal where Python announced it by an audit event just
-// before, in the same thread (see `left_out`).
+// path (it was removed), the note is lost. One through a link of the process's own (/proc/self/fd/3/a.txt,
+// /proc/self/cwd/a.txt, /dev/stdin) begins with where the link led at the call, where that is a path. A note is written
+// after the call, but X, C, v and n before it. What the caller gave is read only where the call did not fail with EFAULT,
+// or by a copy that the kernel makes (process_vm_readv), so that a pointer that can't be read fails as it would without
+// this library. In the process that called watch_begin (and its forks), a call from the interpreter itself, the main
+// program or libpython, is left out where Python's own hooks hear it: a look always, an open, listing, mkdir, rename,
+// link, removal or truncate where Python announced it by an audit event just before, in the same thread (see `left_out`).
 //
 // A program that is started is looked at, by opening its file, unless what was found is kept already. A file that the
 // process has open is not opened: closing any descriptor of a file lets go of the locks (fcntl) that the process holds on
@@ -69,7 +71,9 @@
 // - a lock (fcntl) that a program holds on a directory itself is let go when its names are noted;
 // - constructors that run before this library's see INCREMENTAL_WATCH and this library in LD_PRELOAD;
 // - a process that outlives watch_end of its stage writes notes that the reader of the stage may have read already;
-// - a library that dlopen looks for by a name without a slash, along its own search path, and does not find.
+// - a library that dlopen looks for by a name without a slash, along its own search path, and does not find;
+// - an open for writing that posix_spawn_file_actions_addopen gives the child through a symbolic link: it is noted for the
+//   link, since the child opens it.
 #define _GNU_SOURCE
 #undef _FORTIFY_SOURCE
 #include <dirent.h>
@@ -425,7 +429,8 @@ static int is_seen(uint64_t hash) {
 // tells it is missing, the listing is noted.
 
 enum announced {
-    OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128, PACKAGES = 256
+    OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128, PACKAGES = 256,
+    CUTS = 512
 };
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
@@ -490,6 +495,7 @@ static int hear_python(const char *event, void *args, void *data) {
             else if (!strcmp(rest, "rename")) now = RENAMES;
             else if (!strcmp(rest, "link") || !strcmp(rest, "symlink")) now = LINKS;
             else if (!strcmp(rest, "remove") || !strcmp(rest, "rmdir")) now = REMOVES;
+            else if (!strcmp(rest, "truncate")) now = CUTS;
         } else if (!strcmp(event, "object.__getattr__")) return 0;
     } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename"))) {
         return 0;
@@ -2135,6 +2141,21 @@ OUT int chdir(const char *p) {
     return (int)went_into(real_(p), left, p, FROM);
 }
 
+// After truncate: as an open that cuts the file to nothing (w), or that keeps some of it (b).
+static long cut(long answer, const char *path, long long length, const void *from) {
+    if (answer == 0) note_at(length ? 'b' : 'w', CUTS, AT_FDCWD, path, from);
+    else failed_at(errno, 0, CUTS, AT_FDCWD, path, from);
+    return answer;
+}
+OUT int truncate(const char *p, off_t n) {
+    REAL(truncate, -1);
+    return (int)cut(real_(p, n), p, n, FROM);
+}
+OUT int truncate64(const char *p, off64_t n) {
+    REAL(truncate64, -1);
+    return (int)cut(real_(p, n), p, n, FROM);
+}
+
 OUT char *getenv(const char *n) {
     REAL(getenv, NULL);
     note_at('v', 0, AT_FDCWD, n, FROM);
@@ -2239,6 +2260,7 @@ long watched_syscall(long number, ...) {
     case SYS_getdents64: took(answer, 'd', LISTS, dir, ".", from); break;
     case SYS_unlink: case SYS_rmdir: made(answer, 'g', REMOVES, AT_FDCWD, first, from); break;
     case SYS_unlinkat: made(answer, 'g', REMOVES, dir, second, from); break;
+    case SYS_truncate: cut(answer, first, (long long)a[1], from); break;
     }
     errno = error;
     return answer;
@@ -2526,8 +2548,8 @@ static const struct stand_in stand_ins[] = {
     STAND(posix_spawn_file_actions_addopen, 1), STAND(posix_spawnp, 1), STAND(readlink, 0), STAND(readlinkat, 0),
     STAND(realpath, 0), STAND(remove, 1), STAND(rename, 1), STAND(renameat, 1), STAND(renameat2, 1), STAND(rmdir, 1),
     STAND(scandir, 1), STAND(scandir64, 1), STAND(scandirat, 1), STAND(secure_getenv, 1), STAND(stat, 1), STAND(stat64, 1),
-    STAND(statx, 0), STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 1), STAND(unlink, 1),
-    STAND(unlinkat, 1),
+    STAND(statx, 0), STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 1), STAND(truncate, 1),
+    STAND(truncate64, 1), STAND(unlink, 1), STAND(unlinkat, 1),
 };
 #define STAND_INS ((int)(sizeof stand_ins / sizeof *stand_ins))
 

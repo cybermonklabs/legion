@@ -565,7 +565,11 @@ def test_a_rename_reads_the_old_name_before_it_takes_it_away(
     assert stage.run(programs["calls"], how, "a.txt", "b.txt", cwd=tmp_path).stdout == "0 0\n"
     inside = [(k, path) for k, path in stage.read()[0] if path.startswith(f"{tmp_path}/")]
     a, b = str(tmp_path / "a.txt"), str(tmp_path / "b.txt")
-    wanted = [("r", a), ("r", b), ("w", b), ("w", a)] if how.endswith("exchange") else [("r", a), ("w", b), ("g", a)]
+    wanted = (
+        [("r", a), ("r", b), ("w", b), ("w", a)]
+        if how.endswith("exchange")
+        else [("r", a), ("w", b), ("g", a)]
+    )
     assert [(k, path) for k, path in inside if k in "rwg"] == wanted
 
 
@@ -1242,6 +1246,23 @@ def test_a_removal_that_python_announces_is_left_out_and_others_are_not(
         """,
     )
     assert [n for n in notes if n[0] in "gw"] == [("g", str(tmp_path / "d.txt"))]
+
+
+@uses("truncate")
+def test_a_cut_that_python_announces_is_left_out_and_others_are_not(
+    library: str, tmp_path: pathlib.Path
+):
+    for name in ("a.txt", "b.txt"):
+        (tmp_path / name).write_text("text")
+    (notes, _), _ = host(
+        library,
+        tmp_path,
+        """
+        os.truncate("a.txt", 1)
+        ctypes.CDLL(None).truncate(b"b.txt", ctypes.c_long(1))
+        """,
+    )
+    assert [n for n in notes if n[0] in "wb"] == [("b", str(tmp_path / "b.txt"))]
 
 
 # What the library tells to Python's hooks of the looks by entries of os.scandir, once it learned how these look.
@@ -2094,12 +2115,12 @@ cell("rmdir syscall-rmdir", "yes", Note("g", "empty"))
 cell("unlink unlinkat remove syscall-unlink rmdir syscall-rmdir", "no", asks("absent"))
 cell("unlink syscall-unlink", "error", asks("dir"))
 cell("unlinkat remove rmdir syscall-rmdir", "error", Note("d", "dir"))
-cell("truncate truncate64", "yes", Note("w", "file"), to_come=SOL13)
-cell("truncate-keep", "yes", Note("b", "file"), to_come=SOL13)
-cell("truncate", "no", asks("absent"), to_come=SOL13)
-cell("truncate", "error", asks("dir"), to_come=SOL13)
-cell("syscall-truncate", "yes", Note("w", "file"), to_come=FINDING2)
-cell("syscall-truncate", "no", asks("absent"), to_come=FINDING2)
+cell("truncate truncate64", "yes", Note("w", "file"))
+cell("truncate-keep", "yes", Note("b", "file"))
+cell("truncate", "no", asks("absent"))
+cell("truncate", "error", asks("dir"))
+cell("syscall-truncate", "yes", Note("w", "file"))
+cell("syscall-truncate", "no", asks("absent"))
 cell("chdir syscall-chdir", "yes", asks("dir"))
 cell("chdir syscall-chdir", "no", asks("absent"))
 cell("chdir", "error", asks("file"))
