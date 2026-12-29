@@ -241,8 +241,12 @@ func refreshGoingMembership(membership *identity.Membership, ctx context.Context
 func currentGoingMembership(membership *identity.Membership, ctx context.Context, q queryer, login string) error {
 	read := membership.People.Membership
 	if postgres, ok := membership.People.(*peoplestore.PgPeopleStore); ok && q != nil {
-		read = func(ctx context.Context, login string) (auth.PersonMembership, bool, error) {
-			return postgres.MembershipOn(ctx, q, login)
+		read = func(ctx context.Context, login string) (current auth.PersonMembership, found bool, err error) {
+			err = store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+				current, found, err = postgres.MembershipOn(ctx, q, login)
+				return err
+			})
+			return current, found, err
 		}
 	}
 	return membership.ConfirmCurrent(ctx, login, read)

@@ -484,6 +484,7 @@ The request pool holds each statement that calls it to `OwnerReadsIssueInheritan
 
 **`permission denied for table`: a request named a table that only the server's own work uses.**
 Where a table's policy admits `dispatch_app` to no row, that role also holds no `SELECT`, `INSERT`, `UPDATE` or `DELETE` on it.
+`people` and `github_connections` hold sealed tokens, so a request has rights only on the columns that its statements name (`20261228234500_request_rights_by_column`); a request that reads another column of them needs a grant of that column.
 So a request's statement that names the table fails with SQLSTATE `42501`, where the policy alone would find no row and report nothing.
 Run the server's own work on the system pool.
 Where a request needs such a row, read or write it under an `OwnerRule` that the route declares, or through an owner-run function that answers only what the caller may know.
