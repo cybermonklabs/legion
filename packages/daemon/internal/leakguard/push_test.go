@@ -1212,6 +1212,94 @@ func TestParseUpdates(t *testing.T) {
 	if _, err := ParseUpdates(strings.NewReader("refs/heads/main abc\n")); err == nil {
 		t.Error("a line of three fields was read as a pre-push line")
 	}
+	const pushed = "526535010edcccc909451457b8b5e5791940c464"
+	for _, tc := range []struct {
+		name string
+		line string
+		want Update
+	}{
+		{
+			name: "a local ref that holds U+2028",
+			line: "refs/heads/a\u2028b " + pushed + " refs/heads/main " + noSHA,
+			want: Update{LocalRef: "refs/heads/a\u2028b", LocalSHA: pushed, RemoteRef: "refs/heads/main", RemoteSHA: noSHA},
+		},
+		{
+			name: "a remote ref that holds U+2028",
+			line: "refs/heads/main " + pushed + " refs/heads/a\u2028b " + noSHA,
+			want: Update{LocalRef: "refs/heads/main", LocalSHA: pushed, RemoteRef: "refs/heads/a\u2028b", RemoteSHA: noSHA},
+		},
+		{
+			name: "a local name that starts with U+2028",
+			line: "\u2028lead~0 " + pushed + " refs/heads/plain " + noSHA,
+			want: Update{LocalRef: "\u2028lead~0", LocalSHA: pushed, RemoteRef: "refs/heads/plain", RemoteSHA: noSHA},
+		},
+		{
+			name: "a local ref that holds U+00A0 and a remote ref that holds U+0085",
+			line: "refs/heads/c\u00a0d " + pushed + " refs/heads/e\u0085f " + noSHA,
+			want: Update{LocalRef: "refs/heads/c\u00a0d", LocalSHA: pushed, RemoteRef: "refs/heads/e\u0085f", RemoteSHA: noSHA},
+		},
+		{
+			name: "a source expression that holds ASCII spaces",
+			line: "HEAD^{/two words} b458caaea342c2f3cfe2e3e602540ef8e3576d6b refs/heads/spaced3 " + noSHA,
+			want: Update{LocalRef: "HEAD^{/two words}", LocalSHA: "b458caaea342c2f3cfe2e3e602540ef8e3576d6b", RemoteRef: "refs/heads/spaced3", RemoteSHA: noSHA},
+		},
+		{
+			name: "a source expression that holds two ASCII spaces together and a tab",
+			line: "HEAD^{/two  words\there} " + pushed + " refs/heads/spaced " + noSHA,
+			want: Update{LocalRef: "HEAD^{/two  words\there}", LocalSHA: pushed, RemoteRef: "refs/heads/spaced", RemoteSHA: noSHA},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			updates, err := ParseUpdates(strings.NewReader(tc.line + "\n"))
+			if err != nil {
+				t.Fatalf("parse %q: %v", tc.line, err)
+			}
+			if want := []Update{tc.want}; !slices.Equal(updates, want) {
+				t.Errorf("read %q as %q, want %q", tc.line, updates, want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		line string
+		want string
+	}{
+		{
+			name: "a line of two fields",
+			line: "refs/heads/main " + pushed,
+			want: "a pre-push line holds 2 fields, not the four git writes",
+		},
+		{
+			name: "a line of three fields",
+			line: "refs/heads/main " + pushed + " refs/heads/main",
+			want: "a pre-push line holds 3 fields, not the four git writes",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ParseUpdates(strings.NewReader(tc.line + "\n"))
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("parse %q gave %v, want the refusal %q", tc.line, err, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{name: "an empty local field", line: " " + pushed + " refs/heads/main " + noSHA},
+		{name: "an empty local object name", line: "refs/heads/main  " + pushed + " refs/heads/main"},
+		{name: "an empty remote ref", line: "refs/heads/main " + pushed + "  " + noSHA},
+		{name: "an empty remote object name after a trailing space", line: "refs/heads/main " + pushed + " refs/heads/main " + noSHA + " "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if updates, err := ParseUpdates(strings.NewReader(tc.line + "\n")); err == nil {
+				t.Errorf("read %q as %q, want a refusal", tc.line, updates)
+			}
+		})
+	}
 }
 
 func TestAFailedGitReadQuotesItsCappedStandardErrorAlone(t *testing.T) {

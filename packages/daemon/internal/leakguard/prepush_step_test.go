@@ -34,6 +34,16 @@ func TestPushStepRefusesAFailingCommit(t *testing.T) {
 		r.refusedFail(t, res, before, fail)
 		r.checkRuns(t, repo, res, fail)
 	})
+	t.Run("git push of a source expression that holds spaces", func(t *testing.T) {
+		t.Parallel()
+		r := newPrepushRig(t, kit)
+		repo := r.repo(t, "repo", r.qURL, true)
+		fail := r.commit(t, repo, r.tree(map[string]string{"FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
+		before := r.refs(t, r.q)
+		res := r.push(t, repo, prepushPush{args: []string{"git", "push", "origin", fail + "^{/that holds FAIL}:refs/heads/a"}})
+		r.refusedFail(t, res, before, fail)
+		r.checkRuns(t, repo, res, fail)
+	})
 }
 
 func TestPushStepChecksThePushedCommitNotTheCheckout(t *testing.T) {
