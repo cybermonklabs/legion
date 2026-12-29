@@ -219,7 +219,7 @@ func newTurnProcess(t *testing.T, database *store.Store, application string, con
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: pooled, settle: time.Hour, documentTestHooks: true})
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: pooled, settle: time.Hour, testHooks: true, documentTestHooks: true})
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's documents are a %T, want a *docs.Service", deps.Docs)
