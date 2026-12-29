@@ -11,8 +11,8 @@ import (
 )
 
 // NATSEnds is what the route that ends a pod or an account needs beside NATSHold, whose operator is its one
-// caller. On is whether this broker cuts connections: where it does not, no sign-in reads the ends either,
-// so the route stores none. Account reads an account as a setting names it, with whether it is one that
+// caller. On is whether this broker cuts connections: where it does not, no sign-in and no route reads the
+// ends either, so the route stores none. Account reads an account as a setting names it, with whether it is one that
 // pods run as.
 type NATSEnds struct {
 	Store   ends.Store
@@ -47,6 +47,21 @@ var kubernetesUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{1
 
 // operatorActMessage and the fields beside it are what an operator's guide searches the log for.
 const operatorActMessage = "login: an operator's act was stored"
+
+func (s *server) refuseEndedCaller(w http.ResponseWriter, r *http.Request, who identity.Caller) (refused bool) {
+	if !s.deps.NATSEnds.On {
+		return false
+	}
+	ended, err := s.deps.NATSEnds.Store.IsEnded(r.Context(), who.Pod, who.Account.Address, who.IssuedAt)
+	if err != nil {
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read whether the caller's pod or account has ended", err)
+		return true
+	}
+	if ended {
+		writeHoldRefusal(w, http.StatusForbidden, "service_ended", "the operator has ended the pod that the caller's token names, or the tokens of its account up to this one: call from another pod, or with a token that was made since", nil)
+	}
+	return ended
+}
 
 func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator string) {
 	var body natsEndBody

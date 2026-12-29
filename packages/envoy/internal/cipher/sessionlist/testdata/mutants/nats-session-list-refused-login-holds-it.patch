@@ -14,4 +14,4 @@
 +			return Decision{}, err
  		}
  	}
- 	labels, err := deps.sessionLabels(valid.answer, admission.Link)
+ 	labels, err := deps.labels(sessionRecords(valid.answer, admission.Link)...)

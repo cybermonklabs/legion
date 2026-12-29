@@ -714,6 +714,7 @@ exports_files(
         "testdata/fixtures.json",
     ],
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
     ],
 )

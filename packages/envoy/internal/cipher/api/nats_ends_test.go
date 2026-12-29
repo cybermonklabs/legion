@@ -99,6 +99,62 @@ func TestWhatRefusesAnEnd(t *testing.T) {
 	rig.requireNothingEnded(t, "where nothing is cut")
 }
 
+func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
+	t.Parallel()
+	rig := newEndsRig(t)
+	rig.deps.SessionPaths.Movers = []api.SessionMover{{Account: inCluster(pathMoverAccount)}}
+	rig.restart()
+	of := func(account, pod string) string {
+		claims := rig.issuer.Claims(account, holdNATSAudience)
+		claims["exp"] = time.Now().Add(10 * time.Minute).Unix()
+		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
+		return rig.issuer.Mint(t, rig.signer, claims)
+	}
+	end := func(pod string) map[string]any { return map[string]any{"pod_uid": pod, "reason": "its token leaked"} }
+	const good = "0f7c1c0e-1111-4222-8333-000000000001"
+	callers := map[string]struct {
+		pod   string
+		calls map[string]func(token string) holdAnswer
+	}{
+		holdOperatorAccount: {"0f7c1c0e-1111-4222-8333-00000000000a", map[string]func(string) holdAnswer{
+			"the end of a pod": func(token string) holdAnswer { return rig.do(http.MethodPost, natsEndsRoute, token, end(endedPodUID)) },
+			"a session's path": func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) },
+		}},
+		pathMoverAccount: {"0f7c1c0e-1111-4222-8333-00000000000b", map[string]func(string) holdAnswer{
+			"a session's path": func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) },
+		}},
+	}
+	for account, caller := range callers {
+		rig.do(http.MethodPost, natsEndsRoute, of(holdOperatorAccount, good), end(caller.pod)).require(t, "the end of a pod of "+account, http.StatusOK, "")
+	}
+	ended := rig.count(`select count(*) from nats_ended`)
+	each := func(t *testing.T, check func(t *testing.T, what, account, pod string, call func(string) holdAnswer)) {
+		t.Helper()
+		for account, caller := range callers {
+			for what, call := range caller.calls {
+				check(t, what+" by "+account, account, caller.pod, call)
+			}
+		}
+	}
+	each(t, func(t *testing.T, what, account, pod string, call func(string) holdAnswer) {
+		call(of(account, pod)).require(t, what+" from the ended pod", http.StatusForbidden, "service_ended")
+	})
+	if after := rig.count(`select count(*) from nats_ended`); after != ended {
+		t.Errorf("%d ends are stored after the refusals, want the %d from before", after, ended)
+	}
+	each(t, func(t *testing.T, what, account, _ string, call func(string) holdAnswer) {
+		call(of(account, good)).require(t, what+" from another pod", http.StatusOK, "")
+	})
+	if _, err := rig.pool.Exec(t.Context(), `alter table nats_ended rename to away_nats_ended`); err != nil {
+		t.Fatal(err)
+	}
+	each(t, func(t *testing.T, what, account, _ string, call func(string) holdAnswer) {
+		if got := call(of(account, good)); got.status != http.StatusServiceUnavailable || got.str("code") != "DATABASE_UNAVAILABLE" {
+			t.Errorf("%s while the ends cannot be read = %d %s, want 503 DATABASE_UNAVAILABLE", what, got.status, got.body)
+		}
+	})
+}
+
 func TestAnEndThatCannotBeStoredIsNoEnd(t *testing.T) {
 	t.Parallel()
 	rig := newEndsRig(t)

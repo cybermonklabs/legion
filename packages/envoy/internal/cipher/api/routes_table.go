@@ -401,7 +401,9 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // broker token is also every session that person's agents run, so it cannot single out one
 // operator. A token whose check reached no verdict because its issuer's discovery document has
 // not been read or its key set could not be read is no refusal: 503 issuer_unavailable with
-// Retry-After (operatorCaller). Every route of the class spends its source address's
+// Retry-After (operatorCaller). Where the broker cuts connections, a token of a pod or an account that the
+// operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read
+// (refuseEndedCaller). Every route of the class spends its source address's
 // DefaultAccountLimit bucket first (authenticate), so a flood of forged tokens costs no
 // verification. The handler is given the operator's account, which every row it writes names as
 // its writer.
@@ -931,8 +933,11 @@ func routes() []apiRoute {
 		{http.MethodGet, "/approve/assets/approve.css", public((*server).approvalStylesheet)},
 		// Report whether the broker can reach its database, and, where it runs the proxy, whether
 		// the proxy holds an intermediate to sign with: 503 NO_INTERMEDIATE while it does not
-		// (Deps.ProxyReady); and 503 POLICY_STALE once the committed policy head is one this process
-		// cannot reach, whose every decision it would refuse (Deps.PolicyReady). From SIGTERM
+		// (Deps.ProxyReady); 503 POLICY_STALE once the committed policy head is one this process
+		// cannot reach, whose every decision it would refuse (Deps.PolicyReady); and, on a pod that
+		// was not ready before and runs the NATS auth service, 503 LOGIN_LEVEL_PENDING until the hub
+		// answers, for 10 seconds at most, and 503 LOGIN_LEVEL_REFUSED while the hub refuses each login
+		// level this release offers, or the auth service's key (Deps.LoginReady). From SIGTERM
 		// onward it answers 503 SHUTTING_DOWN instead
 		// (Deps.Draining) while the process goes on serving every other route, which is what takes
 		// a stopping pod out of its Service's endpoints before it stops accepting connections. So
@@ -1047,8 +1052,8 @@ func routes() []apiRoute {
 		// to legacy and no transfer stores a path only where the session has none and its newest change
 		// is not to native, records no change, and answers the path the session then has. from any is
 		// the operator's alone. With an after and the present path as to it gives the path a new link,
-		// which the answer brings, and changes nothing else, so that each request that is under way for
-		// the session is late; it is 409 other_path, which is not kept, where the path or its link is
+		// which the answer brings, so that each request that is under way for the session is late, and the
+		// connections by the old link are cut where the broker cuts connections; it is 409 other_path, which is not kept, where the path or its link is
 		// another one by now. Without an after it is for the time after a restore of the database that
 		// holds the paths, and is taken only while the broker's setting says that the restore is not
 		// finished: it stores the path whatever was stored, and a transfer with a place above the

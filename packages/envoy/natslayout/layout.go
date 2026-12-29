@@ -22,6 +22,7 @@ const (
 	CatchupStoreAccount   = "CATCHUP_STORE"
 	ServingAccount        = "SERVING"
 	IntakeAccount         = "INTAKE"
+	BrokerWakeAccount     = "BROKER_WAKE"
 	MailboxesAccount      = "MAILBOXES"
 	LegacyAccount         = "LEGACY"
 	RoleClaimsAccount     = "ROLECLAIMS"

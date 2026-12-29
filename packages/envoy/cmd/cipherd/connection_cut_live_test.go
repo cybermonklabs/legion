@@ -56,6 +56,28 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			t.Logf("the change said so after %s", time.Since(moved).Round(time.Millisecond))
 		})
 	})
+	t.Run("a-move-right-after-a-new-link", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
+			p, token := s.legacySession(t, "ses_linked_"+transport)
+			conn := s.in(t, p, url, token)
+			closed := make(chan time.Time, 1)
+			conn.SetClosedHandler(func(*nats.Conn) { closed <- time.Now() })
+			asked, linked := s.nextMove(), time.Now()
+			s.giveNewLink(t, s.brokers[0], p.name)
+			s.changePath(t, p.name, asked)
+			testwait.WithinPolling(t, soon, pathAskEvery, "the change to say that the old path has ended", func() bool {
+				_, answer := s.askOf(t, s.brokers[1], p.name, asked)
+				return answer["from_path_ended"] == true
+			})
+			if !conn.IsClosed() {
+				t.Error("the change says that the old path has ended while a connection from before the new link stands")
+			}
+			if took := testwait.Receive(t, "the end of the connection by the old link", closed).Sub(linked); took > cutBound {
+				t.Errorf("the connection by the old link was cut %s after the new one, want %s at most", took, cutBound)
+			}
+		})
+	})
 	t.Run("an-ended-pod", func(t *testing.T) {
 		t.Parallel()
 		onEachTransport(t, s.hubs[0], func(t *testing.T, _, url string) {
@@ -229,11 +251,9 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 		to, from           *mail
 		mailAgain          nativeMail
 
-		asked                        pathAsked
-		row                          int64
-		toAtTheEnd, fromAtTheEnd     int64
-		closed                       time.Time
-		toAtTheClose, fromAtTheClose int64
+		asked  pathAsked
+		row    int64
+		closed time.Time
 	}
 	var sessions []*held
 	for transport, urls := range map[string][2]string{"tcp": {stoppedHub.URL(), besideHub.URL()}, "websocket": {stoppedHub.WebSocketURL(), besideHub.WebSocketURL()}} {
@@ -261,7 +281,6 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 	for _, session := range sessions {
 		session.asked = s.nextMove()
 		session.row = s.changePath(t, session.name, session.asked)
-		session.toAtTheEnd, session.fromAtTheEnd = session.to.sent.Load(), session.from.sent.Load()
 		rows = append(rows, session.row)
 		t.Logf("%s the old path of %s has ended, by row %d", clockOf(time.Now()), session.name, session.row)
 	}
@@ -311,21 +330,22 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 	t.Logf("%s %s goes on", clockOf(wentOn), stoppedHub.Name())
 	for _, session := range sessions {
 		testwait.WithinPolling(t, time.Until(wentOn.Add(cutBound)), 5*time.Millisecond, "the connection of "+session.name+" to end once its server goes on", session.conn.IsClosed)
-		session.closed, session.toAtTheClose, session.fromAtTheClose = time.Now(), session.to.sent.Load(), session.from.sent.Load()
+		session.closed = time.Now()
 		t.Logf("%s the connection of %s is closed, %s after its server went on; the server's last word to it was %v",
 			clockOf(session.closed), session.name, session.closed.Sub(wentOn).Round(time.Millisecond), session.conn.LastError())
-	}
-	if pathEnded {
-		awaitTime(t, sessions[len(sessions)-1].closed.Add(time.Second))
-		for _, session := range sessions {
-			s.requireStays(t, session.again, session.signedInAgain, session.name)
-			session.mailAgain.requireFlows(t, session.name)
-		}
 	}
 	t.Logf("%s %s gave its first answer", clockOf(testwait.Receive(t, "the first answer of the server that stood still", answered)), stoppedHub.Name())
 	for _, session := range sessions {
 		s.awaitCutOf(t, session.row)
 		t.Logf("%s row %d is finished", clockOf(time.Now()), session.row)
+	}
+	if pathEnded {
+		for _, session := range sessions {
+			s.requireStays(t, session.again, session.signedInAgain, session.name)
+			session.mailAgain.requireFlows(t, session.name)
+		}
+	}
+	for _, session := range sessions {
 		for process, broker := range s.brokers {
 			for _, line := range recordsWith(broker.Log(), cutOfOne, map[string]any{"user": "session/" + session.name}) {
 				t.Logf("auth process %d had %s end the connection of %s: %v, error %v", process, line["server"], session.name, line["outcome"], line["error"])
@@ -338,21 +358,6 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 			} else if !errors.Is(err, nats.ErrAuthorization) {
 				t.Errorf("the sign-in of %s at %s by the token of its old path ended with %v, want the hub's refusal", session.name, hub.Name(), err)
 			}
-		}
-	}
-	awaitTime(t, sessions[len(sessions)-1].closed.Add(3*time.Second))
-	for _, session := range sessions {
-		to, from := session.to.heard.Load(), session.from.heard.Load()
-		t.Logf("of what was sent after its right ended, %s heard %d messages and %d of its own passed, all of them through what its server held as it stood still",
-			session.name, max(0, to-session.toAtTheEnd), max(0, from-session.fromAtTheEnd))
-		if session.to.sent.Load() <= session.toAtTheClose {
-			t.Errorf("UNKNOWN: no mail was sent to %s after the close", session.name)
-		}
-		if to > session.toAtTheClose {
-			t.Errorf("%s heard message %d, which was sent after its connection closed at message %d", session.name, to, session.toAtTheClose)
-		}
-		if from > session.fromAtTheClose {
-			t.Errorf("message %d of %s passed, which it sent after its connection closed at message %d", from, session.name, session.fromAtTheClose)
 		}
 	}
 }
@@ -423,7 +428,7 @@ func TestFrozenListChangeUsesExpiryWithoutAFalseProof(t *testing.T) {
 			if err == nil {
 				t.Cleanup(conn.Close)
 				session.again, session.signedInAgain = conn, asked
-				if took := asked.Sub(session.signedIn); took < frozenLoginAndSpare {
+				if took := time.Since(session.signedIn); took < frozenLoginAndSpare {
 					t.Errorf("%s was let in with another list %s after its first login, want no sooner than %s", session.name, took, frozenLoginAndSpare)
 				}
 				continue

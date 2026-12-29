@@ -23,9 +23,11 @@ import (
 const (
 	kindPod     = "pod"
 	kindAccount = "service"
+	kindPath    = "path"
 
 	causePod     = "pod_ended"
 	causeAccount = "account_ended"
+	causePath    = "path_changed"
 )
 
 // Store holds the rows in the tables of Schema, which logindb makes.
@@ -53,17 +55,30 @@ func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}
 // Write writes the row of a record that ends in tx, and answers its number. The cause goes to the log
 // alone.
 func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string) (number int64, err error) {
-	if err := tx.QueryRow(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause) values ($1, $2, $3) returning number`,
-		kind, record, cause).Scan(&number); err != nil {
+	return s.write(ctx, tx, kind, record, cause, nil)
+}
+
+// WritePath is Write for a link of session's path that is replaced. The row names the session for
+// PathIsCut alone: a look finds the connections by the link.
+func (s Store) WritePath(ctx context.Context, tx pgx.Tx, session, link string) (number int64, err error) {
+	return s.write(ctx, tx, kindPath, link, causePath, &session)
+}
+
+func (s Store) write(ctx context.Context, tx pgx.Tx, kind, record, cause string, session *string) (number int64, err error) {
+	if err := tx.QueryRow(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause, session) values ($1, $2, $3, $4) returning number`,
+		kind, record, cause, session).Scan(&number); err != nil {
 		return 0, fmt.Errorf("ends: write the row of an ended %s: %w", kind, err)
 	}
 	return number, nil
 }
 
-// IsFinished is the SQL condition that the row whose number is the SQL expression number is finished: no
-// connection from before its end is left.
-func (s Store) IsFinished(number string) string {
-	return `exists (select from ` + s.table("nats_cuts") + ` cut where cut.number = ` + number + ` and cut.finished_at is not null)`
+// PathIsCut is the SQL condition that no connection by a path of session is left from before the row number
+// was written, where session and number are SQL expressions: that row is finished, and so is each earlier
+// one of the session, since a path can have had other links before its last one.
+func (s Store) PathIsCut(session, number string) string {
+	cuts := s.table("nats_cuts")
+	return `(exists (select from ` + cuts + ` cut where cut.number = ` + number + ` and cut.finished_at is not null)
+		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null))`
 }
 
 // Open answers each open row by its number, once it has written down when the new ones were found.

@@ -261,7 +261,7 @@ func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
 	for _, each := range a.Data.Connections {
 		age := a.Data.Now.Sub(each.Start)
 		unlabelled := c.lacksLabels(each)
-		found := l.rowsOf(each, a.Data.Now.Sub(each.Start), unlabelled)
+		found := l.rowsOf(each, age, unlabelled)
 		if len(found) == 0 {
 			continue
 		}

@@ -1,0 +1,14 @@
+# nats-cut-ended-mover-reads-paths: the routes of the sessions' paths take the token of a pod that the operator has ended.
+# package: ./internal/cipher/api/
+# must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
+--- a/packages/envoy/internal/cipher/api/handlers_session_path.go
++++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
+@@ -64,7 +64,7 @@
+ 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES", nil)
+ 		return caller{}, false
+ 	}
+-	if s.refuseEndedCaller(w, r, verified) {
++	if false && s.refuseEndedCaller(w, r, verified) {
+ 		return caller{}, false
+ 	}
+ 	return caller{path: who}, true

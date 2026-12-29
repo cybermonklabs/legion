@@ -3,12 +3,12 @@
 # must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_request_that_names_no_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -490,7 +490,7 @@
- func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
- 	left := min(userLife, expires.Sub(now))
+@@ -486,7 +486,7 @@
+ func loginEnd(issued, now time.Time, decision Decision) (time.Time, bool) {
+ 	left := min(userLife, decision.Expires.Sub(now))
  	if issued.IsZero() {
 -		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
 +		issued = now.Truncate(time.Second)
  	}
- 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
- }
+ 	if decision.EndUnread {
+ 		left = min(left, unreadEndLife)

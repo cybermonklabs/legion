@@ -3,9 +3,9 @@
 # must fail: TestAThousandConnectionsOfOneRecordAreCutWithinTenSeconds
 --- a/packages/envoy/internal/cipher/closer/look.go
 +++ b/packages/envoy/internal/cipher/closer/look.go
-@@ -223,6 +223,10 @@
+@@ -263,6 +263,10 @@
  		unlabelled := c.lacksLabels(each)
- 		found := l.rowsOf(each, a.Data.Now.Sub(each.Start), unlabelled)
+ 		found := l.rowsOf(each, age, unlabelled)
  		if len(found) == 0 {
 +			continue
 +		}

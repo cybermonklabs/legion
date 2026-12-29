@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var (
@@ -942,6 +944,63 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 						}
 					})
 				}
+			}
+		})
+	}
+}
+
+// A question that waits for the broker's signing keys spends its token's time, as the hub counts it. So a
+// listener's word stores no first path for a token whose time is over once the keys are read.
+func TestAListenersWordCountsTheWaitForTheSigningKeys(t *testing.T) {
+	t.Parallel()
+	const session = "example-session"
+	for name, row := range map[string]struct {
+		waits  time.Duration
+		stored string
+	}{
+		"as-long-as-its-answer-holds": {6 * time.Second, "none"},
+		"shorter":                     {time.Second, "legacy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			paths := tablePaths{rules: sessionpath.Rules{Offer: sessionpath.Offered}}
+			f := newExchangeFixture(t, paths.configure)
+			paths.store = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
+			expires := time.Now().Add(time.Hour)
+			token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: person, Principal: person, ExpiresAt: expires,
+				Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}, "example-key")
+			if err != nil {
+				t.Fatalf("mint the token: %v", err)
+			}
+			var waited atomic.Int64
+			withoutKeys := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
+				c.Exchange = f.config
+				paths.configure(c)
+				c.IntrospectionNow = func() time.Time {
+					return expires.Add(-7*time.Second - row.waits + time.Duration(waited.Load()))
+				}
+			})
+			holder, pid := holdTable(t, f.fixture, "oauth_issuer_keys")
+			type told struct {
+				answer oauthwire.Introspection
+				err    error
+			}
+			answered := make(chan told, 1)
+			go func() {
+				answer, err := withoutKeys.provider.IntrospectServedPathAs(testwait.Context(t), token, testReader)
+				answered <- told{answer, err}
+			}()
+			waitForBlocked(t, f.pool, pid, "%oauth_issuer_keys%")
+			waited.Store(int64(row.waits))
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatalf("let the keys be read: %v", err)
+			}
+			got := testwait.Receive(t, "the listener's answer", answered)
+			if got.err != nil || !got.answer.Active || got.answer.StoredPath != row.stored {
+				t.Errorf("the listener is told %+v, %v; want a live token and the path %s", got.answer, got.err, row.stored)
+			}
+			if stored := f.idOf(t, `select coalesce((select path from session_paths where session = $1), 'none')`, session); stored != row.stored {
+				t.Errorf("the stored path is %q, want %q", stored, row.stored)
 			}
 		})
 	}

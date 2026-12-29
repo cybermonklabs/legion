@@ -6,12 +6,12 @@
 # must fail: TestASignInThatWasJudgedBeforeTheEndIsCut/its-end-commits-after-seven-seconds/websocket
 --- a/packages/envoy/internal/cipher/ends/ends.go
 +++ b/packages/envoy/internal/cipher/ends/ends.go
-@@ -52,7 +52,7 @@
- // Write writes the row of a record that ends in tx, and answers its number. The cause goes to the log
- // alone.
- func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string) (number int64, err error) {
--	if err := tx.QueryRow(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause) values ($1, $2, $3) returning number`,
-+	if err := tx.QueryRow(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause, found_at) values ($1, $2, $3, clock_timestamp()) returning number`,
- 		kind, record, cause).Scan(&number); err != nil {
+@@ -64,7 +64,7 @@
+ }
+ 
+ func (s Store) write(ctx context.Context, tx pgx.Tx, kind, record, cause string, session *string) (number int64, err error) {
+-	if err := tx.QueryRow(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause, session) values ($1, $2, $3, $4) returning number`,
++	if err := tx.QueryRow(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause, session, found_at) values ($1, $2, $3, $4, clock_timestamp()) returning number`,
+ 		kind, record, cause, session).Scan(&number); err != nil {
  		return 0, fmt.Errorf("ends: write the row of an ended %s: %w", kind, err)
  	}

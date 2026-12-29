@@ -99,6 +99,10 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				requireAPIError(t, c.Conn, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
 			case natsgrant.KindConnectionCut:
 				answered(t, c.Conn, "$SYS.REQ.SERVER.PING.CONNZ", []byte("{}"))
+			case natsgrant.KindBrokerWake:
+				stream := createIn(t, store, "BROKER_WAKE_FIXTURE", "notifications.envoy.brokerwake.*")
+				requireStored(t, c.Conn, stream, "notifications.envoy.brokerwake.s1")
+				require.NoError(t, rigJetStream(t, store).DeleteStream(rigContext(t), "BROKER_WAKE_FIXTURE"))
 			default:
 				completesFirstRequest(t, store, c.Conn, entry.kind)
 			}

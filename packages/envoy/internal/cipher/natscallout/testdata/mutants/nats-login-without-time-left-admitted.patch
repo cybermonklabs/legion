@@ -4,9 +4,9 @@
 # must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/nothing_left
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -492,7 +492,7 @@
- 	if issued.IsZero() {
- 		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+@@ -491,7 +491,7 @@
+ 	if decision.EndUnread {
+ 		left = min(left, unreadEndLife)
  	}
 -	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
 +	return issued.Add((left + time.Second - 1).Truncate(time.Second)), true

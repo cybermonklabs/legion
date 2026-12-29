@@ -70,6 +70,9 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 		s.refuseHoldCaller(w, "verify the operator's platform token", err)
 		return caller{}, false
 	}
+	if s.refuseEndedCaller(w, r, verified) {
+		return caller{}, false
+	}
 	return caller{operator: verified.Account.Address}, true
 }
 

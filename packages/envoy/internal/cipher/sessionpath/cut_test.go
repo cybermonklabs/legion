@@ -139,6 +139,38 @@ func TestThePathBeforeHasEndedOnceItsConnectionsAreCut(t *testing.T) {
 	}
 }
 
+// A connection from before a new link carries the old one. So each link that is replaced has its connections
+// cut, and a move has ended the path before only once those by every link of the session are gone.
+func TestANewLinkLeavesTheOldOneToTheCutAndAMoveWaitsForBoth(t *testing.T) {
+	const session, other = "example-session", "another-session"
+	s := fixture(t)
+	others := connect(t, s, other, Legacy).Link
+	giveNewLink(t, s, other)
+	first := connect(t, s, session, Legacy).Link
+	second := giveNewLink(t, s, session)
+	want := "1 path " + others + ", 2 path " + first
+	if rows := cutRows(t, s); rows != want {
+		t.Fatalf("the new links left the rows %q, want %q", rows, want)
+	}
+	request := asRead(t, s, change(session, 1, Legacy, Native))
+	if made := move(t, s, offered, request); made.FromPathEnded {
+		t.Fatal("the path before has ended right after the change")
+	}
+	want += ", 3 path " + second
+	if rows := cutRows(t, s); rows != want {
+		t.Fatalf("the change left the rows %q, want %q", rows, want)
+	}
+	for _, step := range []struct {
+		finished int
+		ended    bool
+	}{{3, false}, {2, true}} {
+		exec(t, s, `update nats_cuts set finished_at = clock_timestamp() where number = $1`, step.finished)
+		if got := move(t, s, offered, request); got.FromPathEnded != step.ended {
+			t.Errorf("once row %d is finished too, the path before has ended = %t, want %t", step.finished, got.FromPathEnded, step.ended)
+		}
+	}
+}
+
 func TestARowThatStaysOpenHoldsNoSignInAndNoMoveLongerThanTheLoginsLast(t *testing.T) {
 	const session = "example-session"
 	s := fixture(t)

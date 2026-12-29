@@ -31,12 +31,12 @@ func (p *Provider) IntrospectReading(ctx context.Context, token string, reader i
 }
 
 func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), asks pathAsked) (oauthwire.Introspection, error) {
+	asked := p.validityNow()
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		read(err)
 		return oauthwire.Introspection{}, err
 	}
-	asked := p.validityNow()
 	answer, err := p.introspect(ctx, token, reader, read)
 	if err != nil || !answer.Active {
 		return answer, err

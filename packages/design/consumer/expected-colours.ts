@@ -15,7 +15,10 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   "attention-text": ["oklch(47.3% .137 46.201)", "oklch(87.9% .169 91.605)"],
   "attention-tint": ["oklch(98.7% .022 95.277)", "oklch(27.9% .077 45.635)"],
   danger: ["oklch(51.4% .222 16.935)", "oklch(71.2% .194 13.428)"],
+  "callout-danger-line": ["oklch(89.2% .058 10.001)", "oklch(41% .159 10.272)"],
   success: ["oklch(50.8% .118 165.612)", "oklch(76.5% .177 163.223)"],
+  "callout-success-line": ["oklch(90.5% .093 164.15)", "oklch(37.8% .077 168.94)"],
   progress: ["oklch(68.5% .169 237.323)", "oklch(68.5% .169 237.323)"],
   merged: ["#57534e", "#cad5e2"],
+  "surface-recessed": ["#fff", "oklch(12.9% .042 264.695)"],
 };

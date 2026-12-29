@@ -152,6 +152,7 @@ func TestEachAdmissionToAListAloneMovesItsStamp(t *testing.T) {
 			first := admit(t, s, held, 10*time.Minute)
 
 			before := read()
+			inserted := before.stamp
 			if id := admit(t, s, other, time.Hour); id != "" {
 				t.Fatalf("another list got in with the id %s while the first was held", id)
 			}
@@ -184,8 +185,8 @@ func TestEachAdmissionToAListAloneMovesItsStamp(t *testing.T) {
 				t.Fatal(err)
 			}
 			admit(t, s, other, 10*time.Minute)
-			if after := read(); after.stamp == before.stamp {
-				t.Errorf("the row after a sweep has the stamp %s of the one before it", after.stamp)
+			if after := read(); after.stamp == before.stamp || after.stamp == inserted {
+				t.Errorf("the row after a sweep has the stamp %s, which an earlier row of the session had", after.stamp)
 			}
 		})
 	}
