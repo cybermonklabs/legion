@@ -482,9 +482,9 @@ The job reads the table on every replica at its own address, under the repositor
 
 - **The check:** every newest row, without `FINAL` and with rows that no quorum has confirmed.
   `FINAL` gives one of two rows with the same `run_at` and does not say so.
-  The check must have the same result, the same `run_at` and the same repository names as the first read.
+  The check must have the same result, and the same repository names with the same `run_at` values, as the first read.
 
-The results of all replicas must then agree.
+All replicas must then have the same names, times and result.
 The job refuses a table without the v5 `files`, before any GitHub request.
 
 ClickHouse keeps one row for each repository name and commit when it merges parts, so one of two results with the same `run_at` disappears later, and then neither read shows the conflict.
@@ -501,7 +501,7 @@ From then on, only a result with a later `run_at` than the conflict's counts, al
   When ClickHouse merges a row without a quorum with older rows, the first read gives none of those rows until the next write with a quorum, and the job publishes no result for them until then.
 
 The job makes this check again before it names a published fact, also for a branch that is no longer the default one, for a repository that GitHub or the registry no longer gives, and after a new start.
-A fact with a fault stays named, in an interval that is not `complete`, so that the next run checks it again; after two results at one `run_at`, a fact with an unknown result replaces it.
+A fact with a fault stays named, in an interval that is not `complete`, so that the next run checks it again; after a conflict, a fact with an unknown result replaces it.
 Only a fact of an earlier repository ID is left out, because the new repository's rows can replace its row.
 
 | What the replicas hold for a merge | What the job publishes |
@@ -509,18 +509,21 @@ Only a fact of an earlier repository ID is left out, because the new repository'
 | The same v5 result | The result, with the row's `run_at` |
 | The same result again, with a later `run_at` on every replica | A new fact with the later `run_at`; its intervals stay `complete` |
 | Another result, with a later `run_at` | A new fact; its intervals are `invalidated`, `proof_changed`, for one run |
-| No row as new as the latest one published for that commit, or another result at its `run_at` | `unknown`, `proofs_conflict` |
+| No row as new as the latest one published for that commit, or another result at its `run_at` | A fact with an unknown result and a null `source_run_at`; `unknown`, `proofs_conflict` |
 | Two results at the newest `run_at`, under one name or two, now or in an earlier run | A fact with an unknown result and that `run_at`; `unknown`, `proofs_conflict` |
-| Different rows on two replicas or in the two reads, for a merge already published | `unknown`, `proofs_replicas_differ` |
+| Another repository name, `run_at` or result on two replicas or in the two reads, also in a row that is not the newest, for a merge already published | `unknown`, `proofs_replicas_differ` |
 | The same difference, or no row on every replica yet, for a merge not yet published | Nothing for it: the last interval ends before that merge |
-| No row, and a later commit has one | An unknown result with a null `source_run_at` |
+| No row for a merge not yet published, and a later commit has one | Nothing for it: the last interval ends before that merge, and the job exits non-zero |
+| A row for another range of commits alone | An unknown result with a null `source_run_at`; its interval can be `complete`, because the merge was seen |
 | A result that is not v5 | `unknown`, `proofs_unsupported` |
 
+The job never passes a merge without a row, so the coverage of a repository starts only when every merge since its `start_at` has one.
 A row for the last commit of a rebase of several commits covers only that commit, so the result of that pull request is unknown.
 
 The job writes in this order: the new facts, a claim of the next publication number, then the publication.
 Each insert needs every replica, and the job reads it back from each replica at its own address before it goes on.
 It stops, and publishes nothing, when a replica cannot be read or holds a publication that the other replicas do not confirm.
+The first publication under a new name follows the newest one of the former name; if the former name got another publication during the run, the job sends none.
 It also compares the replicas that Keeper registers with the ones it reads, before it sends the publication and again after it; a difference before stops the publication, and one after makes the run fail.
 An insert that the store reports as stored can be another attempt's, so only the read back decides.
 A claim that no publication followed does not block the next run, but the repository's coverage is not served until then.

@@ -96,6 +96,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":event-jobs_lib"],
+    shard_count = 2,  # keep
     deps = [
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",

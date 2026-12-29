@@ -198,9 +198,9 @@ func (r *coverageRun) invalidate(mine []heldInterval, touches []touch) {
 	}
 }
 
-func (p proofRead) all() iter.Seq[proofSource] {
-	return func(yield func(proofSource) bool) {
-		for _, rows := range [][]proofSource{p.payload, p.rows} {
+func (p proofRead) all() iter.Seq[sourceRow] {
+	return func(yield func(sourceRow) bool) {
+		for _, rows := range [][]sourceRow{p.payload, p.rows} {
 			for _, row := range rows {
 				if !yield(row) {
 					return
@@ -226,8 +226,8 @@ func tiesOf(reads []proofRead) map[tie]bool {
 		repo string
 		tie
 	}
-	first, ties := map[key]proofSource{}, map[tie]bool{}
-	compare := func(k key, row proofSource) {
+	first, ties := map[key]sourceRow{}, map[tie]bool{}
+	compare := func(k key, row sourceRow) {
 		other, seen := first[k]
 		if !seen {
 			first[k] = row
@@ -236,7 +236,7 @@ func tiesOf(reads []proofRead) map[tie]bool {
 		if row.same(other) {
 			return
 		}
-		for _, side := range []proofSource{other, row} {
+		for _, side := range []sourceRow{other, row} {
 			if side.RepositoryID != nil && side.FirstParent != "" {
 				ties[side.tie()] = true
 			}
@@ -253,14 +253,14 @@ func tiesOf(reads []proofRead) map[tie]bool {
 	return ties
 }
 
-func (s proofSource) tie() tie {
+func (s sourceRow) tie() tie {
 	return tie{commitID{*s.RepositoryID, s.SHA}, s.FirstParent, s.RunAt}
 }
 
 func (r *coverageRun) readProofs(ctx context.Context) error {
 	reads, unread := r.j.coverage.store.proofs(ctx, r.names)
 	for _, read := range reads {
-		for _, rows := range [][]proofSource{read.payload, read.rows} {
+		for _, rows := range [][]sourceRow{read.payload, read.rows} {
 			for n, row := range rows {
 				rows[n] = row.sorted()
 			}
@@ -349,15 +349,15 @@ func (r *coverageRun) remember(ctx context.Context, reads []proofRead, ties map[
 	return r.j.coverage.store.remember(ctx, conflicts)
 }
 
-func (s proofSource) mayBeOf(repositoryID uint64) bool {
+func (s sourceRow) mayBeOf(repositoryID uint64) bool {
 	return s.RepositoryID == nil || *s.RepositoryID == repositoryID
 }
 
-func (s proofSource) covers(repositoryID uint64, firstParent string) bool {
+func (s sourceRow) covers(repositoryID uint64, firstParent string) bool {
 	return s.RepositoryID != nil && *s.RepositoryID == repositoryID && s.FirstParent == firstParent
 }
 
-func (s proofSource) sorted() proofSource {
+func (s sourceRow) sorted() sourceRow {
 	s.Files = slices.Clone(s.Files)
 	for n, file := range s.Files {
 		s.Files[n].Declarations = slices.SortedFunc(slices.Values(file.Declarations), func(a, b coverageDeclaration) int {
@@ -380,9 +380,19 @@ func (d coverageDeclaration) name() string {
 	return *d.Name
 }
 
-func (s proofSource) same(other proofSource) bool {
-	other.RunAt, other.Repo = s.RunAt, s.Repo
+func (s sourceRow) same(other sourceRow) bool {
+	other.Repo = s.Repo
 	return reflect.DeepEqual(s, other)
+}
+
+func sameKeys(a, b []sourceRow) bool {
+	return keysWithin(a, b) && keysWithin(b, a)
+}
+
+func keysWithin(rows, others []sourceRow) bool {
+	return !slices.ContainsFunc(rows, func(row sourceRow) bool {
+		return !slices.ContainsFunc(others, func(other sourceRow) bool { return other.Repo == row.Repo && other.RunAt == row.RunAt })
+	})
 }
 
 func (p proofResult) v5() bool {
@@ -412,8 +422,8 @@ const (
 	rowOfTheRange
 )
 
-func newestOf(rows []proofSource, repositoryID uint64, firstParent string) ([]proofSource, sourceState) {
-	var newest []proofSource
+func newestOf(rows []sourceRow, repositoryID uint64, firstParent string) ([]sourceRow, sourceState) {
+	var newest []sourceRow
 	state := noRow
 	for _, row := range rows {
 		if !row.covers(repositoryID, firstParent) {
@@ -433,38 +443,27 @@ func newestOf(rows []proofSource, repositoryID uint64, firstParent string) ([]pr
 	return newest, state
 }
 
-func newestSource(held proofRead, repositoryID uint64, firstParent string) (proofSource, sourceState, verdict) {
+func newestSource(held proofRead, repositoryID uint64, firstParent string) (sourceRow, sourceState, verdict) {
 	newest, state := newestOf(held.payload, repositoryID, firstParent)
 	every, seen := newestOf(held.rows, repositoryID, firstParent)
 	for row := range held.all() {
-		if slices.ContainsFunc(slices.Concat(newest, every), func(top proofSource) bool {
+		if slices.ContainsFunc(slices.Concat(newest, every), func(top sourceRow) bool {
 			return row.RunAt == top.RunAt && (row.Repo == top.Repo || row.covers(repositoryID, firstParent)) && !row.same(top)
 		}) {
-			return proofSource{}, state, proofsConflict
+			return sourceRow{}, state, proofsConflict
 		}
 	}
-	within := func(rows, others []proofSource) bool {
-		return !slices.ContainsFunc(rows, func(row proofSource) bool {
-			return !slices.ContainsFunc(others, func(other proofSource) bool { return other.Repo == row.Repo && other.RunAt == row.RunAt })
-		})
-	}
 	switch {
-	case state != seen, !within(newest, every), !within(every, newest):
-		return proofSource{}, state, proofsReplicasDiffer
+	case state != seen, !sameKeys(held.payload, held.rows):
+		return sourceRow{}, state, proofsReplicasDiffer
 	case state != rowOfTheRange:
-		return proofSource{}, state, verdict{}
+		return sourceRow{}, state, verdict{}
 	}
 	return newest[0], state, verdict{}
 }
 
-type agreedSource struct {
-	proofResult
-	everywhere, somewhere millis
-}
-
-func (r *coverageRun) source(repositoryID uint64, sha, firstParent string) (*agreedSource, verdict) {
-	var first proofSource
-	var found agreedSource
+func (r *coverageRun) source(repositoryID uint64, sha, firstParent string) (*sourceRow, verdict) {
+	var first sourceRow
 	var state sourceState
 	unsupported, differ := false, false
 	for n, answers := range r.sources {
@@ -475,11 +474,10 @@ func (r *coverageRun) source(repositoryID uint64, sha, firstParent string) (*agr
 		differ = differ || v == proofsReplicasDiffer
 		unsupported = unsupported || v == verdict{} && held == rowOfTheRange && !row.v5()
 		if n == 0 {
-			first, state, found = row, held, agreedSource{row.proofResult, row.RunAt, row.RunAt}
+			first, state = row, held
 			continue
 		}
-		differ = differ || held != state || !row.same(first)
-		found.everywhere, found.somewhere = min(found.everywhere, row.RunAt), max(found.somewhere, row.RunAt)
+		differ = differ || held != state || !row.same(first) || !sameKeys(answers[sha].payload, r.sources[0][sha].payload)
 	}
 	at, onChain := r.index[sha]
 	switch {
@@ -488,7 +486,7 @@ func (r *coverageRun) source(repositoryID uint64, sha, firstParent string) (*agr
 	case differ:
 		return nil, proofsReplicasDiffer
 	case state == rowOfTheRange:
-		return &found, verdict{}
+		return &first, verdict{}
 	case state == rowOfAnotherRange:
 		return nil, verdict{}
 	case onChain && repositoryID == r.id && at < r.sourcedTo:
@@ -516,19 +514,17 @@ func (r *coverageRun) result(repositoryID uint64, c change) (proofResult, *milli
 	if found == nil {
 		return unknownResult, nil, v
 	}
-	return found.proofResult, &found.everywhere, verdict{}
+	return found.proofResult, &found.RunAt, verdict{}
 }
 
-func follows(found *agreedSource, v verdict, latest []publishedResult, c change) verdict {
+func follows(found *sourceRow, v verdict, latest []publishedResult, c change) verdict {
 	for _, last := range latest {
 		switch {
 		case found == nil && last.FirstParent != c.firstParent:
 		case found == nil:
 			return proofsConflict
-		case found.everywhere < last.RunAt && found.everywhere < found.somewhere:
-			return proofsReplicasDiffer
-		case found.everywhere < last.RunAt,
-			found.everywhere == last.RunAt && !reflect.DeepEqual(last, publishedResult{c.sha, found.everywhere, c.firstParent, proofRule, found.proofResult, 0}):
+		case found.RunAt < last.RunAt,
+			found.RunAt == last.RunAt && !reflect.DeepEqual(last, publishedResult{c.sha, found.RunAt, c.firstParent, proofRule, found.proofResult, 0}):
 			return proofsConflict
 		}
 	}
@@ -538,9 +534,9 @@ func follows(found *agreedSource, v verdict, latest []publishedResult, c change)
 func (r *coverageRun) judge(f storedFact) verdict {
 	result, runAt, v := r.result(f.RepositoryID, changeOf(f))
 	switch {
-	case v.state != "", v == sourceRowMissing && f.ProofRule == proofRule:
+	case v.state != "":
 		return v
-	case f.SourceRunAt != nil && runAt == nil:
+	case f.SourceRunAt != nil && runAt == nil, f.ProofRule == proofRule && (v == sourceRowMissing || v == sourceRowAwaited):
 		return proofsConflict
 	case f.ProofRule == proofRule && (runAt == nil) == (f.SourceRunAt == nil) && reflect.DeepEqual(result, proofResult{f.Evidence, f.Files}):
 		return verdict{}
@@ -571,8 +567,11 @@ func (r *coverageRun) recheck(facts []storedFact) (fresh []coverageFactRow, kept
 }
 
 func (row coverageFactRow) replaces(f storedFact, v verdict) bool {
-	return v == proofChanged || row.SourceRunAt != nil && (f.SourceRunAt == nil || *row.SourceRunAt > *f.SourceRunAt ||
-		!reflect.DeepEqual(proofResult{row.Evidence, row.Files}, proofResult{f.Evidence, f.Files}))
+	other := !reflect.DeepEqual(proofResult{row.Evidence, row.Files}, proofResult{f.Evidence, f.Files})
+	if row.SourceRunAt == nil {
+		return v == proofChanged || v == proofsConflict && (other || f.SourceRunAt != nil)
+	}
+	return v == proofChanged || other || f.SourceRunAt == nil || *row.SourceRunAt > *f.SourceRunAt
 }
 
 func (r *coverageRun) blame(c change, v verdict) {
@@ -592,9 +591,6 @@ func (r *coverageRun) proofChanges() []touch {
 		r.judged[f.SHA] = v
 		if v != proofChanged {
 			r.blame(changeOf(f), v)
-		}
-		if v == sourceRowMissing {
-			continue
 		}
 		t := touch{shas: []string{f.SHA}, verdict: v}
 		if f.Kind == kindMerge {
@@ -984,6 +980,7 @@ func (r *coverageRun) attachProofs(u *update) {
 			slog.Warn("merge coverage: a merge's proof result is not on every replica yet; the walk stops before it",
 				"project", r.stream.Project, "repository", r.stream.Repo, "commit", c.sha, "pull_request", c.pr)
 		case sourceRowMissing:
+			u.waits = true
 			r.blame(c, v)
 		default:
 			u.verdict = v

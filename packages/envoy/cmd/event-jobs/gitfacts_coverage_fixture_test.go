@@ -185,14 +185,15 @@ type fakeCoverageStore struct {
 	stored       []storedFact
 	fault        string
 	closed       []storedClose
-	sources      [2][]proofSource
-	unconfirmed  [2][]proofSource
+	sources      [2][]sourceRow
+	unconfirmed  [2][]sourceRow
 	conflicts    []coverageFactRow
 	unreadable   bool
 	behind       bool
 	refuseTies   error
 	refusePublic error
 	refuseOpen   error
+	onCommit     func()
 }
 
 func (f *fakeCoverageStore) open(context.Context) error { return f.refuseOpen }
@@ -264,20 +265,20 @@ func (f *fakeCoverageStore) closes(context.Context, uint64, string) ([]storedClo
 	return f.closed, nil
 }
 
-func newestRows(rows []proofSource) []proofSource {
+func newestRows(rows []sourceRow) []sourceRow {
 	newest := map[[2]string]millis{}
 	for _, row := range rows {
 		key := [2]string{row.Repo, row.SHA}
 		newest[key] = max(newest[key], row.RunAt)
 	}
-	return slices.DeleteFunc(slices.Clone(rows), func(row proofSource) bool { return row.RunAt != newest[[2]string{row.Repo, row.SHA}] })
+	return slices.DeleteFunc(slices.Clone(rows), func(row sourceRow) bool { return row.RunAt != newest[[2]string{row.Repo, row.SHA}] })
 }
 
-func finalRows(rows []proofSource) []proofSource {
+func finalRows(rows []sourceRow) []sourceRow {
 	newest := newestRows(rows)
-	var final []proofSource
+	var final []sourceRow
 	for n, row := range newest {
-		if !slices.ContainsFunc(newest[n+1:], func(later proofSource) bool { return later.Repo == row.Repo && later.SHA == row.SHA }) {
+		if !slices.ContainsFunc(newest[n+1:], func(later sourceRow) bool { return later.Repo == row.Repo && later.SHA == row.SHA }) {
 			final = append(final, row)
 		}
 	}
@@ -296,8 +297,8 @@ func (f *fakeCoverageStore) proofs(_ context.Context, names []string) ([]proofRe
 	}
 	var reads []proofRead
 	for n := range f.sources {
-		named := func(rows []proofSource) []proofSource {
-			return slices.DeleteFunc(slices.Clone(rows), func(row proofSource) bool { return !slices.Contains(names, row.Repo) })
+		named := func(rows []sourceRow) []sourceRow {
+			return slices.DeleteFunc(slices.Clone(rows), func(row sourceRow) bool { return !slices.Contains(names, row.Repo) })
 		}
 		reads = append(reads, proofRead{finalRows(named(f.sources[n])), newestRows(named(slices.Concat(f.sources[n], f.unconfirmed[n])))})
 	}
@@ -344,7 +345,7 @@ func latestOf(facts []coverageFactRow, project string, repositoryID uint64) []pu
 	return slices.DeleteFunc(rows, func(row publishedResult) bool { return row.RunAt != newest[row.SHA] })
 }
 
-func (f *fakeCoverageStore) publish(_ context.Context, row publicationRow, fresh []coverageFactRow, kept []storedFact) error {
+func (f *fakeCoverageStore) publish(_ context.Context, row publicationRow, former *basePublication, fresh []coverageFactRow, kept []storedFact) error {
 	if f.refusePublic != nil {
 		return f.refusePublic
 	}
@@ -370,6 +371,14 @@ func (f *fakeCoverageStore) publish(_ context.Context, row publicationRow, fresh
 	}
 	for _, fact := range kept {
 		row.Facts = append(row.Facts, namedFact{fact.FactID, fact.Content})
+	}
+	if f.onCommit != nil {
+		f.onCommit()
+	}
+	if former != nil {
+		if newest := f.newest(coverageStream{former.Project, former.Repo}); newest.Seq != former.Seq {
+			return fmt.Errorf("the former name has number %d, and the run read number %d", newest.Seq, former.Seq)
+		}
 	}
 	if newest := f.newest(coverageStream{row.Project, row.Repo}); newest != nil && row.Seq != newest.Seq+1 || newest == nil && row.Seq != 1 {
 		return fmt.Errorf("publication number %d does not follow the newest", row.Seq)
@@ -453,7 +462,7 @@ type coverageWorld struct {
 	nextID int64
 	clock  time.Time
 
-	onWrite func(row proofSource)
+	onWrite func(row sourceRow)
 	onRead  func()
 }
 
@@ -549,12 +558,12 @@ func unreadFile(path, reason string) proofResult {
 	return proofResult{Evidence: resultIncomplete, Files: []coverageFile{{OldPath: path, NewPath: path, Status: "M", Declarations: []coverageDeclaration{}, Reason: reason}}}
 }
 
-func (w *coverageWorld) source(sha, firstParent string, result proofResult, at int) proofSource {
+func (w *coverageWorld) source(sha, firstParent string, result proofResult, at int) sourceRow {
 	id := uint64(w.id)
-	return proofSource{proofResult: result, Repo: w.repo, SHA: sha, RepositoryID: &id, FirstParent: firstParent, RunAt: stampOf(minute(at))}
+	return sourceRow{proofResult: result, Repo: w.repo, SHA: sha, RepositoryID: &id, FirstParent: firstParent, RunAt: stampOf(minute(at))}
 }
 
-func (w *coverageWorld) write(row proofSource) {
+func (w *coverageWorld) write(row sourceRow) {
 	for n := range w.store.sources {
 		w.store.sources[n] = append(w.store.sources[n], row)
 	}
@@ -563,14 +572,14 @@ func (w *coverageWorld) write(row proofSource) {
 	}
 }
 
-func under(name string, row proofSource) proofSource {
+func under(name string, row sourceRow) sourceRow {
 	row.Repo = name
 	return row
 }
 
 func (w *coverageWorld) forget(sha string) {
 	for n := range w.store.sources {
-		w.store.sources[n] = slices.DeleteFunc(w.store.sources[n], func(row proofSource) bool { return row.SHA == sha })
+		w.store.sources[n] = slices.DeleteFunc(w.store.sources[n], func(row sourceRow) bool { return row.SHA == sha })
 	}
 }
 

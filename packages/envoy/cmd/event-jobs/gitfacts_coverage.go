@@ -481,8 +481,12 @@ func (r *coverageRun) publish(ctx context.Context, held []heldInterval, fresh []
 		return cmp.Or(cmp.Compare(identityOf(a), identityOf(b)), cmp.Compare(a.Ref, b.Ref), cmp.Compare(a.From, b.From))
 	})
 	row := publicationRow{Project: r.stream.Project, Repo: r.stream.Repo, Seq: r.seq, Version: r.version, RunAt: r.at, RegistrationVersion: r.active, Ref: r.ref}
+	var former *basePublication
 	if r.base != nil && r.base.usable() {
 		row.BaseVersion = r.base.Version
+		if r.base.Repo != row.Repo {
+			former = r.base
+		}
 	}
 	if r.id != 0 {
 		row.RepositoryID = &r.id
@@ -497,7 +501,7 @@ func (r *coverageRun) publish(ctx context.Context, held []heldInterval, fresh []
 		slog.Info("merge coverage: no settled time to publish", "project", r.stream.Project, "repository", r.stream.Repo)
 		return nil
 	}
-	if err := r.j.coverage.store.publish(ctx, row, fresh, kept); err != nil {
+	if err := r.j.coverage.store.publish(ctx, row, former, fresh, kept); err != nil {
 		return err
 	}
 	last := row.Segments[len(row.Segments)-1]

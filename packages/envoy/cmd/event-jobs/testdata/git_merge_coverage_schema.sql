@@ -1,32 +1,3 @@
--- The merge coverage of the git-facts job, as the store defines it. testdata/schema.sql is loaded first, and
--- testdata/git_facts_schema.sql after this file: git_merge_proofs has the v5 files here.
-
-CREATE TABLE IF NOT EXISTS events.git_merge_proofs (
-    repo String,
-    sha String,
-    first_parent String,
-    repository_id Nullable(UInt64),
-    pr_state LowCardinality(String),
-    pr Nullable(UInt64),
-    merged_at Nullable(DateTime64(3, 'UTC')),
-    evidence LowCardinality(String),
-    files Array(Tuple(
-        old_path String,
-        new_path String,
-        status LowCardinality(String),
-        before_count Nullable(UInt32),
-        after_count Nullable(UInt32),
-        complete UInt8,
-        declarations Array(Tuple(
-            side LowCardinality(String),
-            kind LowCardinality(String),
-            name Nullable(String),
-            count UInt32)),
-        reason LowCardinality(String))),
-    run_at DateTime64(3, 'UTC')
-) ENGINE = ReplicatedReplacingMergeTree(run_at)
-ORDER BY (repo, sha);
-
 CREATE TABLE IF NOT EXISTS events.git_merge_fact_versions (
     project LowCardinality(String),
     repository_id UInt64,
@@ -127,7 +98,7 @@ CREATE TABLE IF NOT EXISTS events.git_merge_publications (
         []), segments.state, segments.reason)
 ) ENGINE = ReplicatedMergeTree
 ORDER BY (project, repo, seq)
-SETTINGS replicated_deduplication_window = 1000000, replicated_deduplication_window_seconds = 604800;
+SETTINGS replicated_deduplication_window = 1000000, replicated_deduplication_window_seconds = 604800, enable_block_number_column = 1;
 
 CREATE OR REPLACE VIEW events.git_merge_coverage AS
 SELECT project, segment.registration_version AS registration_version, segment.repository_id AS repository_id, repo, version,
@@ -146,59 +117,60 @@ FROM events.code_repositories FINAL;
 CREATE OR REPLACE VIEW events.git_merge_newest AS
 WITH
     commits AS (
-        SELECT project, repo, seq, version, base_version, registration_version, claimed,
-               seq = max(seq) OVER (PARTITION BY project, repo) AS newest,
-               sum(copies) OVER (PARTITION BY project, repo, seq) > 1 OR sum(copies) OVER (PARTITION BY version) > 1 AS ambiguous,
-               claimed AND NOT ambiguous AS usable
+        SELECT project, repo, seq, version, base_version, registration_version, stored, claimed, begun,
+               claimed AND count() OVER (number ORDER BY stored) = 1 AND count() OVER (attempt ORDER BY stored) = 1 AS usable,
+               count() OVER number > 1 OR count() OVER attempt > 1 AS ambiguous,
+               least(ifNull(minOrNull(stored) OVER (number ORDER BY stored RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING), never),
+                   ifNull(minOrNull(stored) OVER (attempt ORDER BY stored RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING), never)) AS reused,
+               ifNull(minOrNull(stored) OVER (
+                   PARTITION BY project, repo ORDER BY seq RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING), never) AS superseded
         FROM (
-            SELECT project, repo, seq, version, anyIf(p.base_version, phase = 'commit') AS base_version,
-                   anyIf(p.registration_version, phase = 'commit') AS registration_version,
-                   countIf(phase = 'commit') AS copies, countIf(phase = 'claim') > 0 AS claimed
+            SELECT p.project AS project, p.repo AS repo, p.seq AS seq, p.version AS version, p.base_version AS base_version,
+                   p.registration_version AS registration_version, p._block_number AS stored, claim.version != '' AS claimed,
+                   least(claim.stored, stored) AS begun, toUInt64(18446744073709551615) AS never
             FROM events.git_merge_publications AS p
-            GROUP BY project, repo, seq, version
-            HAVING copies > 0)),
+            LEFT JOIN (
+                SELECT project, repo, seq, version, min(_block_number) AS stored
+                FROM events.git_merge_publications WHERE phase = 'claim' GROUP BY project, repo, seq, version) AS claim
+                ON claim.project = p.project AND claim.repo = p.repo AND claim.seq = p.seq AND claim.version = p.version
+            WHERE p.phase = 'commit')
+        WINDOW number AS (PARTITION BY project, repo, seq), attempt AS (PARTITION BY version)),
     links AS (
         SELECT c.project AS project, c.repo AS repo, c.seq AS seq, c.version AS version, c.registration_version AS registration_version,
-               c.ambiguous AS ambiguous, c.claimed AS claimed, c.usable AS usable,
-               lagInFrame((c.seq, c.version, c.usable)) OVER (
-                   PARTITION BY c.project, c.repo ORDER BY c.seq, c.version ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS before,
-               if(c.seq = 1 AND (c.registration_version, c.project, c.repo, former.repo) IN (
-                   SELECT version, project, repository, arrayJoin(former_names) FROM events.git_merge_registrations), former.repo, '') AS parent,
-               multiIf(c.base_version = '', 'start', before = (c.seq - 1, c.base_version, 1), 'next', parent != '', 'rename', 'broken') AS link
-        FROM commits AS c
-        LEFT JOIN (SELECT project, repo, version FROM commits WHERE newest AND usable) AS former
+               c.stored AS stored, c.claimed AS claimed, c.ambiguous AS ambiguous, c.usable AS usable,
+               if(c.usable AND c.seq = 1 AND former.stored <= c.stored AND (c.registration_version, c.project, c.repo, former.repo) IN (
+                   SELECT version, project, repository, arrayJoin(former_names) FROM events.git_merge_registrations),
+                   former.version, '') AS parent,
+               multiIf(parent != '', least(former.reused, former.superseded), c.before.1 = c.base_version, c.before.2, 0) AS replaced,
+               multiIf(NOT c.usable, 'unusable', c.base_version = '', 'start',
+                   c.stored < replaced AND (parent = '' OR former.stored < c.stored), 'proven',
+                   replaced > 0 AND c.begun <= replaced, 'unproven', 'broken') AS link
+        FROM (
+            SELECT *, maxIf((version, reused), usable) OVER (
+                       PARTITION BY project, repo ORDER BY seq RANGE BETWEEN 1 PRECEDING AND 1 PRECEDING) AS before
+            FROM commits) AS c
+        LEFT JOIN (
+            SELECT project, repo, version, stored, reused, superseded FROM commits
+            WHERE usable AND version IN (SELECT base_version FROM events.git_merge_publications WHERE seq = 1)) AS former
             ON former.project = c.project AND former.version = c.base_version),
     steps AS (
-        SELECT *, maxIf(seq, link = 'start') OVER earlier AS began, maxIf(seq, link = 'broken') OVER earlier > began AS lost
+        SELECT *, maxIf(seq, link = 'start') OVER earlier AS began,
+               multiIf(maxIf(seq, link = 'broken') OVER earlier > began, 2, maxIf(seq, link = 'unproven') OVER earlier > began, 1, 0) AS flaw,
+               if(began = 0, max(parent) OVER earlier, '') AS origin
         FROM links
-        WINDOW earlier AS (PARTITION BY project, repo ORDER BY seq, version ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)),
+        WINDOW earlier AS (PARTITION BY project, repo ORDER BY seq)),
     histories AS (
-        SELECT h.project AS project, h.repo AS repo, h.ambiguous AS ambiguous, h.claimed AS claimed, h.unfounded AS unfounded,
-               h.lost OR (h.began = 0 AND h.unfounded) AS broken,
-               arrayPushFront(
-                   arrayMap(name -> (name, h.known[name].2), arrayFilter(
-                       (name, hop) -> h.began = 0 AND arrayAll(former -> has(r.former_names, former), arraySlice(h.ancestors, 1, hop)),
-                       h.ancestors, arrayEnumerate(h.ancestors))),
-                   (h.repo, h.began)) AS lineage
+        SELECT project, repo, seq, version, stored, claimed, ambiguous, usable,
+               arrayFilter(stream -> stream.1 != '', arrayFold((path, hop) -> arrayPushBack(path, bases[path[-1].5]),
+                   range(if(origin = '', 0, length(bases))), [(repo, began, seq, flaw, origin)])) AS lineage,
+               arrayMax(lineage.4) AS worst
         FROM (
-            SELECT project, repo, registration_version, ambiguous, claimed, began, lost, known,
-                   arrayFold((path, hop) -> arrayPushBack(path, known[path[-1]].1), range(hops), [parent]) AS ancestors,
-                   ancestors[-1] != '' OR arrayExists(name -> known[name].3, ancestors) AS unfounded
+            SELECT *, mapFromArrays(groupArrayIf(version, renamed) OVER names,
+                       groupArrayIf((repo, began, seq, flaw, origin), renamed) OVER names) AS bases
             FROM (
-                SELECT project, groupArray((repo, registration_version, ambiguous, claimed, began, lost, parent)) AS streams,
-                       arrayCount(stream -> stream.7 != '', streams) AS hops,
-                       mapFromArrays(streams.1, arrayMap(stream -> (if(stream.5 = 0, stream.7, ''), stream.5, stream.6), streams)) AS known
-                FROM (
-                    SELECT project, repo, argMax(s.registration_version, seq) AS registration_version,
-                           argMax(s.ambiguous, seq) AS ambiguous, argMax(s.claimed, seq) AS claimed, max(s.began) AS began,
-                           argMax(s.lost, seq) AS lost, max(s.parent) AS parent
-                    FROM steps AS s
-                    GROUP BY project, repo)
-                GROUP BY project)
-            ARRAY JOIN streams.1 AS repo, streams.2 AS registration_version, streams.3 AS ambiguous, streams.4 AS claimed,
-                       streams.5 AS began, streams.6 AS lost, streams.7 AS parent) AS h
-        LEFT JOIN events.git_merge_registrations AS r
-            ON r.version = h.registration_version AND r.project = h.project AND r.repository = h.repo),
+                SELECT *, usable AND version IN (SELECT base_version FROM events.git_merge_publications WHERE seq = 1) AS renamed
+                FROM steps)
+            WINDOW names AS (PARTITION BY project))),
     newest AS (
         SELECT project, repo, seq, any(p.version) AS version, any(p.run_at) AS run_at,
                any(p.registration_version) AS registration_version, any(p.repository_id) AS repository_id, any(p.ref) AS ref,
@@ -232,11 +204,7 @@ WITH
                     AND version IN (
                         SELECT version FROM events.git_merge_fact_versions
                         WHERE (project, repository_id, sha) IN (SELECT project, repository_id, sha FROM stored))
-                    AND version IN (
-                        SELECT s.version
-                        FROM steps AS s
-                        INNER JOIN histories AS h ON h.project = s.project AND h.repo = s.repo
-                        WHERE s.usable AND NOT s.lost AND (s.began > 0 OR NOT h.unfounded))) AS p
+                    AND (version, _block_number) IN (SELECT version, stored FROM histories WHERE usable AND worst < 2)) AS p
                 ON p.project = f.project AND p.version = f.version AND p.repository_id = f.repository_id AND p.ref = f.ref
                     AND p.fact_id = f.fact_id AND p.content = f.content
             WHERE (f.project, f.repository_id, f.sha) IN (SELECT project, repository_id, sha FROM stored))
@@ -260,19 +228,25 @@ SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest
        multiIf(
            histories.ambiguous, 'publication_ambiguous',
            NOT histories.claimed, 'publication_unclaimed',
-           histories.broken, 'base_not_predecessor',
+           histories.worst > 0, 'base_not_predecessor',
            arraySort(newest.facts) != arraySort(held.facts), 'facts_differ',
            commits != length(newest.facts) OR pulls != merges, 'facts_conflict',
            elsewhere > 0, 'facts_elsewhere',
            uncommitted > 0, 'facts_uncommitted',
-           arrayExists(origin -> NOT arrayExists(stream -> stream.1 = origin.2 AND stream.2 <= origin.3, lineage), origins),
+           arrayExists(origin -> NOT arrayExists(
+                   (stream, hop) -> stream.1 = origin.2 AND origin.3 BETWEEN stream.2 AND stream.3
+                       AND arrayAll(former -> has(registrations.former_names, former.1), arraySlice(lineage, 2, hop - 1)),
+                   lineage, arrayEnumerate(lineage)), origins),
                'facts_outside_history',
            outdated > 0, 'proofs_out_of_order',
            claims.last_seq > newest.seq, 'newer_receipt_unresolved',
            '') AS fault,
        fault = '' AS served
 FROM newest
-LEFT JOIN histories ON histories.project = newest.project AND histories.repo = newest.repo
+LEFT ANY JOIN histories ON histories.project = newest.project AND histories.repo = newest.repo
+    AND histories.version = newest.version
+LEFT JOIN events.git_merge_registrations AS registrations ON registrations.version = newest.registration_version
+    AND registrations.project = newest.project AND registrations.repository = newest.repo
 LEFT JOIN held ON held.project = newest.project AND held.repo = newest.repo
 LEFT JOIN claims ON claims.project = newest.project AND claims.repo = newest.repo
 SETTINGS select_sequential_consistency = 1;

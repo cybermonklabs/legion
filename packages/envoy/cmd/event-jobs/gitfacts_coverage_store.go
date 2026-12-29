@@ -55,7 +55,7 @@ type proofResult struct {
 	Files    []coverageFile `json:"files"`
 }
 
-type proofSource struct {
+type sourceRow struct {
 	proofResult
 	Repo         string  `json:"repo"`
 	SHA          string  `json:"sha"`
@@ -65,7 +65,7 @@ type proofSource struct {
 }
 
 type proofRead struct {
-	payload, rows []proofSource
+	payload, rows []sourceRow
 }
 
 type coverageFactRow struct {
@@ -180,7 +180,7 @@ type coverageStore interface {
 	proofs(ctx context.Context, names []string) ([]proofRead, error)
 	remember(ctx context.Context, conflicts []coverageFactRow) error
 	latest(ctx context.Context, project string, repositoryID uint64) ([]publishedResult, error)
-	publish(ctx context.Context, row publicationRow, fresh []coverageFactRow, kept []storedFact) error
+	publish(ctx context.Context, row publicationRow, former *basePublication, fresh []coverageFactRow, kept []storedFact) error
 }
 
 type replicatedCoverageStore struct {
@@ -437,10 +437,10 @@ func (s *replicatedCoverageStore) proofs(ctx context.Context, names []string) ([
 	var unread []error
 	for i, replica := range s.replicas {
 		var err error
-		if reads[i].payload, err = rowsOf[proofSource](ctx, replica.client, columns+" FINAL"+where+committedRows); err != nil {
+		if reads[i].payload, err = rowsOf[sourceRow](ctx, replica.client, columns+" FINAL"+where+committedRows); err != nil {
 			unread = append(unread, fmt.Errorf("read the confirmed rows of events.git_merge_proofs at %s: %w", replica.address, err))
 		}
-		if reads[i].rows, err = rowsOf[proofSource](ctx, replica.client, columns+where+
+		if reads[i].rows, err = rowsOf[sourceRow](ctx, replica.client, columns+where+
 			" AND (repo, sha, run_at) IN (SELECT repo, sha, max(run_at)"+from+where+" GROUP BY repo, sha)"+plainRead); err != nil {
 			unread = append(unread, fmt.Errorf("read every newest row of events.git_merge_proofs at %s: %w", replica.address, err))
 		}
@@ -512,7 +512,7 @@ func (s *replicatedCoverageStore) until(ctx context.Context, attempt func() (don
 	}
 }
 
-func (s *replicatedCoverageStore) publish(ctx context.Context, row publicationRow, fresh []coverageFactRow, kept []storedFact) error {
+func (s *replicatedCoverageStore) publish(ctx context.Context, row publicationRow, former *basePublication, fresh []coverageFactRow, kept []storedFact) error {
 	if len(fresh) > 0 {
 		if err := s.insert(ctx, factRows, "deduplicate_insert = 'disable'", "", rowsBody(fresh)); err != nil {
 			return &unconfirmedInsert{table: "git_merge_fact_versions", err: err}
@@ -532,6 +532,11 @@ func (s *replicatedCoverageStore) publish(ctx context.Context, row publicationRo
 	}
 	if err := s.sameReplicaSet(ctx); err != nil {
 		return fmt.Errorf("the replicas changed during the run, so no commit of number %d was sent: %w", row.Seq, err)
+	}
+	if former != nil {
+		if newest, err := s.newestCommit(ctx, coverageStream{former.Project, former.Repo}); err != nil || newest != former.Seq {
+			return errors.Join(fmt.Errorf("the former name %s has commit %d, and the run read commit %d, so no commit was sent", former.Repo, newest, former.Seq), err)
+		}
 	}
 	row.Phase = "commit"
 	sent := s.send(ctx, row)
