@@ -900,6 +900,18 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
 }
 
+func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, error) {
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return "", err
+	}
+	pod, err := r.apiPod(ctx, name)
+	if err != nil || pod == nil {
+		return "", err
+	}
+	return string(pod.UID), nil
+}
+
 func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {
 	if err := r.checkLocator(loc); err != nil {
 		return false, err

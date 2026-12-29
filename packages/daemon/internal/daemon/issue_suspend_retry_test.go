@@ -65,9 +65,6 @@ func TestIssueSuspensionRetryKeepsRowUntilOriginalSandboxIsGone(t *testing.T) {
 				first.injectedErrors != 1 || len(first.deletes) != 0 || first.finishes != 0 {
 				t.Fatalf("first pass must apply suspension and leave the exact row and original Sandbox after the injected error: %+v", first)
 			}
-			if first.snapshotReads != 1 {
-				t.Fatalf("the first pass must read the exact native scope and then its task assignment: %+v", first)
-			}
 			if tc.patchReply {
 				if first.pod != probe.pod {
 					t.Fatalf("the original terminal Pod must still be visible to the native scope read: %+v", first)
@@ -101,9 +98,6 @@ func TestIssueSuspensionRetryKeepsRowUntilOriginalSandboxIsGone(t *testing.T) {
 			retry := probe.pass(t, "retry", 1)
 			if retry.patches != 1 || retry.injectedErrors != 1 {
 				t.Fatalf("retry must use the already-applied suspension after the one injected error: %+v", retry)
-			}
-			if retry.snapshotReads != first.snapshotReads {
-				t.Fatalf("retry consulted the task assignment instead of using its own suspension receipt: %+v", retry)
 			}
 			if tc.changeReceipt || tc.changeGeneration || tc.copyToReplacement {
 				uid := suspensionProbeOriginal
@@ -148,9 +142,6 @@ func TestIssueSuspensionCleanupDoesNotDeleteReplacementSandbox(t *testing.T) {
 	got := probe.pass(t, "replace before the original DELETE is applied", 0)
 	if got.patches != 1 || got.replaced != suspensionProbeOriginal || len(got.deletes) != 1 {
 		t.Fatalf("the fake controller must replace the suspended original during cleanup: %+v", got)
-	}
-	if got.snapshotReads != 1 {
-		t.Fatalf("cleanup must read the exact native scope and then its task assignment: %+v", got)
 	}
 	first := got.deletes[0]
 	if first.target != suspensionProbeOriginal || first.found != suspensionProbeReplacement || first.status != http.StatusConflict || first.deleted != "" {
@@ -220,6 +211,126 @@ func TestIssueSuspensionRetryKeepsItsDeleteTargetAfterConflict(t *testing.T) {
 	if got.pending || got.finishes != 1 || got.uid != suspensionProbeReplacement || got.mode != "Running" ||
 		got.patches != 1 || len(got.deletes) != 1 {
 		t.Fatalf("the retry must preserve the replacement without suspending it or asking to delete it: %+v", got)
+	}
+}
+
+func TestIssueSuspensionFinishesWithNativeScopesInGonePods(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		withCurrentPod bool
+	}{
+		{name: "implementer_in_old_pod_and_tester_in_current_pod", withCurrentPod: true},
+		{name: "no_current_pod"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := newIssueSuspensionProbe(t, false, false, false)
+			name := suspensionProbeName
+			uid, currentPod := suspensionProbeOriginal, ""
+			probe.api.mu.Lock()
+			oldPod := kubeClone(probe.api.objects["pods"][name])
+			probe.api.deleteLocked("pods", name)
+			if tc.withCurrentPod {
+				uid = suspensionProbeReplacement
+				object := kubeClone(probe.api.objects["sandboxes"][name])
+				object["metadata"].(map[string]any)["uid"] = uid
+				probe.api.putLocked("sandboxes", name, object)
+				currentPod = probe.api.createPodLocked(name, object)
+				terminal := kubeClone(probe.api.objects["pods"][name])
+				terminal["status"] = oldPod["status"]
+				probe.api.putLocked("pods", name, terminal)
+			}
+			probe.api.mu.Unlock()
+			if tc.withCurrentPod {
+				if currentPod == "" || currentPod == probe.pod {
+					t.Fatalf("need a different current Pod, got %q", currentPod)
+				}
+				const testerAttempt = "b73401a7-e801-46bd-b838-598b80b0cae1"
+				attempt := seedSuspensionProbeTask(t, probe.st, currentPod, claim.RoleTester, "verify", testerAttempt)
+				probe.snapshot.snapshot.Attempts = append(probe.snapshot.snapshot.Attempts, attempt)
+			}
+			probe.waitForPodReading(t, currentPod)
+			launches, err := probe.st.NativeIssueTaskScopes(t.Context(), "legion", custodyTestIssue)
+			if err != nil || len(launches) != len(probe.snapshot.snapshot.Attempts) || launches[0].ProcessLocator.Sandbox.PodUID != probe.pod ||
+				tc.withCurrentPod && launches[1].ProcessLocator.Sandbox.PodUID != currentPod {
+				t.Fatalf("wrong native scope census for old Pod %q and current Pod %q: %v, %v", probe.pod, currentPod, launches, err)
+			}
+			probe.enqueue(t, record.IssueSuspend{Tree: custodyTestIssue, Generation: 1, TreeGeneration: 1})
+			if err := probe.runner.RunOnce(t.Context()); err != nil {
+				t.Fatalf("run the workflow-close outbox row: %v", err)
+			}
+			var remaining int
+			var lastError string
+			if err := probe.st.Pool().QueryRow(t.Context(), `select count(*), coalesce(max(last_error), '') from outbox where id = $1`,
+				probe.row).Scan(&remaining, &lastError); err != nil {
+				t.Fatal(err)
+			}
+			probe.kube.mu.Lock()
+			deletes := append([]suspensionProbeDelete(nil), probe.kube.deletes...)
+			probe.kube.mu.Unlock()
+			t.Logf("old Pod %q, current Pod %q, Sandbox %q, pending rows %d, last error %q, deletes %+v",
+				probe.pod, currentPod, uid, remaining, lastError, deletes)
+			if got := probe.api.uid(name); remaining != 0 || len(probe.finished) != 1 || got != "" ||
+				len(deletes) != 1 || deletes[0].deleted != uid {
+				t.Fatalf("workflow close must delete Sandbox %q before acknowledging: current=%q, pending=%d, error=%q, deletes=%+v",
+					uid, got, remaining, lastError, deletes)
+			}
+		})
+	}
+}
+
+func TestIssueSuspensionLeavesAPodReplacedAfterTheScopeCheck(t *testing.T) {
+	probe := newIssueSuspensionProbe(t, false, false, false)
+	var replacement string
+	probe.kube.mu.Lock()
+	probe.kube.podReadsBeforeHook = 2
+	probe.kube.afterPodRead = func() {
+		probe.api.mu.Lock()
+		defer probe.api.mu.Unlock()
+		probe.api.deleteLocked("pods", suspensionProbeName)
+		replacement = probe.api.createPodLocked(suspensionProbeName, probe.api.objects["sandboxes"][suspensionProbeName])
+	}
+	probe.kube.mu.Unlock()
+	probe.enqueue(t, record.IssueSuspend{Tree: custodyTestIssue, Generation: 1, TreeGeneration: 1})
+	got := probe.pass(t, "replace only the Pod as the scope probe returns the old Pod", 0)
+	probe.api.mu.Lock()
+	replacementUID := replacement
+	probe.api.mu.Unlock()
+	if replacementUID == "" || replacementUID == probe.pod {
+		t.Fatalf("need a distinct replacement Pod after checking %q, got %q", probe.pod, replacementUID)
+	}
+	if got.pending || got.finishes != 1 || got.pod != replacementUID ||
+		got.uid != suspensionProbeOriginal || got.mode != "Running" || got.patches != 0 || len(got.deletes) != 0 {
+		t.Fatalf("the close must leave the replacement Pod and its Sandbox running: %+v", got)
+	}
+}
+
+func TestIssueSuspensionKeepsThePodOfARunningNativeProcess(t *testing.T) {
+	probe := newIssueSuspensionProbe(t, false, false, false)
+	const worker = claim.Token("legion-legion-legion-209-implementer")
+	const generation = 2
+	loc := runtime.Locator{Claim: worker, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(probe.pod, generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: suspensionProbeName, PodUID: probe.pod, Container: runtime.IssuePodContainer, Generation: generation}}
+	if _, err := probe.st.Pool().Exec(t.Context(), `update claims
+		set state = 'working', generation = $2, locator = $3, process_ended_at = null
+		where token = $1`, worker, generation, loc); err != nil {
+		t.Fatal(err)
+	}
+	probe.api.mu.Lock()
+	pod := kubeClone(probe.api.objects["pods"][suspensionProbeName])
+	pod["status"] = map[string]any{"phase": "Running"}
+	probe.api.putLocked("pods", suspensionProbeName, pod)
+	probe.api.mu.Unlock()
+	value := record.IssueSuspend{Tree: custodyTestIssue, Generation: 1, TreeGeneration: 1}
+	probe.enqueue(t, value)
+	if err := probe.runner.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var reason string
+	err := probe.st.Pool().QueryRow(t.Context(), "select last_error from outbox where id = $1", probe.row).Scan(&reason)
+	if err != nil || !strings.HasSuffix(reason, "process recorded as running") ||
+		probe.api.podUIDOf(suspensionProbeName) != probe.pod || probe.api.mode(suspensionProbeName) != "Running" {
+		t.Fatalf("the current Pod must remain running while the process does: Pod %q, mode %q, wait %q, error %v",
+			probe.api.podUIDOf(suspensionProbeName), probe.api.mode(suspensionProbeName), reason, err)
 	}
 }
 
@@ -302,30 +413,41 @@ func newIssueSuspensionProbe(t *testing.T, failCleanup, failPatchReply, replaceB
 
 func seedSuspensionProbeLaunch(t *testing.T, st *store.Store, pod string) *suspensionProbeSnapshot {
 	t.Helper()
+	attempt := seedSuspensionProbeTask(t, st, pod, claim.RoleImplementer, "build", custodyTestAttempt)
+	if _, err := st.Pool().Exec(t.Context(), `update issues set phase = 'done', status = 'done', linger_until = now() + interval '1 hour'
+		where key = $1`, custodyTestIssue); err != nil {
+		t.Fatal(err)
+	}
+	return &suspensionProbeSnapshot{snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Status: "done",
+		Attempts: []dispatch.WorkflowAttempt{attempt}}}
+}
+
+func seedSuspensionProbeTask(t *testing.T, st *store.Store, pod string, role claim.Role, task, attempt string) dispatch.WorkflowAttempt {
+	t.Helper()
 	ctx := t.Context()
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
 		t.Fatal(err)
 	}
-	const worker = claim.Token("legion-legion-legion-209-implementer")
+	worker := claim.Token("legion-legion-legion-209-" + string(role))
 	const generation = 1
 	loc := runtime.Locator{Claim: worker, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(pod, generation),
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: suspensionProbeName, PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation}}
 	if _, err := st.PutClaim(ctx, supervise.Claim{Token: worker, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue,
-		TreeEpoch: 1, Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: generation}); err != nil {
+		TreeEpoch: 1, Role: role, State: supervise.StateQueued, Generation: generation}); err != nil {
 		t.Fatal(err)
 	}
-	launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker)
+	launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: task, Attempt: attempt, Launch: 1}, take.TeamRun, worker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := st.BindTaskProcessAt(ctx, launch, loc); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordTaskSession(ctx, launch, "retry-original-session"); err != nil {
+	if err := st.RecordTaskSession(ctx, launch, "retry-"+task+"-session"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, `update claims set process_ended_at = now(), process_ended_generation = $2,
@@ -339,7 +461,7 @@ func seedSuspensionProbeLaunch(t *testing.T, st *store.Store, pod string) *suspe
 	if err != nil || !found || current.State != supervise.StateQueued || current.Generation != generation || current.Locator != nil {
 		t.Fatalf("need the exact queued claim with no current locator for parent authorization: %+v, found=%t, error=%v", current, found, err)
 	}
-	saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+	saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, attempt)
 	if err != nil || !found || saved.Claim != worker || saved.BindingID != launch.BindingID || saved.TeamRun != take.TeamRun ||
 		saved.EndedAt == nil || saved.ProcessGeneration != generation || saved.ProcessLocator == nil ||
 		saved.ProcessLocator.Incarnation != loc.Incarnation || saved.ProcessLocator.Sandbox == nil || saved.ProcessLocator.Sandbox.PodUID != pod {
@@ -347,12 +469,7 @@ func seedSuspensionProbeLaunch(t *testing.T, st *store.Store, pod string) *suspe
 	}
 	t.Logf("native launch binding=%s claim=%s generation=%d current_locator=%v saved_locator=%+v saved_pod_uid=%q ended_at=%v",
 		saved.BindingID, saved.Claim, saved.ProcessGeneration, current.Locator, *saved.ProcessLocator, pod, saved.EndedAt)
-	if _, err := st.Pool().Exec(ctx, `update issues set phase = 'done', status = 'done', linger_until = now() + interval '1 hour'
-		where key = $1`, custodyTestIssue); err != nil {
-		t.Fatal(err)
-	}
-	return &suspensionProbeSnapshot{snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Status: "done",
-		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, PassStands: true}}}}
+	return dispatch.WorkflowAttempt{ID: attempt, TaskKey: task, TeamRun: take.TeamRun, PassStands: true}
 }
 
 func (p *issueSuspensionProbe) waitForPodReading(t *testing.T, want string) {
@@ -467,6 +584,8 @@ type suspensionProbeAPI struct {
 	failCleanup, failPatchReply, replaceBeforeDelete bool
 	failConflictRead                                 bool
 	beforePodRead                                    func(context.Context) error
+	afterPodRead                                     func()
+	podReadsBeforeHook                               int
 	mu                                               sync.Mutex
 	patches, injectedErrors                          int
 	patchBody, replaced                              string
@@ -479,12 +598,27 @@ func (s *suspensionProbeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		beforeRead := s.beforePodRead
 		s.beforePodRead = nil
+		var afterRead func()
+		if s.afterPodRead != nil {
+			s.podReadsBeforeHook--
+			if s.podReadsBeforeHook == 0 {
+				afterRead = s.afterPodRead
+				s.afterPodRead = nil
+			}
+		}
 		s.mu.Unlock()
 		if beforeRead != nil {
 			if err := beforeRead(r.Context()); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+		}
+		if afterRead != nil {
+			response := httptest.NewRecorder()
+			s.api.ServeHTTP(response, r)
+			afterRead()
+			copySuspensionProbeResponse(w, response)
+			return
 		}
 	}
 	if !ok || resource != "sandboxes" || name != suspensionProbeName || r.URL.Query().Get("watch") == "true" {

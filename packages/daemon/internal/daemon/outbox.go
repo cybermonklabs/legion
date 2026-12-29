@@ -3883,93 +3883,47 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 
 var errIssueSuspensionSuperseded = errors.New("the issue suspension no longer holds for its task Pod")
 
-func (r *outbox) checkNativeTaskScopes(ctx context.Context, issue, target string) (string, error) {
-	reader, ok := r.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
-	if !ok {
-		return "", nil
+func (r *outbox) checkNativeTaskScopes(ctx context.Context, reader runtime.NativeTaskScopeEndReader, issue, target string) (*string, error) {
+	if reader == nil {
+		return nil, nil
 	}
 	census, ok := r.trees.(interface {
 		NativeIssueTaskScopes(context.Context, string, string) ([]store.SavedTaskLaunch, error)
 	})
 	if !ok {
-		return "", errors.New("issue suspension cannot read its native task launches")
+		return nil, errors.New("issue suspension cannot read its native task launches")
 	}
 	launches, err := census.NativeIssueTaskScopes(ctx, r.project, issue)
 	if err != nil || len(launches) == 0 {
-		return "", err
+		return nil, err
 	}
-	var pod string
-	var scopes []store.SavedTaskLaunch
+	pod, err := reader.NativeIssuePod(ctx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if target != "" && pod != target {
+		return nil, errIssueSuspensionSuperseded
+	}
 	for _, launch := range launches {
 		loc := launch.ProcessLocator
 		if loc == nil || loc.Claim != launch.Claim || loc.Sandbox == nil || loc.Sandbox.PodUID == "" {
-			return "", wait.Errorf("issue %s suspension cannot read the Pod of native task claim %s", issue, launch.Claim)
+			return nil, wait.Errorf("issue %s suspension cannot read the Pod of native task claim %s", issue, launch.Claim)
 		}
-		if target != "" && target != loc.Sandbox.PodUID {
+		if loc.Sandbox.PodUID != pod {
 			continue
 		}
-		if pod != "" && pod != loc.Sandbox.PodUID {
-			return "", wait.Errorf("issue %s suspension cannot identify one Pod for its native task scopes", issue)
-		}
-		pod = loc.Sandbox.PodUID
-		scopes = append(scopes, launch)
-	}
-	if len(scopes) == 0 {
-		return "", nil
-	}
-	for _, launch := range scopes {
 		ended, err := reader.NativeTaskScopeEnd(ctx, *launch.ProcessLocator, launch.ProcessGeneration)
 		if errors.Is(err, runtime.ErrPodGone) {
-			return "", errIssueSuspensionSuperseded
+			return nil, errIssueSuspensionSuperseded
 		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if !ended {
-			return "", wait.Errorf("issue %s suspension waits for native task scope of claim %s in Pod %s", issue, launch.Claim, pod)
+			return nil, wait.Errorf("issue %s suspension waits for native task scope of claim %s in Pod %s", issue, launch.Claim, pod)
 		}
 	}
-	return pod, r.waitForNativeTaskAssignments(ctx, issue, scopes)
-}
-
-func (r *outbox) waitForNativeTaskAssignments(ctx context.Context, issue string, launches []store.SavedTaskLaunch) error {
-	reader, ok := r.dispatch.(interface {
-		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
-	})
-	if !ok {
-		return wait.Errorf("issue %s suspension cannot read its native task assignments", issue)
-	}
-	snapshot, err := reader.WorkflowSnapshot(ctx, issue)
-	if err != nil {
-		return fmt.Errorf("read native task assignments before suspending %s: %w", issue, err)
-	}
-	if snapshot.Issue != issue || snapshot.Project != r.dispatchProject {
-		return fmt.Errorf("received workflow %s in %s for suspension of %s in %s",
-			snapshot.Issue, snapshot.Project, issue, r.dispatchProject)
-	}
-	for _, launch := range launches {
-		if !nativeTaskFinishedOrRemoved(snapshot, launch) {
-			return wait.Errorf("issue %s suspension waits for native task %s to finish or leave the plan", issue, launch.Task)
-		}
-	}
-	return nil
-}
-
-func nativeTaskFinishedOrRemoved(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) bool {
-	attempt, found := taskAttemptOf(snapshot, launch.Attempt)
-	if !found || attempt.TaskKey != launch.Task || attempt.TeamRun != launch.TeamRun {
-		return false
-	}
-	if attempt.PassStands {
-		return true
-	}
-	for _, slot := range taskSlots(snapshot) {
-		if slot.Key == launch.Task {
-			return slot.Cancelled || slot.CompletedWithoutCommit
-		}
-	}
-	return !attempt.Current && snapshot.Plan != nil && attempt.Definition.ID != "" &&
-		!slices.ContainsFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == attempt.Definition.ID })
+	return &pod, nil
 }
 
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) (runErr error) {
@@ -3992,7 +3946,8 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
 		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
 	ended := true
-	var nativePod string
+	scopeReader, _ := suspender.(runtime.NativeTaskScopeEndReader)
+	var nativePod *string
 	reauthorize := func(ctx context.Context) (bool, error) {
 		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
 		if err != nil || !act {
@@ -4011,11 +3966,11 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		if err != nil || !act {
 			return false, err
 		}
-		nativePod, err = r.checkNativeTaskScopes(ctx, row.Issue, value.PodUID)
+		nativePod, err = r.checkNativeTaskScopes(ctx, scopeReader, row.Issue, value.PodUID)
 		if err != nil {
 			return false, err
 		}
-		if nativePod != "" {
+		if nativePod != nil {
 			act, err = reauthorize(ctx)
 			if err != nil || !act {
 				return false, err
@@ -4029,22 +3984,18 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		}
 		return true, nil
 	}
-	settle := func(ctx context.Context, read runtime.ActRead) error {
-		if nativePod == "" {
+	settle := func(ctx context.Context, _ runtime.ActRead) error {
+		if nativePod == nil {
 			return nil
 		}
-		state, err := read(ctx, runtime.PodAct(nativePod))
+		current, err := scopeReader.NativeIssuePod(ctx, row.Issue)
 		if err != nil {
 			return err
 		}
-		switch state {
-		case runtime.ActNotMade:
-			return nil
-		case runtime.ActMade:
+		if current != *nativePod {
 			return errIssueSuspensionSuperseded
-		default:
-			return wait.Errorf("issue %s suspension cannot confirm its native task Pod %s", row.Issue, nativePod)
 		}
+		return nil
 	}
 	var err error
 	if resumable, ok := suspender.(runtime.IssueSuspenderWithReceipt); ok && row.LeaseToken != "" {

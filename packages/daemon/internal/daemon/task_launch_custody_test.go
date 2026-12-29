@@ -258,17 +258,19 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 	for _, tc := range []struct {
 		name, status string
 		open         bool
+		role         claim.Role
 	}{
-		{name: "stopped issue", status: "backlog", open: true},
-		{name: "normally closed issue", status: "done"},
+		{name: "stopped issue", status: "backlog", open: true, role: claim.RoleImplementer},
+		{name: "backlog stops the planner", status: "backlog", open: true, role: claim.RolePlanner},
+		{name: "normally closed issue", status: "done", role: claim.RoleImplementer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkTaskReleaseBeforeIssueSuspension(t, tc.status, tc.open)
+			checkTaskReleaseBeforeIssueSuspension(t, tc.status, tc.open, tc.role)
 		})
 	}
 }
 
-func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open bool) {
+func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open bool, role claim.Role) {
 	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -290,7 +292,7 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"},
+			Definition: dispatch.WorkflowTask{ID: "build", Role: string(role)},
 			Launches:   []dispatch.WorkflowLaunch{{Number: 1}}}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
@@ -547,14 +549,6 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 		ended, err := rt.NativeTaskScopeEnd(ctx, loc, c.Generation)
 		return err == nil && ended
 	})
-	if snapshot.Open {
-		err := runner.suspendIssue(ctx, row, value)
-		if got := api.podUIDOf(name); got != pod || !errors.Is(err, wait.ErrWaiting) {
-			t.Fatalf("suspension after scope drain while the task is still assigned: Pod %q, error %v", got, err)
-		}
-		snapshot.Tasks, snapshot.Plan.Tasks = nil, nil
-		snapshot.Attempts[0].Current = false
-	}
 	if err := runner.suspendIssue(ctx, row, value); err != nil {
 		t.Fatalf("suspend after the original native scope drained: %v", err)
 	}
@@ -562,7 +556,14 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 		t.Fatalf("the original Pod and Sandbox remain after native scope settlement: Pod %q, Sandbox %s", got, api.mode(name))
 	}
 
-	// A retry with the original end evidence cannot authorize a newer Pod.
+	if _, err := st.Pool().Exec(ctx, `update claims set last_start_row = $2 where token = $1`, c.Token, closing.Row+1); err != nil {
+		t.Fatalf("record a newer start for the replacement Pod: %v", err)
+	}
+	defer func() {
+		if _, err := st.Pool().Exec(ctx, `update claims set last_start_row = $2 where token = $1`, c.Token, stored.LastStartRow); err != nil {
+			t.Errorf("restore the prior start row for the remaining liveness cases: %v", err)
+		}
+	}()
 	replacementSandbox := keptIssueSandbox(name, "replacement-sandbox", closing.Tree, closing.Issue, "Running")
 	replacementSandbox["spec"] = object["spec"]
 	api.mu.Lock()
