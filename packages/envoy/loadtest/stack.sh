@@ -1262,19 +1262,18 @@ cmd_seed() {
         loadgen "$command" -h >/dev/null 2>&1 ||
           die "the loadgen at $BIN was built from a checkout that has no $command, which --corpus $corpus runs; set up with a checkout that has it"
       done
-      local help issues
+      local issues
       local -a plan=()
-      help=$(loadgen seed-issue-lists -h 2>&1) || true
       if [ "$corpus" = issue-list-scale ]; then
         issues=$(issue_list_scale_issues) || exit 1
         plan=(-issues "$issues")
-        [[ $help == *-issues* ]] ||
-          die "the loadgen at $BIN was built from a checkout whose seed-issue-lists takes no -issues, which --corpus $corpus runs; set up with a checkout that has it"
       elif [ -n "${LOADTEST_ISSUE_LIST_PROFILE:-}" ]; then
         plan=(-profile "$LOADTEST_ISSUE_LIST_PROFILE")
       fi
-      if [[ $help == *-plan-only* ]]; then
-        loadgen seed-issue-lists -plan-only "${plan[@]}" || die "--corpus $corpus cannot be written at ${plan[*]:-its size}"
+      if [ ${#plan[@]} -gt 0 ]; then
+        [[ $(loadgen seed-issue-lists -h 2>&1) == *-plan-only* ]] ||
+          die "the loadgen at $BIN was built from a checkout whose seed-issue-lists takes no -plan-only, by which --corpus $corpus asks for ${plan[*]} before it drops a seed; set up with a checkout that has it"
+        loadgen seed-issue-lists -plan-only "${plan[@]}" || die "--corpus $corpus cannot be written with ${plan[*]}"
       fi
       ;;
   esac

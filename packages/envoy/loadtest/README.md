@@ -1493,7 +1493,7 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
 No `loadgen seed` and no `seed-refs` run, so the template holds the profile's issues alone: the
 caller `person-0` reads exactly n issues in `GET /api/v2/issues`. `LOADTEST_ISSUE_LIST_ISSUES` is
 required, a positive whole number, and `stack.sh seed` refuses it unset or otherwise before it drops
-anything, as it refuses a loadgen whose `seed-issue-lists` takes no `-issues`. Before that too, and
+anything, as it refuses a loadgen whose `seed-issue-lists` takes no `-plan-only`. Before that too, and
 where the kept seed is of this corpus, it refuses `--min-events`, `--polls` and `--asks-census`, whose
 rows this corpus does not hold, and `LOADTEST_ISSUE_LIST_PROFILE`, which names a size of
 `--corpus issue-lists`. A kept seed of another number of issues than `LOADTEST_ISSUE_LIST_ISSUES` is

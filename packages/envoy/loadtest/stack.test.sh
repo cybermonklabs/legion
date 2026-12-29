@@ -821,7 +821,7 @@ BASH
   start_dispatch() { :; }
   loadgen() {
     case ${2:-} in
-      -h) printf '  -issues n\n  -plan-only\n' ;;
+      -h) printf '  -issues n\n'; [[ $mode == *-old-loadgen ]] || printf '  -plan-only\n' ;;
       -plan-only) [[ " $* " != *' 400000 '* && " $* " != *' nosuch '* ]] || { echo "loadgen refuses $*" >&2; return 1; } ;;
     esac
   }
@@ -845,6 +845,7 @@ BASH
   local mode complaint occupied saved status meta
   local scale_meta='{"corpus":"issue-list-scale","migration":2,"counts":{"issues":600}}'
   for mode in wrong-corpus scale-polls scale-asks scale-min-events scale-profile scale-too-many lists-profile-unknown \
+    scale-old-loadgen lists-profile-old-loadgen \
     kept-scale-polls kept-scale-asks kept-scale-min-events kept-scale-profile kept-scale-other-size both boot-zero boot-large input-missing input-file input-no-toc input-no-sidecar \
     input-invalid-json input-empty-json input-trailing-slash output-missing-parent output-file-parent output-unwritable-parent \
     output-trailing-slash output-path output-json output-booted output-booted-json \
@@ -889,6 +890,15 @@ BASH
         export LOADTEST_ISSUE_LIST_PROFILE=nosuch
         args=(--force --corpus issue-lists)
         complaint=nosuch
+        ;;
+      scale-old-loadgen)
+        args=(--force --corpus issue-list-scale)
+        complaint=-plan-only
+        ;;
+      lists-profile-old-loadgen)
+        export LOADTEST_ISSUE_LIST_PROFILE=tenfold
+        args=(--force --corpus issue-lists)
+        complaint=-plan-only
         ;;
       kept-scale-polls)
         args=(--polls)
