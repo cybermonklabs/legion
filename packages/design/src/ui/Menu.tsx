@@ -10,7 +10,7 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import { CHECK_PATH, LIST_MARK, LIST_ROW, MENU_POPUP } from "./list-row";
+import { CHECK_PATH, LIST_MARK, LIST_ROW, MENU_POPUP, MENU_ROW } from "./list-row";
 
 const MenuContext = createContext<{
   held: boolean;
@@ -131,11 +131,7 @@ export function MenuPopup({
 export type MenuItemProps = Omit<BaseMenu.Item.Props, "className"> & { className?: string };
 export function MenuItem({ className, ...props }: MenuItemProps) {
   return (
-    <BaseMenu.Item
-      {...props}
-      data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
-    />
+    <BaseMenu.Item {...props} data-design-focus="" className={`${MENU_ROW} ${className ?? ""}`} />
   );
 }
 

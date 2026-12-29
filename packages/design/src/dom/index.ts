@@ -1,10 +1,5 @@
 export type { IconName } from "../ui/icons";
-export {
-  createButton,
-  createIcon,
-  type DomButtonLook,
-  type DomButtonOptions,
-} from "./button";
+export { createButton, type DomButtonOptions } from "./button";
 export {
   createField,
   createFileInput,

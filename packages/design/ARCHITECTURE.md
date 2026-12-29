@@ -16,7 +16,7 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
-  They draw the look alone: the caller keeps the focus, the keys, the position and the layer.
+  They draw the look alone and have no pending, refused or error state: the caller keeps the focus, the keys, the position and the layer.
 
 - `@legion/design/forms` renders typed values of an issue, including its kind, a person, its priority and urgency, its status, a timestamp, and a link to an issue or pull request.
   The person, priority and time displays use the shared tooltip from `@legion/design/ui`.

@@ -1,11 +1,10 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import { buttonLook } from "./button-look";
+import { buttonLook, type StandardButtonVariant } from "./button-look";
 import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { useTooltipsOn } from "./TooltipsOff";
 
-type StandardButtonVariant = "primary" | "secondary" | "ghost";
 type OwnLookVariant = "secondary-compact" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 

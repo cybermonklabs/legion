@@ -168,15 +168,30 @@ test("a press on a field's frame moves the focus to its input, and a press on th
   field.root.remove();
 });
 
-test.each(["selection-bar", "outline-handle"] as const)(
-  "the %s look is a plain button that keeps its own focus treatment",
-  (look) => {
-    const button = createButton(document, { label: "Comment", look });
-    expect(button.type).toBe("button");
-    expect(button.hasAttribute("data-design-focus")).toBe(false);
-    expect(button.className).not.toContain("rounded-md");
-  }
-);
+test.each([
+  ["selection-bar", createButton(document, { label: "Comment", look: "selection-bar" })],
+  ["outline-handle", createButton(document, { look: "outline-handle" })],
+] as const)("the %s look is a plain button that keeps its own focus treatment", (_, button) => {
+  expect(button.type).toBe("button");
+  expect(button.hasAttribute("data-design-focus")).toBe(false);
+  expect(button.className).not.toContain("rounded-md");
+});
+
+test("a button with no name does not compile, except the outline handle", () => {
+  const wrong = [
+    // @ts-expect-error An icon-only button needs a name.
+    () => createButton(document, { icon: "plus" }),
+    // @ts-expect-error A button needs a label, an icon and a name, or an own look.
+    () => createButton(document, {}),
+    // @ts-expect-error A labelled button takes its name from its label.
+    () => createButton(document, { label: "Apply", name: "Apply" }),
+    // @ts-expect-error The selection bar's buttons have a label.
+    () => createButton(document, { look: "selection-bar" }),
+    // @ts-expect-error The outline handle draws its sign with CSS and takes no label.
+    () => createButton(document, { label: "Fold", look: "outline-handle" }),
+  ];
+  expect(wrong).toHaveLength(5);
+});
 
 test("a file input takes the types it accepts and stays hidden", () => {
   const input = createFileInput(document, { accept: "image/png,image/jpeg" });

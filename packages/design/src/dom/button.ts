@@ -10,17 +10,39 @@ const OWN_LOOK = {
     "cursor-pointer rounded-sm border-none bg-transparent p-0 text-text-muted hover:bg-surface-hover hover:outline-2 hover:-outline-offset-2 hover:outline-current focus-visible:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current [&[draggable=true]]:cursor-grab before:content-['⠿'] aria-expanded:before:content-['▾'] aria-[expanded=false]:before:content-['▸']",
 } as const;
 
-export type DomButtonLook = StandardButtonVariant | keyof typeof OWN_LOOK;
-
-export interface DomButtonOptions {
-  readonly look?: DomButtonLook;
-  readonly label?: string;
-  readonly name?: string;
-  readonly icon?: IconName;
+interface DomButtonType {
   readonly type?: "button" | "submit";
 }
 
-export function createIcon(doc: Document, name: IconName): SVGSVGElement {
+export type DomButtonOptions = DomButtonType &
+  (
+    | {
+        readonly look?: StandardButtonVariant;
+        readonly label: string;
+        readonly icon?: IconName;
+        readonly name?: never;
+      }
+    | {
+        readonly look?: StandardButtonVariant;
+        readonly label?: never;
+        readonly icon: IconName;
+        readonly name: string;
+      }
+    | {
+        readonly look: "selection-bar";
+        readonly label: string;
+        readonly icon?: never;
+        readonly name?: never;
+      }
+    | {
+        readonly look: "outline-handle";
+        readonly label?: never;
+        readonly icon?: never;
+        readonly name?: never;
+      }
+  );
+
+function createIcon(doc: Document, name: IconName): SVGSVGElement {
   const svg = doc.createElementNS(SVG, "svg");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("class", "size-4 shrink-0");
