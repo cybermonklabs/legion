@@ -12,7 +12,7 @@ body: |-
   time the plugin saw the call start, and a call with neither has no start time. Each tool result
   gives its status (`incomplete` for a call Oh My Pi never ran), the time it ended, and what only the
   result shows: a bash command's exit code when it is not 0, an eval call's exit code, an edit's
-  changed lines with three lines around them, or the to-do list with what changed in it. For a file
+  changed lines with a few lines around them, or the to-do list with what changed in it. For a file
   whose texts Oh My Pi did not keep, as for a large file, the changed lines come from Oh My Pi's
   numbered diff. An edit with a file whose diff takes longer than 50 ms, or that has a line longer
   than 2,000 characters, carries no changed lines. Dispatch does not draw these fields yet.
