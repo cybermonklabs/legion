@@ -19,7 +19,7 @@ import (
 )
 
 var quickTurns = TurnLimits{
-	Wait: 10 * time.Second, Requests: 32, Places: 8,
+	Release: 10 * time.Second, Requests: 32, Places: 8,
 	GiveWay: 300 * time.Millisecond, Round: 600 * time.Millisecond, Partial: 200 * time.Millisecond, Hold: 5 * time.Second,
 }
 

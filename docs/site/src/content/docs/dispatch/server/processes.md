@@ -154,6 +154,10 @@ A document's prune (`PruneAfter`) holds one connection outside every pool and ou
 No production path prunes, and a process runs one prune at a time, so it holds at most one such connection, which is why it is not counted, as the test hooks' fan-out connection is not.
 The document writers that hold a document's lock on a connection of the shared pool, snapshots and history deletions, hold it for one transaction.
 
+Each process keeps its own queue of the writes that wait for an issue, a document or a project, and one turn for each in Postgres's line.
+So the limit of 32 waiting requests for one of them, and the limit of eight waiting connections, are those of one process, and writes of several processes on one issue do not run in the order in which they all came.
+A write that waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
+
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 that retires reused HTTP connections, so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
