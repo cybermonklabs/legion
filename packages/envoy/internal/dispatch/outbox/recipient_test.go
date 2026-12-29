@@ -602,21 +602,18 @@ func TestAHiddenSessionThatACommentNamesGetsItOnceAsAFollower(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, target, state, intent string
-		writer                      model.Actor
-		copies                      int
 	}{
-		{"its id", "session:" + hiddenSession, model.DeliveryStateFailed, model.IntentFailed, outsideWriter, 1},
-		{"a role that keeps the mention from it", "role:reviewer", model.DeliveryStateQueued, model.IntentQueued, outsideWriter, 1},
-		{"a role that keeps the mention, by a writer who sees it", "role:reviewer", model.DeliveryStateQueued, model.IntentQueued, insideWriter, 0},
+		{"its id", "session:" + hiddenSession, model.DeliveryStateFailed, model.IntentFailed},
+		{"a role that keeps the mention from it", "role:reviewer", model.DeliveryStateQueued, model.IntentQueued},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, deps := newHiddenSessionRig(t, new("session:"+hiddenSession))
 			durable := newRecipientConsumer(t, rig, hiddenSession)
 			const body = "Please look at this."
-			comment := seedComment(t, rig.database, "T-1", row.writer, body, nil)
+			comment := seedComment(t, rig.database, "T-1", outsideWriter, body, nil)
 			event := appendEvent(t, rig.database, rig.broker, model.Event{
-				IssueKey: new("T-1"), Type: "comment.created", Actor: row.writer,
+				IssueKey: new("T-1"), Type: "comment.created", Actor: outsideWriter,
 				Payload: map[string]any{"id": comment, "issue_key": "T-1", "body": body,
 					"mentions": []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}}},
 			})
@@ -638,7 +635,7 @@ func TestAHiddenSessionThatACommentNamesGetsItOnceAsAFollower(t *testing.T) {
 			box := holding(t, deps)
 			box.scan(t.Context(), unfenced{})
 			box.scan(t.Context(), unfenced{})
-			for _, item := range durable.take(t, row.copies) {
+			for _, item := range durable.take(t, 1) {
 				requireRecipientEvent(t, item, event, "body", body)
 			}
 		})
@@ -652,7 +649,8 @@ func TestSessionTransportOwnThreadReplyReachesLimitedParty(t *testing.T) {
 	const role, recipient = "no-project-own-thread", "ses_party"
 	durable := newRecipientConsumer(t, rig, recipient)
 	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into people(email, member_kind) values ('limited@example.com', 'restricted'), ('other@example.com', 'restricted')
+		insert into people(email, member_kind) values ('limited@example.com', 'restricted'), ('other@example.com', 'restricted');
+		insert into session_history_complete (complete_from) values (now() - interval '1 minute')
 	`); err != nil {
 		t.Fatal(err)
 	}

@@ -126,6 +126,10 @@ func TestNoDeliveredFrameNamesAHiddenAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 			scene.Seed(t, database)
+			// An event of a repository that no project names is for a reader of every project.
+			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = 'OTHR'`); err != nil {
+				t.Fatal(err)
+			}
 			serveListenerAccess(t, rig.url, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope)
 			useListenerAccess(t, rig, way.answer)
 			if way.listed {
@@ -143,7 +147,7 @@ func TestNoDeliveredFrameNamesAHiddenAgent(t *testing.T) {
 				person   string
 				projects []string
 			}{
-				{agentframetest.Inside, hiddenAgentScene.Person, []string{"INFRA", "PRIV"}},
+				{agentframetest.Inside, hiddenAgentScene.Person, []string{"INFRA", "PRIV", "OTHR"}},
 				{agentframetest.Outside, "outsider@example.com", []string{"INFRA"}},
 				{agentframetest.Limited, hiddenAgentScene.Limited, []string{"INFRA"}},
 			} {
