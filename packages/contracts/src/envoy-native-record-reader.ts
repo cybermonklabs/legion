@@ -85,7 +85,11 @@ export class RecordReader {
       if (unknown === undefined || precedesInUtf8(key, unknown)) unknown = key;
     }
     if (unknown !== undefined) this.fail(`unknown field ${unknown}`);
-    for (const key of required) {
+    return this.required(required);
+  }
+
+  required(keys: readonly string[]): this {
+    for (const key of keys) {
       if (!(key in this.fields)) this.fail(`missing field ${key}`);
     }
     return this;
@@ -182,6 +186,14 @@ export class RecordReader {
   object(key: string): RecordReader {
     return RecordReader.of(`${this.what} ${key}`, this.fields[key]);
   }
+}
+
+export function oneForm<T extends string>(r: RecordReader, forms: readonly T[], what: string): T {
+  const present = forms.filter((form) => r.has(form));
+  if (present.length !== 1) {
+    r.fail(`${what} of ${present.length === 0 ? "no form" : "more than one form"}`);
+  }
+  return present[0] as T;
 }
 
 export function encodeRecord(wire: Fields): string {
