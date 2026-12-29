@@ -54,6 +54,7 @@ type searchParameters struct {
 	logKey         string
 	clock          clock.Clock
 	deadline       time.Time
+	bm25PassLimits searchBM25PassLimits
 }
 
 func (p searchParameters) boundClock() clock.Clock {

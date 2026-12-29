@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -310,7 +311,11 @@ type hiddenTwinWorld struct {
 
 func newHiddenTwinWorld(t *testing.T, side string) *hiddenTwinWorld {
 	t.Helper()
-	database := storetest.OpenFilled(t, hiddenRowsBaseFilled(t))
+	return newHiddenTwinWorldOn(t, side, storetest.OpenFilled(t, hiddenRowsBaseFilled(t)))
+}
+
+func newHiddenTwinWorldOn(t *testing.T, side string, database *store.Store) *hiddenTwinWorld {
+	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
 	handler, _, deps, served := newRegisteredTestServer(t, hiddenRowsServerOptions(t, database))
 	w := &hiddenTwinWorld{
@@ -1257,5 +1262,158 @@ func requireBothPaths(t *testing.T, searches string, paths map[string]int) {
 	if paths[hiddenRowsWide] == 0 || paths[hiddenRowsNarrow] == 0 {
 		t.Errorf("%s read their keywords on the wide path %d times and on the narrow path %d times, want each path at least once",
 			searches, paths[hiddenRowsWide], paths[hiddenRowsNarrow])
+	}
+}
+
+func TestHiddenRowsChangeOnlyWhetherTheSharedReadFallsBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		limit int
+	}{
+		{"no fallback", 1000},
+		{"one kind falls back", 620},
+		{"every kind falls back", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fixture, twin := newBM25PassTwinWorld(t, "fixture"), newBM25PassTwinWorld(t, "twin")
+			seedExec(t, fixture.database, "hidden higher-scoring rows", `insert into comments (id, issue_key, author, body, created_at)
+				select md5('hidden-pass-' || n)::uuid, $1, '{"kind":"user","id":"alice"}', repeat('password ', 1000),
+					'2026-01-01'::timestamptz from generate_series(1, 200) n`, fixture.base.privateHost)
+			drainSearchItems(t, t.Context(), fixture.database)
+			var answers []searchBM25Read
+			for _, w := range []*hiddenTwinWorld{fixture, twin} {
+				viewer := w.viewer(t, hiddenRowsReader)
+				p := searchParameters{text: "password", who: model.BrowserActor(hiddenRowsReader), viewer: viewer, limit: searchDefaultLimit}
+				depths := searchBM25ProductionDepths
+				depths.pass = row.limit
+				read, _ := searchBM25ReadSQL(searchOneProject, searchSince, 0, 0, searchBM25Wide, depths)
+				got := bm25ReadAnswerOf(t, t.Context(), w.database, read, searchBM25Wide, p)
+				want := bm25ReadAnswerOf(t, t.Context(), w.database, bm25ReadOn(p, searchBM25Wide), searchBM25Wide, p)
+				requireBM25ReadEqual(t, w.side, got, want)
+				answers = append(answers, got)
+				if len(bm25BodyList(got)) != 500 {
+					t.Errorf("%s answered %d body rows, want 100 visible rows of every kind", w.side, len(bm25BodyList(got)))
+				}
+				wantFallback := row.limit == 1 || row.limit == 620 && w == fixture
+				if got.fallback != wantFallback {
+					t.Errorf("%s fallback=%t, want %t", w.side, got.fallback, wantFallback)
+				}
+				plan := explainBM25Read(t, t.Context(), w.database, "explain (analyze, format json) ", read, searchBM25Wide, p)
+				loops := 0.0
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Index == searchBM25Index && strings.Contains(node.OrderBy, "<@>") && node.Filter != "" {
+						loops += node.Loops
+					}
+				}
+				wantLoops := 0.0
+				if row.limit == 620 && w == fixture {
+					wantLoops = 1
+				} else if row.limit == 1 {
+					wantLoops = 5
+				}
+				if loops != wantLoops {
+					t.Errorf("%s ran fallback %v times, want %v", w.side, loops, wantLoops)
+				}
+			}
+			requireBM25ReadEqual(t, "the world with hidden higher-scoring rows", answers[0], answers[1])
+		})
+	}
+}
+
+func bm25PlantPassRows(t *testing.T, w *hiddenTwinWorld) {
+	t.Helper()
+	ctx := t.Context()
+	awaitBackgroundWrites(t, w.served)
+	for _, statement := range []string{
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+		 select 'HOME-' || (1000+n), 'HOME', 1000+n, 'Pass issue', 'triage',
+		 '{"kind":"user","id":"alice"}', lpad((1000+n)::text, 20, '0') from generate_series(1,105) n`,
+		`insert into artifacts (id, project_key, slug, name, kind, created_by)
+		 select md5('pass-document-' || n)::uuid, 'HOME', 'pass-' || n, 'Pass document', 'doc', '{"kind":"user","id":"alice"}' from generate_series(1,105) n`,
+		`insert into document_search (artifact_id, number, created_at, search)
+		 select id, 1, now(), ''::tsvector from artifacts where project_key = 'HOME' and slug like 'pass-%'`,
+		`insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+		 select id, 1, 'Pass document', '[]', now() from artifacts where project_key = 'HOME' and slug like 'pass-%'`,
+		`insert into comments (id, issue_key, author, body)
+		 select md5('pass-comment-' || n)::uuid, $1, '{"kind":"user","id":"alice"}', 'Pass comment' from generate_series(1,105) n`,
+		`insert into asks (id, issue_key, author, question)
+		 select md5('pass-ask-' || n)::uuid, $1, '{"kind":"user","id":"alice"}', 'Pass question' from generate_series(1,105) n`,
+		`insert into messages (id, issue_key, author, body)
+		 select md5('pass-message-' || n)::uuid, $1, '{"kind":"user","id":"alice"}', 'Pass message' from generate_series(1,105) n`,
+	} {
+		var args []any
+		if strings.Contains(statement, "$1") {
+			args = []any{w.base.host}
+		}
+		seedExec(t, w.database, "visible pass rows", statement, args...)
+	}
+	drainSearchItems(t, ctx, w.database)
+	seedExec(t, w.database, "remove other ranking words", `update search_items set text = 'unrelated', search = ''::tsvector, name = ''`)
+	seedExec(t, w.database, "rank the pass rows by kind", `update search_items set
+		text = repeat('password ', 600 - 120 * array_position(array['issue','document','comment','ask','message'], kind) + candidates.position)
+			|| repeat('padding ', 1000 - (600 - 120 * array_position(array['issue','document','comment','ask','message'], kind) + candidates.position)),
+		search = to_tsvector('english', 'password'), written_at = '2026-01-01'::timestamptz
+		from (select kind as candidate_kind, id as candidate_id,
+			row_number() over (partition by kind order by id)::int as position from search_items where project_key = 'HOME') candidates
+		where kind = candidates.candidate_kind and id = candidates.candidate_id and project_key = 'HOME' and
+			(kind = 'issue' and id in (select key from issues where number > 1000)
+			 or kind = 'document' and id in (select id::text from artifacts where slug like 'pass-%')
+			 or kind = 'comment' and id in (select id::text from comments where body = 'Pass comment')
+			 or kind = 'ask' and id in (select id::text from asks where question = 'Pass question')
+			 or kind = 'message' and id in (select id::text from messages where body = 'Pass message'))`)
+}
+
+func newBM25PassTwinWorld(t *testing.T, side string) *hiddenTwinWorld {
+	t.Helper()
+	base := hiddenRowsBaseFilled(t)
+	filled := storetest.Filled{
+		Key: "the five kinds of shared-pass candidates with identical physical row addresses",
+		From: &base,
+		Fill: func(_ context.Context, database *store.Store) error {
+			handler, deps, served, stop := newStoppableTestServer(t, hiddenRowsServerOptions(t, database))
+			defer stop()
+			w := &hiddenTwinWorld{handler: handler, deps: deps, database: database, served: served, base: readHiddenRowsBase(t, database)}
+			bm25PlantPassRows(t, w)
+			return nil
+		},
+	}
+	return newHiddenTwinWorldOn(t, side, storetest.OpenFilled(t, filled))
+}
+
+func TestTheSharedReadReturnsTheSameRowsForWrongScopeShares(t *testing.T) {
+	t.Parallel()
+	w := newHiddenTwinWorld(t, "unchanged data")
+	bm25PlantPassRows(t, w)
+	p := conditionSearch("password")
+	limits := searchBM25PassLimits{rows: 10, cap: 1000}
+	var previous searchBM25Read
+	for _, row := range []struct {
+		name     string
+		share    float64
+		fallback bool
+	}{
+		{"far overestimated", 1, true},
+		{"far underestimated", 0.000001, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			limit := limits.limit(row.share)
+			depths := searchBM25ProductionDepths
+			depths.pass = limit
+			read, _ := searchBM25ReadSQL(searchOneProject, searchSince, 0, 0, searchBM25Wide, depths)
+			if row.share < 1 && (limit != limits.cap || !strings.Contains(read, fmt.Sprintf("limit %d) p) pass", limits.cap))) {
+				t.Errorf("underestimated share %v puts limit %d in the pass, want the clamp %d", row.share, limit, limits.cap)
+			}
+			got := bm25ReadAnswerOf(t, t.Context(), w.database, read, searchBM25Wide, p)
+			want := bm25ReadAnswerOf(t, t.Context(), w.database, bm25ReadOn(p, searchBM25Wide), searchBM25Wide, p)
+			requireBM25ReadEqual(t, row.name, got, want)
+			if got.fallback != row.fallback {
+				t.Errorf("%s share %v, pass %d: fallback=%t, want %t", row.name, row.share, limit, got.fallback, row.fallback)
+			}
+			if previous.ids != nil {
+				requireBM25ReadEqual(t, "both wrong shares on unchanged data", got, previous)
+			}
+			previous = got
+		})
 	}
 }

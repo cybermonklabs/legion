@@ -190,6 +190,156 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	}
 }
 
+func TestTheWideReadScansEveryKindTogether(t *testing.T) {
+	t.Parallel()
+	w := newConditionWorld(t, "WIDEPASS", 3)
+	parameters := conditionSearch("lantern keeper")
+	drainSearchItems(t, t.Context(), w.database)
+	tx, err := w.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	engine, err := readSearchEngine(t.Context(), tx, parameters.text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, read, _, err := parameters.candidateRead(t.Context(), tx, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := explainBM25Read(t, t.Context(), w.database, "explain (analyze, format json) ", read, searchBM25Wide, parameters)
+	scans := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index == searchBM25Index && strings.Contains(node.OrderBy, "<@>") && node.Loops > 0 {
+			scans++
+		}
+	}
+	if scans != 1 {
+		t.Errorf("the all-kind wide read ran %d ranked body scans, want one shared pass", scans)
+	}
+}
+
+func TestTheSharedReadIsExactAtItsLimitAndBelowIt(t *testing.T) {
+	t.Parallel()
+	w := newConditionWorld(t, "PASSEND", 3)
+	p := conditionSearch("lantern keeper")
+	drainSearchItems(t, t.Context(), w.database)
+	var matches int
+	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from search_items where search @@ 'lantern | keeper'::tsquery`).Scan(&matches); err != nil {
+		t.Fatal(err)
+	}
+	if matches < 2 {
+		t.Fatalf("the fixture holds %d matches, want more than one", matches)
+	}
+	want := bm25ReadAnswerOf(t, t.Context(), w.database, bm25ReadOn(p, searchBM25Wide), searchBM25Wide, p)
+	for _, extra := range []int{0, 1} {
+		depths := searchBM25ProductionDepths
+		depths.pass = matches + extra
+		read, _ := searchBM25ReadSQL(searchOneProject, searchSince, 0, 0, searchBM25Wide, depths)
+		got := bm25ReadAnswerOf(t, t.Context(), w.database, read, searchBM25Wide, p)
+		requireBM25ReadEqual(t, fmt.Sprintf("pass %d, index %d", depths.pass, matches), got, want)
+		if got.fallback != (extra == 0) {
+			t.Errorf("pass %d, index %d: fallback=%t, want %t", depths.pass, matches, got.fallback, extra == 0)
+		}
+		if slices.Contains(got.kinds, "ask") {
+			t.Error("the read answered an ask, but the fixture has none")
+		}
+	}
+}
+
+func TestTheSharedReadMatchesTodaysScoresTiesAndPages(t *testing.T) {
+	t.Parallel()
+	w := newHiddenTwinWorld(t, "score comparison")
+	bm25PlantPassRows(t, w)
+	for _, tied := range []bool{false, true} {
+		if tied {
+			seedExec(t, w.database, "exact ties at the candidate cut", `update search_items set
+				text = 'password password padding', search = to_tsvector('english', 'password'), name = ''
+				where project_key = 'HOME' and search @@ 'password'::tsquery`)
+		}
+		for _, login := range []string{hiddenRowsReader, hiddenRowsRestrictedReader} {
+			for _, scope := range []string{"every", "one", "several"} {
+				p := searchParameters{text: "password", who: model.BrowserActor(login), viewer: w.viewer(t, login), limit: 7, offset: 3}
+				switch scope {
+				case "one":
+					p.project = "HOME"
+				case "several":
+					p.projects = []string{"HOME", "SIDE"}
+				}
+				window := p.projectScope()
+				before, _ := p.bm25Read(searchBM25Wide)
+				wantScores := bm25ScoredRows(t, w.database, before, p)
+				wantRead := bm25ReadAnswerOf(t, t.Context(), w.database, before, searchBM25Wide, p)
+				wantPage := bm25PageOfRead(t, w.database, p, wantRead)
+				for _, limit := range []int{1, 620, 1000} {
+					depths := searchBM25ProductionDepths
+					depths.pass = limit
+					read, _ := searchBM25ReadSQL(window, searchSince, 0, 0, searchBM25Wide, depths)
+					name := fmt.Sprintf("ties=%t reader=%s scope=%s pass=%d", tied, login, scope, limit)
+					got := bm25ReadAnswerOf(t, t.Context(), w.database, read, searchBM25Wide, p)
+					requireBM25ReadEqual(t, name, got, wantRead)
+					if scores := bm25ScoredRows(t, w.database, read, p); !slices.Equal(scores, wantScores) {
+						t.Errorf("%s: rows or scores differ from today's statement", name)
+					}
+					page := bm25PageOfRead(t, w.database, p, got)
+					if !slices.Equal(page.rows, wantPage.rows) {
+						t.Errorf("%s: page, scores, snippets or totals differ from today's statement", name)
+					}
+				}
+			}
+		}
+	}
+}
+
+func bm25ScoredRows(t *testing.T, database *store.Store, statement string, p searchParameters) []string {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	engine, err := readSearchEngine(t.Context(), tx, p.text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), searchBM25ReadPlanSettings); err != nil {
+		t.Fatal(err)
+	}
+	statement = strings.Replace(statement, "select list, kind, id, written_at\n", "select list, kind, id, written_at, first, second\n", 1)
+	_, names := p.bm25Read(searchBM25Wide)
+	rows, err := tx.Query(t.Context(), statement, searchBM25ReadArguments(p, engine, names)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var scored []string
+	for rows.Next() {
+		values, err := rows.Values()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if values[0] != searchBM25FallbackList {
+			scored = append(scored, fmt.Sprint(values...))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return scored
+}
+
+func bm25PageOfRead(t *testing.T, database *store.Store, p searchParameters, read searchBM25Read) statementAnswer {
+	t.Helper()
+	var matched int64
+	if err := database.Pool.QueryRow(t.Context(), p.bm25Count(), searchBM25CountArguments(p, read.engine)...).Scan(&matched); err != nil {
+		t.Fatal(err)
+	}
+	read.matched = &matched
+	arguments := searchBM25StatementArguments(searchQueryArguments(t.Context(), p), read, false)
+	return readStatementAnswer(t, t.Context(), database, p.keywordStatement(), arguments, nil)
+}
+
 func bm25Padding(words int) string {
 	var pad strings.Builder
 	for i := range words {
