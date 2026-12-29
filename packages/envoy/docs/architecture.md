@@ -1149,7 +1149,8 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    They go in sweeps, in the order of the sequences: a sweep reaches to the highest sequence owed when it began, each cycle goes on where the one before it stopped, and what comes later waits for the next sweep.
    So each owed message has its turn, also where new messages keep coming and `num_deleted` changes before every cycle, as it can under interest retention.
    A read that gets no answer ends its cycle's reads and leaves that cycle without the final observation (step 4).
-   So a message whose last read got no answer is only ever the first of a cycle's reads, where it keeps no other from its proof, and its next read can come one cycle later than theirs.
+   The next cycle then reads only those of its messages that had answered and are not settled, so a read that fails keeps no other message from its proof.
+   Where that cycle ends so too, the next one reads the same messages without the one that failed, and after them the sweep goes on where it stopped.
    `bus.Client.ReadSequencePresence` collects those exact GETs before taking at most one final `STREAM.INFO {"deleted_details":true}` observation for ambiguous not-found candidates.
    Readable GETs are positive and need no detailed observation.
    The rest wait for a later cycle, and `envoy_session_delivery_presence_backlog` serves the exact unresolved and unselected count.

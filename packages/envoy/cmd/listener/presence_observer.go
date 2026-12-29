@@ -45,11 +45,11 @@ type presenceObserver struct {
 	present map[uint64]struct{}
 	readTo  uint64
 	sweepTo uint64
-	silent  map[uint64]struct{}
+	again   []uint64
 }
 
 func newPresenceObserver(relays *sessionRelays, reads presenceReads, logger *logging.Logger) *presenceObserver {
-	return &presenceObserver{relays: relays, reads: reads, logger: logger, present: map[uint64]struct{}{}, silent: map[uint64]struct{}{}}
+	return &presenceObserver{relays: relays, reads: reads, logger: logger, present: map[uint64]struct{}{}}
 }
 
 func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads presenceReads, clk clock.Clock, interval time.Duration, logger *logging.Logger) (done <-chan struct{}) {
@@ -86,18 +86,15 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 	o.relays.holdStreamFront(state.StreamID, state.FirstSeq)
 	if state != o.state {
 		if state.StreamID != o.state.StreamID {
-			o.readTo, o.sweepTo = 0, 0
-			clear(o.silent)
+			o.readTo, o.sweepTo, o.again = 0, 0, nil
 		}
 		o.state = state
 		clear(o.present)
 	}
 	owed := o.relays.presenceSweep(state.StreamID, state.FirstSeq, since)
-	for _, kept := range []map[uint64]struct{}{o.present, o.silent} {
-		for seq := range kept {
-			if _, found := slices.BinarySearch(owed, seq); !found {
-				delete(kept, seq)
-			}
+	for seq := range o.present {
+		if _, found := slices.BinarySearch(owed, seq); !found {
+			delete(o.present, seq)
 		}
 	}
 	if state.NumDeleted == 0 {
@@ -139,15 +136,20 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 }
 
 func (o *presenceObserver) nextReads(queue []uint64) []bus.SequenceTarget {
+	o.again = slices.DeleteFunc(o.again, func(seq uint64) bool {
+		_, waits := slices.BinarySearch(queue, seq)
+		return !waits
+	})
 	from, _ := slices.BinarySearch(queue, o.readTo+1)
 	to, _ := slices.BinarySearch(queue, o.sweepTo+1)
 	to = max(from, to)
+	order := [][]uint64{queue[from:to], queue[:from], queue[to:]}
+	if len(o.again) > 0 {
+		order = [][]uint64{o.again}
+	}
 	targets := make([]bus.SequenceTarget, 0, min(len(queue), presenceReadLimit))
-	for _, seqs := range [][]uint64{queue[from:to], queue[:from], queue[to:]} {
-		for _, seq := range seqs {
-			if _, silent := o.silent[seq]; len(targets) == cap(targets) || silent && len(targets) > 0 {
-				return targets
-			}
+	for _, seqs := range order {
+		for _, seq := range seqs[:min(len(seqs), cap(targets)-len(targets))] {
 			targets = append(targets, bus.SequenceTarget{Sequence: seq})
 		}
 	}
@@ -155,16 +157,23 @@ func (o *presenceObserver) nextReads(queue []uint64) []bus.SequenceTarget {
 }
 
 func (o *presenceObserver) readsEnded(results []bus.SequenceResult, highest uint64) {
-	for _, result := range results {
-		if result.Sequence <= o.readTo || result.Sequence > o.sweepTo {
-			o.sweepTo = highest
+	again := len(o.again) > 0
+	o.again = nil
+	for i, result := range results {
+		if !again {
+			if result.Sequence <= o.readTo || result.Sequence > o.sweepTo {
+				o.sweepTo = highest
+			}
+			o.readTo = result.Sequence
 		}
-		o.readTo = result.Sequence
 		if !result.Answered {
-			o.silent[result.Sequence] = struct{}{}
+			for j, other := range results {
+				if other.Presence == bus.SequenceUnknown && (other.Answered || again && j > i) {
+					o.again = append(o.again, other.Sequence)
+				}
+			}
 			return
 		}
-		delete(o.silent, result.Sequence)
 	}
 }
 

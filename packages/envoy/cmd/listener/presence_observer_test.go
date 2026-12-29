@@ -365,16 +365,17 @@ func TestCyclesThatBreakOffDoNotMoveTheEndOfTheirSweep(t *testing.T) {
 	const sessionID = "ses_presence_breaks_off"
 	rig.owe(sessionID, presenceStream, 1, 2, 3)
 	for i, want := range []struct {
-		silent  uint64
+		fails   uint64
 		reads   []uint64
 		removed float64
 	}{
 		{2, []uint64{1, 2}, 0},
 		{3, []uint64{3}, 0},
-		{4, []uint64{1}, 1},
+		{4, []uint64{1, 2}, 0},
+		{5, []uint64{1}, 1},
 	} {
 		rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: uint64(i + 1)})
-		rig.stream.failRead(want.silent, natsgo.ErrTimeout)
+		rig.stream.failRead(want.fails, natsgo.ErrTimeout)
 		rig.cycle(t)
 		rig.requireReads(t, fmt.Sprintf("cycle %d", i+1), want.reads...)
 		rig.requireRemoved(t, want.removed)
@@ -383,11 +384,48 @@ func TestCyclesThatBreakOffDoNotMoveTheEndOfTheirSweep(t *testing.T) {
 	}
 }
 
+// Another message fails beside the removed ones (3, 4 and 5) at each visit of the sweep. A cycle that
+// broke off is followed by one that reads its answered, unproved messages alone. Where that one
+// breaks off too, the message that failed (4) leaves it and waits for its next turn, and the others
+// stay in it, read (3) or not yet (5). Then the sweep goes on where it had stopped, at 7. Control: a
+// sweep that just goes on reads each removed message only beside a fresh failure, and counts none.
+func TestAFreshFailureInEachCycleKeepsNoRemovalFromItsProof(t *testing.T) {
+	t.Parallel()
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 3})
+	const sessionID = "ses_presence_fresh_failure"
+	rig.owe(sessionID, presenceStream, 3, 4, 5, 6, 7)
+	for _, seq := range []uint64{3, 4, 5} {
+		rig.stream.remove(seq, true)
+	}
+	for i, want := range []struct {
+		fails   uint64
+		reads   []uint64
+		removed float64
+	}{
+		{6, []uint64{3, 4, 5, 6}, 0},
+		{4, []uint64{3, 4}, 0},
+		{8, []uint64{3, 5}, 2},
+		{8, []uint64{7, 4, 8}, 2},
+		{8, []uint64{4}, 3},
+	} {
+		rig.stream.failRead(want.fails, natsgo.ErrTimeout)
+		rig.cycle(t)
+		rig.requireReads(t, fmt.Sprintf("cycle %d", i+1), want.reads...)
+		rig.requireRemoved(t, want.removed)
+		rig.stream.failRead(want.fails, nil)
+		if i == 0 {
+			record, failed := rig.identities(sessionID, presenceStream, 6)
+			rig.complete(record, failed...)
+			rig.owe(sessionID, presenceStream, 8)
+		}
+	}
+}
+
 // Over the bus's own reads of a real stream, a batch whose last read gets no answer asks for no
 // final proof, so nothing it found missing counts. Two owed messages (4 and 6) whose reads are never
-// answered stand before two removed ones (5 and 7), and a new hole before each cycle makes every
-// owed message due again: each removal still counts, since a message whose last read got no answer
-// is only the first of a cycle's reads. Control: cycles that put it behind others count neither.
+// answered stand among two removed ones (5 and 7), and a new hole before each cycle makes every
+// owed message due again: each removal still counts, since the cycle after one that broke off reads
+// what that one found missing, and nothing else. Control: a sweep that just goes on counts neither.
 func TestReadsThatAreNeverAnsweredKeepNoOtherRemovalFromItsProof(t *testing.T) {
 	t.Parallel()
 	rig := newExactPresenceRig(t)
@@ -413,7 +451,7 @@ func TestReadsThatAreNeverAnsweredKeepNoOtherRemovalFromItsProof(t *testing.T) {
 		hole    uint64
 		reads   []uint64
 		removed float64
-	}{{3, []uint64{4}, 0}, {8, []uint64{5, 6}, 0}, {9, []uint64{7}, 1}, {10, []uint64{4}, 1}, {11, []uint64{5}, 2}} {
+	}{{3, []uint64{4}, 0}, {8, []uint64{5, 6}, 0}, {9, []uint64{5}, 1}, {10, []uint64{7, 4}, 1}, {11, []uint64{7}, 2}} {
 		if err := rig.js.DeleteMsg(bus.Stream, want.hole); err != nil {
 			t.Fatalf("delete %d: %v", want.hole, err)
 		}
@@ -434,19 +472,22 @@ func TestReadsThatAreNeverAnsweredKeepNoOtherRemovalFromItsProof(t *testing.T) {
 }
 
 // The place where a cycle starts belongs to its stream: the first cycle over a stream made again
-// starts at that stream's oldest owed message, wherever the old stream's cycles had come to.
+// starts at that stream's oldest owed message, wherever the old stream's cycles had come to. The old
+// stream's sweep stops at 256 of 600, and the new stream owes more after 256 than one cycle reads.
+// Control: a cycle that goes on from 256 leaves the removed message (2) unread and counts nothing.
 func TestTheReadsOfANewStreamStartAtItsOldestOwedMessage(t *testing.T) {
 	t.Parallel()
 	const again = "stream-made-again"
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
-	rig.owe("ses_presence_old_stream", presenceStream, 100)
+	rig.owe("ses_presence_old_stream", presenceStream, seqsFrom(1, 600)...)
 	rig.cycle(t)
-	rig.requireReads(t, "the cycle over the old stream", 100)
-	rig.owe("ses_presence_new_stream", again, 2, 3, 200)
+	rig.requireReads(t, "the cycle over the old stream", seqsFrom(1, presenceReadLimit)...)
+	owed := append([]uint64{2}, seqsFrom(presenceReadLimit+1, 344)...)
+	rig.owe("ses_presence_new_stream", again, owed...)
 	rig.stream.remove(2, true)
 	rig.stream.set(bus.StreamPresence{StreamID: again, FirstSeq: 1, NumDeleted: 1})
 	rig.cycle(t)
-	rig.requireReads(t, "the first cycle over the new stream", 2, 3, 200)
+	rig.requireReads(t, "the first cycle over the new stream", owed[:presenceReadLimit]...)
 	rig.requireRemoved(t, 1)
 }
 
@@ -662,10 +703,7 @@ func TestAFailedPresenceReadDoesNotExpireAnOwedMessage(t *testing.T) {
 			}
 			rig.stream.failRead(7, nil)
 			rig.cycle(t)
-			rig.requireReads(t, "the cycle after the failure", 8)
-			rig.requireRemoved(t, 0)
-			rig.cycle(t)
-			rig.requireReads(t, "the cycle after that", 7)
+			rig.requireReads(t, "the cycle after the failure", 8, 7)
 			rig.requireRemoved(t, 1)
 			requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 0})
 		})
