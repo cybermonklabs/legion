@@ -186,18 +186,21 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), row.command)
 			p.waitHealthy(t)
 			answered, release := holdRename(t, p, database)
-			sent := time.Now()
 			if err := p.Cmd.Process.Signal(syscall.SIGUSR2); err != nil {
 				t.Fatalf("send Dispatch SIGUSR2: %v", err)
 			}
+			const failureLine = `msg="dispatch: serve"`
+			p.awaitLog(t, failureLine)
+			failed := p.loggedAt(t, failureLine)
 			const stopping = "the ordered stop the Serve failure began waits for the rename, which only the release of the lock below ends"
 			if row.heldStop {
 				p.awaitLog(t, `msg="`+stopHeldLine+`"`)
 			} else {
-				testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(sent.Add(row.signalled)), stopping)
+				p.awaitLog(t, `msg="dispatch: shutting down"`)
+				testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(failed.Add(row.signalled)), stopping)
 			}
 			signalled := p.Terminate(t)
-			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(sent.Add(row.stopTakes)), stopping)
+			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(failed.Add(row.stopTakes)), stopping)
 			release()
 			testwait.Receive(t, "Dispatch to exit after its Serve failure and SIGTERM with standard error held", p.Exited)
 			exited := time.Now()
@@ -208,7 +211,6 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
 				t.Fatalf("Dispatch exited %d, want 1 from the Serve failure its closed socket made:\n%s", code, out)
 			}
-			failed := p.loggedAt(t, `msg="dispatch: serve"`)
 			t.Logf("Dispatch exited %s after its Serve failure and %s after SIGTERM", exited.Sub(failed), exited.Sub(signalled))
 			end := failed.Add(failedStopWrite)
 			if kill := signalled.Add(row.grace - 500*time.Millisecond); kill.Before(end) {

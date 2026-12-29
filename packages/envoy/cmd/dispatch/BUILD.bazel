@@ -7,7 +7,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
 load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
-load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
+load(":test_servers.bzl", "LINE_SERVERS", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
 workspace_sources(name = "tree")
 
@@ -50,50 +50,12 @@ _EVENT_STORE_PARTS = [
 ]
 
 # keep
-_EVENT_LINES = {
-    "main.eventMarkIntervalBuild": "2s",
-    "main.headWriteMaxDeliveriesBuild": "2",
-    "main.headWriteRedeliverAfterBuild": "10ms",
-    "main.githubRateFirstAfterBuild": "1s",
-}
-
-# keep
 _EVENT_LINES_PARTS = {
     "dispatch_event_lines_behind_test": "TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention",
     "dispatch_event_lines_held_back_test": "TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderOrItsConnection",
     "dispatch_event_lines_test": "TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute",
     "dispatch_event_lines_twin_test": "TestDispatchWritesOneLineForTheRouteReadAgainAfterItsForwardWhileItsTwinWaits",
     "dispatch_event_lines_unacknowledged_test": "TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward",
-}
-
-# keep
-_HELD_LINES = {
-    "main.eventMarkIntervalBuild": "100ms",
-    "main.holdLinesBuild": "on",
-    "main.stopGraceBuild": "4s",
-}
-
-# keep
-_SOONER_KILL_LINES = {
-    "main.eventMarkIntervalBuild": "100ms",
-    "main.holdLinesBuild": "on",
-    "main.stopGraceBuild": "2s",
-    "main.serveFailureBuild": "on",
-}
-
-# keep
-_FAILED_SERVE_LINES = {
-    "main.eventMarkIntervalBuild": "100ms",
-    "main.holdLinesBuild": "on",
-    "main.serveFailureBuild": "on",
-}
-
-# keep
-_HELD_STOP_LINES = {
-    "main.eventMarkIntervalBuild": "100ms",
-    "main.holdLinesBuild": "on",
-    "main.serveFailureBuild": "on",
-    "main.holdStopBuild": "on",
 }
 
 # keep
@@ -109,17 +71,8 @@ _PLAIN_BINARY = {
 }
 
 # keep
-_TEST_BINARIES = [
-    _PLAIN_BINARY,
-    {
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/github-native-cost)",
-        }],
-        "command": "github-native-cost",
-    },
-] + [
-    {
+_STAMPED_BINARIES = {
+    binary: {
         "binaries": [{
             "flags": [
                 "-tags",
@@ -132,67 +85,32 @@ _TEST_BINARIES = [
         "command": stamp[0],
     }
     for binary, stamp in STAMPED.items()
-] + [
+}
+
+# keep
+_TEST_BINARIES = [
+    _PLAIN_BINARY,
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/github-native-cost)",
+        }],
+        "command": "github-native-cost",
+    },
+] + _STAMPED_BINARIES.values() + [
     {
         "binaries": [{
             "flags": [
                 "-tags",
                 SERVER_TAG,
                 "-ldflags",
-                " ".join(["-X %s=%s" % (name, value) for name, value in _EVENT_LINES.items()]),
+                " ".join(["-X %s=%s" % setting for setting in settings.items()]),
             ],
-            "path": "$(rlocationpath :dispatch_test_event_lines)",
+            "path": "$(rlocationpath :%s)" % binary,
         }],
-        "command": "envoy-dispatch-event-lines",
-    },
-    {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                SERVER_TAG,
-                "-ldflags",
-                " ".join(["-X %s=%s" % (name, value) for name, value in _HELD_LINES.items()]),
-            ],
-            "path": "$(rlocationpath :dispatch_test_held_lines)",
-        }],
-        "command": "envoy-dispatch-held-lines",
-    },
-    {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                SERVER_TAG,
-                "-ldflags",
-                " ".join(["-X %s=%s" % (name, value) for name, value in _FAILED_SERVE_LINES.items()]),
-            ],
-            "path": "$(rlocationpath :dispatch_test_failed_serve_lines)",
-        }],
-        "command": "envoy-dispatch-failed-serve-lines",
-    },
-    {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                SERVER_TAG,
-                "-ldflags",
-                " ".join(["-X %s=%s" % (name, value) for name, value in _HELD_STOP_LINES.items()]),
-            ],
-            "path": "$(rlocationpath :dispatch_test_held_stop_lines)",
-        }],
-        "command": "envoy-dispatch-held-stop-lines",
-    },
-    {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                SERVER_TAG,
-                "-ldflags",
-                " ".join(["-X %s=%s" % (name, value) for name, value in _SOONER_KILL_LINES.items()]),
-            ],
-            "path": "$(rlocationpath :dispatch_test_sooner_kill_lines)",
-        }],
-        "command": "envoy-dispatch-sooner-kill-lines",
-    },
+        "command": command,
+    }
+    for binary, (command, settings) in LINE_SERVERS.items()
 ]
 
 go_library(
@@ -340,51 +258,6 @@ go_binary(
 dispatch_test_servers()
 
 # keep
-go_binary(
-    name = "dispatch_test_event_lines",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = _EVENT_LINES,
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_held_lines",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = _HELD_LINES,
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_failed_serve_lines",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = _FAILED_SERVE_LINES,
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_held_stop_lines",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = _HELD_STOP_LINES,
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_sooner_kill_lines",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = _SOONER_KILL_LINES,
-)
-
-# keep
 dispatch_checkout_builds(
     name = "checkout_builds",
     testonly = True,
@@ -394,19 +267,14 @@ dispatch_checkout_builds(
     stamped = ":dispatch_test_c1",
 )
 
-_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
+_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVERS] + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
-    ":dispatch_test_event_lines",
-    ":dispatch_test_failed_serve_lines",
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
-    ":dispatch_test_held_lines",
-    ":dispatch_test_held_stop_lines",
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
-    ":dispatch_test_sooner_kill_lines",
     ":dispatch_test_worker_alone",
     ":dispatch_test_plain",
     "//packages/envoy/cmd/github-native-cost",
@@ -503,6 +371,36 @@ _LIVE_TESTS = {
     "served_addresses_test": ["TestServedAddressesLive"],
     "trusted_proxy_test": ["TestTrustedProxyLive"],
 }
+
+# keep
+_LIVE_ENV = {
+    "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
+    "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
+}
+
+# keep
+_LIVE_DATA = [
+    ":dispatch_test_plain",
+    "//packages/envoy/cmd/dev-oidc-issuer",
+    "//packages/envoy/cmd/listener",
+    "//packages/envoy/internal/dispatch/api:recorded_ci",
+    "//plugins/pi-dispatch:dispatch_cli_bundle",
+]
+
+# keep
+_LIVE_BINARIES = [_PLAIN_BINARY] + [
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath %s)" % binary,
+        }],
+        "command": command,
+    }
+    for command, binary in [
+        ("dev-oidc-issuer", "//packages/envoy/cmd/dev-oidc-issuer"),
+        ("envoy-listener", "//packages/envoy/cmd/listener"),
+    ]
+]
 
 # keep
 _DISPATCH_TEST_PARTS = [
@@ -723,39 +621,9 @@ _DISPATCH_TEST_PARTS = [
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = [
-                ":dispatch_test_c1",
-                ":dispatch_test_plain",
-                "//packages/envoy/cmd/dev-oidc-issuer",
-                "//packages/envoy/cmd/listener",
-                "//packages/envoy/internal/dispatch/api:recorded_ci",
-                "//plugins/pi-dispatch:dispatch_cli_bundle",
-            ],
+            data = _LIVE_DATA,
             deadline = 60,
-            env = {
-                "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
-                "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
-                "ENVOY_TEST_BINARIES": json.encode([
-                    entry
-                    for entry in _TEST_BINARIES
-                    if entry["command"] in [
-                        "envoy-dispatch",
-                        STAMPED["dispatch_test_c1"][0],
-                    ]
-                ] + [
-                    {
-                        "binaries": [{
-                            "flags": [],
-                            "path": "$(rlocationpath %s)" % binary,
-                        }],
-                        "command": command,
-                    }
-                    for command, binary in [
-                        ("dev-oidc-issuer", "//packages/envoy/cmd/dev-oidc-issuer"),
-                        ("envoy-listener", "//packages/envoy/cmd/listener"),
-                    ]
-                ]),
-            },
+            env = _LIVE_ENV | {"ENVOY_TEST_BINARIES": json.encode(_LIVE_BINARIES)},
             shared_inner = True,
             tags = [
                 "cpu:2",
@@ -776,6 +644,17 @@ _DISPATCH_TEST_PARTS = [
     )
     for name, cases in _LIVE_TESTS.items()
     if name != "deploys_test"
+] + [
+    dict(
+        cases = ["TestEachPrioritiesReadIsTimedUnderItsFormAndItsLineNamesTheBuild"],
+        rule = dict(
+            name = "priorities_requests_test",
+            of = "deploys_test",
+            data = _LIVE_DATA + [":dispatch_test_c1"],
+            env = _LIVE_ENV | {"ENVOY_TEST_BINARIES": json.encode(_LIVE_BINARIES + [_STAMPED_BINARIES["dispatch_test_c1"]])},
+            tools = ["bun"],
+        ),
+    ),
 ] + [
     dict(
         cases = cases,
