@@ -33,14 +33,15 @@ import (
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session, and without Label a
 // connection gets no label. While Label answers no label but how the last read of the key ended, only
 // the operator is admitted: a connection without its labels could not be found and ended.
-// NativeGrant is the grant of a session on sessionpath.Native, and without it such a session is
-// refused.
+// NativeGrant is the grant of a session on sessionpath.Native under the context id of its token's
+// authority. Such a session is refused without it, without an authority that can be read, and where
+// the hub's layout step places sessions in natslayout.ClientsAccount.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
 	DaemonProjects   func(account, issuer string) ([]string, bool)
 	Paths            func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
-	NativeGrant      func(session string) (natsgrant.Permissions, error)
+	NativeGrant      func(session, contextID string) (natsgrant.Permissions, error)
 	Label            func() (label func(kind, id string) string, unread ReadResult)
 	Now              func() time.Time
 	Clock            clock.Clock
@@ -376,12 +377,7 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 	}
 	switch credentialKind(req) {
 	case credentialSession:
-		decision, err := decideSession(ctx, deps, req)
-		if err != nil {
-			return Decision{}, err
-		}
-		decision.Account = layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})
-		return decision, nil
+		return decideSession(ctx, deps, req, layout.Place(natslayout.Occupant{Kind: natslayout.KindSession}))
 	case credentialService:
 		return decideService(ctx, deps, services, req, layout)
 	case credentialClickHouse:
@@ -468,16 +464,25 @@ func parseSessionLife(value string) time.Duration {
 	return life
 }
 
-func withRoleSends(grant natsgrant.Permissions, session string, authority json.RawMessage) (natsgrant.Permissions, error) {
+var errNoAuthority = errors.New("the broker's answer names no authority of the token")
+
+func authorityContext(session string, authority json.RawMessage) (string, error) {
 	if len(authority) == 0 {
-		return grant, nil
+		return "", errNoAuthority
 	}
 	var stated native.TokenAnswer
 	if err := json.Unmarshal(authority, &stated); err != nil {
-		return grant, err
+		return "", err
 	}
-	contextID, err := stated.ContextID(session)
-	if err != nil {
+	return stated.ContextID(session)
+}
+
+func withRoleSends(grant natsgrant.Permissions, session string, authority json.RawMessage) (natsgrant.Permissions, error) {
+	contextID, err := authorityContext(session, authority)
+	switch {
+	case errors.Is(err, errNoAuthority):
+		return grant, nil
+	case err != nil:
 		return grant, err
 	}
 	sends, err := natsgrant.RoleSession(session, contextID)
@@ -487,7 +492,7 @@ func withRoleSends(grant natsgrant.Permissions, session string, authority json.R
 	return joined(grant, sends), nil
 }
 
-func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
+func decideSession(ctx context.Context, deps Deps, req Request, account string) (Decision, error) {
 	sent := deps.clock().Now()
 	answer, err := deps.Introspect(ctx, req.Token)
 	if err != nil {
@@ -556,6 +561,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
 		return Decision{}, refused
 	}
+	decision.Account = account
 	return onStoredPath(ctx, deps, valid, decision)
 }
 

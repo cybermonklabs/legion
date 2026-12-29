@@ -1,0 +1,14 @@
+# nats-native-grant-role-session-in-its-place: the broker gives a session on native the role calls alone.
+# package: ./cmd/cipherd/
+# must fail: TestAReleaseBuildGivesANamedSessionOnNativeItsRights
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -619,7 +619,7 @@
+ 		deps := natscallout.Deps{
+ 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
+ 			DaemonProjects: identities.Registry.ProjectsForAccount,
+-			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Label: login.connectionLabel,
++			Paths:          paths.atTheHub, NativeGrant: natsgrant.RoleSession, Label: login.connectionLabel,
+ 			Log: slog.Default(), Metrics: natsMetrics,
+ 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+ 		}
