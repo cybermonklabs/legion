@@ -281,6 +281,7 @@ type connection struct {
 	tx         map[lockID]txHold
 	session    map[lockID]sessionHold
 	savepoints []string
+	open       []*sentPart
 	querySQL   string
 	batch      *pgx.Batch
 	batchIndex int
@@ -331,6 +332,13 @@ func (s *connection) endTx(at time.Time) {
 		h.end(at)
 	}
 	clear(s.tx)
+	for _, p := range s.open {
+		for _, a := range p.attempts {
+			a.abandon()
+		}
+	}
+	clear(s.open)
+	s.open = s.open[:0]
 	clear(s.savepoints)
 	s.savepoints = s.savepoints[:0]
 }
@@ -497,8 +505,9 @@ func TracePool(config *pgxpool.Config) {
 // pgconn.ExecBatch captures start at the first transport write that can carry T0 (writeClock). The
 // opening T0 query's rewriter arms each part's capture even without the tracer, without recording
 // a substitute time.
-// Install it on every Dispatch connection configuration, a pool's through TracePool:
-// store.PoolConfig uses TracePool, while store.ConnConfig and store.Connect call TraceConn.
+// Install it on every connection configuration on which Dispatch takes a registry lock, a pool's
+// through TracePool: on a connection without the tracer a take starts no hold and adds no take to
+// the lock-order recorder, and without the clock a batched part logs an error and is not timed.
 // It preserves the config's dial and AfterNetConnect, calling each first, and builds each frontend
 // with its existing BuildFrontend. A later AfterNetConnect that hides the carrier, a dial that
 // wraps it beneath TLS, or a replacement BuildFrontend can lose the clock while keeping the tracer:
@@ -581,6 +590,12 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	}
 }
 
+// TraceBatchEnd ends one pgx batch of a part that Batch.Send sent. Where the part's context ended
+// the batch, each take of the part that has not answered is cancelled (attempt.cancel). Otherwise
+// a take whose statement has not run stays open on the connection, for a later pgx batch of the
+// same transaction that runs it to time and record it, as a sender that sends the part as several
+// pgx batches does. The end of the transaction or of the connection abandons each take still open
+// (connection.endTx), and so does the close of the part's results.
 func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	s := tracked(conn)
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil && s.batch != nil {
@@ -593,7 +608,7 @@ func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceB
 func (s *connection) reconcile(conn *pgx.Conn) {
 	if conn.IsClosed() {
 		s.close(time.Now())
-	} else if conn.PgConn().TxStatus() == 'I' && (len(s.tx) != 0 || len(s.savepoints) != 0) {
+	} else if conn.PgConn().TxStatus() == 'I' && (len(s.tx) != 0 || len(s.savepoints) != 0 || len(s.open) != 0) {
 		s.endTransaction()
 	}
 }

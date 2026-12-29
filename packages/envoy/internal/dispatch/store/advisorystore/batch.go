@@ -84,7 +84,11 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // under the lift before it sends the part (liftedPrepare); a take that does not wait goes out
 // behind the server's clock alone. The take's own statement answers the clock at its grant
 // (timedStatement). The takes of another part of the same write batch are another send's. A part
-// with no take goes out as it is. Close the returned results as usual. Before the last take,
+// with no take goes out as it is. A sender may send the part's queued queries, in their order, as
+// several pgx batches on one transaction, each under the context that Send hands it: a take whose
+// statement a later one runs is timed and recorded there, and a take whose statement has not run
+// when its transaction ends, or when the returned results close, is not (TraceBatchEnd).
+// Close the returned results as usual. Before the last take,
 // Send wraps the caller's callbacks (sentPart.callback): it retains their first error, skips
 // their later callbacks and lets pgx keep reading. Close answers that error. If the callback
 // read its result cleanly before returning its own error, such as pgx.ErrNoRows, later takes
@@ -136,6 +140,7 @@ type sentPart struct {
 	arm      clockArm
 	clockArg [1]any
 	failed   error
+	open     bool
 }
 
 func (p *sentPart) client(server time.Time) time.Time { return p.at.Add(server.Sub(p.t0)) }
@@ -265,12 +270,20 @@ func (p *sentPart) readS(final net.Conn) {
 
 func (p *sentPart) end(state *connection, err error) {
 	p.releaseClock()
-	ended := p.ended(err)
-	for _, a := range p.attempts {
-		if ended {
+	if p.ended(err) {
+		for _, a := range p.attempts {
 			a.cancel(state)
-		} else {
-			a.abandon()
+		}
+		return
+	}
+	if p.open {
+		return
+	}
+	for _, a := range p.attempts {
+		if !a.done {
+			p.open = true
+			state.open = append(state.open, p)
+			return
 		}
 	}
 }
@@ -318,7 +331,10 @@ func (r *partResults) Close() error {
 	if r.part.failed != nil {
 		err = r.part.failed
 	}
-	r.part.end(nil, err)
+	r.part.releaseClock()
+	for _, a := range r.part.attempts {
+		a.abandon()
+	}
 	return err
 }
 

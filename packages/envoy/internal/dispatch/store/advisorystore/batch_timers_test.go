@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,6 +60,19 @@ func (r timerTest) observed(row *Row, metric string, low, high time.Duration) {
 	count, seconds := r.samples(row, metric)
 	if count != 1 || seconds < low.Seconds() || seconds >= high.Seconds() {
 		r.t.Errorf("%s{lock=%q}: %d samples, %g s; want one, at least %v and under %v", metric, row.Name, count, seconds, low, high)
+	}
+}
+
+func (r timerTest) cancelledOnce(row *Row) {
+	r.t.Helper()
+	var series []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(r.met.Text(cancelledMetric))), "\n") {
+		if !strings.HasPrefix(line, "#") {
+			series = append(series, line)
+		}
+	}
+	if want := cancelledMetric + `{lock="` + row.Name + `"} 1`; len(series) != 1 || series[0] != want {
+		r.t.Errorf("%s reads %q, want the one series %q", cancelledMetric, series, want)
 	}
 }
 
@@ -341,18 +355,130 @@ func TestACancelledBatchedTakeIsCountedNotTimed(t *testing.T) {
 	r.counts(&IssueRank, 0, 0)
 	must(t, holder.Commit(r.ctx))
 	r.counts(&IssueRank, 0, 0)
-	var series []string
-	for line := range strings.SplitSeq(strings.TrimSpace(string(r.met.Text(cancelledMetric))), "\n") {
-		if !strings.HasPrefix(line, "#") {
-			series = append(series, line)
-		}
-	}
-	if want := cancelledMetric + `{lock="` + IssueRank.Name + `"} 1`; len(series) != 1 || series[0] != want {
-		t.Errorf("%s reads %q, want the one series %q", cancelledMetric, series, want)
-	}
+	r.cancelledOnce(&IssueRank)
 	if takes := recorded(); len(takes) != 0 {
 		t.Errorf("the recorder took %v from a cancelled take, want nothing", takes)
 	}
+}
+
+type splitSender struct {
+	t       *testing.T
+	q       BatchSender
+	after   *pgx.QueuedQuery
+	between func()
+}
+
+func (s splitSender) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	cut := slices.Index(batch.QueuedQueries, s.after) + 1
+	if cut == 0 {
+		s.t.Fatal("the batch holds no statement to split it after")
+	}
+	rest := &pgx.Batch{QueuedQueries: batch.QueuedQueries[cut:]}
+	return &splitResults{
+		BatchResults: s.q.SendBatch(ctx, &pgx.Batch{QueuedQueries: batch.QueuedQueries[:cut:cut]}),
+		next: func() pgx.BatchResults {
+			s.between()
+			return s.q.SendBatch(ctx, rest)
+		},
+	}
+}
+
+type splitResults struct {
+	pgx.BatchResults
+	next func() pgx.BatchResults
+}
+
+func (r *splitResults) Close() error {
+	if err := r.BatchResults.Close(); err != nil || r.next == nil {
+		return err
+	}
+	r.BatchResults, r.next = r.next(), nil
+	return r.BatchResults.Close()
+}
+
+// A sender may send one batch of the registry's as several pgx batches. A take whose statement
+// runs in a later pgx batch of its transaction is timed and recorded there, and a take whose
+// transaction ends before its statement runs is not. In the first case, the batch goes out as two
+// pgx batches on one transaction, a second apart: the first ends before the take of issue-rank,
+// and the second runs that take, then a failing statement, which leaves the take of spec-terms
+// behind it unrun until the rollback a second later. The issue-rank take waits under a second, and
+// holds from its grant to the rollback, at least 1 s and under 2 s: a wait timed from the first
+// pgx batch would be over a second, and a hold from it over 2 s. The spec-terms take observes no
+// wait and no hold, and the recorder holds the issue-rank take alone. In the second case, the
+// first pgx batch begins and commits a transaction, and the second runs a take outside it: that
+// take observes no wait and no hold, and adds no take to the recorder. In the third, the second pgx
+// batch's take waits behind another transaction's hold until its context is cancelled: as a take
+// of a single pgx batch does, it observes no wait and no hold, adds no take to the recorder, and
+// counts one cancellation.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches, and the first holds a wait under 1 s and a hold under 2 s of real time.
+func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
+	pool := testPool(t, true)
+	t.Run("a take that the second batch runs is timed and recorded, and one it never runs is not", func(t *testing.T) {
+		r := instrumented(t, pool)
+		recorded := recordTakes(t)
+		tx := r.tx()
+		batch := &pgx.Batch{}
+		var locks Batch
+		first := batch.Queue(`select 1`)
+		locks.Queue(batch, LockIssueRank("SPLIT"))
+		batch.Queue(`select 1/0`)
+		locks.Queue(batch, LockSpecTerms("SPLIT"))
+		err := locks.Send(r.ctx, splitSender{t, tx, first, func() { r.pause(time.Second) }}, batch).Close()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+			t.Fatalf("the batch answered %v, want SQLSTATE 22012 from the statement between its takes", err)
+		}
+		r.pause(time.Second)
+		must(t, tx.Rollback(r.ctx))
+		r.observed(&IssueRank, waitMetric, 0, time.Second)
+		r.observed(&IssueRank, holdMetric, time.Second, 2*time.Second)
+		r.counts(&SpecTerms, 0, 0)
+		if takes := recorded(); len(takes) != 1 || takes[0].Class != IssueRank.Name {
+			t.Errorf("the recorder took %v, want the take of %s alone", takes, IssueRank.Name)
+		}
+	})
+	t.Run("a take whose transaction ends before its batch is not timed", func(t *testing.T) {
+		r := instrumented(t, pool)
+		recorded := recordTakes(t)
+		conn := r.conn()
+		batch := &pgx.Batch{}
+		var locks Batch
+		batch.Queue(`begin`)
+		committed := batch.Queue(`commit`)
+		locks.Queue(batch, LockIssueRank("COMMITTED"))
+		must(t, locks.Send(r.ctx, splitSender{t, conn, committed, func() {}}, batch).Close())
+		r.counts(&IssueRank, 0, 0)
+		if takes := recorded(); len(takes) != 0 {
+			t.Errorf("the recorder took %v from a take whose transaction ended before it ran, want nothing", takes)
+		}
+	})
+	t.Run("a take that the second batch runs is counted, not timed, when its context ends", func(t *testing.T) {
+		r := instrumented(t, pool)
+		recorded := recordTakes(t)
+		lock := LockIssueRank("SPLIT-CANCEL")
+		holder, waiter := r.tx(), r.tx()
+		r.holdLock(holder, lock)
+		pid := waiter.Conn().PgConn().PID()
+		answered, cancel := r.aside(func(ctx context.Context) error {
+			batch := &pgx.Batch{}
+			var locks Batch
+			first := batch.Queue(`select 1`)
+			locks.Queue(batch, lock)
+			return locks.Send(ctx, splitSender{t, waiter, first, func() {}}, batch).Close()
+		})
+		awaitQueuedBehind(t, holder, pid, answered)
+		cancel()
+		if err := testwait.Receive(t, "the cancelled batch to answer", answered); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the cancelled batch answered %v, want its context's cancellation", err)
+		}
+		must(t, holder.Commit(r.ctx))
+		r.counts(&IssueRank, 0, 0)
+		r.cancelledOnce(&IssueRank)
+		if takes := recorded(); len(takes) != 0 {
+			t.Errorf("the recorder took %v from a cancelled take, want nothing", takes)
+		}
+	})
 }
 
 type sendsNothing struct{ t *testing.T }

@@ -39,14 +39,13 @@ type Querier interface {
 // A transaction-scoped take may use a transaction, savepoint, connection or pool. For a session
 // scope, pass a dedicated or checked-out connection and keep it until unlocking or closing.
 //
-// Each Go call takes its lock through its row's take: alone (Exec, Scan, Query, Try), in a Batch
-// beside other takes and the read they guard, or tracked on a write phase's batch
-// (store.WriteBatch). A take carries its row's statement text and keys, which are those the build
+// A caller on its row takes the row's lock through its take: alone (Exec, Scan, Query, Try), in a
+// Batch beside other takes and the read they guard, or tracked on a batch of the caller's own
+// (Batch.Track). A take carries its row's statement text and keys, which are those the build
 // before the registry took (TestEveryRowTakesItsKeyAtTheBase), so a build with the registry and a
-// build without it share every lock. The registry keeps each statement's text unexported, so
-// outside it a lock is taken only through a take; code that needs the text, such as a tracked
-// batch or a test's wait in pg_stat_activity, reads the statement the take sends from the take
-// (SQL), and an embed reads the row's statement (Fragment).
+// build without it share every lock. The registry keeps each statement's text unexported; code
+// that needs the text, such as a tracked batch or a test's wait in pg_stat_activity, reads the
+// statement the take sends from the take (SQL), and an embed reads the row's statement (Fragment).
 type Take struct {
 	row           *Row
 	statement     Statement
@@ -197,8 +196,7 @@ func LockIssueRank(project string) Take {
 // that gives that key, and the key. It answers no row where it was granted every key. Read its
 // answer through Query; it goes out alone, never in a batch. A try that answers a row starts no
 // hold and records no take for any key, those it took below the refused one included: its row
-// names none of them, and a caller refused a key rolls its transaction back
-// (boardrank.TryRankKeys).
+// names none of them, and a caller refused a key rolls its transaction back.
 func TryIssueRanks(projects []string) Take {
 	t := take(&IssueRank, Tried, Transaction, "", projects)
 	t.keys, t.firstRefused = projects, true

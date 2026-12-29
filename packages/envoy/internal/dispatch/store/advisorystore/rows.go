@@ -109,7 +109,7 @@ type StatementCapture struct {
 // each mode and scope whose statement joined the row later.
 //
 // Use the typed take constructors rather than forming parameters from Key. Statements holds the
-// text of each take, unexported, so outside the registry a lock is taken only through a take
+// text of each take, unexported, so code outside the registry reads it only from a take
 // (take.go). A lock that only the SQL of a migration's function or trigger takes, such as
 // owner-lock-gate, is a row with no Statements that names in ReachedBy the statement which
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
@@ -541,7 +541,7 @@ var (
 	}
 	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
 	// ahead of a session-group write (delivery's queueLockChanges): it is a row with a take, and
-	// the registry times the Go take alone.
+	// the registry times that take alone, not the functions'.
 	DeliveryChangeLog = Row{
 		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
@@ -639,10 +639,10 @@ var (
 		KeyCapturedAt: "288e6a65",
 		Statements:    []Statement{{Tried, Transaction, eventIDsRaiseTry}},
 	}
-	// Go takes PriorityMembers exclusive (LockPriorityMembers, through priority_members_lock), and
-	// only the SQL function priority_members_lock_shared (migration 20261206010100) takes it
-	// shared, so the row names that mode and its function apart (SQLModes), and the registry times
-	// only the Go take.
+	// LockPriorityMembers takes PriorityMembers exclusive, through priority_members_lock, and only
+	// the SQL function priority_members_lock_shared (migration 20261206010100) takes it shared, so
+	// the row names that mode and its function apart (SQLModes), and the registry times only
+	// LockPriorityMembers' take.
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of the four boot fills (store.FillPriorityMembers, store.FillIssueResolved, store.FillPriorityMembersFields, store.FillPriorityMembersOrder) takes it exclusive before it reads a source row. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
@@ -677,7 +677,8 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, textTreePartitionSQL}, {Tried, Session, textTreePartitionTry}}, unlockSQL: textTreePartitionUnlock,
 	}
 	// No Go statement takes MeaningVectorsOwner's key: the functions that take it run in the
-	// triggers of embeddings and in the fill's batch, which Go calls through FillMeaningVectorsBatch.
+	// triggers of embeddings and in the fill's batch, meaning_vectors_fill_batch, which
+	// FillMeaningVectorsBatch calls.
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill tries it exclusive while it copies the owner's sources.",
