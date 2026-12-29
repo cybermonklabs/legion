@@ -646,8 +646,17 @@ func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
-	_, release := r.foreignHolder(t)
+	pid, release := r.foreignHolder(t)
 	defer release()
+	disk, err := os.Stat(filepath.Join(r.dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Stat(fmt.Sprintf("/proc/%d/cwd", pid))
+	if err != nil || os.SameFile(disk, held) {
+		t.Fatalf("LC5 TMPFS UNKNOWN: the foreign holder has no proven distinct inode: %v", err)
+	}
+	t.Logf("LC5 TMPFS distinct process=%d same_inode=false", pid)
 	r.check(pgDiskUnder)
 	if log := r.log.String(); strings.Contains(log, "still runs in") {
 		t.Errorf("the reset waited for a process of another mount namespace:\n%s", log)
