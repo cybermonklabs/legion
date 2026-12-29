@@ -1,4 +1,5 @@
 import { comparableLines } from "@legion/contracts"
+import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
@@ -312,7 +313,7 @@ export interface RecordedTurnInput {
   readonly start: () => void
   readonly guard: <T>(write: () => Promise<T>) => Promise<T | "withdrawn">
   readonly stopped: Promise<"withdrawn" | "not-known">
-  readonly frame?: UserTurnAcceptFrame
+  readonly frame?: UserTurnAcceptFrame & Pick<ConsumerFrame, "late">
 }
 
 export interface PreparedRecordedTurn {
