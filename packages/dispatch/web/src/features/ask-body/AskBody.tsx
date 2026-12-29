@@ -201,7 +201,6 @@ function BylineWriteStatus({ status }: { status: AskBodyStatusLine }): ReactNode
   );
 }
 
-/** The framed card's byline keeps its status cell the same size in every state. */
 function AskByline({
   agentNames,
   author,
@@ -291,24 +290,17 @@ export interface AskBodyProps {
   answerFirst?: boolean;
   artifactSlug?: string;
   ask: OwnedAsk;
-  /** A decision block's byline target; null waits for it, undefined draws inline. */
   bylineIn?: HTMLElement | null;
-  /** The review state and document supplied by the host. */
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
-  /** An approval reading supplies its own question, conversation, document and controls. */
   documents?: ReactNode;
   approvalFoot?: (note: () => string) => ReactNode;
   holdsFoot?: boolean;
-  /** A card head already supplies kind and state. */
   framed?: boolean;
   questionTestId?: string;
-  /** The card's narrow snooze notice; null and undefined mean it is clear. */
   snoozedUntil?: string | null;
-  /** A host write status takes precedence over the body's rewrite status. */
   statusLine?: AskBodyStatusLine;
-  /** Explicit head facts, or the ask's own author and creation time when absent. */
   who?: { author: Ask["author"] };
   time?: { createdAt: string };
 

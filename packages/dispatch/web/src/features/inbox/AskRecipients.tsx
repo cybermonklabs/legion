@@ -11,8 +11,8 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
-import { dsGhostControl } from "../../components/design-controls";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { dsGhostControl } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";

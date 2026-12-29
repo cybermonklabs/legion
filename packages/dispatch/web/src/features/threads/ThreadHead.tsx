@@ -21,7 +21,6 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 
 type ThreadHeadOwner = OpenAskOwner | { session: { id: string; name: string } } | null;
 
-/** The named facts of a thread or an answered ask while its own card is loading. */
 export interface ThreadHeadProps {
   dismissThread?: MyReplyRow;
   issueStatus?: string;

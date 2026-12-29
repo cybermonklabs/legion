@@ -153,7 +153,11 @@ export function PaneFrame({
             />
           )}
           {}
-          <div className={sectionBar === undefined ? "xl:pl-3" : "pl-3"} data-inbox-pane-content="" ref={content}>
+          <div
+            className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
+            data-inbox-pane-content=""
+            ref={content}
+          >
             {children}
           </div>
         </div>
@@ -201,8 +205,6 @@ function useDocumentAtBlock({
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
 
-  // The phone decision opens at its shared head, including when the reader moves between
-  // decisions that reuse this scroller. Do not reset it on later editor redraws.
   useLayoutEffect(() => {
     const column = scroller.current;
     if (openAt === "start" && column !== null && column.scrollTop !== 0) putTheBoxAt(column, 0);

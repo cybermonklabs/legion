@@ -1,10 +1,8 @@
 import type { Ask } from "../../api/types";
 
-/** The exact choices accepted for an approval request by Dispatch. */
 export const APPROVE = "Approve";
 export const REQUEST_CHANGES = "Request changes";
 
-/** The answer to this request, not the document's latest review. */
 export function approvalAnswer(
   ask: Pick<Ask, "answer" | "kind" | "state">
 ): "approved" | "changes_requested" | undefined {

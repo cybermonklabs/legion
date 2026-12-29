@@ -9,7 +9,6 @@ export interface PanelDismissOptions {
   readonly open: boolean;
   readonly panelRef: RefObject<HTMLElement | null>;
   readonly triggerRef: RefObject<HTMLElement | null>;
-  /** The closest ancestor that owns dialogs opened by sibling controls, if any. */
   readonly dialogScope?: string;
 }
 

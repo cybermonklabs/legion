@@ -116,7 +116,12 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
       size={size}
     >
       {(close) => (
-        <div aria-label="More" className="flex w-full flex-col" onKeyDown={walkMenuItems} role="menu">
+        <div
+          aria-label="More"
+          className="flex w-full flex-col"
+          onKeyDown={walkMenuItems}
+          role="menu"
+        >
           {display === undefined ? null : (
             <DisplayMenu {...display} appearance={ITEM_APPEARANCE} role="menuitem" size={size} />
           )}

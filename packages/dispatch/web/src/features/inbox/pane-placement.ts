@@ -5,7 +5,6 @@ export const PANE_READER_MOVE = "inbox:reader-scroll";
 
 const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown", PANE_READER_MOVE] as const;
 
-// The phone strip ignores opening placement, not a later scroll to the same offset.
 const sectionPlaces = new WeakMap<HTMLElement, number>();
 
 export function recordSectionPlacement(column: HTMLElement, before: number): void {

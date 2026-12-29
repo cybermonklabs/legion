@@ -1,11 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 
-/**
- * Hold the box below an approval's question and exchange to the tallest it has drawn while its
- * document loads, so a document read cannot pull the reader up as a skeleton is replaced by
- * shorter content. Once the document has settled the floor goes, so the card ends where its
- * content ends. A new request starts a new floor.
- */
 export function ApprovalDocumentFloor({
   children,
   per,

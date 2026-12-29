@@ -359,7 +359,6 @@ function ApprovalBody({
           <div data-inbox-approval-content="">
             <ApprovalDocumentFloor per={ask.id} settled={drawn}>
               {opening ? (
-                // The least height of the drawn document: its editor's 24rem and its version and marking lines.
                 <div className="min-h-[calc(24rem+3.5rem)]">
                   <LoadingSkeleton label={`Opening ${approval.name}`} />
                 </div>

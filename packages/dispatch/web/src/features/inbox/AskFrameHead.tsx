@@ -50,14 +50,12 @@ import { isSnoozed } from "./snooze";
 import type { AskSnoozeState } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
 
-/** Facts for the card's named places. The body consumes who, time and statusLine in its byline. */
 export interface AskCardHead {
   issue?: {
     key?: string;
     title?: string;
     status?: string;
     elementTiming?: string;
-    /** The host already names the issue, or its phone reading strip supplies it. */
     placement?: "head" | "phone-strip" | "host";
   };
   priority?: Pick<InboxRow, "priority" | "priority_from" | "resolved_priority"> & {
@@ -163,7 +161,6 @@ export function askStateWord(ask: Pick<Ask, "resolution" | "state">): string | u
   return ask.resolution === undefined ? "Answered" : askResolutionBadge(ask.resolution);
 }
 
-/** Cut only at word boundaries, using the title's actual face and available width. */
 function IssueTitle({ title }: { title: string }): ReactNode {
   const ref = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState(title);
@@ -222,7 +219,6 @@ function IssueTitle({ title }: { title: string }): ReactNode {
   );
 }
 
-/** The same issue link is used in the head and in the phone's reading strip. */
 export function IssueUnit({
   className = "",
   elementTiming,
@@ -282,7 +278,6 @@ export function sessionHandles(
 
 type AssignFacts = { askId: string; issueKey: string; unassigned: boolean; viewer: string };
 
-/** Uses the Inbox's shared per-ask write, including its pending and refusal states. */
 function HeadAssign({
   askId,
   issueKey,
@@ -322,7 +317,6 @@ function HeadAssign({
   );
 }
 
-/** More's menu accepts facts, never a host-rendered control. */
 export function AskMoreMenu({
   assign,
   label,
@@ -484,7 +478,6 @@ export function AskMoreMenu({
   );
 }
 
-/** The issue-first card head. The byline below it is drawn by AskBody. */
 export function AskFrameHead({
   ask,
   head,
@@ -563,7 +556,6 @@ export function AskFrameHead({
   const placement = head.issue?.placement ?? (inReadingView ? "phone-strip" : "head");
   const showIssue = placement === "head" && (issueKey !== null || documentOwner !== undefined);
 
-  // Measure the controls rather than a viewport breakpoint: a drawer can be narrow on desktop.
   useLayoutEffect(() => {
     const headElement = frame.current;
     const line = controls.current;
@@ -618,8 +610,6 @@ export function AskFrameHead({
             (Number.parseFloat(getComputedStyle(kindElement).columnGap) || 0) +
             range.getBoundingClientRect().width;
           const headGap = Number.parseFloat(style.columnGap) || 0;
-          // The key stays whole and the title gets half the head, before the kind spends
-          // anything on its word. Measure the full word even when only its mark is painted.
           const room =
             key !== undefined
               ? width -
