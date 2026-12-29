@@ -58,7 +58,11 @@ const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
 
 export const gapEvent = (key: KeyedGapNotice["key"]): string => `gap:${gapIdOf(key)}`;
 
-export const noticeIdentity = (sessionId: string, eventId: string, content: string): HandledIdentity => ({
+export const noticeIdentity = (
+  sessionId: string,
+  eventId: string,
+  content: string
+): HandledIdentity => ({
   sessionId,
   source: "envoy",
   sessionMail: true,
@@ -189,11 +193,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   };
   const save: RecordRuntime["save"] = async (kind, payload) => {
     const record = hostRecord<HostRecordKind>(binding, kind, payload, Date.now());
-    if (store.capability === "confirmed") {
-      await settled(() => store.append(binding, [record]));
-    } else {
-      await settled(() => store.append(binding, [record]));
-    }
+    await settled<{ readonly kind: string }>(() => store.append(binding, [record]));
   };
   const complete = (identity: HandledIdentity, outcome: HandledOutcome): Promise<void> =>
     save("completion", {

@@ -358,19 +358,29 @@ describe("a drain across a restart", () => {
     expect(restarted.delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
   });
 
-  test("a bad stored time is refused and leaves the session's follows as they were", () => {
+  test("an owed frame whose saved time cannot be read stays owed until it comes again", () => {
     const snapshot: ConsumerDeliverySnapshot = {
       resume: { stream_id: STREAM, seq: 4 },
       follows: { [ROLE_TOPIC]: T0 },
       ended: { [ROLE_TOPIC]: END },
-      drain: { owed: [{ seq: 5, subject: ROLE_POST, stored_at: "not a time" }] },
+      drain: {
+        passed: AFTER_END,
+        owed: [{ seq: 5, subject: ROLE_POST, stored_at: "not a time" }],
+      },
     };
-    const { delivery } = setup();
+    const { delivery, handed } = setup(END + MINUTE);
     delivery.setFollowed([OTHER_TOPIC]);
 
     expect(ConsumerDeliverySnapshotSchema.safeParse(snapshot).success).toBe(false);
-    expect(() => delivery.restore(snapshot)).toThrow("not a time");
-    expect(delivery.snapshot()).toEqual({ follows: { [OTHER_TOPIC]: T0 } });
+    delivery.restore(snapshot);
+    expect(Object.keys(delivery.snapshot().follows)).toEqual([ROLE_TOPIC, OTHER_TOPIC]);
+    expect(delivery.endedFollowsDrained()).toEqual([]);
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
+
+    delivery.receive(relay(5, ROLE_POST, END - MINUTE, 2));
+    expect(seqs(handed)).toEqual([5]);
+    handed.at(-1)?.done();
+    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
   });
 });
 

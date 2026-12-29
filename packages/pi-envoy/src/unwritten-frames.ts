@@ -9,7 +9,12 @@ import {
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import type { HandledOutcome } from "./host-records";
-import { type HeldReplayNotice, hasLastingId, type ReplayNotices } from "./missed-messages";
+import {
+  type HeldReplayNotice,
+  hasLastingId,
+  type ReplayNotices,
+  writtenNoticeId,
+} from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
@@ -249,11 +254,12 @@ export class UnwrittenFrames {
 
   async written(message: unknown): Promise<void> {
     const card = this.#host.cardOf(message);
+    const noticeId = writtenNoticeId(message);
     if (
-      card?.eventId !== undefined &&
-      this.#unwrittenNotices.delete(noticeKey(this.#host.sessionID(), card.eventId))
+      noticeId !== undefined &&
+      this.#unwrittenNotices.delete(noticeKey(this.#host.sessionID(), noticeId))
     ) {
-      this.#recordHanded(card.eventId);
+      this.#recordHanded(noticeId);
     }
     const waiting =
       card === undefined
