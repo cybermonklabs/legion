@@ -24,6 +24,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.agentinput.cut":     {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":          {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":           {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
+		"notifications.envoy.list.>":             {"notifications.envoy.list.s", "notifications.envoy.list.a.b"},
 		"notifications.envoy.fanout.>":           {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
 		"notifications.envoy.authority.>":        {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
 		"notifications.envoy.deadletter.*.*":     {"notifications.envoy.deadletter.s.c"},
@@ -136,6 +137,21 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 	}
 
+	for _, name := range []string{"Host", "ListenerHost", "WebhookListenerHost"} {
+		conn, _ := intakeSeedConnection(t, server.URL(), seeds[name])
+		heard, err := conn.SubscribeSync("notifications.>")
+		require.NoError(t, err)
+		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+		for _, subject := range []string{"notifications.envoy.list.s", "notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
+			require.NoError(t, writer.Publish(subject, []byte(name)))
+		}
+		for _, subject := range []string{"notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
+			message, err := heard.NextMsgWithContext(testnats.Context(t))
+			require.NoError(t, err, "%s hears %s", name, subject)
+			require.Equal(t, subject, message.Subject, "what %s hears", name)
+		}
+	}
+
 	samples := map[string][]string{
 		"notifications.envoy.mailbox.>":         {"notifications.envoy.mailbox.hold.barrier"},
 		"notifications.envoy.kept.fence.>":      {fence},
@@ -168,7 +184,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 			} else if name == "kind:"+natsgrant.KindBrokerWake {
 				options = append(options, nats.CustomInboxPrefix(bus.BrokerWakeInbox))
 			}
-			if name == "RoleStorage" {
+			if name == "kind:"+natsgrant.KindRoleStorage {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.RoleStorageInbox))
 			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
@@ -187,7 +203,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 			"notifications.envoy.mailbox.role.hold.barrier", "$KV.envoy_role_leases.accounts.moved",
 		},
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
-		"RoleStorage": {
+		"kind:" + natsgrant.KindRoleStorage: {
 			"notifications.envoy.mailbox.role.INFRA.r.c", "notifications.envoy.kept.daemon.a.b", notice,
 			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.INFRA.wake",
 			"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_succession.INFRA.r", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.o",
