@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/procgroup"
@@ -134,7 +135,7 @@ func (e *leanEnv) readCommitWithEnvironment(ctx context.Context, read *repoRead,
 		}
 	}
 	if len(targets) == 0 {
-		return sides, nil
+		return sides, tree.markReady()
 	}
 	batchOut, batchErr := e.lakeBuild(buildCtx, dir, resolved.toolchain, targets...)
 	if leanDiskError(batchErr) {
@@ -162,6 +163,7 @@ func (e *leanEnv) readCommitWithEnvironment(ctx context.Context, read *repoRead,
 			"commit", c.Commit, "path", file, "reason", reason, "error", err)
 		sides[file] = leanSide{Reason: reason}
 	}
+	buildFinished := buildCtx.Err() == nil
 	stop()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -198,6 +200,9 @@ func (e *leanEnv) readCommitWithEnvironment(ctx context.Context, read *repoRead,
 				return nil, fmt.Errorf("write Lean reader diagnostics: %w", err)
 			}
 		}
+	}
+	if buildFinished {
+		return sides, tree.markReady()
 	}
 	return sides, nil
 }
@@ -349,8 +354,35 @@ func leanFailureReason(ctx context.Context, otherwise string) string {
 }
 
 func (e *leanEnv) lakeBuild(ctx context.Context, dir string, toolchain leanToolchain, targets ...string) ([]byte, error) {
-	return e.leanCommand(ctx, dir, toolchain, "lake", nil,
+	out, err := e.leanCommand(ctx, dir, toolchain, "lake", nil,
 		append([]string{"build", "--no-ansi", "--no-cache", "--rehash"}, targets...)...)
+	if err != nil {
+		err = errors.Join(err, reportedLakeDiskError(out))
+	}
+	return out, err
+}
+
+func reportedLakeDiskError(output []byte) error {
+	for line := range strings.Lines(string(output)) {
+		diagnostic, ok := strings.CutPrefix(strings.TrimSpace(line), "error: ")
+		if !ok {
+			diagnostic, ok = strings.CutPrefix(diagnostic, "uncaught exception: ")
+		}
+		if !ok {
+			continue
+		}
+		// Lean formats ENOSPC as resourceExhausted, EIO as hardwareFault,
+		// and EDQUOT using libuv's unknown error description.
+		switch diagnostic {
+		case fmt.Sprintf("resource exhausted (error code: %d, no space left on device)", syscall.ENOSPC):
+			return syscall.ENOSPC
+		case fmt.Sprintf("hardware fault (error code: %d)", syscall.EIO):
+			return syscall.EIO
+		case fmt.Sprintf("unknown system error -%d (error code: %d)", syscall.EDQUOT, syscall.EDQUOT):
+			return syscall.EDQUOT
+		}
+	}
+	return nil
 }
 
 func (e *leanEnv) checkRestoredLean(ctx context.Context, read *repoRead, tree *leanTree, target string, resolved resolvedLeanEnv) error {

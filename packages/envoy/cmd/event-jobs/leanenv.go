@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -70,10 +71,12 @@ type leanTree struct {
 	dir, commit string
 	key         leanEnvKey
 	options     map[string]leanModuleOptions
+	kept        *keptLeanTree
 }
 
 type leanEnv struct {
 	work, readerSource string
+	keptTrees          string
 	entries            []leanRegistryEntry
 	git                gitFactsJob
 	trees              int
@@ -127,6 +130,15 @@ func newLeanEnvFromSettings() (*leanEnv, error) {
 		toolchainFor: leanToolchainFor, openLayer: openLeanLayer,
 		activeTrees: map[int]*leanTree{},
 	}, nil
+}
+
+func newWriterLeanEnvFromSettings(workDir string) (*leanEnv, error) {
+	reader, err := newLeanEnvFromSettings()
+	if err != nil {
+		return nil, err
+	}
+	reader.keptTrees = filepath.Join(workDir, "merge-proofs-trees")
+	return reader, nil
 }
 
 func leanPositiveSetting(name string) (int, error) {
@@ -247,16 +259,18 @@ func (e *leanEnv) treeAt(ctx context.Context, read *repoRead, c commitRead, reso
 	repo := read.dir + "\x00" + read.repo.name
 	if e.treeRepo != repo || e.treeGroup != group {
 		for i, tree := range e.activeTrees {
-			if err := os.RemoveAll(tree.dir); err != nil {
-				return nil, err
+			if tree.kept == nil {
+				if err := os.RemoveAll(tree.dir); err != nil {
+					return nil, err
+				}
 			}
 			delete(e.activeTrees, i)
 		}
 		e.treeRepo, e.treeGroup = repo, group
 	}
-	if tree := e.activeTrees[slot]; tree != nil {
+	if tree := e.activeTrees[slot]; tree != nil && tree.kept == nil {
 		if tree.key.equal(resolved.key) {
-			if err := e.checkoutLean(ctx, tree, c.Commit, resolved.entry.Sources.Packages); err == nil {
+			if err := e.checkoutTreeForRead(ctx, tree, c.Commit, resolved.entry.Sources.Packages); err == nil {
 				return tree, nil
 			} else {
 				delete(e.activeTrees, slot)
@@ -284,9 +298,19 @@ func (e *leanEnv) treeAt(ctx context.Context, read *repoRead, c commitRead, reso
 	if len(entry.Libraries) == 0 {
 		return nil, errors.New("environment registry lists no root libraries")
 	}
-	var tree *leanTree
+	kept := e.keptTree(read, resolved, slot)
+	tree, err := kept.load(ctx, e, resolved.key)
+	if err != nil {
+		return nil, err
+	}
+	if tree != nil {
+		if err := e.checkoutTreeForRead(ctx, tree, c.Commit, entry.Sources.Packages); err != nil {
+			return nil, err
+		}
+		return tree, nil
+	}
 	if entry.Layer != "" {
-		tree, err = e.prepareTree(ctx, read, c, resolved, true)
+		tree, err = e.prepareTree(ctx, read, c, resolved, kept, true)
 		if err != nil {
 			if ctx.Err() != nil || leanDiskError(err) || errors.Is(err, errLeanPackages) {
 				return nil, err
@@ -295,13 +319,22 @@ func (e *leanEnv) treeAt(ctx context.Context, read *repoRead, c commitRead, reso
 		}
 	}
 	if tree == nil {
-		tree, err = e.prepareTree(ctx, read, c, resolved, false)
+		tree, err = e.prepareTree(ctx, read, c, resolved, kept, false)
 		if err != nil {
 			return nil, err
 		}
 	}
-	e.activeTrees[slot] = tree
+	if kept == nil {
+		e.activeTrees[slot] = tree
+	}
 	return tree, nil
+}
+
+func (e *leanEnv) checkoutTreeForRead(ctx context.Context, tree *leanTree, commit string, packages []leanPackagePin) error {
+	if err := tree.invalidateReady(); err != nil {
+		return err
+	}
+	return e.checkoutLean(ctx, tree, commit, packages)
 }
 
 func (e *leanEnv) checkoutLean(ctx context.Context, tree *leanTree, commit string, packages []leanPackagePin) error {
@@ -355,9 +388,14 @@ func (e *leanEnv) checkLeanPackagePaths(ctx context.Context, dir, commit string,
 
 var errLeanPackages = errors.New("Lake package sources unavailable")
 
-func (e *leanEnv) prepareTree(ctx context.Context, read *repoRead, c commitRead, resolved resolvedLeanEnv, restore bool) (_ *leanTree, err error) {
+func (e *leanEnv) prepareTree(ctx context.Context, read *repoRead, c commitRead, resolved resolvedLeanEnv, kept *keptLeanTree, restore bool) (_ *leanTree, err error) {
 	entry := resolved.entry
-	dir, err := os.MkdirTemp(e.work, "tree-")
+	var dir string
+	if kept == nil {
+		dir, err = os.MkdirTemp(e.work, "tree-")
+	} else {
+		dir, err = kept.create(syncProofDirectory)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +404,7 @@ func (e *leanEnv) prepareTree(ctx context.Context, read *repoRead, c commitRead,
 			err = errors.Join(err, os.RemoveAll(dir))
 		}
 	}()
-	tree := &leanTree{dir: dir, key: resolved.key}
+	tree := &leanTree{dir: dir, key: resolved.key, kept: kept}
 	if _, err := e.git.gitOutput(ctx, e.work, "clone", "--quiet", "--shared", "--no-checkout", "--", read.dir, dir); err != nil {
 		return nil, err
 	}
@@ -396,7 +434,12 @@ func (e *leanEnv) prepareTree(ctx context.Context, read *repoRead, c commitRead,
 			return nil, err
 		}
 		if _, err := e.lakeBuild(ctx, dir, resolved.toolchain, entry.Libraries...); err != nil {
-			return nil, err
+			var exited *exec.ExitError
+			if ctx.Err() != nil || leanDiskError(err) || !errors.As(err, &exited) || exited.ExitCode() <= 0 {
+				return nil, err
+			}
+			slog.WarnContext(ctx, "merge proofs: cold library build failed; checking file targets",
+				"repository", read.repo.name, "commit", c.Commit, "error", err)
 		}
 	}
 	return tree, nil
@@ -548,7 +591,8 @@ func (e *leanEnv) restoreLeanLayer(ctx context.Context, checkout, image, digest 
 	if _, err := name.NewDigest(image, name.StrictValidation); err != nil || !leanSHA256Digest(digest) {
 		return errors.New("Lake restore requires a pinned image and SHA-256 layer")
 	}
-	stage, err := os.MkdirTemp(e.work, "layer-")
+	checkoutParent := filepath.Dir(checkout)
+	stage, err := os.MkdirTemp(checkoutParent, "layer-")
 	if err != nil {
 		return err
 	}
@@ -603,7 +647,7 @@ func (e *leanEnv) restoreLeanLayer(ctx context.Context, checkout, image, digest 
 	if fmt.Sprintf("sha256:%x", hash.Sum(nil)) != digest {
 		return errors.New("compressed Lake layer differs from its pinned digest")
 	}
-	return installLeanLayer(e.work, stage, checkout, selected, packageDirs)
+	return installLeanLayer(checkoutParent, stage, checkout, selected, packageDirs)
 }
 
 func leanSHA256Digest(digest string) bool {
@@ -639,8 +683,8 @@ func addLeanLayerPath(selected map[string]map[string]bool, key, path string, reg
 	selected[key][path] = selected[key][path] || regular
 }
 
-func installLeanLayer(work, stage, checkout string, selected map[string]map[string]bool, packageDirs []string) error {
-	root, err := os.OpenRoot(work)
+func installLeanLayer(checkoutParent, stage, checkout string, selected map[string]map[string]bool, packageDirs []string) error {
+	root, err := os.OpenRoot(checkoutParent)
 	if err != nil {
 		return err
 	}

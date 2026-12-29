@@ -13,6 +13,7 @@ go_library(
         "leancommitplan.go",
         "leanenv.go",
         "leanread.go",
+        "leanretained.go",
         "leantoolchains.go",
         "main.go",
         "mergeproofs.go",
@@ -72,6 +73,11 @@ LEAN_TEST_PARTS = {
         "TestRenameAndReplacementGiveSameTuple",
         "TestRocqSideNotRead",
     ],
+    "mergeproofs_cli_cold_test": [
+        "TestLeanReadColdBuildIsolatesBrokenImport",
+        "TestLeanReadColdDiskExhaustionStopsBeforeRetry",
+        "TestLeanReadColdSourceDiagnosticDoesNotAbort",
+    ],
     "mergeproofs_cli_environment_test": [
         "TestChildEnvironmentHasNoSecrets",
         "TestEnvKeyIncludesPackagePins",
@@ -96,6 +102,11 @@ LEAN_TEST_PARTS = {
         "TestLeanHiddenPlaceholdersTerms",
         "TestLeanImportedSorryAxTermIsCounted",
         "TestLeanImportedSorriedTheoremNotCounted",
+    ],
+    "mergeproofs_cli_retained_tree_test": [
+        "TestRetainedLaneRechecksMarkerAndHead",
+        "TestRetainedLaneSyncsNewDirectoryEntries",
+        "TestWriterRetainsRestoredLakeTreeAcrossRuns",
     ],
     "mergeproofs_cli_syntax_test": [
         "TestLeanHiddenPlaceholdersNotation",
@@ -136,6 +147,7 @@ go_test(
         "leanenv_test.go",
         "leanread_test.go",
         "leanreader_test.go",
+        "leanretained_test.go",
         "main_test.go",
         "mergeproofsjob_live_test.go",
         "mergeproofsjob_old_writer_test.go",
@@ -163,7 +175,10 @@ go_test(
     go_test_part(
         name = name,
         size = "small",
-        timeout = "short",
+        timeout = "moderate" if name in [
+            "mergeproofs_cli_cold_test",
+            "mergeproofs_cli_retained_tree_test",
+        ] else "short",
         of = "event-jobs_test",
         args = [
             "-test.run",

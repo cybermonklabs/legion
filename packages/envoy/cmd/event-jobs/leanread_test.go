@@ -32,6 +32,7 @@ type task3CLIConfig struct {
 	registry      string
 	layers        map[string][]byte
 	layerLog      string
+	keptWriterDir string
 }
 
 type task3Declaration struct {
@@ -191,6 +192,25 @@ func TestLeanReadStaleImportIsUncertain(t *testing.T) {
 	if good.Complete != 1 || good.Reason != "" || good.After == nil || *good.After != 0 || task3DeclCount(t, good, "after", "theorem", "independent") != 0 {
 		t.Errorf("the unrelated target must survive a failed import build: %s", rows[1].Files)
 	}
+}
+
+func TestLeanReadColdBuildIsolatesBrokenImport(t *testing.T) {
+	const independent = "Quartz/Independent.lean"
+	h := task3History(t, map[string]string{
+		"Quartz.lean":            "import Quartz.Dependency\n",
+		"Quartz/Dependency.lean": "theorem dependency : True := missingName\n",
+	})
+	row := task3Land(t, h, map[string]string{
+		task3Witness: "import Quartz.Dependency\ntheorem witness : True := dependency\n",
+		independent:  "theorem independent : True := by trivial\n",
+	}, task3CLIConfig{})
+
+	good := task3FindFile(t, row, independent)
+	if good.Complete != 1 || good.Reason != "" || good.After == nil || *good.After != 0 ||
+		task3DeclCount(t, good, "after", "theorem", "independent") != 0 {
+		t.Fatalf("the healthy target must survive an unrelated cold library build failure: %s", row.Files)
+	}
+	task3RequireUncertain(t, row, task3FindFile(t, row, task3Witness), "after", "lean_build_failed")
 }
 
 func TestUncertainSideIsNullNotZero(t *testing.T) {

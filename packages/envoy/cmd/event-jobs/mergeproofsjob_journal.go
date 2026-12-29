@@ -117,7 +117,11 @@ func (j *mergeProofJournal) save() error {
 }
 
 func (j *mergeProofJournal) syncDirectory() error {
-	dir, err := os.Open(filepath.Dir(j.path))
+	return syncProofDirectory(filepath.Dir(j.path))
+}
+
+func syncProofDirectory(path string) error {
+	dir, err := os.Open(path)
 	if err != nil {
 		return err
 	}

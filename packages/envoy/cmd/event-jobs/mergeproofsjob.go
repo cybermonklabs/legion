@@ -92,7 +92,7 @@ func runMergeProofsJob(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(home)
-	reader, err := newLeanEnvFromSettings()
+	reader, err := newWriterLeanEnvFromSettings(workDir)
 	if err != nil {
 		return err
 	}

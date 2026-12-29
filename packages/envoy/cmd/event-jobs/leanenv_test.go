@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -157,6 +158,122 @@ exec `+task3ShellQuote(task3Tool(t, "lean"))+` "$@"
 		if slices.Contains(keys, key) {
 			t.Errorf("reader inherited %s", key)
 		}
+	}
+}
+
+func TestWriterRetainsRestoredLakeTreeAcrossRuns(t *testing.T) {
+	h := task3History(t, nil)
+	entry := task3EnvironmentAt(h, h.base)
+	const layerOnly = ".lake/verified-layer-only"
+	layer := task3Layer(t, task3BuildFixture(t, h, nil), []string{".lake"}, map[string]string{layerOnly: "retained from OCI"})
+	task3SetImage(t, &entry, layer)
+	log := filepath.Join(t.TempDir(), "layer.log")
+	config := task3CLIConfig{
+		lakeBin: task3LakeScript(t, log, `case " $* " in
+  *' --no-build '*) ;;
+  *' Quartz '*) printf '%s\n' 'unexpected cold build' >> "$lake_log" ;;
+esac
+`),
+		registry: task3Registry(t, entry), layers: map[string][]byte{entry.Layer: layer},
+		layerLog: log, keptWriterDir: t.TempDir(),
+	}
+	before := h.remote.commitOn(h.base, factsAt(1), "Change the root module", map[string]string{
+		"Quartz.lean": "-- The root module changed after the layer was built.\n",
+	})
+	first := h.remote.commitOn(before, factsAt(2), "Add the first theorem", map[string]string{task3Witness: task3Clean})
+	const secondFile = "Quartz/Other.lean"
+	second := h.remote.commitOn(first, factsAt(3), "Add the second theorem", map[string]string{
+		secondFile: "theorem other : True := True.intro\n",
+	})
+
+	row := task3ReadRows(t, h, config, task3Pair{before, first})[0]
+	task3RequireAddedDecl(t, row, task3Witness, "theorem", "witness", 0)
+	expectRestores := func(want int) {
+		t.Helper()
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "unexpected cold build\n") {
+			t.Fatalf("the expected restored tree fell back to a cold library build: %s", data)
+		}
+		if n := strings.Count(string(data), entry.Layer+"\n"); n != want {
+			t.Fatalf("restored the Lake layer %d times, want %d across writer runs", n, want)
+		}
+	}
+	expectRestores(1)
+	row = task3ReadRows(t, h, config, task3Pair{first, second})[0]
+	task3RequireAddedDecl(t, row, secondFile, "theorem", "other", 0)
+	expectRestores(1)
+
+	markers, err := filepath.Glob(filepath.Join(config.keptWriterDir, "merge-proofs-trees", "*", "*", "ready"))
+	if err != nil || len(markers) != 1 {
+		t.Fatalf("expected one ready writer tree, got %v: %v", markers, err)
+	}
+	restored, err := os.ReadFile(filepath.Join(filepath.Dir(markers[0]), "tree", layerOnly))
+	if err != nil || string(restored) != "retained from OCI" {
+		t.Fatalf("layer-only file must be present in the checkout after a fresh writer opens it, got %q: %v", restored, err)
+	}
+	if err := os.Remove(markers[0]); err != nil {
+		t.Fatal(err)
+	}
+	row = task3ReadRows(t, h, config, task3Pair{first, second})[0]
+	task3RequireAddedDecl(t, row, secondFile, "theorem", "other", 0)
+	expectRestores(2)
+}
+
+func TestLeanReadColdDiskExhaustionStopsBeforeRetry(t *testing.T) {
+	h := task3History(t, nil)
+	sha := h.remote.commitOn(h.base, factsAt(1), "Add a theorem", map[string]string{task3Witness: task3Clean})
+	log := filepath.Join(t.TempDir(), "lake.log")
+	lake := task3LakeScript(t, log, `case " $* " in
+  *' Quartz '*) printf '%s\n' 'error: resource exhausted (error code: 28, no space left on device)' >&2; exit 1 ;;
+esac
+`)
+	var rows bytes.Buffer
+	err := task3RunCLIResult(t, h, []task3Pair{{h.base, sha}}, task3CLIConfig{lakeBin: lake},
+		strings.NewReader(h.base+" "+sha+"\n"), &rows)
+	if !errors.Is(err, syscall.ENOSPC) || rows.Len() != 0 {
+		t.Fatalf("cold disk failure must abort without proof rows: %v, %s", err, &rows)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil || string(calls) != "built\n" {
+		t.Fatalf("must stop after the failing root-library build, got %q: %v", calls, err)
+	}
+}
+
+func TestLeanReadColdSourceDiagnosticDoesNotAbort(t *testing.T) {
+	h := task3History(t, nil)
+	log := filepath.Join(t.TempDir(), "lake.log")
+	lake := task3LakeScript(t, log, `case " $* " in
+  *' Quartz '*) printf '%s\n' 'error: Quartz/Witness.lean:1:1: fixture: input/output error' >&2; exit 1 ;;
+esac
+`)
+	row := task3Land(t, h, map[string]string{task3Witness: task3Clean}, task3CLIConfig{lakeBin: lake})
+	task3RequireAddedDecl(t, row, task3Witness, "theorem", "witness", 0)
+}
+
+func TestReportedLakeDiskError(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		output string
+		want   error
+	}{
+		// Both pinned Lake releases (r24 and r26) produced these build errors
+		// when the corresponding faults were injected into a file flush.
+		{"full device", "error: resource exhausted (error code: 28, no space left on device)\n", syscall.ENOSPC},
+		{"hardware fault", "error: hardware fault (error code: 5)\n", syscall.EIO},
+		{"disk quota", "error: unknown system error -122 (error code: 122)\n", syscall.EDQUOT},
+		{"uncaught exception", "uncaught exception: resource exhausted (error code: 28, no space left on device)\n", syscall.ENOSPC},
+		{"source diagnostic", "error: Quartz/Witness.lean:1:1: hardware fault (error code: 5)\n", nil},
+		{"different error number", "error: hardware fault (error code: 28)\n", nil},
+		{"different log level", "warning: hardware fault (error code: 5)\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := reportedLakeDiskError([]byte(tc.output)); got != tc.want {
+				t.Fatalf("disk error = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -368,6 +485,13 @@ func task3Registry(t *testing.T, entries ...task3Environment) string {
 
 func task3RunCLI(t *testing.T, h *proofHistory, pairs []task3Pair, config task3CLIConfig, in io.Reader, out io.Writer) {
 	t.Helper()
+	if err := task3RunCLIResult(t, h, pairs, config, in, out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func task3RunCLIResult(t *testing.T, h *proofHistory, pairs []task3Pair, config task3CLIConfig, in io.Reader, out io.Writer) error {
+	t.Helper()
 	if config.registry == "" {
 		seen := map[string]bool{}
 		var entries []task3Environment
@@ -387,10 +511,19 @@ func task3RunCLI(t *testing.T, h *proofHistory, pairs []task3Pair, config task3C
 	t.Setenv("EVENT_JOBS_LEAN_READERS", "1")
 	t.Setenv("EVENT_JOBS_LEAN_TREES", "1")
 	t.Setenv("EVENT_JOBS_LEAN_ENVIRONMENTS", config.registry)
-	env, err := newLeanEnvFromSettings()
+	makeReader := newLeanEnvFromSettings
+	if config.keptWriterDir != "" {
+		makeReader = func() (*leanEnv, error) { return newWriterLeanEnvFromSettings(config.keptWriterDir) }
+	}
+	env, err := makeReader()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if err := env.close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	dir := task3ToolchainDir(t, config)
 	env.toolchainFor = func(pin string) (leanToolchain, bool) {
 		toolchain, ok := leanToolchainFor(pin)
@@ -419,9 +552,7 @@ func task3RunCLI(t *testing.T, h *proofHistory, pairs []task3Pair, config task3C
 		}
 		return io.NopCloser(bytes.NewReader(data)), "application/vnd.oci.image.layer.v1.tar+gzip", nil
 	}
-	if err := runMergeProofsWithEnv(t.Context(), h.remote.work, in, out, env); err != nil {
-		t.Fatal(err)
-	}
+	return runMergeProofsWithEnv(t.Context(), h.remote.work, in, out, env)
 }
 
 func task3ToolchainDir(t *testing.T, config task3CLIConfig) string {
