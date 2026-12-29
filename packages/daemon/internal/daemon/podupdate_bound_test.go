@@ -320,7 +320,7 @@ func TestPodUpdateBoundToldOnceOfARoundWithNoProcessInItsPod(t *testing.T) {
 			t.Fatalf("at the bound %s the controller was told %+v of a round that is over", rig.clock.Now(), notices)
 		}
 		if messages := rig.messages(); len(messages) != 0 {
-			t.Fatalf("the issue was written %q after two more sweeps, want nothing: the pod's launcher read the workspace before the replacement and found nothing", messages)
+			t.Fatalf("the issue was written %q after two more sweeps, want nothing after the replacement by issue", messages)
 		}
 	})
 
@@ -704,14 +704,14 @@ func TestPodUpdateLastWordRefusesWhileAnAnsweredRolesMachineDecides(t *testing.T
 	rig.awaitReplacement(1, "once the tester's machine has decided")
 }
 
-func TestPodUpdateReadsTheWorkspaceOverAnAnswerReadWhileItsMachineDecides(t *testing.T) {
+func TestPodUpdateKeepsAnAnswerWhileItsMachineDecidesAtTheBound(t *testing.T) {
 	t.Parallel()
 	rig := answeredBeforeTheBound(t, queuedRole(claim.RolePlanner))
 	rig.clockAt(podUpdateBound)
 	release := rig.holdInDecision(claim.RoleTester)
 	rig.tick()
-	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) == 0 {
-		t.Fatal("the sweep skipped the workspace read while the tester's machine was busy")
+	if refused, replaced := len(rig.notDue()), len(rig.replacements()); refused != 1 || replaced != 0 {
+		t.Fatalf("while the tester's machine was busy, %d refusals and %d replacements, want one refusal and no replacement", refused, replaced)
 	}
 	release()
 	rig.awaitReplacement(1, "once the tester's machine can be held")
@@ -719,8 +719,8 @@ func TestPodUpdateReadsTheWorkspaceOverAnAnswerReadWhileItsMachineDecides(t *tes
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %d times, want once: %+v", len(lines), lines)
 	}
-	if lines[0]["atTheBound"] != false || lines[0]["workspaceRead"] != "found no work" {
-		t.Fatalf("the replacement's line is %+v, want atTheBound=false and a read that found no work: every role the round asks had answered", lines[0])
+	if lines[0]["atTheBound"] != false {
+		t.Fatalf("replacement = %+v, want atTheBound=false because every asked role answered", lines[0])
 	}
 }
 

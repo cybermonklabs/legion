@@ -61,16 +61,15 @@ func callerWrites() map[string]callerRequest {
 	}
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-	const reportMount = "PUT /api/v2/issues/{key}/runs/{run}/report"
-	reported := callerTourWrites()[reportMount]
-	add(reportMount, func(t *testing.T, tour *routeTour) callerSend {
+	reported := callerTourWrites()[reportWriteRow]
+	add(reportWriteRow, func(t *testing.T, tour *routeTour) callerSend {
 		t.Helper()
 		made := reported.Setup(t, tour)
 		bound, err := tour.database.Pool.Exec(context.Background(), `update workflow_run_launches set session = $2 where run_id = $1::uuid`, made.Path["run"], tourSession)
 		if err != nil || bound.RowsAffected() != 1 {
 			t.Fatalf("bind the launch of the run %s to %s: %v (%v)", made.Path["run"], tourSession, bound, err)
 		}
-		return callerSend{target: callerFilled(t, strings.TrimPrefix(reportMount, "PUT "), made.Path, nil), body: made.Body}
+		return callerSend{target: callerFilled(t, strings.TrimPrefix(reportWriteRow, "PUT "), made.Path, nil), body: made.Body}
 	})
 	add("POST /api/v2/issues/{key}/notice-comments", func(t *testing.T, tour *routeTour) callerSend {
 		made := tour.issue(t)

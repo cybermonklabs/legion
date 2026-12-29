@@ -5,11 +5,10 @@ body: |-
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists the project: a move of an issue Legion runs to
   `triage`, `icebox`, `backlog` or `done`, and any change of its parent (a clear, each open child
   that `unlink_children` would take off, or a move). Any other writer, an architect or the shared
-  token among them, gets 403 `STATUS_WRITE_NOT_PERMITTED`. Three exceptions remain: only the
-  listed-project rule judges the daemon's status writes (its lifecycle writes and the controller's
-  or operator's `set_status`), so outside a listed project the daemon still makes them all; in a
-  project that rule does not list, the managing architect moves its child in `todo` or in flight
-  to `backlog`; and the managing architect moves work under another issue of its own tree.
+  token among them, gets 403 `STATUS_WRITE_NOT_PERMITTED`. The proven managing architect can park
+  a child in `in_progress`, `testing`, `needs_review` or `retro` in a listed project or a project
+  with proven sessions on. A child waiting in `todo` can be parked by a person or the project's
+  proven controller. The managing architect can also move work under another issue of its own tree.
 time: 2026-12-25T09:27:07Z
 custom:
   Issue: INFRA-3570

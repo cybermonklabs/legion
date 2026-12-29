@@ -33,9 +33,10 @@ type owedAttempt struct {
 
 // intent is the delivery_intents row the attempt owes: its post, target and attempt, the
 // addressee and reason its target and kind name, and the dedupe id every send of it goes under
-// at the base - the mention's one key (model.CommentMentionIdempotencyKey) or the message's id
-// and the attempt's mode - so a send an older build already made is a repeat the recipient's
-// host drops (plan v9, D2).
+// - the attempt's key of a mention (model.CommentMentionIdempotencyKey) or the message's id and
+// the attempt's mode - so a send an older build already made of a mention's first attempt or of a
+// message is a repeat the recipient's host drops. That build keyed a later attempt of a mention as
+// its first, so such an attempt can reach the recipient twice.
 func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 	route, err := model.ParseRoute(a.target)
 	if err != nil {
@@ -62,7 +63,7 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 	switch a.postKind {
 	case model.IntentPostComment:
 		intent.Reason, intent.DedupeID = model.IntentReasonMention,
-			model.CommentMentionIdempotencyKey(a.postID, a.target, a.mode)
+			model.CommentMentionIdempotencyKey(a.postID, a.target, a.mode, a.attempt)
 	case model.IntentPostBroadcast:
 		intent.Reason = model.IntentReasonBroadcast
 	default:
@@ -149,6 +150,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 			) ev on true
 			where d.state = 'pending'
 			  and `+model.OwedMentionAttemptSQL("d")+`
+			  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
 			  and (
 			      c.issue_key is not null
 			      or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
@@ -177,6 +179,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 			) ev on true
 			where m.target is not null
 			  and `+owedMessageAttemptSQL+`
+			  and not `+model.LaterReleaseMessageAttemptSQL("d")+`
 			  and not exists (
 			      select 1 from delivery_intents i
 			      where i.post_kind in ('message', 'broadcast') and i.post_id = m.id and i.attempt = d.attempt
@@ -224,8 +227,10 @@ var owedMessageAttemptSQL = model.OwedMessageAttemptSQL("d", "$1")
 // this process's, which mine = false reports; took says whether this call wrote the intent.
 func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
 	where, claimed := `d.comment_id = $4 and d.target = $5 and d.attempt = $6`, `comment_deliveries`
+	laterRelease := model.LaterReleaseCommentAttemptSQL("d")
 	if intent.PostKind != model.IntentPostComment {
 		where, claimed = `d.message_id = $4 and d.attempt = $6`, `message_deliveries`
+		laterRelease = model.LaterReleaseMessageAttemptSQL("d")
 	}
 	var adopted bool
 	err = o.deps.intentStore().Pool.QueryRow(ctx, `
@@ -240,6 +245,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 			where `+where+`
 			  and d.state = 'pending'
 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
+			  and not `+laterRelease+`
 			  and (select mine from hold)
 			  and not exists (
 			      select 1 from delivery_intents i
