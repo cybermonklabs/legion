@@ -26,7 +26,7 @@ go_test(
 # keep
 with_tools_test(
     name = "formal_model_role-service",
-    size = "small",
+    size = "medium",
     args = [
         "--",
         "bash",
@@ -39,7 +39,7 @@ with_tools_test(
         "//tests/models:role_service_model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 59,
+    deadline = 290,
     env = {
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",

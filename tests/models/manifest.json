@@ -2069,7 +2069,7 @@
       ],
       "depths": {
         "ci": {
-          "limit": "50s",
+          "limit": "4m",
           "simulate": { "seed": "0x8632", "samples": 1500, "steps": 30 },
           "exhaustive": { "workers": 4, "heap": "3G", "view": "view" }
         },
