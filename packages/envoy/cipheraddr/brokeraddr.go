@@ -80,13 +80,15 @@ func (a Address) RefuseProxiedLocalhost(setting string) error {
 			host = ascii
 		}
 	}
-	if thisMachine(host) || !thisMachine(strings.ToLower(strings.TrimRight(host, "."))) {
+	if ThisMachine(host) || !ThisMachine(strings.ToLower(strings.TrimRight(host, "."))) {
 		return nil
 	}
 	return fmt.Errorf("%s %w", setting, ErrProxiedLocalhost)
 }
 
-func thisMachine(host string) bool {
+// ThisMachine reports whether host, a URL's Hostname, is localhost or a loopback IP address, the two
+// that net/http sends past HTTP_PROXY.
+func ThisMachine(host string) bool {
 	addr, err := netip.ParseAddr(host)
 	return host == "localhost" || err == nil && addr.IsLoopback()
 }
