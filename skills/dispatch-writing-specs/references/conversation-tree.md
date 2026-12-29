@@ -21,6 +21,7 @@ Pass the node you respond to as `--under`: `dispatch://KEY` for the top of the t
 The read shows a rejected requirement or check in its place, as `rejected`, with the person's reason under it, and one that its writer took back as `withdrawn` or not at all.
 Name with `--informed-by` each other answer or post that also informed a requirement.
 Give `--revision` as your last read or write printed it: Dispatch refuses a stale one, and a change of words a person wrote or accepted without one, with 409 `NODE_CHANGED`; then read the tree again.
+Dispatch refuses a move under the node itself, or under any node below it, with 409 `NODE_UNDER_ITSELF`.
 
 ## Each time the person writes
 
