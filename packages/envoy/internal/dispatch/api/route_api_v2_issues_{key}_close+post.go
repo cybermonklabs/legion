@@ -16,7 +16,7 @@ const closeVerificationDescription = "Dispatch uses the live Verification checks
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests},
+		OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/close", Caller: callerRule{Kind: callerIssueCloser}, Versions: onlyV2,
 		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +

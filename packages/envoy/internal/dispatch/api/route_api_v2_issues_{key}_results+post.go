@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree},
+		OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/results", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +

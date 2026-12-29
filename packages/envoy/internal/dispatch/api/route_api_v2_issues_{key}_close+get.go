@@ -15,7 +15,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests},
+		OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerReadsTaskInputs},
 		Method:     http.MethodGet, Pattern: "/issues/{key}/close", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2, Sight: sightPath,
 		Read: readNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +

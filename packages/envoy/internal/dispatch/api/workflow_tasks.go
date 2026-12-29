@@ -1399,8 +1399,12 @@ func (s *server) taskReportFor(write *runReportWrite, launch workflowstore.RunLa
 		return nil, err
 	}
 	if !historical && decision == report.TaskPass && facts.Verdict == "pass" && workflowstore.PlanTask(a.Definition).ReviewsWork() {
-		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, launch.Placement, facts.Commit, readReviewCIEvidence)
-		if err != nil {
+		var pending bool
+		if err := store.AsOwnerIn(ctx, write.tx, store.OwnerReadsTaskWorkflow, func(q store.Queryer) error {
+			var err error
+			pending, err = workflow.ReviewChecksPending(ctx, q, a, launch.Placement, facts.Commit, readReviewCIEvidence)
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		if pending {

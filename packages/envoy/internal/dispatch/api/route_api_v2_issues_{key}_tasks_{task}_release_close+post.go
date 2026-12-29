@@ -3,13 +3,16 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/close", Caller: callerRule{Kind: callerTaskRelease}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow, store.OwnerReadsPlanGraph},
+		Method:     http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/close", Caller: callerRule{Kind: callerTaskRelease}, Versions: onlyV2,
 		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
 		Description: "Close held custody of the entire task as a signed-in person or as its executing team's proven daemon. " +
 			"A daemon can supply the release ID it will use to retry that close. " +

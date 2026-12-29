@@ -3,13 +3,16 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}/acknowledgement", Caller: callerRule{Kind: callerWorkflowWaitSession}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}/acknowledgement", Caller: callerRule{Kind: callerWorkflowWaitSession}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "The current proven architect acknowledges the first matching answer or deadline. " +
 			"For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. " +

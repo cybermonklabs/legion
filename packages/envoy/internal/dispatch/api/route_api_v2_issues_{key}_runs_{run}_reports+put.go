@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -10,7 +12,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	replay := replayRecovered(s, s.replayRunReport)
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: callerRule{Kind: callerReportSession}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: callerRule{Kind: callerReportSession}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. " +
 			"The worker's credential must prove the bound session. " +

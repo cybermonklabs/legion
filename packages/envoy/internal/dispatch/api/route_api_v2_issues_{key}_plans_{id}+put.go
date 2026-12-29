@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: callerRule{Kind: callerIssuePlan, Record: "a plan"}, Versions: onlyV2,
 		Sight:      sightPath,
-		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads, store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow, store.OwnerReadsPlanGraph},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			"A task's child_issue binds the existing child named in the plan document. " +

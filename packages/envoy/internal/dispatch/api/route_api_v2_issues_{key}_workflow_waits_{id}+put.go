@@ -3,13 +3,16 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}", Caller: callerRule{Kind: callerWorkflowWaitSession}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}", Caller: callerRule{Kind: callerWorkflowWaitSession}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Declare a wait on the named revision of an ask of this issue. The issue's current architect, " +
 			"using its proven session, names the exact ask and revision. The first matching action or the optional deadline ends the wait. " +

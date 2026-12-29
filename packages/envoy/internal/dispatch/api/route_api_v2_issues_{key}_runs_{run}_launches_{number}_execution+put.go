@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -16,7 +18,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: callerRule{Kind: callerTaskExecutionDaemon}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: callerRule{Kind: callerTaskExecutionDaemon}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies " +
 			"the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. " +

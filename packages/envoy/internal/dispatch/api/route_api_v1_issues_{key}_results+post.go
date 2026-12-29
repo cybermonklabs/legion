@@ -10,7 +10,7 @@ import (
 )
 
 var routePostV1IssuesKeyResults = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree},
+	OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues/{key}/results",
 	Caller:     callerRule{Kind: callerSignedIn},

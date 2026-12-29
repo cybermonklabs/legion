@@ -18,7 +18,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs, store.OwnerReadsTaskWorkflow, store.OwnerReadsPlanGraph},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:       sightPath,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
 		Handler:     s.importTaskWorkflow, Resource: "workflow-import", Kind: kindItem,
