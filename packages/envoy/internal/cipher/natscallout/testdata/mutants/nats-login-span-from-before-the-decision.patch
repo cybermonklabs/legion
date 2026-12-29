@@ -2,22 +2,23 @@
 # package: ./internal/cipher/natscallout/
 # must fail: TestEveryAdmittedUserExpiresWithin900Seconds/a_session_whose_token_lives_an_hour
 # must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_operator
---- a/packages/envoy/internal/cipher/natscallout/callout.go
-+++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -407,6 +407,7 @@
- 		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -298,7 +298,7 @@
+ 	if err != nil {
+ 		return Decision{}, err
  	}
- 	kind := credentialKind(req)
-+	now := a.deps.now()
- 	var decision Decision
- 	var refused *Refusal
- 	switch {
-@@ -421,7 +422,7 @@
- 	default:
- 		decision, refused = settle(req)
+-	if longest := received.Add(operatorLife); expiry.After(longest) {
++	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
+ 		expiry = longest
  	}
--	user, refused := admit(a.account, a.protected, req, a.deps.now(), decision, refused)
-+	user, refused := admit(a.account, a.protected, req, now, decision, refused)
- 	if refused != nil && a.refusalWork != nil {
- 		a.refusalWork()
+ 	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Expires: expiry, Account: account}, nil
+@@ -481,7 +481,7 @@
+ 			expires = deadline
+ 		}
  	}
+-	if longest := req.Received.Add(sessionLife); expires.After(longest) {
++	if longest := now.Add(sessionLife); expires.After(longest) {
+ 		expires = longest
+ 	}
+ 	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})

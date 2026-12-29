@@ -330,3 +330,57 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 		})
 	}
 }
+
+// TestALoginKeepsTheTimeItsDecisionTakes gives each login a cutoff of its own, whole seconds after
+// the second the service takes the request in, and a decision that takes 805ms of the service's
+// clock. The span the hub reads, from its own request to the login's end, counts from the receipt:
+// the time the decision takes is not taken out of the login.
+func TestALoginKeepsTheTimeItsDecisionTakes(t *testing.T) {
+	t.Parallel()
+	const decisionTook = 805 * time.Millisecond
+	cutoffs := map[string]time.Duration{"cutoff": 4 * time.Second, "hour": time.Hour}
+	for name, moved := range map[string]time.Duration{
+		"the clocks agree": 0,
+		"a clock of the auth service 2 minutes ahead":  2 * time.Minute,
+		"a clock of the auth service 2 minutes behind": -2 * time.Minute,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			keys := testnats.NewCalloutKeys(t)
+			wire := newAuthWire(t, keys)
+			url := testnats.StartWithCallout(t, keys, wire.static)
+			wire.listen(t, url)
+			grant, err := natsgrant.Session("ses_cutoff")
+			require.NoError(t, err)
+			clock := clocktest.New(time.Now().Add(moved).Truncate(time.Second))
+			startServiceWith(t, serviceSettings(t, url, keys), Deps{Now: clock.Now},
+				func(_ context.Context, _ Deps, _ []config.NATSService, req Request) (Decision, error) {
+					cutoff, named := cutoffs[req.Password]
+					if !named {
+						return Decision{}, fmt.Errorf("the test names no cutoff for %q", req.Password)
+					}
+					decision := Decision{Name: "session/ses_cutoff", Grant: grant,
+						Expires: clock.Now().Truncate(time.Second).Add(cutoff)}
+					clock.Advance(decisionTook)
+					return decision, nil
+				})
+			for _, row := range []struct {
+				name   string
+				into   time.Duration
+				cutoff string
+				want   time.Duration
+			}{
+				{"a cutoff 4 seconds away taken 300ms into the second", 300 * time.Millisecond, "cutoff", 4 * time.Second},
+				{"a cutoff 4 seconds away taken 800ms into the second", 800 * time.Millisecond, "cutoff", 4 * time.Second},
+				{"an hour-long login", 300 * time.Millisecond, "hour", userLife},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					clock.Set(time.Now().Add(moved).Truncate(time.Second).Add(row.into))
+					request, user := wire.login(t, connectWithPassword(t, url, natscred.ServiceUser, row.cutoff))
+					require.Equal(t, row.want, time.Duration(user.Expires-request.IssuedAt)*time.Second,
+						"the login's end after the hub's request, with %s of it taken by the decision", decisionTook)
+				})
+			}
+		})
+	}
+}

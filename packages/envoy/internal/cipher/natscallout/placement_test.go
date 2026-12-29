@@ -140,7 +140,7 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 	case natslayout.KindSession:
 		req = r.session.request(t, "nonce")
 	case natsgrant.KindClickHouse:
-		req = Request{UserNkey: "UUSER", ServerID: "NSERVER", User: natscred.ClickHouseUser, Password: r.clickHouse, Host: "10.0.0.7"}
+		req = Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: time.Now(), User: natscred.ClickHouseUser, Password: r.clickHouse, Host: "10.0.0.7"}
 	default:
 		req = serviceRequest(occupant.Kind + "-token")
 		req.User = occupant.User
@@ -155,7 +155,7 @@ func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags .
 	t.Helper()
 	req := r.request(t, occupant, tags)
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, fixtureInventory(t), req, r.deps.now(), decision, asRefusal(err))
+	user, refused := admit(placementAccount, fixtureInventory(t), req, req.Received, decision, asRefusal(err))
 	return decision, user, refused
 }
 
