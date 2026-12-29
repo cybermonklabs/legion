@@ -74,11 +74,10 @@ func newControllerPromptCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "prompt",
 		Short: clicmd.ControllerPromptShort,
-		Long:  "Print the assembled headless controller role prompt. Use --terminal for the operator's controller.",
+		Long:  clicmd.ControllerPromptLong,
 		Args:  clicmd.NoArguments,
 	}
-	terminal := cmd.Flags().Bool("terminal", false, "print the prompt for a controller started in a terminal")
-	repositoryRole := cmd.Flags().String("repository-role", "", "path to a repository role file to include in the prompt")
+	terminal, repositoryRole := clicmd.ControllerPromptFlags(cmd)
 	cmd.RunE = clicmd.Runs(func(_ context.Context, _ []string) int {
 		if err := printControllerPrompt(stdout, !*terminal, *repositoryRole); err != nil {
 			redact.PrintRefusal(stderr, "legion controller prompt", err)

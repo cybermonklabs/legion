@@ -48,6 +48,10 @@ func addDaemonForwards(root *cobra.Command) {
 			}
 		}
 		cmd := &cobra.Command{Use: forward.words[len(forward.words)-1], Short: forward.short, DisableFlagParsing: true}
+		if slices.Equal(forward.words, []string{"controller", "prompt"}) {
+			cmd.Long = clicmd.ControllerPromptLong
+			clicmd.ControllerPromptFlags(cmd)
+		}
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			signal.Reset(os.Interrupt, syscall.SIGTERM)
 			if status, ok := signalled(cmd.Context()); ok {

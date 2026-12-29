@@ -152,6 +152,20 @@ var legionCommands = [][]string{
 	{"working-copy"},
 }
 
+func TestControllerPromptHelpListsBothSelectors(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr strings.Builder
+	code := run(testwait.Context(t), []string{"legion", "help", "controller", "prompt"}, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("legion help controller prompt: exit %d, stderr %q", code, stderr.String())
+	}
+	for _, option := range []string{"--terminal", "--repository-role"} {
+		if !strings.Contains(stdout.String(), option) {
+			t.Errorf("legion help controller prompt omitted %q from %q", option, stdout.String())
+		}
+	}
+}
+
 func TestControllerPromptAssemblesLaunchVariants(t *testing.T) {
 	t.Parallel()
 	binary := buildLegion(t)
