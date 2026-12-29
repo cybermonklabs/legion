@@ -94,7 +94,7 @@ func workflowDaemonReader(ctx context.Context, q store.Queryer, writer issueWrit
 		if err != nil {
 			return cut, nil, err
 		}
-		cut = cut.ForImporter(imported)
+		cut = cut.ForImporter(imported).ForTeam(workflow.Attempts, writer.callerProject)
 	}
 	return cut, func(attempt *report.TaskAttempt) bool {
 		return own || attempt != nil && allowed[attempt.ID]
@@ -266,26 +266,43 @@ func (s *server) refuseUnknownLaunchPull(ctx context.Context, q store.Queryer, w
 			return errReportStale
 		}
 	}
-	place := &report.Placement{Repository: repository, PullRequest: number}
-	cut, _, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) { return workflow, nil },
-		answerPullObservations(report.Confirmation{Placement: place})...)
-	if err != nil || cut.Empty() {
-		return err
-	}
+	var refused bool
+	var err error
 	if prepared {
-		if cut.SourceHidden(repository, number) {
-			return errReportStale
-		}
-		return nil
+		var cut workflowstore.PullCut
+		cut, err = s.namedPullCut(ctx, q, workflow, repository, number)
+		refused = cut.SourceHidden(repository, number)
+	} else {
+		refused, err = s.pullHiddenFromDaemon(ctx, q, writer, workflow, attempt, repository, number)
+	}
+	if err == nil && refused {
+		return errReportStale
+	}
+	return err
+}
+
+func (s *server) namedPullCut(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, repository string, number int) (workflowstore.PullCut, error) {
+	reader, held := viewerFrom(ctx)
+	if !held || access.SeesEveryRow(reader) {
+		return workflowstore.PullCut{}, nil
+	}
+	cut, _, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) { return workflow, nil },
+		workflowstore.PullCutObservation{PullReference: workflowstore.PullReference{Repository: repository, Number: number}})
+	return cut, err
+}
+
+// pullHiddenFromDaemon says whether the pull is hidden from the daemon and outside its exception for the attempt.
+// Where it is, the daemon gets the answer that it would get for a pull that Dispatch has not read.
+func (s *server) pullHiddenFromDaemon(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, repository string, number int) (bool, error) {
+	cut, err := s.namedPullCut(ctx, q, workflow, repository, number)
+	if err != nil || cut.Empty() {
+		return false, err
 	}
 	cut, holds, err := workflowDaemonReader(ctx, q, writer, workflow, cut)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if cut.Placement(place, holds(attempt)) == nil {
-		return errReportStale
-	}
-	return nil
+	return cut.Placement(&report.Placement{Repository: repository, PullRequest: number}, holds(attempt)) == nil, nil
 }
 
 func (s *server) planAnswer(ctx context.Context, q store.Queryer, record model.PlanRecord) (model.PlanRecord, error) {

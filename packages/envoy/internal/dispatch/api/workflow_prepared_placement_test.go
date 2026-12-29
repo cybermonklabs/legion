@@ -64,6 +64,40 @@ func (f preparedPlacementFixture) importWorkflow(t *testing.T, events int) {
 	checkImportReceipt(t, f.call(t, http.MethodPut, "/workflow/import", f.daemon, f.body), f.importID, f.planID, events)
 }
 
+// reportSource makes the input's report name the prepared pull at its head.
+func (f preparedPlacementFixture) reportSource() {
+	source := f.body["attempts"].([]map[string]any)[0]
+	source["launches"].([]map[string]any)[0]["agent_key"] = "implementer"
+	sent := source["report"].(map[string]any)
+	sent["commit"], sent["pull_request"] = f.want.Revision, report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest}
+}
+
+// reviewIsCurrent makes the queued attempt an earlier version's approval of the input's work, and returns the review's id.
+func (f preparedPlacementFixture) reviewIsCurrent(t *testing.T) string {
+	t.Helper()
+	delete(f.queued, "prepared_placement")
+	f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["attests"] = []string{"i"}
+	worker := f.worker(t, "session-imported-reviewer")
+	handoff := handoffIDOf(t, wantCreated(t, "write the legacy review handoff",
+		postHandoff(t, f.handler, f.issue.Key, "review", `{"summary":"Reviewed the change"}`)))
+	f.reportSource()
+	source := f.body["attempts"].([]map[string]any)[0]
+	f.queued["legacy_task"], f.queued["legacy_place"], f.queued["legacy_review_id"] = "d", 1, importedPullReview
+	f.queued["inputs"] = []map[string]any{{"attempt": source["id"], "attests": true}}
+	f.queued["launches"] = []map[string]any{{
+		"number": 1, "session": worker.Token, "retired": true,
+		"binding_id": uuid.NewString(), "agent_key": "reviewer", "placement": f.want,
+	}}
+	review := uuid.NewString()
+	f.queued["report"] = map[string]any{
+		"id": review, "issue": f.issue.Key, "run": f.attempt, "launch": 1,
+		"session": worker.Token, "status": report.Historical, "summary": "Reviewed the change",
+		"verdict": "pass", "commit": f.want.Revision, "pull_request": report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest},
+		"handoff_id": handoff, "handoff_version": 1,
+	}
+	return review
+}
+
 func (f preparedPlacementFixture) savedImport(t *testing.T) string {
 	t.Helper()
 	var contents string
@@ -189,25 +223,9 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPreparedPlacementFixture(t)
-			delete(f.queued, "prepared_placement")
-			plan := f.body["plan"].(map[string]any)
-			plan["tasks"].([]map[string]any)[1]["attests"] = []string{"i"}
-			const legacyReviewID = 438
-			worker := f.worker(t, "session-imported-reviewer")
-			handoff := handoffIDOf(t, wantCreated(t, "write the legacy review handoff",
-				postHandoff(t, f.handler, f.issue.Key, "review", `{"summary":"Reviewed the change"}`)))
-			pull := report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest}
-			source := f.body["attempts"].([]map[string]any)[0]
-			source["launches"].([]map[string]any)[0]["agent_key"] = "implementer"
-			sourceReport := source["report"].(map[string]any)
-			sourceReport["commit"], sourceReport["pull_request"] = f.want.Revision, pull
+			review := f.reviewIsCurrent(t)
 			f.queued["current"] = tc.current
-			f.queued["legacy_task"], f.queued["legacy_place"], f.queued["legacy_review_id"] = "d", 1, legacyReviewID
-			f.queued["inputs"] = []map[string]any{{"attempt": source["id"], "attests": true}}
-			imported := []map[string]any{{
-				"number": 1, "session": worker.Token, "retired": true,
-				"binding_id": uuid.NewString(), "agent_key": "reviewer", "placement": f.want,
-			}}
+			imported := f.queued["launches"].([]map[string]any)
 			if tc.relaunched {
 				relaunch := f.worker(t, "session-relaunched-reviewer")
 				imported = append(imported, map[string]any{
@@ -216,21 +234,14 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 				})
 			}
 			f.queued["launches"] = imported
-			review := uuid.NewString()
-			f.queued["report"] = map[string]any{
-				"id": review, "issue": f.issue.Key, "run": f.attempt, "launch": 1,
-				"session": worker.Token, "status": report.Historical, "summary": "Reviewed the change",
-				"verdict": "pass", "commit": f.want.Revision, "pull_request": pull,
-				"handoff_id": handoff, "handoff_version": 1,
-			}
 			f.observePull(t, f.want.Repository, f.want.Revision, "open", &f.issue.Key, true)
 			f.importWorkflow(t, 1)
 			frozen := f.savedImport(t)
 			f.importWorkflow(t, 0)
 			got := f.readAttempt(t)
 			var reviewID int
-			if err := json.Unmarshal(got["legacy_review_id"], &reviewID); err != nil || reviewID != legacyReviewID {
-				t.Fatalf("workflow legacy review = %s (%v), want %d", got["legacy_review_id"], err, legacyReviewID)
+			if err := json.Unmarshal(got["legacy_review_id"], &reviewID); err != nil || reviewID != importedPullReview {
+				t.Fatalf("workflow legacy review = %s (%v), want %d", got["legacy_review_id"], err, importedPullReview)
 			}
 			var launches []struct {
 				Number    int               `json:"number"`

@@ -50,6 +50,6 @@ func (s *server) continueTaskImport(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed || input.Attempt.Report == nil {
 			return answer, changed, err
 		}
-		return answer, true, settleImportedRunReports(ctx, tx, workflow.Issue, []workflowstore.TaskImportAttempt{input.Attempt})
+		return answer, true, s.settleImportedRunReports(ctx, tx, writer, workflow.Issue, []workflowstore.TaskImportAttempt{input.Attempt})
 	})
 }

@@ -85,7 +85,9 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 			return err
 		}
 		opening := taskLaunchOpeningPull(workflow, a)
-		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, number, opening, write.defaultHead)
+		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, number, opening, write.defaultHead, func(pull *report.TaskPull) (bool, error) {
+			return s.pullHiddenFromDaemon(ctx, tx, write.writer, workflow, a, pull.Repository, pull.Number)
+		})
 		if err != nil {
 			return err
 		}

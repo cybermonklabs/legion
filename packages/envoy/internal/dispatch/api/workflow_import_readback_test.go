@@ -16,6 +16,8 @@ import (
 // importedPull is what Dispatch stores for the number that an import sends.
 type importedPull struct {
 	stored, hidden, foreign bool
+	// produced makes the prepared task one that produces work, whose first confirmation adds GitHub's ids.
+	produced bool
 }
 
 const (
@@ -25,13 +27,47 @@ const (
 	importedPullReview = 438
 )
 
-// importPull sends an import that names one pull at every place that an import can: the plan's task, an earlier
-// attempt with its launch and its review, and the prepared placement. The pull is on no branch of the issue and
-// bound to no task, so only the import ties it to the daemon.
-func importPull(t *testing.T, pull importedPull) (preparedPlacementFixture, string) {
+// importPull sends an import that names one pull at every place that an import can: the plan's task, the report of
+// its input, an earlier attempt with its launch and its review, and the prepared placement. The pull is on no branch
+// of the issue and bound to no task, so only the import ties it to the daemon.
+func importPull(t *testing.T, pull importedPull, more ...map[string]any) (preparedPlacementFixture, string) {
 	t.Helper()
 	f := newPreparedPlacementFixture(t)
 	f.branch = importedPullBranch
+	plan := f.body["plan"].(map[string]any)
+	tasks := plan["tasks"].([]map[string]any)
+	if pull.produced {
+		tasks[1]["role"] = "implementer"
+		f.serveTaskPullIdentity(preparedFixtureRepo, preparedPlacementNumber)
+	}
+	plan["tasks"] = append(tasks, more...)
+	f.storePull(t, pull)
+
+	attempts := f.body["attempts"].([]map[string]any)
+	f.reportSource()
+	reviewer, earlier := f.worker(t, "session-imported-review"), uuid.NewString()
+	review := map[string]any{
+		"id": earlier, "task": preparedPlacementTask, "team_run": f.team, "current": false, "started_at": "2026-12-01T10:00:00Z",
+		"inputs": f.queued["inputs"], "legacy_task": "d", "legacy_place": 1,
+		"launches": []map[string]any{{"number": 1, "session": reviewer.Token, "retired": true, "binding_id": uuid.NewString(),
+			"agent_key": "reviewer", "placement": f.want}},
+		"report": map[string]any{"id": uuid.NewString(), "issue": f.issue.Key, "run": earlier, "launch": 1, "session": reviewer.Token,
+			"status": report.Historical, "summary": "Reviewed the change", "verdict": "pass", "commit": f.want.Revision,
+			"pull_request": report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest}},
+	}
+	if !pull.produced {
+		review["legacy_review_id"] = importedPullReview
+	}
+	attempts[0]["started_at"] = "2026-12-01T09:00:00Z"
+	f.queued["started_at"], f.queued["previous_attempt"] = "2026-12-01T11:00:00Z", earlier
+	f.body["attempts"] = []map[string]any{attempts[0], review, f.queued}
+	f.importWorkflow(t, 1)
+	return f, earlier
+}
+
+// storePull stores the prepared pull on the fixture's branch, and hides it or a pull that no import names.
+func (f preparedPlacementFixture) storePull(t *testing.T, pull importedPull) {
+	t.Helper()
 	if pull.stored {
 		owner := f.issue.Key
 		if pull.foreign {
@@ -47,23 +83,6 @@ func importPull(t *testing.T, pull importedPull) (preparedPlacementFixture, stri
 		hidden++
 	}
 	f.hidePull(t, preparedFixtureRepo, hidden, false)
-
-	attempts := f.body["attempts"].([]map[string]any)
-	reviewer, earlier := f.worker(t, "session-imported-review"), uuid.NewString()
-	review := map[string]any{
-		"id": earlier, "task": preparedPlacementTask, "team_run": f.team, "current": false, "started_at": "2026-12-01T10:00:00Z",
-		"inputs": f.queued["inputs"], "legacy_task": "d", "legacy_place": 1, "legacy_review_id": importedPullReview,
-		"launches": []map[string]any{{"number": 1, "session": reviewer.Token, "retired": true, "binding_id": uuid.NewString(),
-			"agent_key": "reviewer", "placement": f.want}},
-		"report": map[string]any{"id": uuid.NewString(), "issue": f.issue.Key, "run": earlier, "launch": 1, "session": reviewer.Token,
-			"status": report.Historical, "summary": "Reviewed the change", "verdict": "pass", "commit": f.want.Revision,
-			"pull_request": report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest}},
-	}
-	attempts[0]["started_at"] = "2026-12-01T09:00:00Z"
-	f.queued["started_at"], f.queued["previous_attempt"] = "2026-12-01T11:00:00Z", earlier
-	f.body["attempts"] = []map[string]any{attempts[0], review, f.queued}
-	f.importWorkflow(t, 1)
-	return f, earlier
 }
 
 type importedAddress struct {
@@ -72,14 +91,16 @@ type importedAddress struct {
 }
 
 type importedAddresses struct {
-	Prepared, Launched        *report.Placement
-	Plan, Definition, Earlier importedAddress
-	Review                    int64
+	Prepared, Launched                *report.Placement
+	Plan, Definition, Earlier, Source importedAddress
+	SourceCommit                      string
+	Review                            int64
 }
 
 func (f preparedPlacementFixture) sentAddresses() importedAddresses {
 	pull := importedAddress{f.want.Repository, f.want.PullRequest}
-	return importedAddresses{Prepared: &f.want, Launched: &f.want, Plan: pull, Definition: pull, Earlier: pull, Review: importedPullReview}
+	return importedAddresses{Prepared: &f.want, Launched: &f.want, Plan: pull, Definition: pull, Earlier: pull, Source: pull,
+		SourceCommit: f.want.Revision, Review: importedPullReview}
 }
 
 func (f preparedPlacementFixture) readAddresses(t *testing.T, caller tourCaller, earlier string) (importedAddresses, *httptest.ResponseRecorder) {
@@ -101,6 +122,12 @@ func (f preparedPlacementFixture) readAddresses(t *testing.T, caller tourCaller,
 			got.Earlier, got.Review = definition, attempt.LegacyReviewID
 			if len(attempt.Launches) == 1 {
 				got.Launched = attempt.Launches[0].Placement
+			}
+		}
+		if sent := attempt.Report; attempt.Task == "i" && sent != nil {
+			got.SourceCommit = sent.Commit
+			if sent.PullRequest != nil {
+				got.Source = importedAddress{sent.PullRequest.Repository, sent.PullRequest.Number}
 			}
 		}
 	}
@@ -127,9 +154,16 @@ func TestAnImportingDaemonReadsBackTheAddressesItSent(t *testing.T) {
 		{name: "hidden", pull: importedPull{stored: true, hidden: true}, launch: http.StatusOK},
 		{name: "hidden, of another issue", pull: importedPull{stored: true, hidden: true, foreign: true}, launch: http.StatusConflict},
 		{name: "public, of another issue", pull: importedPull{stored: true, foreign: true}, launch: http.StatusConflict},
+		{name: "unknown, of a task that produces work", pull: importedPull{hidden: true, produced: true}, launch: http.StatusOK},
+		{name: "hidden, of a task that produces work", pull: importedPull{stored: true, hidden: true, produced: true}, launch: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, earlier := importPull(t, tc.pull)
+			want, launch := f.sentAddresses(), f.want
+			if tc.pull.produced {
+				want.Review = 0
+				launch.RepositoryID, launch.PullID = testPullIDs(preparedFixtureRepo, preparedPlacementNumber)
+			}
 			answer := func(response *httptest.ResponseRecorder) {
 				answers[tc.name] = append(answers[tc.name], f.likeAnyImport(response))
 				if !tc.pull.hidden {
@@ -142,7 +176,7 @@ func TestAnImportingDaemonReadsBackTheAddressesItSent(t *testing.T) {
 				}
 			}
 			got, read := f.readAddresses(t, f.daemon, earlier)
-			if want := f.sentAddresses(); !reflect.DeepEqual(got, want) {
+			if !reflect.DeepEqual(got, want) {
 				t.Errorf("the daemon reads its import back as %+v, want %+v", got, want)
 			}
 			answer(read)
@@ -160,33 +194,141 @@ func TestAnImportingDaemonReadsBackTheAddressesItSent(t *testing.T) {
 					return
 				}
 				confirmed := decodeBody[report.Confirmation](t, response)
-				if confirmed.Placement == nil || *confirmed.Placement != f.want || confirmed.HiddenFromProject != tc.pull.hidden {
-					t.Fatalf("the confirmation = %+v, want %+v marked hidden=%t", confirmed, f.want, tc.pull.hidden)
+				if confirmed.Placement == nil || *confirmed.Placement != launch || confirmed.HiddenFromProject != tc.pull.hidden {
+					t.Fatalf("the confirmation = %+v, want %+v marked hidden=%t", confirmed, launch, tc.pull.hidden)
 				}
 			}
 			launched, read := f.readAddresses(t, f.daemon, earlier)
-			if want := f.sentAddresses(); !reflect.DeepEqual(launched, want) {
+			if !reflect.DeepEqual(launched, want) {
 				t.Errorf("after the launch the daemon reads its import back as %+v, want %+v", launched, want)
 			}
 			answer(read)
 			for _, attempt := range decodeBody[report.IssueWorkflowSnapshot](t, read).Attempts {
-				if attempt.ID == f.attempt && (len(attempt.Launches) != 1 || attempt.Launches[0].Placement == nil || *attempt.Launches[0].Placement != f.want) {
-					t.Errorf("the daemon reads its own launch as %+v, want it on %+v", attempt.Launches, f.want)
+				if attempt.ID == f.attempt && (len(attempt.Launches) != 1 || attempt.Launches[0].Placement == nil || *attempt.Launches[0].Placement != launch) {
+					t.Errorf("the daemon reads its own launch as %+v, want it on %+v", attempt.Launches, launch)
 				}
 			}
 		})
 	}
-	unknown, hidden := answers["unknown"], answers["hidden"]
-	if len(unknown) != 4 || len(hidden) != len(unknown) {
-		t.Fatalf("compared %d answers on the unknown pull with %d on the hidden one, want 4 of each", len(unknown), len(hidden))
-	}
-	for i := range unknown {
-		if unknown[i] != hidden[i] {
-			t.Errorf("answer %d tells the hidden pull from an unknown one:\nunknown %s\nhidden  %s", i, unknown[i], hidden[i])
+	for _, task := range []string{"", ", of a task that produces work"} {
+		unknown, hidden := answers["unknown"+task], answers["hidden"+task]
+		if len(unknown) != 4 || len(hidden) != len(unknown) {
+			t.Fatalf("compared %d answers on the unknown pull%s with %d on the hidden one, want 4 of each", len(unknown), task, len(hidden))
+		}
+		for i := range unknown {
+			if unknown[i] != hidden[i] {
+				t.Errorf("answer %d tells the hidden pull%s from an unknown one:\nunknown %s\nhidden  %s", i, task, unknown[i], hidden[i])
+			}
 		}
 	}
 }
 
+// The daemon sends a checker's launch without a revision where the report that it checks lost its commit. Dispatch
+// then places the checker at the head of the default branch, and nothing says that it does not check the work.
+func TestACheckerStartsAtTheCommitThatItsTeamReported(t *testing.T) {
+	const defaultHead = "9999999999999999999999999999999999999999"
+	checkers := func(source string) []map[string]any {
+		var tasks []map[string]any
+		for _, role := range []string{"tester", "reviewer"} {
+			tasks = append(tasks, map[string]any{"id": role, "role": role, "workspace": "worktree", "needs": []string{source}, "attests": []string{source}})
+		}
+		return tasks
+	}
+	imported := func(pull importedPull) func(*testing.T) (taskWorkflowRig, string) {
+		return func(t *testing.T) (taskWorkflowRig, string) {
+			f, _ := importPull(t, pull, checkers("i")...)
+			return f.taskWorkflowRig, f.team
+		}
+	}
+	for _, tc := range []struct {
+		name, source string
+		reported     func(*testing.T) (taskWorkflowRig, string)
+	}{
+		{"imported, on an unknown pull", "i", imported(importedPull{hidden: true})},
+		{"imported, on a hidden pull", "i", imported(importedPull{stored: true, hidden: true})},
+		{"from a worker, on an unknown pull", "work", func(t *testing.T) (taskWorkflowRig, string) {
+			f := newTaskSettlementFixture(t, append(checkers("work"), map[string]any{"id": "work", "role": "implementer", "merges": true})...)
+			f.serveTaskPullIdentity(settlementRepo, preparedPlacementNumber)
+			f.hidePull(t, settlementRepo, settlementPull+1, false)
+			attempt, worker := f.take(t, "work", f.team), f.worker(t, "session-reporting-worker")
+			f.reportFor(t, attempt, f.confirmAuthor(t, attempt, f.team, worker), worker, report.Facts{Summary: "Did the work", Commit: preparedFixtureHead, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: preparedPlacementNumber}})
+			return f.taskWorkflowRig, f.team
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, team := tc.reported(t)
+			rig.serveRepositoryRead(preparedFixtureRepo)
+			rig.github.answer(http.MethodGet, "/repos/"+preparedFixtureRepo+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+				WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"type": "commit", "sha": defaultHead}})
+			})
+			for _, checker := range []string{"tester", "reviewer"} {
+				attempt := rig.take(t, checker, team)
+				binding := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: rig.launchRevision(t, attempt), Repository: preparedFixtureRepo}
+				read := decodeBody[report.IssueWorkflowSnapshot](t, wantStatus(t, "the daemon reads the workflow", rig.call(t, http.MethodGet, "/workflow", rig.daemon, nil), http.StatusOK))
+				for _, source := range read.Attempts {
+					if source.Task == tc.source && source.Report != nil {
+						binding.Revision = source.Report.Commit
+					}
+				}
+				want := report.Placement{Workspace: "worktree", PlaceKey: rig.issue.Key + "/default/" + checker, Repository: preparedFixtureRepo, Revision: preparedFixtureHead}
+				for _, session := range []string{"", rig.worker(t, "session-"+checker).Token} {
+					binding.Session = session
+					confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the "+checker+"'s launch",
+						rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, binding), http.StatusOK))
+					if confirmed.Placement == nil || *confirmed.Placement != want {
+						t.Fatalf("the %s starts at %+v, want the reported commit: %+v", checker, confirmed.Placement, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAnImportedCurrentReviewOfAHiddenPullIsRefusedLikeOneOfAnUnknownPull(t *testing.T) {
+	refused := make(map[string]string)
+	for _, tc := range []struct {
+		name       string
+		pull       importedPull
+		taskBranch bool
+		status     int
+	}{
+		{name: "unknown", pull: importedPull{hidden: true}, status: http.StatusConflict},
+		{name: "public", pull: importedPull{stored: true}, status: http.StatusOK},
+		{name: "hidden, on the task's branch", pull: importedPull{stored: true, hidden: true}, taskBranch: true, status: http.StatusOK},
+		{name: "hidden", pull: importedPull{stored: true, hidden: true}, status: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPreparedPlacementFixture(t)
+			if !tc.taskBranch {
+				f.branch = importedPullBranch
+			}
+			f.storePull(t, tc.pull)
+			f.reviewIsCurrent(t)
+			response := wantStatus(t, "import the review", f.call(t, http.MethodPut, "/workflow/import", f.daemon, f.body), tc.status)
+			var imports int
+			if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from workflow_task_imports where issue_key = $1`, f.issue.Key).Scan(&imports); err != nil {
+				t.Fatal(err)
+			}
+			if tc.status == http.StatusOK {
+				if decision := string(f.readAttempt(t)["decision"]); decision != `"pass"` || imports != 1 {
+					t.Fatalf("the accepted review has decision %s and %d stored imports, want pass and one", decision, imports)
+				}
+				return
+			}
+			if imports != 0 {
+				t.Fatalf("the refused import left %d rows", imports)
+			}
+			refused[tc.name] = response.Body.String()
+		})
+	}
+	if refused["unknown"] == "" || refused["hidden"] != refused["unknown"] {
+		t.Fatalf("the refusal tells the hidden pull from an unknown one:\nunknown %s\nhidden  %s", refused["unknown"], refused["hidden"])
+	}
+}
+
+// No request can move an issue today: the database refuses a project that the issue's key does not name. The test
+// turns that trigger off, so that the rule already holds when a move comes.
 func TestAnImportIsReadBackByTheDaemonThatSentItAfterTheIssueMoved(t *testing.T) {
 	for name, pull := range map[string]importedPull{"unknown": {hidden: true}, "hidden": {stored: true, hidden: true}} {
 		t.Run(name, func(t *testing.T) {

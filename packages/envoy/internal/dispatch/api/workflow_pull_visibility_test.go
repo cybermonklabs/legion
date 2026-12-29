@@ -431,16 +431,22 @@ func TestWorkflowPullVisibilityAPreparedLaunchGoesOnBeforeItsPullIsRead(t *testi
 		}
 		f.launchCount(t, 1)
 	})
-	t.Run("the repository is hidden", func(t *testing.T) {
-		f := newPreparedPlacementFixture(t)
-		f.hidePull(t, preparedFixtureRepo, preparedPlacementNumber, true)
-		f.importWorkflow(t, 1)
-		if got := f.readAttempt(t)["prepared_placement"]; got != nil {
-			t.Errorf("the daemon reads %s in a repository hidden from it", got)
-		}
-		confirm(t, f, "1", f.binding(t), http.StatusConflict)
-		f.launchCount(t, 0)
-	})
+	for _, named := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the repository is hidden, report with its pull=%t", named), func(t *testing.T) {
+			f := newPreparedPlacementFixture(t)
+			f.hidePull(t, preparedFixtureRepo, preparedPlacementNumber, true)
+			f.reportSource()
+			if !named {
+				delete(f.body["attempts"].([]map[string]any)[0]["report"].(map[string]any), "pull_request")
+			}
+			f.importWorkflow(t, 1)
+			if got, read := f.readAddresses(t, f.daemon, ""); got != (importedAddresses{}) {
+				t.Errorf("the daemon reads %+v in a repository hidden from it: %s", got, read.Body)
+			}
+			confirm(t, f, "1", f.binding(t), http.StatusConflict)
+			f.launchCount(t, 0)
+		})
+	}
 }
 
 func TestWorkflowPullVisibilityAPlansUnknownPullWaitsWithoutAPreparedLaunch(t *testing.T) {

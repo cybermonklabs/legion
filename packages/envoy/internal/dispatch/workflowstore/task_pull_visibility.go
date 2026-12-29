@@ -47,6 +47,7 @@ type PullCut struct {
 	retained       map[PullReference]bool
 	sourceHidden   map[PullReference]bool
 	imported       ImportedPulls
+	teamRuns       map[string]bool
 }
 
 // NewPullCut keeps a shared commit whenever a visible pull also names it.
@@ -135,6 +136,28 @@ func (c PullCut) ForImporter(imported ImportedPulls) PullCut {
 	return c
 }
 
+// ForTeam gives a daemon the reports back that its own team's workers sent. It starts the next checker at the
+// reported commit, and without that commit the checker would start at the default branch with nothing to say so.
+func (c PullCut) ForTeam(attempts []report.TaskAttempt, project string) PullCut {
+	c.teamRuns = make(map[string]bool)
+	for _, a := range attempts {
+		if a.TeamProject == project {
+			c.teamRuns[a.ID] = true
+		}
+	}
+	return c
+}
+
+func (c PullCut) returnsReport(input report.Receipt) bool {
+	if !c.teamRuns[input.Run] {
+		return false
+	}
+	if p := input.PullRequest; p != nil {
+		return !c.SourceHidden(p.Repository, p.Number)
+	}
+	return !slices.ContainsFunc(c.commits[input.Commit], func(pull PullReference) bool { return c.sourceHidden[pull] })
+}
+
 func (c PullCut) returns(sent PullReference, repository string, number int) bool {
 	return number > 0 && sent.Number == number && (sent.Repository == "" || strings.EqualFold(sent.Repository, repository)) &&
 		!c.SourceHidden(repository, number)
@@ -183,7 +206,7 @@ func (c PullCut) Dependencies(inputs []report.TaskDependencyResult) []report.Tas
 
 // Receipt leaves the report author's words intact.
 func (c PullCut) Receipt(input report.Receipt, daemon bool) report.Receipt {
-	if len(c.hidden) == 0 {
+	if len(c.hidden) == 0 || c.returnsReport(input) {
 		return input
 	}
 	if daemon && input.PullRequest != nil && c.keeps(input.PullRequest.Repository, input.PullRequest.Number, true) {

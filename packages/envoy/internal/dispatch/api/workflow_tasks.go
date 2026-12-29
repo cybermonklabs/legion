@@ -867,7 +867,9 @@ func (s *server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if err := s.refuseUnknownLaunchPull(ctx, write.tx, write.writer, workflow, a, number, repository, input.PullRequest); err != nil {
 		return nil, err
 	}
-	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, number, opening, write.defaultHead)
+	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, number, opening, write.defaultHead, func(pull *report.TaskPull) (bool, error) {
+		return s.pullHiddenFromDaemon(ctx, write.tx, write.writer, workflow, a, pull.Repository, pull.Number)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -950,7 +952,8 @@ func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) er
 }
 
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
-	input report.Binding, number int64, opening *report.ResultPullRequest, defaultHead taskLaunchHead) (*report.Placement, error) {
+	input report.Binding, number int64, opening *report.ResultPullRequest, defaultHead taskLaunchHead,
+	hidden func(*report.TaskPull) (bool, error)) (*report.Placement, error) {
 	requested, err := taskLaunchCapabilityRepository(workflow, a, input.Repository)
 	if err != nil {
 		return nil, err
@@ -1043,6 +1046,15 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	} else if report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) &&
 		slices.ContainsFunc(a.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attests }) {
 		pull := workflow.ReviewInputPull(a, place)
+		if pull != nil {
+			unread, err := hidden(pull)
+			if err != nil {
+				return nil, err
+			}
+			if unread {
+				pull = nil
+			}
+		}
 		if input.PullRequest != 0 && (pull == nil || input.PullRequest != pull.Number) {
 			return nil, errReportStale
 		}
