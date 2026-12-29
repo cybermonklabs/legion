@@ -92,6 +92,8 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	}, "alice"); asked.Code != http.StatusCreated {
 		t.Fatalf("ask on HIDDEN's issue: %d %s", asked.Code, asked.Body.String())
 	}
+	requireTaken(t, "name HIDDEN's session in the new-issue settings", dispatchRequest(t, tour.handler, http.MethodPut,
+		"/api/v1/settings/new-issue", map[string]any{"label": "", "session": sightHiddenSession}, "alice"), http.StatusOK)
 	if sub := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": sightHidden, "title": "A HIDDEN sub-issue", "parent": issue.Key,
 	}, "alice"); sub.Code != http.StatusCreated {
