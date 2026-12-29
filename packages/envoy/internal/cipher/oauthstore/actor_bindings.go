@@ -78,10 +78,7 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 		stored.ID, holder); err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: name the holder of the session name: %w", err)
 	}
-	take, err := s.bindSession(ctx, ExchangeClaim{Session: b.Session, Principal: holder, Fixed: true})
-	if err != nil {
-		return ActorBinding{}, "", fmt.Errorf("register actor binding: hold the session name: %w", err)
-	}
+	var take SessionTake
 	if err := s.Commit(ctx); err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
