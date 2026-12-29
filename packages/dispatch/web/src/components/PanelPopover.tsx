@@ -93,6 +93,7 @@ export function PanelPopover({
           className={className}
           collisionAvoidance={COLLISION}
           keepFocus
+          lettersReachPage
           ref={setPopup}
           staysInWindow
         >
