@@ -139,13 +139,13 @@ Only the published verdict changes: the queue cap and the replay of unread facts
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
 Where a pull request is not judged because the window could not tell whether another pull request holds it, both the title and the line say so: the title reads `Not judged: whether #<other> holds it; <the fact not read>`, and the line reads `is not judged: the window cannot tell whether #<other> holds it`.
-The title names the first fact it shows, and the line names each pull request the verdict recorded as a possible holder of a fact it lists, one for each such fact.
+The title names the first fact it shows, and the line names each pull request the verdict recorded as a possible holder, once for each such pull request, whatever the number of its facts the line lists.
 The other pull request is one a conflict question of this verdict asked about, whose own unread fact decides whether it holds the subject: its checks, reviews, stack, queue place or rank, or the rank of a pull request that lends it one.
 It is named only where it could land on the default branch and hold something: a draft the queue does not hold, or a pull request whose trunk is another branch, is never named, while a pull request whose queue place is unread is, since it may be in the queue.
 Where one unread fact decides two holders, both the title and the line name the first the verdict recorded, which is true of that one and is not a complete list.
 A verdict whose unread facts decide something else, the subject's own stack or a place under the queue cap for instance, keeps the words it had, and a fact another pull request at the same head brought carries the relation that pull request recorded for it, in the title the head shows; each member's own line says only what its own judgement recorded.
 A pull request that is not ready for reasons of its own keeps its posted run while only a peer's facts are unread, as a ready one does, so a push on a pull request that conflicts with it does not turn its check red for a pass.
-That holds while the repository's required checks do not include the merge-window check itself; where they do, the window publishes the not-judged run at once, because a kept run would let the pull request merge on facts the window has not read.
+That holds while the repository's required checks do not include the merge-window check or the merge-order check itself; where they do, the window publishes the not-judged run at once, because a kept run would let the pull request merge on facts the window has not read.
 The run that is kept is the one already posted, so it says what the last pass that could judge said.
 While the peer's fact is unread, a subject keeps `Held by #<holder>` and the `merge-window:held` label even where that holder has since become ineligible and holds nothing now, and the reader sees a pull request to wait for that the window would no longer name.
 The next pass that reads the peer's fact posts the current verdict and removes the label.
