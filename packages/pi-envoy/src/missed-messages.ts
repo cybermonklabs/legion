@@ -124,6 +124,7 @@ export function consumerSnapshot(
   let resume: ConsumerDeliverySnapshot["resume"];
   let gap_floor: ConsumerDeliverySnapshot["gap_floor"];
   let gap_pending: ConsumerDeliverySnapshot["gap_pending"];
+  let gapResolved = false;
   let follows: ConsumerDeliverySnapshot["follows"] | undefined;
   for (let index = states.length - 1; index >= 0; index -= 1) {
     const state = states[index];
@@ -133,10 +134,13 @@ export function consumerSnapshot(
     if (!parsed.success) continue;
     found = true;
     if (resume === undefined) resume = parsed.data.resume;
-    if (gap_floor === undefined) gap_floor = parsed.data.gap_floor;
-    if (gap_pending === undefined) gap_pending = parsed.data.gap_pending;
+    if (!gapResolved) {
+      gap_floor = parsed.data.gap_floor;
+      gap_pending = parsed.data.gap_pending;
+      gapResolved = true;
+    }
     if (follows === undefined && "follows" in state) follows = parsed.data.follows;
-    if (resume !== undefined && follows !== undefined && gap_floor !== undefined) break;
+    if (resume !== undefined && follows !== undefined && gapResolved) break;
   }
   if (!found) return undefined;
   return {

@@ -375,6 +375,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     written = undefined;
     gapFloor = undefined;
     pendingFloor = undefined;
+    gapPending = false;
+    gapRestored = false;
     ++gapGeneration;
     troubled.clear();
   };
@@ -774,7 +776,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         if (sameStream && floor >= 0 && asked.seq > floor) {
           written = floor;
         }
-        if (answer.gap_key !== undefined) {
+        if (answer.gap_key !== undefined && host.durableGap !== undefined) {
           void tellKeyedGap(answer.gap_key);
         } else if (!replacedTold && !repeated) {
           const canSetFloor = sameStream && floor >= 0;
@@ -831,10 +833,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         }
         gapTold = true;
       } else {
-        ++gapGeneration;
         pendingFloor = undefined;
         if (gapRestored && gapPending) {
-          tellGap("retention_gap");
+          const retell = tellGap("retention_gap");
+          if (retell === "accepted") {
+            gapPending = false;
+          }
         }
         gapRestored = false;
       }
