@@ -1365,7 +1365,7 @@ func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStre
 		if err != nil {
 			return nil, err
 		}
-		return conn.Subscribe(address, storedMessages(registration.own, conn, registration.handler))
+		return conn.Subscribe(address, ownMessages(registration.own, conn, registration.handler))
 	}
 	var sub *nats.Subscription
 	var err error

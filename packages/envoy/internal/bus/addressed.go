@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -46,10 +47,11 @@ func deliveryAddress(consumer PushConsumer, js nats.JetStreamContext) (string, e
 	}
 }
 
-func storedMessages(own *natsconn.OwnDeliveries, conn *nats.Conn, handler nats.MsgHandler) nats.MsgHandler {
+func ownMessages(own *natsconn.OwnDeliveries, conn *nats.Conn, handler nats.MsgHandler) nats.MsgHandler {
 	return func(msg *nats.Msg) {
 		if asked, control := serverControl(msg); control {
-			if stream, consumer := own.Reader(); namesFlowControl(asked, stream, consumer) {
+			stream, consumer := own.Reader()
+			if namesFlowControl(asked, cmp.Or(conn.ConnectedDomain(), "_"), stream, consumer) {
 				_ = conn.Publish(asked, nil)
 			}
 			return
@@ -60,13 +62,13 @@ func storedMessages(own *natsconn.OwnDeliveries, conn *nats.Conn, handler nats.M
 	}
 }
 
-func namesFlowControl(subject, stream, consumer string) bool {
+func namesFlowControl(subject, domain, stream, consumer string) bool {
 	rest, control := strings.CutPrefix(subject, flowControlPrefix)
 	if !control || len(subject) > flowControlSubjectMax {
 		return false
 	}
 	tokens := strings.Split(rest, ".")
-	if len(tokens) == 5 {
+	if len(tokens) == 5 && tokens[0] == domain {
 		tokens = tokens[2:]
 	}
 	return len(tokens) == 3 && tokens[0] == stream && tokens[1] == consumer
