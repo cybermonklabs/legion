@@ -7,6 +7,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -18,12 +19,17 @@ func TestAPlanTakesARowAsMissingOnlyOnTheLeadersWord(t *testing.T) {
 		requested = "notifications.team.requested"
 	)
 	for _, tc := range []struct {
-		name            string
-		written, stored bool
+		name                     string
+		topics                   []string
+		written, removed, copied bool
+		stored                   bool
 	}{
-		{"a copy that has not applied the row answers it absent", true, true},
-		{"control: the row was removed", true, false},
-		{"control: no row was ever written", false, false},
+		{name: "a copy that has not applied the row answers it absent", topics: []string{kept}, written: true, stored: true},
+		{name: "control: the row was removed", topics: []string{kept}, written: true, removed: true},
+		{name: "control: no row was ever written"},
+		{name: "its row holds only its own subjects", topics: bus.SessionOwnSubjects(sessionID), written: true},
+		{name: "a copy still holds only its own subjects after deletion", topics: bus.SessionOwnSubjects(sessionID), written: true, removed: true, copied: true},
+		{name: "its own subjects do not hide a retained topic", topics: slices.Concat(bus.SessionOwnSubjects(sessionID), []string{kept}), written: true, stored: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -32,17 +38,31 @@ func TestAPlanTakesARowAsMissingOnlyOnTheLeadersWord(t *testing.T) {
 			r, bucket := coldRegistry(t, conn)
 			var revision uint64
 			if tc.written {
-				revision = putInterest(t, bucket, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{kept}}, r.now)
+				revision = putInterest(t, bucket, Interest{SessionID: sessionID, MachineID: "m1", Topics: tc.topics}, r.now)
 			}
-			if tc.written && !tc.stored {
+			var older natsgo.KeyValueEntry
+			if tc.copied {
+				var err error
+				older, err = bucket.Get(sessionID)
+				if err != nil {
+					t.Fatalf("read %s's row before deletion: %v", sessionID, err)
+				}
+			}
+			if tc.removed {
 				if err := bucket.Delete(sessionID); err != nil {
 					t.Fatalf("remove %s's row: %v", sessionID, err)
 				}
 				revision++
 			}
-			r.watcher = kvwatch.New("interest registry", withTwin(interestCopyBehindKV{KeyValue: bucket, key: sessionID}, r.watcher.KV()), interestCache{r})
-			if _, err := r.watcher.KV().Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-				t.Fatalf("a direct get of %s through the copy answers %v, want %v: the copy is not as the row needs it", sessionID, err, natsgo.ErrKeyNotFound)
+			r.watcher = kvwatch.New("interest registry", withTwin(interestCopyBehindKV{KeyValue: bucket, key: sessionID, older: older}, r.watcher.KV()), interestCache{r})
+			read, err := r.watcher.KV().Get(sessionID)
+			switch {
+			case older == nil && !errors.Is(err, natsgo.ErrKeyNotFound),
+				older != nil && (err != nil || read.Revision() != older.Revision()):
+				t.Fatalf("a direct get of %s through the copy = %v (%v), want %v", sessionID, read, err, older)
+			}
+			if tc.copied {
+				revision = older.Revision()
 			}
 
 			plan, err := r.PlanInterest(t.Context(), sessionID, []string{requested})

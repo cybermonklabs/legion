@@ -72,7 +72,6 @@ type sessionDeliveryOutcome struct {
 	// tells no resume point's gap.
 	toldResume *session.ToldResumePoint
 	creating   bool
-	wasStopped bool
 	warnings   []string
 }
 
@@ -678,8 +677,8 @@ func versionPart(version string, i int) (int, bool) {
 // entry's start are the start the consumer was created at (bus.SessionConsumerStart.StartSeq), the
 // lowered or clamped one included. A registration with no resume point, or one with no seq or
 // naming another identity, starts at the resume record's floor plus one when the record matches
-// this stream. Without that record, a session that had a stored row starts at the stream's first
-// sequence. Otherwise it starts at the first message
+// this stream. Without that record, a session whose stored row retains topics starts at the stream's
+// first sequence. Otherwise it starts at the first message
 // the stream holds on one of the session's own subjects, or at the stream's end if it holds none
 // (bus.SessionConsumers.Prepare).
 // A resume point of the stream's identity whose seq is above the stream's last sequence is

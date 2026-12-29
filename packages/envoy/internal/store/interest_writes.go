@@ -153,7 +153,9 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
 		return InterestPlan{}, err
 	}
-	stored := !errors.Is(err, nats.ErrKeyNotFound)
+	stored := errors.Is(err, ErrMalformedInterest) || slices.ContainsFunc(cur.Topics, func(topic string) bool {
+		return keepsTopic(sessionID, topic)
+	})
 	roles, err := r.controllerLaneRoles(ctx, sessionID, cur.Topics, requested)
 	if err != nil {
 		return InterestPlan{}, err

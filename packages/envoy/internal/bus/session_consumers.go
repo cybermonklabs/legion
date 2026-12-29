@@ -53,9 +53,9 @@ const (
 	// registration. A deployment running the default windows derives a threshold above this
 	// floor, since the reaper's pass and the sweep's own period come on top of the horizon; one
 	// that derives nothing keeps the hour, under which the server may remove a consumer the
-	// sweep would have recorded, and such a session comes back at the first message the stream
-	// still holds on any of its own subjects (SessionOwnSubjects), or at the stream's first
-	// sequence if its interest row was stopped (create).
+	// sweep would have recorded. With no saved place, a returning session whose row retains
+	// topics starts at the stream's first sequence, whether or not the reaper stopped its row;
+	// a session with no retained topics starts on its own subjects (Prepare).
 	SessionConsumerInactiveThreshold = 1 * time.Hour
 )
 
@@ -1291,79 +1291,6 @@ type consumerStart struct {
 	judged    *judgedEnd
 }
 
-// create creates consumer name, of session sessionID, filtering on filters and starting at stream
-// sequence start.seq, which start.caller says is the caller's own start (Ensure's startSeq)
-// rather than a pending one a restart left (RestartAtFloor). A sequence of 0 starts it at the floor the
-// session's resume record holds (SessionResumeSubject) plus one; when the stream holds no record
-// of this stream's own identity, at the stream's first sequence if the session had a stored interest
-// row, otherwise at the first sequence the stream holds on any of the session's own
-// subjects (SessionOwnSubjects, firstOwnMessage); and when it holds none of those either, at the
-// sequence after the stream's last, which delivers what the stream stores from then on, as
-// DeliverNew does (Ensure).
-//
-// A session with a stored row starts at the stream's first sequence so it gets the messages stored on
-// its topics while it was away, whether or not the reaper has stopped the row. A resume record and a
-// message expire at the same age, so when the record expires, the stream no longer holds messages
-// from before the session stopped. This rule can hand a session messages it already acknowledged if
-// its consumer went without a record, as when the server's inactivity threshold removed it while no
-// listener ran. The cost is the same as for a clamped
-// start: the plugin's delivery ledger drops repeat frames within 72 hours and 20,000 frames.
-//
-// A caller's start above 0 reads the same record, and is lowered to its floor plus one when that
-// is lower and the record names the stream's own identity. A client's resume point only rises, so
-// a session whose consumer was once created at a clamped start comes back with the same point
-// past the stream's end, and without the record it would be clamped again, to the stream's first
-// sequence, and handed again every message the stream holds on its filters, the ones it acked
-// included; the record's floor is where the messages stored while it was away begin. A pending
-// start reads no record: it is the floor of the consumer the restart deleted, which is newer than
-// any record. A read of the record that fails, for a start of 0 or a caller's, fails the create
-// (resumeFloor).
-//
-// Whatever its source, the start is never past the sequence after the stream's last: a start past
-// the end of the read it was fixed from is held to later reads, made until one catches it up or
-// the wait's bound has passed (pastStreamEnd), and is set to the last read's first sequence
-// (firstStart) only when it is past that read's end too. A restart's start that its keep check
-// already judged that way (start.judged) is set to the first sequence of the read that judged it,
-// with no wait of its own. The read that settled the start is the one the answer's Gap, StreamID
-// and LastSeq come from. A start that is not past the stream's real end is never moved. A clamped
-// create reports the moved start as StartSeq, the sequence before it as AckFloor, and Clamped
-// true, for which a registration is answered gap: true (cmd/listener consumerFor).
-//
-// The clamp's target is the stream's first sequence, as Kafka's earliest reset policy starts a
-// consumer whose offset is out of range, because a client reports only sequences the server
-// handed it: a start past the end says the stream's sequences went back since then, as when a
-// one-copy stream lost every message, and the messages now at those sequences were stored after
-// that and never handed to the session. Started at the stream's first sequence, the first message
-// the consumer hands over is the first the stream holds on its filters, so none of them is
-// skipped, and the session's plugin drops by identity, in its delivery ledger, any it was handed
-// before, within 72 hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000 frames
-// (DELIVERY_LEDGER_LIMIT, packages/envoy-client/src/delivery-ledger.ts). A session that
-// deregistered before such a loss comes back that way, with its resume point past the end and no
-// record to lower it: a loss that cuts the stream below the record's floor removes the record
-// too, since the stream stored it after that floor. A target of the sequence after the stream's
-// last would skip every message stored between the loss and the session's next registration
-// (cmd/listener TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSequence).
-// A restart's start past the end comes from the same cause: a consumer whose ack floor, as the
-// server reports it, is above the stream's last sequence is not kept, and its restart asks for the
-// sequence after the floor ackFloor read, which this clamps to the stream's first sequence, its
-// line's asked_start naming that sequence (RestartAtFloor).
-//
-// Once the server has confirmed the create (upsert), and only then, create logs what it did to
-// the start: an INFO line for a caller's start the record lowered, naming the caller's start
-// (asked_start), the record's floor (record_floor) and the stream's identity; and a WARN line for
-// a start it clamped, naming the start before the clamp (asked_start), the last sequence of the
-// read that settled it (stream_last_seq), the stream's identity and the start the consumer was
-// created at, the stream's first sequence (consumer_start). A create that fails - the create fault
-// (SetCreateFault), an error the server answered, a consumer another call created first
-// (jetstream.ErrConsumerExists, which Ensure then updates) - writes neither, so each line is one
-// create the server confirmed.
-//
-// Each own subject is one session's alone and no message can be stored there before the session id
-// exists, so that start reaches back no further than the session itself and hands it what was
-// stored for it before it could register: a message published while its NATS connection was down,
-// one that raced its first registration, or a copy on one of its per-session forms stored before
-// anything reached its agent subject. A session whose consumer was deleted and whose resume record
-// still matches the stream starts at that floor plus one and is handed nothing it had acked.
 func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (SessionConsumerStart, error) {
 	planned, err := s.planCreate(ctx, sessionID, name, filters, start)
 	if err != nil {

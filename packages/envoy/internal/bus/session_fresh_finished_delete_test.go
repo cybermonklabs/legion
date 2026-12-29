@@ -89,10 +89,6 @@ var finishingFreshCalls = []freshCall{
 		_, err := consumers.Ensure(ctx, session, filters, 0)
 		return err
 	}},
-	{"Prepare for a stored row", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
-		_, _, err := consumers.Prepare(ctx, session, filters, 0, 0, true)
-		return err
-	}},
 	{"Prepare", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
 		_, _, err := consumers.Prepare(ctx, session, filters, 0, 0, false)
 		return err

@@ -48,7 +48,6 @@ type randomMail struct {
 	namedBy  lossKey
 	doubt    bool
 	owed     bool
-	missed   bool
 	storedAt time.Time
 	silentAt time.Time
 }
@@ -310,7 +309,7 @@ func (s *randomSchedule) permits(mail *randomMail) bool {
 }
 
 func (h *randomHost) deliverable() []*randomMail {
-	return slices.DeleteFunc(slices.Clone(h.mail), func(mail *randomMail) bool { return mail.settled || mail.gone || mail.missed })
+	return slices.DeleteFunc(slices.Clone(h.mail), func(mail *randomMail) bool { return mail.settled || mail.gone })
 }
 
 func (s *randomSchedule) store() {
@@ -622,10 +621,7 @@ func (s *randomSchedule) register(listener *randomListener, host *randomHost, re
 		if mail.sequence >= answer.start {
 			continue
 		}
-		if !host.unmarked || back.resume != nil && *back.resume > 0 {
-			s.failHost(host, "comes back, and its consumer begins at %d, past its unread message at %d: %s", answer.start, mail.sequence, answer.raw)
-		}
-		mail.missed, mail.doubt = true, true
+		s.failHost(host, "comes back, and its consumer begins at %d, past its unread message at %d: %s", answer.start, mail.sequence, answer.raw)
 	}
 	for _, mail := range host.mail {
 		// A consumer made at the session's own resume point hands out once more what the listener withheld after that point.
@@ -804,9 +800,6 @@ func (s *randomSchedule) stop(listener *randomListener, host *randomHost) {
 	s.cleanUp()
 }
 
-// cleanUp marks each session that is gone as stopped, as a listener does within minutes, but for those that come back
-// before it. Such a session whose saved place has left the stream begins at the first message on its own subject: the
-// posts before that never reach it.
 func (s *randomSchedule) cleanUp() {
 	s.t.Helper()
 	comesBackFirst := func(sessionID string) (bool, error) {
@@ -981,6 +974,23 @@ func TestARandomScheduleTellsEachLossOnceAndNothingElse(t *testing.T) {
 				s.register(s.listener(), host, false, false)
 			}
 			s.register(s.listeners[0], s.quiet, false, false)
+			listener, host := s.listeners[0], s.hosts[1]
+			listener.rig.sessionID = host.id
+			listener.rig.comeBack(t, expiryReturn{epoch: "epoch-2", topics: host.topics, confirms: true})
+			s.wind(listener)
+			post := listener.rig.store(t, expiryRandomTopic)
+			for _, recipient := range s.hosts[1:3] {
+				recipient.mail = append(recipient.mail, &randomMail{sequence: post, storedAt: s.time.now()})
+			}
+			own := listener.rig.store(t, contracts.LegacyAgentSubject(host.id))
+			host.mail = append(host.mail, &randomMail{sequence: own, storedAt: s.time.now()})
+			awaitSessionConsumerStored(t, s.conn, host.id)
+			if err := s.js.DeleteConsumer(bus.Stream, fixedConsumerName(t, host.id)); err != nil {
+				t.Fatalf("remove the consumer of %s: %v", host.id, err)
+			}
+			listener.rig.awaitNoConsumer(t, host.id)
+			host.live, host.unmarked = false, true
+			s.register(listener, host, false, false)
 			for range expiryRandomSteps {
 				s.step()
 			}

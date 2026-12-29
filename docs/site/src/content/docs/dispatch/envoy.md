@@ -988,8 +988,10 @@ and `DELIVERY_LEDGER_LIMIT` in `packages/envoy-client/src/delivery-ledger.ts`).
   messages, Dispatch deliveries, and the forwards of role messages to a role it holds), and the
   topics it follows that the stream keeps, such as an issue's
   `notifications.dispatch.issue.<KEY>.>`.
-- **What does not:** anything published on a topic before the session followed it, and anything
-  on a topic that no stream subject captures.
+- **What does not:** anything published on a topic before the session followed it, except when
+  a returning session has no saved place and starts at the stream's oldest retained message.
+  That recovery can replay posts from before a follow.
+  Anything on a topic that no stream subject captures is also excluded.
   The listener refuses by name a publish to such a `notifications.` topic, since no session would
   ever receive it.
   For a subscription to it, the listener answers 200, and the session receives on it what the

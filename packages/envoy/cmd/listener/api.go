@@ -2919,13 +2919,14 @@ func (d *listenerDeps) registerSession(
 		if registered.delivery.answer != nil && *registered.delivery.answer.Gap {
 			gap = true
 		}
-		wasStopped = wasStopped || registered.delivery.wasStopped
+		wasStopped = wasStopped || plan.WasStopped
 		deliveryWarnings = append(deliveryWarnings, registered.delivery.warnings...)
 		if answeredPass {
 			if registered.delivery.answer != nil {
 				registered.delivery.answer.Gap = &gap
 			}
-			registered.delivery.warnings, registered.delivery.wasStopped = deliveryWarnings, wasStopped
+			registered.delivery.warnings = deliveryWarnings
+			registered.plan.WasStopped = wasStopped
 			registered.leftOut = leftOut
 			answered = true
 			return registered, nil, nil
@@ -2990,7 +2991,6 @@ func (d *listenerDeps) registerPass(
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
 	}
-	outcome.wasStopped = plan.WasStopped
 	if outcome.answer != nil && *outcome.answer.Gap {
 		notice.found()
 	}
@@ -3411,7 +3411,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			KeyPrincipal: keyPrincipal, KeyPrincipalThumbprint: keyPrincipalThumbprint, ProofHash: proofHash,
 			Scope: session.NewKnownScope(principal, projects),
 		}
-		record.Expiry = d.consumers.registeredExpiry(body, registered.delivery)
+		record.Expiry = d.consumers.registeredExpiry(body, registered.delivery, registered.plan.WasStopped)
 		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, record, answer, registered.delivery.streamFirst, proof, &body, notice, move, logger)
 		accepted = stored
 		if landed && rekey != "" {

@@ -269,11 +269,11 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 	}
 }
 
-func (m *sessionDelivery) registeredExpiry(body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome) *session.KnownExpiry {
+func (m *sessionDelivery) registeredExpiry(body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome, wasStopped bool) *session.KnownExpiry {
 	if m.expiryRelays() == nil || outcome.answer == nil || outcome.answer.StreamID == "" {
 		return nil
 	}
-	expiry := &session.KnownExpiry{StreamID: outcome.answer.StreamID, RegisteredAfter: outcome.streamLast, Returning: outcome.wasStopped}
+	expiry := &session.KnownExpiry{StreamID: outcome.answer.StreamID, RegisteredAfter: outcome.streamLast, Returning: wasStopped}
 	if outcome.creating {
 		expiry.Confirming = confirmedGap(body)
 		if gone := frontGone(outcome.answer, outcome.streamFirst); gone != nil && subscribeDelivery(body).ConfirmsGap {

@@ -5,7 +5,6 @@ package main
 import (
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,35 +25,24 @@ func TestASessionBackBeforeItsRowIsReapedIsShownWhatItMissed(t *testing.T) {
 	t.Parallel()
 	const topic, sessionID = "notifications.team.return", "ses_return_before_reap"
 	for _, row := range []struct {
-		name                                     string
-		walked, own, reaped, placed, undecodable bool
+		name                     string
+		walked, own, undecodable bool
 	}{
 		{name: "the walk had read the post", walked: true, own: true},
 		{name: "the walk had not read the post", own: true},
 		{name: "no message of its own is stored", walked: true},
 		{name: "its row cannot be decoded", own: true, undecodable: true},
-		{name: "the reaper had stopped its row", walked: true, own: true, reaped: true},
-		{name: "it brings its place", walked: true, own: true, placed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			before := expiryRigOn(t, expiryRelay(t))
 			before.join(t, sessionID, topic)
-			js := before.harness.client.JS()
 			awaitSessionConsumerStored(t, before.harness.client.Conn, sessionID)
 			post := before.store(t, topic)
 			if row.walked {
 				before.pass(t, walkedAge)
 			}
-			if row.reaped {
-				before.leave(t)
-				reapFollowedSession(t, before.sessionConsumerRig, sessionID)
-				if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: bus.SessionResumeSubject(sessionID)}); err != nil {
-					t.Fatalf("remove the session's resume record: %v", err)
-				}
-			} else {
-				removeConsumerAsTheServerDoes(t, before.sessionConsumerRig, sessionID)
-			}
+			removeConsumerAsTheServerDoes(t, before.sessionConsumerRig, sessionID)
 			if row.undecodable {
 				if _, err := interestBucket(t, before.sessionConsumerRig).Put(sessionID, []byte("{")); err != nil {
 					t.Fatalf("damage the session's row: %v", err)
@@ -68,9 +56,6 @@ func TestASessionBackBeforeItsRowIsReapedIsShownWhatItMissed(t *testing.T) {
 			after := expiryRigOn(t, newRelayRigUnownedOn(t, client, before.url, relayPauseFirst, relayPauseMax))
 			after.sessionID = sessionID
 			back := expiryReturn{epoch: "epoch-2", topics: []string{topic}, confirms: true}
-			if row.placed {
-				back.resume = &before.resume
-			}
 			returned := after.comeBack(t, back)
 			if returned.gap {
 				t.Errorf("the return tells a gap, want none, since the stream still holds the post: %s", returned.raw)
@@ -130,18 +115,25 @@ func TestASessionWithNoStoredRowStartsAtItsOwnFirstMessage(t *testing.T) {
 	const topic = "notifications.team.return"
 	for _, row := range []struct {
 		name, sessionID string
-		removed         bool
+		removed, own    bool
 	}{
-		{"it never registered", "ses_return_never_registered", false},
-		{"its row was removed", "ses_return_row_removed", true},
+		{"it never registered", "ses_return_never_registered", false, false},
+		{"its row was removed", "ses_return_row_removed", true, false},
+		{"its row holds only its own subjects", "ses_return_only_own", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newSessionConsumerRig(t)
 			fields := map[string]any{"topics": []string{topic}}
-			if row.removed {
-				rig.register(t, row.sessionID, fields)
+			if row.removed || row.own {
+				first := fields
+				if row.own {
+					first = nil
+				}
+				rig.register(t, row.sessionID, first)
 				removeConsumerAsTheServerDoes(t, rig, row.sessionID)
+			}
+			if row.removed {
 				if err := interestBucket(t, rig).Delete(row.sessionID); err != nil {
 					t.Fatalf("remove the row of %s: %v", row.sessionID, err)
 				}
