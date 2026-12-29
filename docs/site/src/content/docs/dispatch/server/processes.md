@@ -93,7 +93,7 @@ Room sync takes membership from the named listener connections, not `server_proc
 
 - **Edits.**
   Every durable change that moves a document's head or replaces its history notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id, "g": history generation}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it, and so does a prune's second transaction; the statement that notifies also writes the document's `doc_room_state` row, but for that second transaction, which moves neither the head nor the generation.
-  A compaction or a snapshot, which moves neither, notifies nothing.
+  A compaction or a snapshot, which moves neither, notifies neither channel.
   Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
 
 - **Folds.**
