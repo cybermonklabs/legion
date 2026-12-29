@@ -140,9 +140,6 @@ const walks: Readonly<Record<string, Walk>> = {
 const ZERO_ALLOWED = [
   "CopyHeader before",
   "CopyHeader change",
-  "CopyBody first_at",
-  "RemovalBody first_at",
-  "FanoutGap since",
   "FanoutRow copy",
   "FanoutRow change",
   "FanoutRow steps.0",

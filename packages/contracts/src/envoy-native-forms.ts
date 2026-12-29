@@ -132,10 +132,9 @@ export interface NumberRange {
 }
 
 /** @internal The range of a number field, which TypeScript's engine and the Go generator both
- *  read: 1 to 2^53 − 1 for `uint` and the items of `uints`, 1 to the int64 bound for `time`, and 0
- *  to 2^53 − 1 for `ms`. A field's `zero` cites the part of the contract that lets it hold 0, and
- *  its `uint64` the line that lets a `uint` hold any uint64. Undefined for a field of no number
- *  kind. */
+ *  read: 1 to 2^53 − 1 for `uint`, `ms` and the items of `uints`, and 1 to the int64 bound for
+ *  `time`. A field's `zero` cites the part of the contract that lets it hold 0, and its `uint64`
+ *  the line that lets a `uint` hold any uint64. Undefined for a field of no number kind. */
 export function numberRange(field: FormField): NumberRange | undefined {
   const least = field.zero === undefined ? 1n : 0n;
   switch (field.kind) {
@@ -145,7 +144,7 @@ export function numberRange(field: FormField): NumberRange | undefined {
     case "time":
       return { least, most: INT64_MAX };
     case "ms":
-      return { least: 0n, most: SEQ_MAX };
+      return { least, most: SEQ_MAX };
     default:
       return undefined;
   }
@@ -187,8 +186,8 @@ function takesZero(forms: Forms, field: FormField): boolean {
   switch (field.kind) {
     case "uint":
     case "time":
-      return field.zero !== undefined;
     case "ms":
+      return field.zero !== undefined;
     case "uints":
     case "mentions":
     case "prior_id":
@@ -239,7 +238,7 @@ function readStandings(forms: Forms, name: string): readonly Standing[] {
     return named;
   };
   return fields.map((field) => {
-    if (field.zero !== undefined && (numberRange(field) === undefined || field.kind === "ms"))
+    if (field.zero !== undefined && numberRange(field) === undefined)
       refuse(field, "allows 0 on a kind that has no lower bound to lift");
     if (field.uint64 !== undefined && field.kind !== "uint" && field.kind !== "uints")
       refuse(field, "takes any uint64 on a kind that holds no uint64");

@@ -193,7 +193,7 @@ type CopyBody struct {
 func readCopyBody(r *recordReader) *CopyBody {
 	r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "body"})
 	v := new(CopyBody)
-	v.FirstAt = r.integerWithin("first_at", 0, JSONSequenceMax)
+	v.FirstAt = r.integerWithin("first_at", 1, JSONSequenceMax)
 	v.PublicationDigest = r.digest("publication_digest")
 	v.Publisher = r.word("publisher", copyPublisherWords)
 	v.MentionDedupeKeys = r.mentions("mention_dedupe_keys", 16384)
@@ -237,7 +237,7 @@ type RemovalBody struct {
 func readRemovalBody(r *recordReader) *RemovalBody {
 	r.keys([]string{"first_at", "origin_project"})
 	v := new(RemovalBody)
-	v.FirstAt = r.integerWithin("first_at", 0, JSONSequenceMax)
+	v.FirstAt = r.integerWithin("first_at", 1, JSONSequenceMax)
 	v.OriginProject = r.matching("origin_project", projectKeyPattern.MatchString, "a project key")
 	return v
 }
@@ -284,7 +284,7 @@ func readFanoutGap(r *recordReader) *FanoutGap {
 		}
 		v.LastLostLogSeq = r.uintText("last_lost_log_seq", 1, JSONSequenceMax)
 	}
-	v.Since = r.integerWithin("since", 0, JSONSequenceMax)
+	v.Since = r.integerWithin("since", 1, JSONSequenceMax)
 	return v
 }
 

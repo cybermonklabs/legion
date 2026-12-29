@@ -28,7 +28,7 @@ const flag = { name: "flag", go: "Flag", kind: "true", optional: true, doc: "d" 
 test("a table that presence and zero values would read apart is refused", () => {
   for (const [fields, why] of [
     [
-      [{ name: "since", go: "Since", kind: "ms", optional: true, doc: "d" }],
+      [{ name: "since", go: "Since", kind: "ms", zero: "x", optional: true, doc: "d" }],
       "takes its zero value",
     ],
     [[{ ...count, zero: "x", optional: true }], "takes its zero value"],
@@ -43,7 +43,7 @@ test("a table that presence and zero values would read apart is refused", () => 
     ],
     [[{ ...flag, unless: "later" }, count], "does not stand before it"],
     [[flag, { ...count, when: "flag" }], "stands by flag, which is no uint"],
-    [[{ name: "at", go: "At", kind: "ms", zero: "x", doc: "d" }], "no lower bound"],
+    [[{ name: "id", go: "ID", kind: "store", zero: "x", doc: "d" }], "no lower bound"],
     [
       [{ name: "id", go: "ID", kind: "store", uint64: "x", doc: "d" }],
       "takes any uint64 on a kind that holds no uint64",

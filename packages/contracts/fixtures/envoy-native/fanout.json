@@ -353,6 +353,14 @@
       },
       {
         "kind": "message",
+        "text": "{\"first_at\":0,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+      },
+      {
+        "kind": "project_removed",
+        "text": "{\"first_at\":0,\"origin_project\":\"ACME\"}"
+      },
+      {
+        "kind": "message",
         "text": "{\"first_at\":1798500000000,\"origin_project\":\"ACME\"}"
       },
       {
@@ -535,6 +543,7 @@
       ],
       "refused": [
         "{}",
+        "{\"reason\":\"stood_still\",\"since\":0}",
         "{\"reason\":\"\",\"since\":1}",
         "{\"reason\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"since\":1}",
         "{\"reason\":\"Stood_still\",\"since\":1}",
