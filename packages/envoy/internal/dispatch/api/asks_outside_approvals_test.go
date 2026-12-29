@@ -231,7 +231,7 @@ func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *te
 			if edited.Payload.Quiet {
 				t.Errorf("the ask.edited of the second request is quiet, so nobody is told of its new summary")
 			}
-			told, err := outbox.SelectWriteDestinations(t.Context(), outbox.Deps{Store: rig.database}, []int64{edited.ID})
+			told, err := outbox.SelectWriteDestinations(t.Context(), t.Context, outbox.Deps{Store: rig.database}, []int64{edited.ID})
 			if err != nil {
 				t.Fatalf("read whom the ask.edited goes to: %v", err)
 			}
