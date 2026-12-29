@@ -23,8 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -37,13 +36,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 type fakeListener struct {
@@ -74,7 +73,7 @@ type unsubscribeCall struct {
 func listenerTopicsMatching(topics []string, subject string) []string {
 	matched := []string{}
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) }) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) }) {
 			matched = append(matched, topic)
 		}
 	}
@@ -1866,8 +1865,8 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	}
 
 	uri := testnats.URL(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	client := bustest.Client(t, uri)
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	client := envoybustest.TestClient(t, uri)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -1890,13 +1889,13 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
-		info, err := js.StreamInfo(bus.Stream)
+		info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
 			t.Fatalf("read the stream: %v", err)
 		}
 		var items []contracts.Envelope
 		for seq := info.State.FirstSeq; seq != 0 && seq <= info.State.LastSeq; seq++ {
-			message, err := js.GetMsg(bus.Stream, seq)
+			message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 			if err != nil {
 				t.Fatalf("read message %d: %v", seq, err)
 			}

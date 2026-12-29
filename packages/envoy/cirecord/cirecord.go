@@ -44,6 +44,10 @@ type (
 )
 
 // Retirement is how Writer.RetireVerify retired a head's verify request.
+type Decision = cistore.Decision
+
+type HeldRecord = cistore.HeldRecord
+
 type Retirement = cistore.Retirement
 
 const (

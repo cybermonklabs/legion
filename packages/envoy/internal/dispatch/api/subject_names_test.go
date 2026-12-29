@@ -10,8 +10,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,12 +81,12 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publisher, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
-	testcleanup.Add(t, func() { bustest.Close(t, publisher) })
+	testcleanup.Add(t, func() { envoybustest.Close(t, publisher) })
 	listener := stoppedAndLive(t)
 	handler, database, _ := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.url, agentPublisher: publisher})
 
@@ -104,18 +103,18 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	subject := contracts.LegacyAgentSubject("ghost")
-	info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
 	if held := info.State.Subjects[subject]; held != 1 {
 		t.Fatalf("the stream holds %d copies on %s, want the one queued copy", held, subject)
 	}
-	stored, err := js.GetLastMsg(bus.Stream, subject)
+	stored, err := js.GetLastMsg(testnatsstream.NotificationsStream, subject)
 	if err != nil {
 		t.Fatalf("read the queued copy: %v", err)
 	}
-	want := bus.ForwardMsgID(contracts.AgentSendDedupeKey("ghost", message.ID+":steer"), subject)
+	want := envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey("ghost", message.ID+":steer"), subject)
 	if got := stored.Header.Get(natsgo.MsgIdHdr); got != want {
 		t.Errorf("the queued copy is stored under %q, want %q, the id the listener's send route gives the same send", got, want)
 	}
