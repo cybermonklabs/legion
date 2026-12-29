@@ -75,8 +75,9 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
     return <div className={rowLineClass}>{summary}</div>;
   }
   return (
-    <a className={rowLinkClass} href={page}>
+    <a className={rowLinkClass} href={page} rel="noopener noreferrer" target="_blank">
       {summary}
+      <span className="sr-only">(opens in a new tab)</span>
     </a>
   );
 }
