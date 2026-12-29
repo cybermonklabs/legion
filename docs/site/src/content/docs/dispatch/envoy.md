@@ -1224,7 +1224,8 @@ What the daemon does depends on the original message:
   tree was admitted again, and until its design step is registered again, the daemon no longer holds
   what may have replaced a decision: every request for changes, every answer and every approval that
   was kept as a decision comes back, and the catch-up tells the architect to read each. The approval
-  that the admission keeps does not come back then: it stands already.
+  that the admission keeps does not come back then: it stands already. An approval of a step that was
+  not registered at the admission comes back, since the admission did not decide on it.
 - **Another message of its own,** whose key begins `legion-outbox:`, `legion-answer:` or
   `legion-update-ask:`: an outbox notice to the controller, an answer, an update ask, or an
   architect's notice whose key is past those 7 days. The daemon ends nothing and writes one warning,

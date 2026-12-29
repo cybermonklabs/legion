@@ -407,9 +407,18 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
   The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
   The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.
-  The first one owes the decisions of a catch-up again only where that catch-up had told them (`record.KeptToldSource`), as only then the daemon forgot them for it.
-  A catch-up whose answer was lost has told nothing: what it named is still owed, or another message told it.
+  The first one owes again only what the daemon forgot for that catch-up, which its settlement records (`record.KeptForgottenSource`).
+  That a catch-up told a decision does not say so: the issue can move to another tree while the catch-up is on its way, and then a message of that tree tells the decision.
+  What the daemon did not forget for it is still owed, or another message told it.
+  A mark written with a new told mark says that this record is kept (`record.MarkKeptTold`).
+  Without it an older daemon told the catch-up, or a rollback came in between and its way back deleted the mark.
+  Then all that the catch-up told is owed again, with a warning in the log.
+  A kept approval can outlast the run of the tree that was told it.
+  A settlement of an earlier run forgets it only while its own row claims it.
+  An admission decides on the approval of each step that has a gate, and marks that it did (`admit.KeepStaleApproval`).
+  Without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
   At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
+  A late report of the listener about it queues no copy either.
   An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
