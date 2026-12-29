@@ -542,7 +542,8 @@ If a different row holds focus, it keeps focus.
   The view reads it again on each replay that follows, so it shows as soon as the session answers.
   A turn shows up to 16 pictures.
   If a turn has more, or has a picture the session cannot send, the turn shows how many pictures it does not show.
-  A subagent's page does not show its pictures yet.
+  A subagent's page shows its pictures too, read through the session that started the subagent.
+  If that session does not answer, the picture says that it cannot be shown; while the subagent can still be opened, go back and open it again to try once more.
 - The live views you open stay open behind you. The one you are looking at is live; the one you
   left stays live for 30 seconds, in case you come straight back; the rest sleep, holding nothing
   — no connection to the session, and no conversation drawn. Each keeps the text you have not sent
