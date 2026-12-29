@@ -279,10 +279,6 @@ func TestBiomeFormat(t *testing.T) {
 		if err := os.WriteFile(outside, []byte(fmt.Sprintf(`{"marker":%q}`, marker)+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		testrepo.Git(t, dir, "rm", "-q", "--cached", "--", "biome.json")
-		if err := os.Remove(filepath.Join(dir, "biome.json")); err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
 		if err := os.Symlink(outside, filepath.Join(dir, "biome.json")); err != nil {
 			t.Fatal(err)
 		}
