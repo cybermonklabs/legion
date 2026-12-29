@@ -180,6 +180,8 @@ With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is bel
 The issues that the query names by key stay first, in their order, and the reranker orders the rest.
 An issue still stands above its own documents.
 The search statement itself gives the reranker its input (each hit's kind, owner and document name, and the first 600 characters of its text), so the step reads nothing of its own.
+For a query of 6 words or more, it also sends after that text the passage that the search shows for the hit, without its highlight marks, so that the reranker can see a match beyond those characters.
+An issue's passage there is its matching document's where it has one, as on the page.
 An issue's text there is its indexed text, or its title alone while a write of the issue still waits in `search_items_queue`, because the indexed text can then be older than the issue.
 A comment's text there is the text its reader may see, as in the snippet.
 A document's or an issue's text there leaves out the `needs` and `issue` values of a plan task for every reader, because they can name an issue that the reader may not open.

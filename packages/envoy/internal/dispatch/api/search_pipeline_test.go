@@ -31,10 +31,11 @@ var searchPipelineChanges = map[string]func(*searchPipelineInputs){
 	"KeepWarmIdentity": func(inputs *searchPipelineInputs) {
 		inputs.KeepWarmIdentity = "azure:example.services.ai.azure.com/embed-v-4-0"
 	},
-	"RerankerIdentity":   func(inputs *searchPipelineInputs) { inputs.RerankerIdentity = "reverse" },
-	"RerankerTimeout":    func(inputs *searchPipelineInputs) { inputs.RerankerTimeout = time.Second },
-	"RerankerDepth":      func(inputs *searchPipelineInputs) { inputs.RerankerDepth = searchRerankDepth },
-	"RerankerCharacters": func(inputs *searchPipelineInputs) { inputs.RerankerCharacters = searchRerankCharacters },
+	"RerankerIdentity":     func(inputs *searchPipelineInputs) { inputs.RerankerIdentity = "reverse" },
+	"RerankerTimeout":      func(inputs *searchPipelineInputs) { inputs.RerankerTimeout = time.Second },
+	"RerankerDepth":        func(inputs *searchPipelineInputs) { inputs.RerankerDepth = searchRerankDepth },
+	"RerankerCharacters":   func(inputs *searchPipelineInputs) { inputs.RerankerCharacters = searchRerankCharacters },
+	"RerankerPassageWords": func(inputs *searchPipelineInputs) { inputs.RerankerPassageWords = searchRerankPassageWords },
 }
 
 func TestEachPipelineInputChangesTheVersion(t *testing.T) {

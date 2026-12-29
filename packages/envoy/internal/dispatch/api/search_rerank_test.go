@@ -415,6 +415,76 @@ func TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage(t *testing.T) {
 	}
 }
 
+func TestSearchRerankerReadsTheMatchedPassageOfALongQuery(t *testing.T) {
+	t.Parallel()
+	const marker = "\nMatched passage: "
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "PASSAGE", "River survey",
+		strings.Repeat("Survey notes for the river. ", 40)+"\n\nThe heron ledger counts nine grey birds at the lock & weir.")
+	var sent []rerank.Input
+	served.deps.SearchReranking = SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, query string, inputs []rerank.Input) ([]int, error) {
+		sent = slices.Clone(inputs)
+		return reverseRerank(ctx, query, inputs)
+	})}
+	for _, tc := range []struct {
+		query   string
+		passage bool
+	}{
+		{"heron+ledger+counts+nine+grey+birds", true},
+		{"heron+ledger+counts+nine+grey", false},
+	} {
+		sent = nil
+		response := serveSearch(handler, searchAs("/api/v1/search/results?q="+tc.query, "alice", "rerank-route-test"))
+		if response.Code != 200 {
+			t.Fatalf("search returned %d: %s", response.Code, response.Body.String())
+		}
+		if len(sent) != 2 {
+			t.Fatalf("control, %q: the reranker got %+v, want the issue and its spec", tc.query, sent)
+		}
+		for _, input := range sent {
+			head, passage, found := strings.Cut(input.Text, marker)
+			if strings.Contains(head, "grey birds") {
+				t.Fatalf("control: the first characters of the %s already hold the match: %q", input.Kind, head)
+			}
+			if found != tc.passage {
+				t.Errorf("%q: the %s holds a matched passage = %t, want %t: %q", tc.query, input.Kind, found, tc.passage, input.Text)
+			}
+			if found && (!strings.Contains(passage, "grey birds at the lock & weir") || strings.Contains(passage, "<mark>")) {
+				t.Errorf("%q: the %s's passage is not the text search shows without its marks: %q", tc.query, input.Kind, passage)
+			}
+		}
+	}
+}
+
+func TestSearchRerankerReadsAnIssuesPassageFromItsDocument(t *testing.T) {
+	t.Parallel()
+	var sent []rerank.Input
+	ranker := SearchReranking{Timeout: time.Second, Client: rerankForTest(func(ctx context.Context, query string, inputs []rerank.Input) ([]int, error) {
+		sent = slices.Clone(inputs)
+		return reverseRerank(ctx, query, inputs)
+	})}
+	page := searchPage{SearchResponse: displaymodel.SearchResponse{
+		Limit: 2,
+		Results: []displaymodel.SearchResult{
+			{Kind: "issue", ID: "OWN-1", Snippet: "River survey"},
+			{Kind: "document", ID: "doc", Owner: model.SearchOwner{Kind: "issue", Key: "OWN-1"}, Snippet: "nine <mark>grey</mark> birds"},
+			{Kind: "comment", ID: "note", Snippet: ""},
+		},
+	}, inputs: []rerank.Input{{Kind: "issue", Text: "a"}, {Kind: "document", Text: "b"}, {Kind: "comment", Text: "c"}}, passageIDs: []string{"doc", "", ""}}
+	if err := ranker.finishPage(t.Context(), searchParameters{limit: 2, text: "one two three four five six"}, &page); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a\nMatched passage: nine grey birds", "b\nMatched passage: nine grey birds", "c"}
+	for i, input := range sent {
+		if i >= len(want) || input.Text != want[i] {
+			t.Errorf("input %d is %q, want %q", i, input.Text, want)
+		}
+	}
+	if len(sent) != len(want) {
+		t.Errorf("the reranker got %d inputs, want %d", len(sent), len(want))
+	}
+}
+
 // The caller's own deadline, ending while the reranker runs, keeps the hits already read in their
 // fused order and records the rerank as timed out, as the reranker's own timeout does. A caller
 // that went away still ends the search, and the rerank is recorded as canceled. Control: with

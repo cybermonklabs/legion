@@ -10,16 +10,17 @@ import (
 )
 
 type searchPipelineInputs struct {
-	BuildCommit         string
-	EmbedderIdentity    string
-	EmbeddedTextVersion int
-	HedgeIdentity       string        `json:",omitempty"`
-	KeepWarmInterval    time.Duration `json:",omitempty"`
-	KeepWarmIdentity    string        `json:",omitempty"`
-	RerankerIdentity    string        `json:",omitempty"`
-	RerankerTimeout     time.Duration `json:",omitempty"`
-	RerankerDepth       int           `json:",omitempty"`
-	RerankerCharacters  int           `json:",omitempty"`
+	BuildCommit          string
+	EmbedderIdentity     string
+	EmbeddedTextVersion  int
+	HedgeIdentity        string        `json:",omitempty"`
+	KeepWarmInterval     time.Duration `json:",omitempty"`
+	KeepWarmIdentity     string        `json:",omitempty"`
+	RerankerIdentity     string        `json:",omitempty"`
+	RerankerTimeout      time.Duration `json:",omitempty"`
+	RerankerDepth        int           `json:",omitempty"`
+	RerankerCharacters   int           `json:",omitempty"`
+	RerankerPassageWords int           `json:",omitempty"`
 }
 
 func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
@@ -38,6 +39,7 @@ func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
 		inputs.RerankerTimeout = deps.SearchReranking.Timeout
 		inputs.RerankerDepth = searchRerankDepth
 		inputs.RerankerCharacters = searchRerankCharacters
+		inputs.RerankerPassageWords = searchRerankPassageWords
 	}
 	return inputs
 }

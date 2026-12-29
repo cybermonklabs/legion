@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"html"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -11,9 +13,12 @@ import (
 )
 
 const (
-	searchRerankDepth      = 50
-	searchRerankCharacters = 600
+	searchRerankDepth        = 50
+	searchRerankCharacters   = 600
+	searchRerankPassageWords = 6
 )
+
+var searchMarkRemover = strings.NewReplacer("<mark>", "", "</mark>", "")
 
 const searchRerankUnavailableLine = "dispatch search: reranking gave no order, keeping the fused order"
 
@@ -39,6 +44,29 @@ func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) 
 	p.inputs = append(p.inputs, rerank.Input{Kind: kind, OwnerKey: key, OwnerTitle: title, DocumentName: document, Text: indexed})
 }
 
+func (p *searchPage) addRerankPassages(query string) {
+	if len(strings.Fields(query)) < searchRerankPassageWords {
+		return
+	}
+	documents := make(map[string]string)
+	for _, row := range p.Results {
+		if row.Kind == "document" {
+			documents[row.ID] = row.Snippet
+		}
+	}
+	for i := range p.inputs {
+		snippet := p.Results[i].Snippet
+		if p.Results[i].Kind == "issue" {
+			if passage, found := documents[p.passageIDs[i]]; found {
+				snippet = passage
+			}
+		}
+		if snippet != "" {
+			p.inputs[i].Text += "\nMatched passage: " + html.UnescapeString(searchMarkRemover.Replace(snippet))
+		}
+	}
+}
+
 func skipSearchRerank(ctx context.Context) {
 	searchTraceOf(ctx).start(searchStepRerank).end("skipped")
 }
@@ -54,6 +82,7 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	step := trace.start(searchStepRerank)
 	bound, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
+	page.addRerankPassages(params.text)
 	positions, err := r.Client.Rerank(bound, params.text, page.inputs)
 	outcome := "reranked"
 	ended := ctx.Err()

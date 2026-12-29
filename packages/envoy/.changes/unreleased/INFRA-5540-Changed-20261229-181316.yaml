@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Azure reranker also reads the passage that search shows for a hit when the query has 6 words or more, so that it can see a match beyond the first 600 characters.
+time: 2026-12-29T18:13:16Z
+custom:
+  Issue: INFRA-5540

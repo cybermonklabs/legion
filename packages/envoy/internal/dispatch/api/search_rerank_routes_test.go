@@ -352,13 +352,20 @@ func TestSearchRerankerReceivesNoPlanBindingToAPrivateIssue(t *testing.T) {
 		return reverseRerank(ctx, q, inputs)
 	})}
 	settleServed(t, rig.served)
-	for _, indexed := range []bool{false, true} {
+	for _, search := range []struct {
+		indexed bool
+		query   string
+	}{{false, "orrery"}, {false, "record+the+orrery+ledger+before+assembly"}, {true, "orrery"}, {true, "record+the+orrery+ledger+before+assembly"}} {
+		indexed := search.indexed
 		if indexed {
 			drainSearchItems(t, t.Context(), rig.database)
 		}
 		sent = nil
 		requireTaken(t, "a search by a caller who may not read the producer",
-			rig.send(t, scopedToken, http.MethodGet, "/api/v1/search/results?q=orrery", nil), http.StatusOK)
+			rig.send(t, scopedToken, http.MethodGet, "/api/v1/search/results?q="+search.query, nil), http.StatusOK)
+		if long := search.query != "orrery"; long && !slices.ContainsFunc(sent, func(input rerank.Input) bool { return strings.Contains(input.Text, "\nMatched passage: ") }) {
+			t.Fatalf("control, indexed=%t: no input of the long query holds a matched passage: %+v", indexed, sent)
+		}
 		held := make(map[string]string)
 		for _, input := range sent {
 			held[input.OwnerKey+" "+input.Kind] = input.Text
