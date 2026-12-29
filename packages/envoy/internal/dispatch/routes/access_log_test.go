@@ -6,18 +6,11 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type logBuffer = logtest.Buffer
@@ -154,6 +147,7 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 		t.Errorf("the refused request's line %q names the entry its X-Forwarded-For wrote", lines[0])
 	}
 }
+<<<<<<< 713ee9de1cd44c3aa99be72aa0a9fcb79ad741dc
 
 // TestEveryLineTheRouterWritesIsCharged is the inventory of the places that write an access-log
 // line behind routes.New: an API route of the table, the document socket's upgrade, the live
@@ -259,3 +253,5 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 		})
 	}
 }
+=======
+>>>>>>> c56378f0f8c7d0ab31786a63bec156b3e86c3c7d

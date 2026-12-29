@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -16,8 +15,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+<<<<<<< 713ee9de1cd44c3aa99be72aa0a9fcb79ad741dc
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/logtest"
+=======
+>>>>>>> c56378f0f8c7d0ab31786a63bec156b3e86c3c7d
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -313,6 +315,7 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 		t.Fatalf("after the charges the counter reads\n%s\nwant\n%s", text, want)
 	}
 }
+<<<<<<< 713ee9de1cd44c3aa99be72aa0a9fcb79ad741dc
 
 // Each request's time is charged to its caller in order: a signed-in person by the login, a
 // session by its id whichever credential named or proved it, a personal or Kubernetes
@@ -540,3 +543,5 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 		})
 	}
 }
+=======
+>>>>>>> c56378f0f8c7d0ab31786a63bec156b3e86c3c7d
