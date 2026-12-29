@@ -545,6 +545,9 @@ func (a v1Answer) requireGoneTakeable(t *testing.T, what, want string) {
 type v1Reader struct {
 	base   *dispatchProcess
 	added  v1Added
+
+	// baseIsHead says that a control runs a build of the head on both sides.
+	baseIsHead bool
 	client *http.Client
 	login  string
 	agents atomic.Int64
@@ -577,14 +580,14 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	answer := r.readWhole(t, p, read)
 	r.added.mu.Lock()
 	defer r.added.mu.Unlock()
-	if p != r.base {
+	if p != r.base || r.baseIsHead {
 		r.added.read++
 	}
 	for at, member := range v1AddedMembers {
 		found := len(member.text.FindAllIndex(answer.body, -1))
 		switch {
 		case found == 0:
-		case p == r.base:
+		case p == r.base && !r.baseIsHead:
 			r.added.wrong[at]++
 			t.Errorf("%s: the base's body holds %s", read.name, member.name)
 		default:
@@ -849,7 +852,7 @@ func startV1PairWithHead(t *testing.T, databaseURL, headServer, baseServer strin
 	pair.head.waitHealthy(t)
 	options.Binary = baseServer
 	pair.base = startDispatchProcessWith(t, databaseURL, options)
-	pair.reader.base = pair.base
+	pair.reader.base, pair.reader.baseIsHead = pair.base, baseServer != os.Getenv(v1CompareBaseServerEnv)
 	t.Cleanup(func() { pair.reader.reportAdded(t) })
 	t.Cleanup(func() {
 		if t.Failed() {
