@@ -1825,7 +1825,7 @@ func requireIndexSetInTheCatalog(t *testing.T, ctx context.Context, pool *store.
 		}
 		standing[name] = requiredGraphIndex{
 			name: name, table: table, unique: unique,
-			keys: normaliseKeys(keys[1]), predicate: normalise(strings.ReplaceAll(predicate, "::text", "")),
+			keys: normaliseKeys(strings.ReplaceAll(keys[1], "::text", "")), predicate: normalise(strings.ReplaceAll(predicate, "::text", "")),
 		}
 		if table == "graph_nodes" && primary {
 			nodesPrimaryKey = normaliseKeys(keys[1])
