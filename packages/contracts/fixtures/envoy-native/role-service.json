@@ -307,7 +307,8 @@
       "name": "a second kept attempt, under another id than its envelope's dedupe key",
       "codec": "send_request",
       "body": {
-        "publication_id": "outbox-7:notifications.envoy.kept.INFRA.controller:attempt:2",
+        "publication_id": "outbox-7:notifications.envoy.kept.role.INFRA.controller:attempt:2",
+        "attempt": 2,
         "role": "controller",
         "project": "INFRA",
         "projects": ["INFRA"],
@@ -335,6 +336,28 @@
               "binding_generation": 0,
               "on_behalf_of": "dispatch:dispatch-a"
             }
+          }
+        }
+      }
+    },
+    {
+      "name": "a second kept attempt that states no attempt",
+      "codec": "send_request",
+      "body": {
+        "publication_id": "outbox-7:notifications.envoy.kept.role.INFRA.controller:attempt:2",
+        "role": "controller",
+        "project": "INFRA",
+        "projects": ["INFRA"],
+        "envelope": "{\"event_id\":\"event-a\",\"source\":\"dispatch\",\"source_event_id\":\"source-a\",\"topic\":\"notifications.role.INFRA.controller\",\"dedupe_key\":\"outbox-7\",\"issued_at\":1,\"payload_summary\":\"a <b> & c\",\"trace_id\":\"trace-a\"}",
+        "delivery_mode": "ordinary",
+        "authority": {
+          "scope": {
+            "scope": "all",
+            "read_only": false,
+            "approve_only": false,
+            "projects": [],
+            "binding_generation": 0,
+            "on_behalf_of": "dispatch:dispatch-a"
           }
         }
       }
@@ -1204,6 +1227,46 @@
         "delivery_mode": "now"
       },
       "refusal": "delivery_mode \"now\" is none of"
+    },
+    {
+      "name": "a send that states its first attempt",
+      "from": "a second kept attempt, under another id than its envelope's dedupe key",
+      "set": {
+        "attempt": 1
+      },
+      "refusal": "attempt is not a whole number from 2 to 9007199254740991"
+    },
+    {
+      "name": "a send with a part of an attempt",
+      "from": "a second kept attempt, under another id than its envelope's dedupe key",
+      "set": {
+        "attempt": 2.5
+      },
+      "refusal": "attempt is not a whole number from 2 to 9007199254740991"
+    },
+    {
+      "name": "a send with an inexact attempt",
+      "from": "a second kept attempt, under another id than its envelope's dedupe key",
+      "set": {
+        "attempt": 9007199254740992
+      },
+      "refusal": "attempt is not a whole number from 2 to 9007199254740991"
+    },
+    {
+      "name": "a send with its attempt as text",
+      "from": "a second kept attempt, under another id than its envelope's dedupe key",
+      "set": {
+        "attempt": "2"
+      },
+      "refusal": "attempt is not a whole number from 2 to 9007199254740991"
+    },
+    {
+      "name": "a send with a null attempt",
+      "from": "a second kept attempt, under another id than its envelope's dedupe key",
+      "set": {
+        "attempt": null
+      },
+      "refusal": "attempt is not a whole number from 2 to 9007199254740991"
     },
     {
       "name": "a send with no authority in its authority",

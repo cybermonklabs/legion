@@ -14,6 +14,7 @@ const (
 	RoleServiceTextMaxBytes    = 4096
 	RoleAuthorityMaxBytes      = 16384
 	RoleUnavailableRetryMS     = 1000
+	RoleAttemptMin             = 2
 )
 
 // RolePassWait is how long the role service waits for a listener's answer to a send: the listener's

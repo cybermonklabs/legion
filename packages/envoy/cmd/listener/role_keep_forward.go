@@ -21,7 +21,7 @@ func callersForwardKey(item contracts.Envelope) string {
 func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, handed roleForward, forward contracts.Envelope) (duplicate bool, err error) {
 	subject := contracts.LegacyAgentSubject(handed.sessionID)
 	keep := stored.Keep
-	keep.Keyed, keep.Since = false, keptCopyStart(stored)
+	keep.Keyed, keep.Attempt, keep.Since = false, 0, keptCopyStart(stored)
 	keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
 	send := func(msgID string) (bus.StoredAck, error) {
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, handed.item)

@@ -159,7 +159,9 @@ func TestTheHandOverCarriesTheSendAndItsVerifiedCaller(t *testing.T) {
 	direct := sendOf(t, "publish.direct", scope, map[string]any{"payload": "a <b> & \n second line"})
 	direct.DeliveryMode = native.RoleDeliveryConnectedOnly
 	again := sendOf(t, "publish.kept", ofDispatch, map[string]any{"source": "dispatch", "source_session": nil})
-	again.PublicationID = bus.KeptAttemptMsgID("publish.kept", "INFRA.reviewer", 2)
+	again.PublicationID, again.Attempt = bus.RolePublicationID("publish.kept", "INFRA.reviewer", 2), 2
+	unstated := again
+	unstated.Attempt = 0
 	for _, row := range []struct {
 		name    string
 		caller  *caller
@@ -170,10 +172,11 @@ func TestTheHandOverCarriesTheSendAndItsVerifiedCaller(t *testing.T) {
 		{"listener for a session", newCaller(t, url, native.RoleCallerListener, "listener-a", contextID), fromListener, delegated},
 		{"daemon", newCaller(t, url, native.RoleCallerDaemon, "infra", ""), sendOf(t, "legion-outbox:1", ofDaemon, nil), native.VerifiedDelegatedCaller{Kind: native.RoleCallerDaemon, Identity: "infra", Scope: ofDaemon}},
 		{"Dispatch's second attempt", newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", ""), again, native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a", Scope: ofDispatch}},
+		{"Dispatch's second attempt that states none", newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", ""), unstated, native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a", Scope: ofDispatch}},
 	} {
 		require.Equal(t, native.RoleSendOutcomeDelivered, row.caller.send(t, row.request).Outcome, row.name)
 		require.Equal(t, native.RolePassRequest{
-			PublicationID: row.request.PublicationID, Envelope: row.request.Envelope, DeliveryMode: row.request.DeliveryMode, Caller: row.want,
+			PublicationID: row.request.PublicationID, Attempt: row.request.Attempt, Envelope: row.request.Envelope, DeliveryMode: row.request.DeliveryMode, Caller: row.want,
 		}, testwait.Receive(t, "the hand-over", listener.passes), row.name)
 	}
 }
@@ -196,7 +199,7 @@ func TestASendThatIsNotItsCallersOwnReachesNoListener(t *testing.T) {
 	otherRole := sendOf(t, "other-role", scope, nil)
 	otherRole.Role = "implementer"
 	attempt := sendOf(t, "publish.kept", scope, nil)
-	attempt.PublicationID = bus.KeptAttemptMsgID("publish.kept", "INFRA.reviewer", 2)
+	attempt.PublicationID, attempt.Attempt = bus.RolePublicationID("publish.kept", "INFRA.reviewer", 2), 2
 	for _, row := range []struct {
 		name         string
 		caller       *caller
@@ -215,7 +218,7 @@ func TestASendThatIsNotItsCallersOwnReachesNoListener(t *testing.T) {
 		{"service that no row names", newCaller(t, url, native.RoleCallerDaemon, "docs", ""), sendOf(t, "unlisted", behind("daemon:docs", scope), nil), "", native.RoleSendRefusalForbiddenCaller},
 		{"topic of another role", session, otherRole, "400", ""},
 		{"topic of no role", session, sendOf(t, "team-topic", scope, map[string]any{"topic": "notifications.team.a"}), "400", ""},
-		{"id that is not the envelope's key", session, attempt, "400", ""},
+		{"attempt that only Dispatch may state", session, attempt, "400", ""},
 		{"another session as the source", session, sendOf(t, "source-session", scope, map[string]any{"source_session": "ses_other"}), "", native.RoleSendRefusalSenderMismatch},
 		{"scope that may only read", reader, sendOf(t, "read-only", readOnly, nil), "", native.RoleSendRefusalForbiddenCaller},
 		{"listener for nobody", newCaller(t, url, native.RoleCallerListener, "listener-a", contextID), alone, "", native.RoleSendRefusalForbiddenCaller},
@@ -350,7 +353,7 @@ func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing
 	contextID, err := native.ListenerContextID("listener-a", ceiling)
 	require.NoError(t, err)
 	attempt := sendOf(t, "publish.kept", ceiling, map[string]any{"source": "dispatch", "source_session": nil})
-	attempt.PublicationID = bus.KeptAttemptMsgID("publish.kept", "INFRA.reviewer", 2)
+	attempt.PublicationID, attempt.Attempt = bus.RolePublicationID("publish.kept", "INFRA.reviewer", 2), 2
 	speaker := newCaller(t, url, native.RoleCallerListener, "listener-a", contextID)
 	for _, row := range []struct {
 		name    string
@@ -430,22 +433,27 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 	t.Parallel()
 	const key, role = "publish.post-1", "INFRA.reviewer"
 	kinds := []string{native.RoleCallerSession, native.RoleCallerDaemon, native.RoleCallerDispatch, native.RoleCallerOperator}
-	second := bus.KeptAttemptMsgID(key, role, 2)
-	first := strings.TrimSuffix(second, "2")
+	second := bus.RolePublicationID(key, role, 2)
+	numberless := strings.TrimSuffix(second, "2")
 	for _, row := range []struct {
 		name, id string
+		attempt  int
 		takes    []string
 	}{
-		{"the dedupe key", key, kinds},
-		{"attempt 2", second, []string{native.RoleCallerDispatch}},
-		{"attempt 3", bus.KeptAttemptMsgID(key, role, 3), []string{native.RoleCallerDispatch}},
-		{"attempt 1 in that form", first + "1", nil},
-		{"attempt 1 as it is stored", bus.KeptAttemptMsgID(key, role, 1), nil},
-		{"attempt 02", first + "02", nil},
-		{"attempt +2", first + "+2", nil},
-		{"another role's attempt", bus.KeptAttemptMsgID(key, "INFRA.implementer", 2), nil},
-		{"another key's attempt", bus.KeptAttemptMsgID("publish.post-2", role, 2), nil},
-		{"another key", "publish.post-2", nil},
+		{"the dedupe key", key, 0, kinds},
+		{"attempt 2", second, 2, []string{native.RoleCallerDispatch}},
+		{"attempt 3", bus.RolePublicationID(key, role, 3), 3, []string{native.RoleCallerDispatch}},
+		{"attempt 2 that is not stated", second, 0, []string{native.RoleCallerDispatch}},
+		{"attempt 2 stated as attempt 3", second, 3, nil},
+		{"the dedupe key stated as attempt 2", key, 2, nil},
+		{"attempt 1 in that form", numberless + "1", 0, nil},
+		{"attempt 02", numberless + "02", 2, nil},
+		{"attempt 02 that is not stated", numberless + "02", 0, nil},
+		{"attempt +2", numberless + "+2", 2, nil},
+		{"attempt +2 that is not stated", numberless + "+2", 0, nil},
+		{"another role's attempt", bus.RolePublicationID(key, "INFRA.implementer", 2), 2, nil},
+		{"another key's attempt", bus.RolePublicationID("publish.post-2", role, 2), 2, nil},
+		{"another key", "publish.post-2", 0, nil},
 	} {
 		for _, kind := range kinds {
 			source := "agent"
@@ -453,7 +461,7 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 				source = "dispatch"
 			}
 			request := sendOf(t, key, everyProject(), map[string]any{"source": source, "source_session": nil})
-			request.PublicationID = row.id
+			request.PublicationID, request.Attempt = row.id, row.attempt
 			stated, err := listenerwire.DecodeEnvelope(request.Envelope)
 			require.NoError(t, err)
 			refusal := checkMessage(kind, request, stated)
@@ -560,11 +568,11 @@ func faultyFrom(t *testing.T) []faulty {
 	scope := named("INFRA")
 	otherRole, attempt := sendOf(t, "other-role", scope, nil), sendOf(t, "publish.kept", scope, nil)
 	otherRole.Role = "implementer"
-	attempt.PublicationID = bus.KeptAttemptMsgID("publish.kept", "INFRA.reviewer", 2)
+	attempt.PublicationID, attempt.Attempt = bus.RolePublicationID("publish.kept", "INFRA.reviewer", 2), 2
 	return []faulty{
 		{"topic of another role", otherRole, "400", ""},
 		{"topic of no role", sendOf(t, "team-topic", scope, map[string]any{"topic": "notifications.team.a"}), "400", ""},
-		{"id that is not the envelope's key", attempt, "400", ""},
+		{"attempt that only Dispatch may state", attempt, "400", ""},
 		{"source of another publisher", sendOf(t, "source-github", scope, map[string]any{"source": "github"}), "403", ""},
 		{"another session as the source", sendOf(t, "source-session", scope, map[string]any{"source_session": "ses_other"}), "", native.RoleSendRefusalSenderMismatch},
 		{"scope that the subject does not prove", sendOf(t, "forged-scope", named("INFRA", "SECRET"), nil), "", native.RoleSendRefusalForbiddenCaller},

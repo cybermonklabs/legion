@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
@@ -384,6 +386,61 @@ func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 	}
 }
 
+func TestASecondAttemptAtThePayloadLimitIsStoredWithoutLosingItsOrigin(t *testing.T) {
+	t.Parallel()
+	rig := newSizeRig(t)
+	const role = "keep-attempt-capacity"
+	const topic = contracts.RoleTopicPrefix + role
+	const origin = contracts.RoleTopicPrefix + "ACME." + role
+	subject := KeptRoleSubject(role)
+	item := sizeEnvelope(topic, "p")
+	msgID := KeptAttemptMsgID(item.DedupeKey, role, 2)
+	header := nats.Header{nats.MsgIdHdr: {msgID}, nats.ExpectedStreamHdr: {Stream}, native.HeaderOriginSubject: {origin}}
+	headerBytes := MessageBytes(&nats.Msg{Header: header})
+	fixed := encodedSize(t, item) - 1
+	item.Payload = strings.Repeat("p", rig.maxPayload-headerBytes-fixed)
+	data := mustEncode(t, item)
+	if size := len(data) + headerBytes; size != rig.maxPayload {
+		t.Fatalf("the sized copy takes %d bytes, want the server's max payload of %d", size, rig.maxPayload)
+	}
+	sender := rig.client.WindowUntil(nil)
+	keep := ForwardKeep(origin, Keep{Attempt: 2})
+	if err := <-sender.PublishStoredAsync(subject, item, msgID, keep); err != nil {
+		t.Fatalf("store the second attempt at the payload limit: %v", err)
+	}
+	stored, err := rig.client.LastStoredMessage(testnats.Context(t), subject)
+	if err != nil {
+		t.Fatalf("read the stored second attempt: %v", err)
+	}
+	if stored.MsgID != msgID || !bytes.Equal(stored.Data, data) {
+		t.Fatalf("the stream holds %d bytes under %q, want the full %d-byte envelope under %q", len(stored.Data), stored.MsgID, len(data), msgID)
+	}
+	header, err = nats.DecodeHeadersMsg(stored.HeaderBlock)
+	if err != nil {
+		t.Fatalf("read the stored second attempt's headers: %v", err)
+	}
+	if got := header.Get(KeptAttemptHeader); got != "" {
+		t.Errorf("the copy at the payload limit carries attempt header %q, want its attempt recovered from its stored id", got)
+	}
+	if got := header.Get(native.HeaderOriginSubject); got != origin || stored.Keep.Origin != origin {
+		t.Errorf("the stored origin is %q and reads back as %q, want %q", got, stored.Keep.Origin, origin)
+	}
+	if size := MessageBytes(&nats.Msg{Data: stored.Data, Header: header}); size != rig.maxPayload {
+		t.Errorf("the stored copy takes %d bytes, want the max payload of %d to the byte", size, rig.maxPayload)
+	}
+	if got := KeptCopyAttempt(stored, item.DedupeKey, role); got != 2 {
+		t.Errorf("the stored copy reads back as attempt %d, want 2", got)
+	}
+	opaque := strings.Repeat("x", len(msgID))
+	if err := <-sender.PublishStoredAsync(subject, item, opaque, keep); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a second attempt at the payload limit under an id that names no attempt: %v, want ErrTooLarge", err)
+	}
+	item.Payload += "p"
+	if err := <-sender.PublishStoredAsync(subject, item, msgID, keep); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("one byte past the payload limit without the attempt header: %v, want ErrTooLarge", err)
+	}
+}
+
 func mustEncode(t *testing.T, item contracts.Envelope) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(item)
@@ -445,7 +502,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		}, refusedFor(ErrWindowEndedBeforePublish), nil},
 		{"a publish window's send", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
 			lastWindow = freshWindow()
-			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, Keep{})
 		}, sent, pinned},
 		{"a publish window's request", "its deadline live", core, windowHeader(forwardID), func(payload string) error {
 			lastWindow = freshWindow()
@@ -498,7 +555,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		send func(payload string) error
 	}{
 		{"a publish window's send", func(payload string) error {
-			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, Keep{})
 		}},
 		{"a publish window's request", func(payload string) error {
 			return <-spentWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})

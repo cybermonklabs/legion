@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -62,7 +63,7 @@ var ErrWindowDeadline = errors.New("the window's deadline has passed")
 // Sender sends envelopes without waiting for NATS's answers (Client.WindowUntil).
 type Sender interface {
 	PublishAsync(item contracts.Envelope) <-chan error
-	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
+	PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep Keep) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
 }
@@ -116,11 +117,11 @@ type RequestOptions struct {
 // (internal/dispatch/outbox's sendChains). Then come a send's own refusals, each before the wait
 // for a connection: a Request with no message id, a subject NATS does not take, a topic the stream
 // does not capture (PublishAsync, PublishStoredAsync), and last a message past the server's max
-// payload, headers included (Client.checkSend). Its first send waits for a connection no later
-// than the deadline, and every send checks it again once pinned, the last act before the write; a
-// send that finds it passed at any of these answers ErrWindowDeadline, in the channel when the send
-// returns, and sends nothing. A nil deadline is none. A Probe sends no envelope and does not check
-// it.
+// payload, headers included (Client.fitForward, and Client.checkSend for a Request). Its first send
+// waits for a connection no later than the deadline, and every send checks it again once pinned, the
+// last act before the write; a send that finds it passed at any of these answers ErrWindowDeadline,
+// in the channel when the send returns, and sends nothing. A nil deadline is none. A Probe sends no
+// envelope and does not check it.
 func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return &window{client: c, deadline: deadline}
 }
@@ -144,11 +145,11 @@ type window struct {
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
 // repeated sends under a non-empty id on the same topic store one copy (StoredMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return outcomeOf(w.send(item.Topic, item, StoredMsgID(item)))
+	return outcomeOf(w.send(item.Topic, item, StoredMsgID(item), Keep{}))
 }
 
-func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return outcomeOf(w.send(subject, item, msgID))
+func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep Keep) <-chan error {
+	return outcomeOf(w.send(subject, item, msgID, keep))
 }
 
 func outcomeOf(answer func() error, err error) <-chan error {
@@ -161,7 +162,7 @@ func outcomeOf(answer func() error, err error) <-chan error {
 	return outcome
 }
 
-func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
+func (w *window) send(subject string, item contracts.Envelope, msgID string, keep Keep) (func() error, error) {
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
@@ -175,8 +176,10 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err != nil {
 		return nil, err
 	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
-	if err := w.client.checkSend(msg); err != nil {
+	header := windowHeader(msgID)
+	maps.Copy(header, keep.header())
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
+	if err := w.client.fitForward(msg, item, keep.OriginDropped); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
