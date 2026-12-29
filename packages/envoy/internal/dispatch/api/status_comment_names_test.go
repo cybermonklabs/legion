@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -406,6 +407,76 @@ func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
 				}
 				if login != brokerTestPerson && (strings.Contains(call.Text, hidden) || strings.Contains(call.Text, "icebox")) {
 					t.Errorf("the model got words the person asking may not see: %s", call.Text)
+				}
+			}
+		})
+	}
+}
+
+func TestAStoppedDefineReadsAStatusCommentForItsProjectAlone(t *testing.T) {
+	t.Parallel()
+	stand := modeltest.New(t, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
+	rig := newPrivateProjectRig(t, testServerOptions{
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	const publicProject = "PUBL"
+	requireTaken(t, "create the other public project",
+		rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": publicProject, "name": publicProject}), http.StatusCreated)
+	parent := rig.issue(t, brokerTestProject, "Parent of the change", nil)
+	public := rig.issue(t, publicProject, "Public issue of the change", nil)
+	private := rig.issue(t, privateTestProject, "Private issue of the change", nil)
+	const intro = "Dispatch changed the issues below.\n\n"
+	publicMove := "- " + public + " moved from `backlog` to `todo`"
+	body := intro + publicMove + "\n- " + private + " moved from `icebox` to `done`"
+	rig.makePrivate(t)
+	hiddenMove := contracts.DispatchStatusCommentHiddenMove
+	for _, member := range []struct{ kind, login, shown string }{
+		{"full", accessFull, intro + publicMove + "\n" + hiddenMove},
+		{"restricted", accessRestricted, intro + hiddenMove + "\n" + hiddenMove},
+	} {
+		t.Run(member.kind, func(t *testing.T) {
+			for _, project := range []string{brokerTestProject, publicProject, privateTestProject} {
+				seedMember(t, rig.database, rig.deps, member.login, member.kind, project)
+			}
+			ask := rig.openAsk(t, parent)
+			seedExec(t, rig.database, "the status comment in the ask's thread",
+				`insert into comments (issue_key, author, body, ask_id, created_at) values ($1, $2::jsonb, $3, $4::uuid, now() - interval '1 minute')`,
+				parent, parentStatusRuleActor, body, ask)
+			token := member.login + "'s token naming " + brokerTestProject
+			answer := liveNamedToken(rig.caller.jkt)
+			answer.Person = member.login
+			rig.broker.Says(token, answer)
+			finished := func(id string) definitionRead {
+				return testwait.Until(t, "the definition to finish", func() (definitionRead, bool) {
+					read := rig.send(t, token, http.MethodGet, "/api/v1/definitions/"+id, nil)
+					requireTaken(t, "read the definition", read, http.StatusOK)
+					defined := decodeBody[definitionRead](t, read)
+					return defined, defined.State != definitionDefining
+				})
+			}
+			before := len(stand.Requests())
+			response := rig.send(t, token, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}})
+			requireTaken(t, "define the ask's words", response, http.StatusCreated)
+			id := decodeBody[definitionRead](t, response).ID
+			finished(id)
+			testwait.Returns(t, "the first run to end", rig.served.detached.Wait)
+			seedExec(t, rig.database, "the first run stopped before its model answered", `
+				update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval,
+					finished_at = null, definitions = '[]' where id = $1::uuid`,
+				id, intervalOf(runHeartbeatLapse+time.Second))
+			if err := rig.served.resumeDefinition(t.Context(), id, member.login); err != nil {
+				t.Fatalf("resume the stopped definition: %v", err)
+			}
+			if resumed := finished(id); len(resumed.Definitions) != 1 {
+				t.Fatalf("the resumed definition = %+v, want the model's one definition", resumed)
+			}
+			calls := stand.Requests()[before:]
+			if len(calls) != 2 {
+				t.Fatalf("the Define and its resumed run made %d model calls, want one each", len(calls))
+			}
+			for index, run := range []string{"first", "resumed"} {
+				if !strings.Contains(calls[index].Text, member.shown) {
+					t.Errorf("the %s run did not send the thread text %q: %s", run, member.shown, calls[index].Text)
 				}
 			}
 		})
