@@ -1,8 +1,0 @@
-kind: Changed
-custom:
-  Issue: INFRA-5857
-body: |-
-  The worker image runs stock `kubectl` from `/usr/local/bin/kubectl` and includes
-  `gke-gcloud-auth-plugin` for Google Cloud SDK 594.0.0.
-  With no kubeconfig, use `timeout` instead of `kubectl --request-timeout` to keep
-  in-cluster configuration.

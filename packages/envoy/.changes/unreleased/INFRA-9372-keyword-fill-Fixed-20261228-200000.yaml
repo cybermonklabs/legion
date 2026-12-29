@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The keyword fill, which writes the past text versions a search at a past time reads, passes over an event of a comment that names no issue, no document and no project. A later build writes a direct post as such a comment. Before, the fill stopped at the first one, and a search at any later time answered 409 `AS_OF_SEARCH_NOT_FILLED` for as long as this build held the fill. The post's text enters no version.
-time: 2026-12-28T20:00:00Z
-custom:
-  Issue: INFRA-9372
