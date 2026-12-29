@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -947,7 +948,7 @@ func TestJudgeInputCarriesTheClientsLiveTimeFromTheMixRecord(t *testing.T) {
 }
 
 // TestARunWhoseGatedLinesPassExitsZeroWithoutTheReportedSeries: a run on main with no hub,
-// results, GitHub budget, deploy-lock or server live-delivery series, whose gated lines all pass,
+// results, GitHub budget or deploy-lock series and no server live delivery, whose gated lines all pass,
 // exits 0, and REPORT.md has no failed line, whether its process wrote a final metrics line or ran
 // without DISPATCH_FINAL_METRICS_LOG and wrote none, its window then ending at its last scrape. The
 // lines of the series it lacks are reported and unmeasured; the copy's open checks, from
@@ -956,8 +957,10 @@ func TestARunWhoseGatedLinesPassExitsZeroWithoutTheReportedSeries(t *testing.T) 
 	t.Parallel()
 	final := map[string]float64{}
 	httpObs(final, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 1000)...)
+	first := issueReadScrape(0, 0)
+	first.Declared = []string{httpDurationMetric, liveDeliveryMetric}
 	procs, err := readEnvoyProcesses(finalSettingStep(t, judgeProcessRecord{Scrapes: []processScrape{
-		issueReadScrape(0, 0), issueReadScrape(1, 400), issueReadScrape(2, 1000), issueReadScrape(3, 1000)}}, finalSettingListing("dispatch-a", "")))
+		first, issueReadScrape(1, 400), issueReadScrape(2, 1000), issueReadScrape(3, 1000)}}, finalSettingListing("dispatch-a", "")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -991,5 +994,99 @@ func TestARunWhoseGatedLinesPassExitsZeroWithoutTheReportedSeries(t *testing.T) 
 				t.Errorf("%s: REPORT.md has a failed line: %s", name, line)
 			}
 		}
+	}
+}
+
+func servedScrapes(t *testing.T, declared []string, series map[string]float64) windowSeries {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"Declared": declared, "Series": series})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scrapes []processScrape
+	for i := range 3 {
+		var s processScrape
+		if err := json.Unmarshal(b, &s); err != nil {
+			t.Fatal(err)
+		}
+		s.At = winStart.Add(time.Duration(i) * judgeScrapeInterval)
+		s.CompletedAt = s.At
+		scrapes = append(scrapes, s)
+	}
+	return sampleWindow(winStart, winStart.Add(2*judgeScrapeInterval), []dispatchProcess{{Address: "10.0.0.1:8766", Pod: "dispatch-a", Scrapes: scrapes}}, judgeScrapeInterval)
+}
+
+// TestTheClientsLiveTimeNeverPassesAloneOnABuildWithoutTheServersOwn: where no scrape holds the
+// server's live delivery series, a client time over the limit fails, and one within it is not
+// decided: the line keeps its value, says why, and the exit names it. Where the build serves the
+// series, even one with no delivery yet, a time within the limit passes.
+func TestTheClientsLiveTimeNeverPassesAloneOnABuildWithoutTheServersOwn(t *testing.T) {
+	t.Parallel()
+	http := map[string]float64{}
+	httpObs(http, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
+	delivered := maps.Clone(http)
+	histObs(delivered, liveDeliveryMetric, map[string]string{"path": string(events.DeliveredSocket)}, 0.04)
+	const undecided = "the client's time is within the limit, and it is not yet compared with the server's own time, which "
+	for _, c := range []struct {
+		name     string
+		declared []string
+		series   map[string]float64
+		p99Ms    float64
+		want     measureState
+		says     string
+	}{
+		{"not served, over the limit", []string{httpDurationMetric}, http, 1200, measureFail, ""},
+		{"not served, within the limit", []string{httpDurationMetric}, http, 40, measureUnmeasured, undecided + "this build does not serve"},
+		{"no # TYPE lines kept, within the limit", nil, http, 40, measureUnmeasured, undecided + "no scrape of a Dispatch process holds"},
+		{"served with no delivery, within the limit", []string{httpDurationMetric, liveDeliveryMetric}, http, 40, measurePass, ""},
+		{"served, within the limit", nil, delivered, 40, measurePass, ""},
+		{"served, over the limit", nil, delivered, 1200, measureFail, ""},
+	} {
+		ms := runJudgeMeasures(judgeInput{Window: servedScrapes(t, c.declared, c.series),
+			LiveClient: &liveClientFrames{MsFromCreatedAt: stat{N: 10, P50: 20, P95: 30, P99: c.p99Ms}}})
+		m := measureByID(t, ms, "live.client.p99")
+		if m.State != c.want || !m.Gated || m.Value == nil || *m.Value != c.p99Ms/1000 {
+			t.Errorf("%s: live.client.p99 is %s (gated %t, value %v), want a gated %s that keeps %g s", c.name, m.State, m.Gated, shown(m.Value), c.want, c.p99Ms/1000)
+		}
+		if !strings.Contains(m.Reason, c.says) || strings.Contains(m.Reason, undecided) != (c.says != "") || !strings.Contains(m.Reason, "10 frames") {
+			t.Errorf("%s: the reason is %q, want %q beside the frames counted", c.name, m.Reason, c.says)
+		}
+		if _, named := reportExit(ms); slices.Contains(named, "live.client.p99") != (c.want != measurePass) {
+			t.Errorf("%s: the exit names %q", c.name, named)
+		}
+	}
+}
+
+// TestTheReportListsTheSeriesTheBuildLacks: a series that the judge reads and no process declares
+// is named with what cannot be told without it. One declared with no sample is not, nor is one with
+// a sample. Scrapes that kept no # TYPE lines cannot tell a quiet series from one not served, so
+// they say so, and say nothing of the series they never kept.
+func TestTheReportListsTheSeriesTheBuildLacks(t *testing.T) {
+	t.Parallel()
+	const waits, queued = "envoy_dispatch_db_pool_acquire_seconds", "dispatch_http_queued"
+	series := map[string]float64{poolInUseGauge + `{pool="shared"}`: 3}
+	lines := func(declared []string) string {
+		in := judgeInput{Window: servedScrapes(t, declared, series)}
+		md := renderReportMarkdown(judgeReport(in, reportRun{}, nil))
+		_, section, _ := strings.Cut(md, "\n## Series this build lacks\n")
+		section, _, _ = strings.Cut(section, "\n## ")
+		return section
+	}
+
+	lacking := lines([]string{poolInUseGauge, liveDeliveryMetric})
+	wantLines(t, lacking, "| `"+waits+"` | not served | how long a request waited for a database connection, by pool and by role |", "| `"+queued+"` | not served |")
+	for _, held := range []string{liveDeliveryMetric, poolInUseGauge} {
+		if strings.Contains(lacking, "`"+held+"`") {
+			t.Errorf("%s is served and listed as lacking:\n%s", held, lacking)
+		}
+	}
+	if present := lines([]string{poolInUseGauge, waits, queued}); strings.Contains(present, "`"+waits+"`") || strings.Contains(present, "`"+queued+"`") {
+		t.Errorf("served series listed as lacking:\n%s", present)
+	}
+
+	unsure := lines(nil)
+	wantLines(t, unsure, "| `"+waits+"` | no line in any scrape |", "may be served and have had no sample")
+	if strings.Contains(unsure, "not served") || strings.Contains(unsure, "`"+queued+"`") {
+		t.Errorf("scrapes with no # TYPE lines decide what the build serves:\n%s", unsure)
 	}
 }

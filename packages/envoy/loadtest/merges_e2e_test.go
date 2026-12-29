@@ -37,11 +37,11 @@ const (
 )
 
 func hubSeriesCounts(base string) (dirty, recompute float64, err error) {
-	series, err := scrapeEnvoyMetrics(base)
+	page, err := scrapeEnvoyMetrics(base)
 	if err != nil {
 		return 0, 0, err
 	}
-	return series[dispatchapi.DeliveryViewDirtyAgeMetric+"_count"], series[dispatchapi.DeliveryViewRecomputeMetric+"_count"], nil
+	return page.series[dispatchapi.DeliveryViewDirtyAgeMetric+"_count"], page.series[dispatchapi.DeliveryViewRecomputeMetric+"_count"], nil
 }
 
 func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string) (string, *cmdtest.Process) {

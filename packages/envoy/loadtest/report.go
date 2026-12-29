@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -33,6 +35,79 @@ type report struct {
 	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
 	CopyFill           *copyFillTimes       `json:"copy_fill,omitempty"`
 	DBReadings         *reportDBReadings    `json:"db_readings,omitempty"`
+	UnservedSeries     *reportUnserved      `json:"unserved_series,omitempty"`
+}
+
+type reportUnserved struct {
+	Declared bool             `json:"declared"`
+	Series   []unservedSeries `json:"series"`
+}
+
+type unservedSeries struct {
+	Name    string `json:"name"`
+	Without string `json:"without"`
+}
+
+var judgedSeries = []unservedSeries{
+	{httpDurationMetric, "how long each route's requests took and how many of them failed"},
+	{liveDeliveryMetric, "how long an event took from its commit to its delivery, measured in the server"},
+	{liveDeliveryBeforeStartMetric, "how many of the server's delivery times start at the event's created_at, not at its commit"},
+	{outbox.OldestUnsentMetric, "the age of the oldest unsent event, as the server gives it (a run can read it from the database instead: outbox-watch.jsonl's rows of the Postgres pod)"},
+	{outboxRoundTripMetric, "how long one event took from its hand-off to the bus until the stream acknowledged it"},
+	{outboxWindowsMetric, "how many of the outbox's sends went as a batch, stopped part way or went one at a time"},
+	{poolAcquireMetric, "how long a request waited for a database connection, by pool and by role"},
+	{poolWaitingGauge, "how many requests waited for a database connection at once"},
+	{poolInUseGauge, "how many connections of each pool were in use"},
+	{poolOpenGauge, "how many connections each pool had open"},
+	{poolMaxGauge, "how many connections each pool may open"},
+	{poolBackendGauge, "how many connections a pod held at Postgres, with those outside its pools"},
+	{hubDirtyAgeMetric, "how long a change waited before the live hub began to recompute its view"},
+	{hubRecomputeMetric, "how long the live hub took to recompute a view"},
+	{githubRequestsMetric, "how many requests the server made to GitHub, and for which caller"},
+	{httpQueuedGauge, "how many requests waited for their turn in the server"},
+	{httpInFlightGauge, "how many requests the server worked on at once"},
+	{httpRefusedCounter, "how many requests the server refused because it was full"},
+	{docWriterQueuedGauge, "how many document writes waited for the writer"},
+	{settlementsRunningGauge, "how many settlements ran at once"},
+	{settlementsWaitingGauge, "how many settlements waited to run"},
+	{logDroppedCounter, "how many log lines the server dropped"},
+}
+
+func unservedSeriesOf(w windowSeries) *reportUnserved {
+	if w.Served == nil {
+		return nil
+	}
+	out := &reportUnserved{Declared: w.Served.Declared, Series: []unservedSeries{}}
+	for _, s := range judgedSeries {
+		kept := slices.ContainsFunc(processPrefixes, func(p string) bool { return strings.HasPrefix(s.Name, p) })
+		if w.Served.lacks(s.Name) && (w.Served.Declared || kept) {
+			out.Series = append(out.Series, s)
+		}
+	}
+	return out
+}
+
+func renderUnservedSeriesMarkdown(b *strings.Builder, u *reportUnserved) {
+	if u == nil {
+		return
+	}
+	fmt.Fprint(b, "\n## Series this build lacks\n\n")
+	if len(u.Series) == 0 {
+		fmt.Fprintln(b, "None: a Dispatch process serves each series that the judge reads.")
+		return
+	}
+	state := "not served"
+	if u.Declared {
+		fmt.Fprint(b, "The judge reads these series, and no Dispatch process served them in the whole step. A series that was served and had no sample is not listed.\n\n")
+	} else {
+		state = "no line in any scrape"
+		fmt.Fprintf(b, "The judge reads these series, and no scrape of a Dispatch process holds a line of them. The scrapes kept no # TYPE lines, so a series here may be served and have had no sample, and of the names outside %s* they tell nothing.\n\n", strings.Join(processPrefixes, "* and "))
+	}
+	fmt.Fprintln(b, "| series | in the scrapes | what cannot be told without it |")
+	fmt.Fprintln(b, "| --- | --- | --- |")
+	for _, s := range u.Series {
+		fmt.Fprintf(b, "| `%s` | %s | %s |\n", s.Name, state, s.Without)
+	}
 }
 
 type reportCPU struct {
