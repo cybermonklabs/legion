@@ -23,8 +23,8 @@ type Frame struct {
 
 // Frames reads the run's state and up to FrameBatch frames after the cursor in one snapshot.
 // A terminal state cannot be observed before the frames of the transaction that ended it.
-func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64) (string, []Frame, error) {
-	rows, err := pool.Query(ctx, `
+func Frames(ctx context.Context, q store.Queryer, id, login string, after int64) (string, []Frame, error) {
+	rows, err := q.Query(ctx, `
 		select r.state, e.sequence, e.name, e.data
 		from going_runs r
 		left join lateral (

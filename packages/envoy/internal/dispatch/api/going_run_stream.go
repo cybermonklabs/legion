@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -328,6 +330,15 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	s.writeGoingRun(w, r, id, caller)
 }
 
+func (s *server) readGoingRunFrames(ctx context.Context, id, login string, after int64) (string, []goingrun.Frame, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return "", nil, err
+	}
+	defer tx.Rollback(ctx)
+	return goingrun.Frames(ctx, tx, id, login, after)
+}
+
 func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
@@ -363,10 +374,11 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := time.NewTicker(goingRunStreamCheck)
 	defer check.Stop()
+	reading := withoutReadAttempt(r.Context())
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.deps.Store.Pool, id, login, after)
+		state, frames, err := s.readGoingRunFrames(reading, id, login, after)
 		if err != nil {
 			return false
 		}

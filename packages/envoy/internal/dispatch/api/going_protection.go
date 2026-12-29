@@ -80,17 +80,27 @@ func (e *goingUnfilledSources) Error() string {
 	for index, source := range e.sources {
 		names[index] = strings.TrimSpace(source.Table + " " + source.ID)
 	}
-	return "the run kept no copy, because Dispatch has not stored yet who may read " + strings.Join(names, ", ") + "; try again"
+	return "no copy was kept, because Dispatch has not stored yet who may read " + strings.Join(names, ", ") + "; try again"
 }
 
-// reservedSources says what a source is whose row has a reserved key. No project has such a key, and no fill replaces it.
 var reservedSources = map[string]string{
 	store.EveryProjectTarget: "the words of a pull request",
 	store.NobodyTarget:       "the words of an item that is not stored",
 }
 
+func (s *server) fillSources(ctx context.Context, sources []displaymodel.SearchProtection) ([]displaymodel.SearchProtection, error) {
+	filled, err := s.deps.Store.FillSources(asof.WithoutCut(ctx), sources)
+	if err != nil && filled == nil {
+		return nil, fmt.Errorf("fill the sources of a copy: %w", err)
+	}
+	if err != nil {
+		s.log().WarnContext(ctx, "dispatch: the sources of a copy did not all get their keys", "sources", len(sources), "error", err)
+	}
+	return filled, nil
+}
+
 func (s *server) fillGoingSources(ctx context.Context, protection *goingCopyProtection) error {
-	filled, err := s.deps.Store.FillSources(asof.WithoutCut(ctx), protection.unfilled)
+	filled, err := s.fillSources(ctx, protection.unfilled)
 	if err != nil {
 		return err
 	}
@@ -101,16 +111,23 @@ func (s *server) fillGoingSources(ctx context.Context, protection *goingCopyProt
 	return nil
 }
 
-func (s *server) withGoingSources(ctx context.Context, keep func() error) error {
-	err := keep()
+func (s *server) withGoingSources(ctx context.Context, keep func(filled bool) error) error {
+	err := keep(false)
 	var refused *goingUnfilledSources
 	if !errors.As(err, &refused) {
 		return err
 	}
-	if _, err := s.deps.Store.FillSources(asof.WithoutCut(ctx), refused.sources); err != nil {
+	if err := s.fillGoingSources(ctx, &goingCopyProtection{unfilled: refused.sources}); err != nil {
 		return err
 	}
-	return keep()
+	return keep(true)
+}
+
+func (p *goingCopyProtection) refuseUnfilled() error {
+	if len(p.unfilled) == 0 {
+		return nil
+	}
+	return &goingUnfilledSources{sources: p.unfilled}
 }
 
 const (
@@ -133,30 +150,28 @@ func keepGoingCopyProtection(ctx context.Context, q store.Queryer, statement, id
 }
 
 func (p *goingCopyProtection) existingProjects(ctx context.Context, q store.Queryer) ([]string, error) {
-	if len(p.unfilled) != 0 {
-		return nil, &goingUnfilledSources{sources: p.unfilled}
-	}
-	if len(p.projects)+len(p.agents) == 0 {
+	if len(p.projects)+len(p.agents)+len(p.unfilled) == 0 {
 		return nil, nil
 	}
 	var projects []string
 	if err := store.AsOwnerIn(ctx, q, store.OwnerFindsCopiedProjects, func(q store.Queryer) error {
 		return q.QueryRow(ctx, copiedProjectsQuery, p.projects, p.agents).Scan(&projects)
 	}); err != nil {
-		return nil, fmt.Errorf("find the projects of a run's copy: %w", err)
+		return nil, fmt.Errorf("find the projects of a copy: %w", err)
 	}
 	var reserved []string
-	var refused goingUnfilledSources
+	refused := goingUnfilledSources{sources: slices.Clone(p.unfilled)}
 	for _, key := range []string{store.EveryProjectTarget, store.NobodyTarget} {
 		if slices.Contains(p.projects, key) {
 			reserved = append(reserved, key)
 			refused.sources = append(refused.sources, displaymodel.SearchProtection{Table: reservedSources[key], Unfilled: true})
+		} else if key == store.EveryProjectTarget && len(p.unfilled) != 0 {
+			reserved = append(reserved, key)
 		}
 	}
 	if len(reserved) == 0 {
 		return projects, nil
 	}
-	// The copy would keep such a key after its source has lost it, and hide itself from its own project.
 	hides, err := access.RecipientAccessRequired(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("read whether a copy can be hidden: %w", err)
