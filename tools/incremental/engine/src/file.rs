@@ -400,7 +400,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
         rest.maybe(record.standpoint, |to, note| to.count(table.note(note)));
         rest.number(record.under);
         rest.number(record.took_ms);
-        rest.0.push(u8::from(record.ended != Ended::Done));
+        rest.0.push(u8::from(record.ended != Ended::Done) | u8::from(record.carried) << 1);
         rest.maybe(
             match &record.complete {
                 Complete::Yes => None,
@@ -471,9 +471,11 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
         let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
         let standpoint = from.maybe(|from| from.one_of(&notes))?;
         let (under, took_ms) = (from.number()?, from.number()?);
-        let ended = match from.byte()? {
-            0 => Ended::Done,
-            1 => Ended::Failed,
+        let (ended, carried) = match from.byte()? {
+            0 => (Ended::Done, false),
+            1 => (Ended::Failed, false),
+            2 => (Ended::Done, true),
+            3 => (Ended::Failed, true),
             _ => return None,
         };
         let complete = from.maybe(Reader::string)?.map_or(Complete::Yes, Complete::No);
@@ -510,6 +512,7 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
             observed_by,
             outputs,
             notes,
+            carried,
         })
     })
 }
