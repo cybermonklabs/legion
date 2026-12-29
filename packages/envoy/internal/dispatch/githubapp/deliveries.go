@@ -259,7 +259,7 @@ func limitText(body []byte) []byte {
 			return append(text, unfinishedString(body[reader.InputOffset():])...)
 		}
 		if value, ok := token.(string); ok {
-			text = append(append(text, value...), '\n')
+			text = append(append(text, value[:0]...), '\n')
 		}
 	}
 }
