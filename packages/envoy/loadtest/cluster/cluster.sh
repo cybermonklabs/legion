@@ -419,7 +419,10 @@
 #       time the copy is ready. Step 5 also writes copy-steps.json: the restore's stages and the time
 #       each step of the multiply ended (public.loadtest_copy_progress), from which the report's
 #       fill section times the fill. A missing or malformed flag is refused by name before any
-#       step. A refused target guard ends copy with the guard's message, exit 1, and no Dispatch
+#       step. While the restore and the multiply write, max_wal_size of the copy's Postgres pod is a
+#       twentieth of its claim, at most 32GB, so that a checkpoint is not due every few seconds; before
+#       Dispatch starts on the copy it is production's again, and copy and replay-mix refuse a Postgres
+#       whose settings are not its tier's. A refused target guard ends copy with the guard's message, exit 1, and no Dispatch
 #       scaled above 0. copy creates and deletes no database but dispatch_rank.
 #       --private-projects 'none' means no private project. --title-check-accept LIST passes
 #       the multiply's -title-check-accept: comma-separated table.column or schema.table.column
@@ -2100,7 +2103,7 @@ declare -A PLACEHOLDER_KIND=(
   [ENVOY_IMAGE]=image [LISTENER_IMAGE]=image [PG_IMAGE]=image [PG_EXTENSIONS_IMAGE]=image [SOCAT_IMAGE]=image [RUNNER_IMAGE]=image
   [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [PG_DATA_SNAPSHOT]=pod [NATS_CLAIM]=volume
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
-  [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
+  [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [PUSH_VAPID_KEY]=vapid_key [ACCOUNT_JWT]=jwt
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
@@ -2256,7 +2259,6 @@ manifest_values() {
     "PG_EFFECTIVE_CACHE_SIZE=\(.postgres.settings.effective_cache_size)",
     "PG_WORK_MEM=\(.postgres.settings.work_mem)",
     "PG_MAINTENANCE_WORK_MEM=\(.postgres.settings.maintenance_work_mem)",
-    "PG_MAX_WAL_SIZE=\(.postgres.settings.max_wal_size)",
     "ACCOUNT_JWT=\(.secrets.account_token)",
     "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)",
     "BILLING_LABEL_KEY=\($billing_key)", "OMP_SESSION=\(.session // "")",
@@ -2334,6 +2336,50 @@ pg_tier() {
     settings: {max_connections: "\($conns)", shared_buffers: "\($mb / 3 | floor)MB",
       effective_cache_size: "\($mb * 4 / 10 | floor)MB", work_mem: "4MB",
       maintenance_work_mem: "64MB", max_wal_size: "1504MB"}}'
+}
+
+PG_LOAD_WAL_GB=32
+
+pg_in_cluster() { [ "$(state '.database // "incluster"')" = incluster ]; }
+
+pg_wal_size() {
+  local want=$1 tries
+  { psql_write postgres "alter system set max_wal_size = '$want'" && psql_write postgres 'select pg_reload_conf()'; } >/dev/null ||
+    die "$CMD: setting max_wal_size of the copy's Postgres to $want failed"
+  for ((tries = 0; tries < 20; tries++)); do
+    [ "$(psql_at postgres "select pg_size_bytes(current_setting('max_wal_size')) = pg_size_bytes('$want')")" != t ] || return 0
+    sleep 0.5
+  done
+  die "$CMD: max_wal_size of the copy's Postgres is $(psql_at postgres 'show max_wal_size') after its reload, not $want"
+}
+
+pg_wal_for_load() {
+  local volume gb
+  pg_in_cluster || return 0
+  volume=$(state .postgres.volume)
+  gb=$((${volume%Gi} / 20))
+  ((gb <= PG_LOAD_WAL_GB)) || gb=$PG_LOAD_WAL_GB
+  ((gb >= 2)) || return 0
+  pg_wal_size "${gb}GB"
+  note "$CMD: max_wal_size of the copy's Postgres is ${gb}GB while its data is written, a twentieth of the claim and at most ${PG_LOAD_WAL_GB}GB; it is production's $(state .postgres.settings.max_wal_size) again before Dispatch starts"
+}
+
+pg_as_production() {
+  pg_in_cluster || return 0
+  pg_wal_size "$(state .postgres.settings.max_wal_size)"
+  psql_maintenance postgres checkpoint >/dev/null || die "$CMD: the checkpoint of the copy's Postgres failed"
+  pg_settings_check
+}
+
+pg_settings_check() {
+  local wants differ
+  pg_in_cluster || return 0
+  wants=$(state '.postgres.settings | to_entries | map("(\u0027\(.key)\u0027, \u0027\(.value)\u0027)") | join(", ")') || die "$CMD: reading the tier's settings from state.json failed"
+  differ=$(psql_at postgres "select coalesce(string_agg(format('%s is %s, not %s', name, current_setting(name), want), '; '), '')
+    from (values $wants) as tier(name, want)
+    where case when want ~ '^[0-9]+\$' then current_setting(name) <> want else pg_size_bytes(current_setting(name)) <> pg_size_bytes(want) end") ||
+    die "$CMD: reading the settings of the copy's Postgres failed"
+  [ -z "$differ" ] || die "$CMD: the copy's Postgres does not have the settings of its tier, production's: $differ"
 }
 
 
@@ -3916,6 +3962,7 @@ restore_load() {
     die "restore: dropping database dispatch failed"
   psql_write postgres 'create database dispatch owner dispatch' >/dev/null ||
     die "restore: creating the empty database dispatch failed"
+  pg_wal_for_load
 
   copy_is_ours "the restore Job" ||
     die "restore: refusing to create the restore Job: the lock does not give this run the copy (above)"
@@ -4163,10 +4210,12 @@ copy_run() {
     ((multiply_limit > 0)) ||
       die "copy: this Job's deadline leaves the multiply no time: it ends at $(hold_at "$((JOB_STARTED + JOB_DEADLINE_SECONDS))"), and the steps after the multiply need $reserve s of it: $parts"
     end_by=$(hold_at "$end_at")
-    note "copy: the multiply must end by $end_by, $reserve s before this Job's deadline, which the steps after it need: $parts; it stops before a replica that would end it later (loadgen copy -end-by)"
+    note "copy: the multiply must end by $end_by, $reserve s before this Job's deadline, which the steps after it need: $parts; it stops before a replica that would end it later, and before an index build that would (loadgen copy -end-by)"
     tail+=" -end-by $end_by"
   fi
+  pg_wal_for_load
   copy_once copy-multiply "$multiply_limit" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
+  pg_as_production
 
   github_fake_start
   dispatch_start
@@ -5811,6 +5860,7 @@ resize_postgres() {
   want="$((cpu * 100000)) 100000"
   got=$(kube_read exec postgres-0 -c postgres -- cat /sys/fs/cgroup/cpu.max) || die "reading postgres-0's cpu.max failed"
   [ "$got" = "$want" ] || die "postgres-0's cpu.max reads '$got', not '$want'"
+  pg_as_production
   save_pg_settings "$RUN_DIR/postgres-settings.txt"
   note "Postgres at $(state .postgres.tier): cpu.max $got; SHOW ALL in $RUN_DIR/postgres-settings.txt"
 }
@@ -6762,6 +6812,7 @@ up_run() {
     start_daemon sampler
     note "the copy is up: run $RUN, the database is outside the pod at $CS_HOST:$CS_PORT (instance $CS_INSTANCE, login Secret $CS_LOGIN_SECRET); Dispatch stays at 0 replicas until cluster.sh copy scales it up after its own guard"
   else
+    pg_as_production
     if [ -n "${OPT[from-snapshot]:-}" ]; then
       snapshot_adopt
     else
@@ -8491,6 +8542,7 @@ replay_mix_run() {
   stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
   stub_embed_resolves "replay-mix $name"
+  pg_settings_check
   replay_outbox_healthz "$name" "$dir"
   outbox_watch_start "$name" "$dir"
   file_store_rewrite "$name"

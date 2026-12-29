@@ -97,8 +97,6 @@ spec:
             - -c
             - maintenance_work_mem=__PG_MAINTENANCE_WORK_MEM__
             - -c
-            - max_wal_size=__PG_MAX_WAL_SIZE__
-            - -c
             - track_commit_timestamp=on
             - -c
             - log_lock_waits=on

@@ -1456,6 +1456,15 @@ case $verb in
         ;;
       *"select pg_database_size('dispatch')"*) echo "${FAKE_RESTORED_BYTES:-10737418240}" ;;
       *"pg_stat_get_tuples_updated('public.events'"*) echo "${FAKE_OUTBOX_DB:-0|0}" ;;
+      *"alter system set max_wal_size = "*)
+        printf '%s\n' "${cmd[-1]}" | cut -d"'" -f2 >>"$FAKE_DIR/max-wal-sizes"
+        ;;
+      *"current_setting('max_wal_size')) = pg_size_bytes('"*)
+        want=${cmd[-1]##*pg_size_bytes(\'}
+        if [ "${want%%\'*}" = "${FAKE_WAL_STUCK:-$(tail -n 1 "$FAKE_DIR/max-wal-sizes" 2>/dev/null)}" ]; then echo t; else echo f; fi
+        ;;
+      *"show max_wal_size"*) echo "${FAKE_WAL_STUCK:-$(tail -n 1 "$FAKE_DIR/max-wal-sizes" 2>/dev/null)}" ;;
+      *"as tier(name, want)"*) echo "${FAKE_TIER_DIFFERS:-}" ;;
       psql* | "env PGOPTIONS=-c statement_timeout=0 psql "*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
@@ -2579,7 +2588,7 @@ reset_fake() {
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
     "$fake"/served-* "$fake/legion-settings-runs" "$fake/legion-publishing" "$fake/delivery-settings-runs" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
-    "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
+    "$fake/max-wal-sizes" "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" "$fake/drive-lost" "$fake/drive-end" \
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/restore-loaded" "$fake/run-state.json" "$fake"/snapshot* "$fake/pgdisk/run-records.tar" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/livelog.* \
@@ -3454,7 +3463,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "PG_IMAGE=mirror.gcr.io/library/postgres@$digest" "PG_EXTENSIONS_IMAGE=ghcr.io/cybermonklabs/legion/ci@$digest" "SOCAT_IMAGE=mirror.gcr.io/alpine/socat@$digest"
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
-    (.settings | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
+    (.settings | del(.max_wal_size) | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
   values+=(PG_VOLUME=100Gi NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "PUSH_VAPID_KEY=$(printf 'v%.0s' {1..43})"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
@@ -6196,6 +6205,12 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
 grep -qF -- " -copy-id" "$fake/runner-starts" && grep -qF -- " -accept-dump $restore_snapshot -accept-dump-reason 'the first run'\\''s dump'" "$fake/runner-starts" ||
   fail "tenfold's multiply does not take the accepted dump: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
+[ "$(paste -sd' ' "$fake/max-wal-sizes")" = "1504MB 32GB 32GB 1504MB" ] ||
+  fail "tenfold did not raise max_wal_size for the restore and the multiply alone: $(paste -sd' ' "$fake/max-wal-sizes")"
+awk '/alter system set max_wal_size = .32GB/ { raised = NR } /copy-multiply/ && !multiply { multiply = NR } /alter system set max_wal_size = .1504MB/ { lowered = NR }
+  /as tier\(name, want\)/ { checked = NR } lowered && checked > lowered && /scale deployment dispatch --replicas [1-9]/ { started = NR }
+  END { exit !(raised < multiply && multiply < lowered && started) }' "$fake/kubectl.log" ||
+  fail "tenfold did not set production's max_wal_size and check the tier's settings between the multiply and Dispatch's start: $(grep -nE 'max_wal_size|as tier|copy-multiply|scale deployment dispatch' "$fake/kubectl.log" | cut -c1-160)"
 from=$(awk -v b="$before" 'NR > b && index($0, "scale deployment listener --replicas 0") { print NR; exit }' "$fake/kubectl.log")
 [ -n "$from" ] || fail "tenfold's restore did not stop the listener: $(listener_lines "$before")"
 listener_up_before_dispatch "$from" ||
@@ -8584,6 +8599,10 @@ FAKE_OUTBOX_DB='7|5' run_cluster replay-mix --namespace "$ns" older --mix "$repl
 ((RC == 0)) || fail "replay-mix of a run given no --outbox-lane-window, on a build without the outbox's fields, exited $RC: $(tail -n 5 "$tmp/out")"
 jq -e '(.checked | not) and .lane_window == null and .problems == null and (.pods[0].healthz | has("outbox_one_at_a_time") | not)' \
   "$run_dir/steps/older/outbox-healthz.json" >/dev/null || fail "the unchecked run's outbox-healthz.json does not report the older build's answer unchecked: $(cat "$run_dir/steps/older/outbox-healthz.json" 2>/dev/null)"
+FAKE_TIER_DIFFERS="max_wal_size is 32GB, not 1504MB" run_cluster replay-mix --namespace "$ns" raised --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+{ ((RC != 0)) && grep -qF "the copy's Postgres does not have the settings of its tier, production's: max_wal_size is 32GB, not 1504MB" "$tmp/out" && ! grep -q '^replay-mix-raised ' "$fake/runner-starts"; } ||
+  fail "replay-mix opened a window on a Postgres whose settings are not its tier's (exit $RC): $(tail -n 3 "$tmp/out")"
 jq -se 'group_by(.at) | length >= 2 and all(any(.pod == "postgres-0" and .oldest_unsent_seconds == 7 and .events_updated == 5 and .sent == null))' "$run_dir/steps/older/outbox-watch.jsonl" >/dev/null ||
   fail "the outbox watch of a build that serves no age did not read it from the database each round: $(cat "$run_dir/steps/older/outbox-watch.jsonl" 2>/dev/null)"
 run_cluster down --namespace "$ns"
