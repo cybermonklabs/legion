@@ -1120,20 +1120,12 @@ func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last u
 	if state.NumDeleted == 0 {
 		return false, nil
 	}
-	if state, err = stateWithDeleted(ctx, stream); err != nil {
+	state, err = readDeletedSequences(ctx, stream)
+	if err != nil {
 		return false, err
 	}
 	return state.FirstSeq > first || state.NumDeleted > len(state.Deleted) ||
 		slices.ContainsFunc(state.Deleted, func(sequence uint64) bool { return first <= sequence && sequence <= last }), nil
-}
-
-func stateWithDeleted(ctx context.Context, stream jetstream.Stream) (jetstream.StreamState, error) {
-	info, err := stream.Info(ctx, jetstream.WithDeletedDetails(true))
-	eventline.APIError("stateWithDeleted", "STREAM.INFO", err)
-	if err != nil {
-		return jetstream.StreamState{}, err
-	}
-	return info.State, nil
 }
 
 func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
