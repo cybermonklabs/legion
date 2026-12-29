@@ -50,7 +50,6 @@ KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/dispatch:stub_recordings_test',
     '//packages/envoy-client:bun_test_dispatch',
-    '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
     '//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager',
     '//packages/pi-legion:bun_test_controller_p0_api_fields',
     '//scripts:bun_test_e2e_guide_links',
