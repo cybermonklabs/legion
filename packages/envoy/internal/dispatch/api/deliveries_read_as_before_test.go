@@ -417,6 +417,7 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 			  and state = 'pending'
 			  and attempt_count >= 1
 			  and next_attempt_at is not null
+			  and created_at > now() - interval '24 hours'
 		`, allPosts); err != nil {
 			t.Fatalf("advance backed-off delivery intents: %v", err)
 		}
@@ -854,8 +855,9 @@ func (rig *readAsBeforeRig) deleteAs(t *testing.T, target string) {
 const readAsBeforeLastSeen = 1762000000000
 
 const (
-	readAsBeforeStopped = "stopped"
-	readAsBeforeGone    = "gone"
+	readAsBeforeStopped    = "stopped"
+	readAsBeforeGone       = "gone"
+	readAsBeforeUnreadable = "unreadable"
 )
 
 const (
@@ -954,6 +956,9 @@ func (l *readAsBeforeListener) writeRegistry(w http.ResponseWriter, r *http.Requ
 	session, known := l.sessions[id]
 	withStopped := slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), envoy.StateStopped)
 	switch {
+	case session.registry == readAsBeforeUnreadable:
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"service starting"}`))
 	case !known || session.registry == readAsBeforeGone || (session.registry == readAsBeforeStopped && !withStopped):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no live session ` + id + `","state":"gone"}`))
