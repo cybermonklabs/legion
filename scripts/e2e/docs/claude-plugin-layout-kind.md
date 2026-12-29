@@ -62,7 +62,6 @@ The head boot builds C's pod in the head's layout.
 `layoutOlderSlots` in `packages/daemon/internal/daemon/claude_plugin_layout_slots_test.go` makes the rewrite, and its unit tests compare the result with a literal of the older layout.
 The client records each template it rewrote, by Sandbox, once the API accepts the write.
 
-Each image pins its shared public leak check in `LEGION_LEAK_CHECK_TAG`: the older image `leak-check-v45`, the head image `ghroute.ReadsProvenCheckTag`.
 The manifest covers `gitleaks.toml` only from `leak-check-v69`, so the two pins have different digests, and a daemon refuses a new pod whose pin's digest is not its deployment's.
 As the older daemon that built A's pod did, the older boot configures the digest of the older pin; the head boot configures the head pin's.
 The driver passes each boot's setting to `burstableLiveRuntimeAt`, and the other kind proofs keep the head pin's through `burstableLiveRuntime`; a unit test reads the stand-in check at each pin through the options a boot's runtime is built from and requires the digest those options tell a role.

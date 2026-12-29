@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -75,25 +74,24 @@ func runRealGh(t *testing.T, gh string, env map[string]string, args ...string) s
 
 type legionGhOverRun struct {
 	code                        int
-	stdout, stderr, gh, checked string
+	stdout, stderr, gh string
 }
 
 func legionGhOver(t *testing.T, gh string, env map[string]string, args ...string) legionGhOverRun {
 	t.Helper()
 	root, defaultDir := gitCredentialBundle(t)
 	records := t.TempDir()
-	ghRecord, checkRecord := filepath.Join(records, "gh"), filepath.Join(records, "check")
+	ghRecord := filepath.Join(records, "gh")
 	all := map[string]string{
 		"GH_CONFIG_DIR": defaultDir, "XDG_STATE_HOME": filepath.Join(records, "state"),
 	}
 	maps.Copy(all, env)
 	maps.Copy(all, map[string]string{
 		"LEGION_GH_PATH": gh, "LEGION_GH_OWNERS_DIR": root,
-		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
-		"GH_STANDIN_RECORD": ghRecord, "LEAK_CHECK_RECORD": checkRecord,
+		"GH_STANDIN_RECORD": ghRecord,
 	})
 	code, stdout, stderr := legionGh(t, all, args...)
-	return legionGhOverRun{code, stdout, stderr, readRecord(t, ghRecord), readRecord(t, checkRecord)}
+	return legionGhOverRun{code, stdout, stderr, readRecord(t, ghRecord)}
 }
 
 func ghDirWithConfig(t *testing.T, config string) string {
@@ -131,8 +129,8 @@ func TestLegionGhRefusesEveryCallUnderAConfigThatSetsAnAlias(t *testing.T) {
 				if got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, tc.refusal) || !strings.Contains(got.stderr, "; remove it") {
 					t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 2, nothing printed and a refusal containing %q that says what to remove", args, got.code, got.stdout, got.stderr, tc.refusal)
 				}
-				if got.gh != "" || got.checked != "" {
-					t.Errorf("legion gh %q: gh recorded %q and the shared check %q, want neither run", args, got.gh, got.checked)
+				if got.gh != "" {
+					t.Errorf("legion gh %q: gh recorded %q, want it unrun", args, got.gh)
 				}
 			}
 			t.Run("real gh", func(t *testing.T) {
@@ -243,21 +241,21 @@ func TestLegionGhHelpRunsNoExtensionThatTakesTheName(t *testing.T) {
 			}
 		}
 		for _, tc := range helps {
-			if got := legionGhOver(t, gh, env, tc.args...); got.code != 0 || !strings.Contains(got.stdout, tc.usage) || strings.Contains(got.stdout, "EXTENSION_RAN") || got.checked != ghGuardRun(tc.runs) {
-				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q, shared check %q; want gh's own help, naming %q, and one check, of %q", tc.args, got.code, got.stdout, got.stderr, got.checked, tc.usage, tc.runs)
+			if got := legionGhOver(t, gh, env, tc.args...); got.code != 0 || !strings.Contains(got.stdout, tc.usage) || strings.Contains(got.stdout, "EXTENSION_RAN") {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want gh's own help, naming %q", tc.args, got.code, got.stdout, got.stderr, tc.usage)
 			}
 		}
 		for _, args := range [][]string{{"help", "help"}, {"help", "stack"}, {"__complete", "pr"}, {"stack"}} {
-			if got := legionGhOver(t, gh, env, args...); got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, "is a gh extension") || got.checked != "" {
-				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q, shared check %q; want exit 2, the extension refused and nothing run", args, got.code, got.stdout, got.stderr, got.checked)
+			if got := legionGhOver(t, gh, env, args...); got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, "is a gh extension") {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 2 and the extension refused", args, got.code, got.stdout, got.stderr)
 			}
 		}
 	})
 	t.Run("stand-in gh", func(t *testing.T) {
 		gh := ghHelpStandIn(t)
 		for _, tc := range helps {
-			if got := legionGhOver(t, gh, nil, tc.args...); got.code != 0 || !strings.Contains(got.stdout, tc.usage) || got.gh != "" || got.checked != ghGuardRun(tc.runs) {
-				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q, gh run with other words than --help %q, shared check %q; want the help naming %q, and one check, of %q", tc.args, got.code, got.stdout, got.stderr, got.gh, got.checked, tc.usage, tc.runs)
+			if got := legionGhOver(t, gh, nil, tc.args...); got.code != 0 || !strings.Contains(got.stdout, tc.usage) || got.gh != "" {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q, gh run with other words than --help %q; want the help naming %q", tc.args, got.code, got.stdout, got.stderr, got.gh, tc.usage)
 			}
 		}
 	})

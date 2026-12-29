@@ -303,12 +303,7 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 }
 
 func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config, beforeDecision func(claim.Token, supervise.Event)) {
-	leakCheck, err := liveLeakCheckSettingAt(layoutLeakCheckTag(image, layoutOlderImage))
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	r.cfg = r.configuration(image)
-	r.cfg.LeakCheck = leakCheck
 	cfg := r.cfg
 	timers := map[string]string{}
 	for _, variable := range layoutStallTimers {

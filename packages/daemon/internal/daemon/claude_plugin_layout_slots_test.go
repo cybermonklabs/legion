@@ -38,15 +38,6 @@ const (
 	layoutRoleBrokerKeysVolume = "role-broker-keys"
 )
 
-const layoutOlderLeakCheckTag = "leak-check-v45"
-
-func layoutLeakCheckTag(image, older string) string {
-	if image == older {
-		return layoutOlderLeakCheckTag
-	}
-	return ghroute.ReadsProvenCheckTag
-}
-
 func layoutSharedVolume(name string) bool {
 	return name == layoutRoleRuntimeVolume || name == layoutRoleSecretsVolume || name == layoutRoleBrokerKeysVolume
 }
@@ -1080,44 +1071,3 @@ func TestLayoutOlderSlotsLivePodMatchesItsWrittenTemplate(t *testing.T) {
 	}
 }
 
-func TestLayoutLeakCheckDigestFollowsTheImagesPin(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	cfg, err := config.LoadForValidation(writeBurstableLiveConfig(t, dir, "LAYOUT", "192.0.2.10", layoutTestCurrentImage,
-		filepath.Join(dir, "kubeconfig"), "kind-layout", ""), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	api := serveLiveLeakCheck(t)
-	served := map[string]string{}
-	for _, image := range []string{layoutTestOlderImage, layoutTestCurrentImage} {
-		tag := layoutLeakCheckTag(image, layoutTestOlderImage)
-		setting, err := liveLeakCheckSettingAt(tag)
-		if err != nil {
-			t.Fatal(err)
-		}
-		opts, err := burstableLiveOptions(cfg, setting, api, quietLogger(), ghrepo.MustParse("octocat/Hello-World"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if opts.LeakCheck == nil {
-			t.Fatalf("the boot on %s has no leak-check reader for the setting %+v", image, opts.LeakCheckSetting)
-		}
-		check, err := opts.LeakCheck.Get(context.Background(), tag)
-		if err != nil {
-			t.Fatalf("the boot on %s reads the check at its pin %s: %v", image, tag, err)
-		}
-		if told := opts.LeakCheckSetting.ManifestSHA256; told != check.ManifestSHA256 {
-			t.Errorf("the boot on %s reads the check at its pin %s under the digest %s, but tells the role %s", image, tag, check.ManifestSHA256, told)
-		}
-		served[tag] = check.ManifestSHA256
-	}
-	head, err := liveLeakCheckSetting()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(served) != 2 || head.ManifestSHA256 != served[ghroute.ReadsProvenCheckTag] || head.ManifestSHA256 == served[layoutOlderLeakCheckTag] {
-		t.Fatalf("the pins are served %v, and burstableLiveRuntime's default tells %s; want the head pin's digest, which differs from the older pin's",
-			served, head.ManifestSHA256)
-	}
-}

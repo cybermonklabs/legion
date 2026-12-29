@@ -49,7 +49,6 @@ func TestGuardKeepsTheRunsDeadlineAndClearsTheOtherGuardedVariables(t *testing.T
 		"JJ_CONFIG",
 		"GH_TOKEN",
 		"GITHUB_TOKEN",
-		"PUBLIC_LEAK_CHECK_ROOT",
 		"SSH_AUTH_SOCK",
 		"OMP_SESSION_SQL_DSN_FILE",
 	}

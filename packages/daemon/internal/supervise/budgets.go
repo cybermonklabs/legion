@@ -353,7 +353,6 @@ func (m *Machine) TakeTaskReadmission(ctx context.Context, r Readmission) error 
 		m.claim.State = StateQueued
 		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
-		m.claim.LeakCheckCause = ""
 	}
 	m.endLaunchFailureHold()
 	return m.persist(ctx)
