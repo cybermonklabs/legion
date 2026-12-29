@@ -16,8 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"revoked_at and staying listed, and fails authentication with 401 TOKEN_REVOKED from then on. 204, a " +
 			"token revoked already included. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND for an " +
 			"id that is no token of the caller's, another person's and one that GET leaves out of this request's list among them.",
-		Handler:  s.revokeAgentTokenV2,
-		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
+		Handler:                s.revokeAgentTokenV2,
+		AuthorizeStoredSuccess: s.authorizeStoredAgentTokenV2,
+		Resource:               "agent-tokens", Kind: kindItem, Key: "{id}",
 		Shape:    routeShape{Status: http.StatusNoContent},
 		Scope:    scopeSession,
 		IDs:      v2TokenIDs(),
