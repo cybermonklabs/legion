@@ -677,7 +677,8 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 	if err := validateWrittenAskBlocks(tree); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	schema := pmdoc.ServedSchema()
+	canonical, offsets, layout, err := renderTreeWithLayout(tree)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
@@ -691,7 +692,7 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 	if err := refuseCheckBranches(checks, nil); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
+	return renderedTree{tree: tree, markdown: canonical, offsets: offsets, layout:layout, schema:schema}, read, nil
 }
 
 func ReplacementRendering(markdown string) (string, error) {
@@ -734,7 +735,8 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
 			return seedWrite{}, err
 		}
-		update, err := encodeDocumentTree(seeded.tree)
+		update,state,err := encodeDocumentTreeState(seeded.tree,nil,nil)
+		seeded.state = state
 		if err != nil {
 			return seedWrite{}, fmt.Errorf("seed live document tree: %w", err)
 		}
@@ -871,6 +873,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
+		written.schema = schema
 		whole = wholeText{markdown: canonical, schemaVersion: pmdoc.DocumentSince(target), stamp: renderStampOf(s.logger, artifactID, target, schema), repaired: repairing}
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
@@ -942,6 +945,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				fragment.Delete(transaction, 0, length)
 			}
 			updateErr = writeJudged(transaction, fragment, write)
+			if updateErr == nil { written.state = versionStateIn(transaction).withTransformed(write,target) }
 		})
 		return updateErr
 	})
@@ -2593,6 +2597,9 @@ type renderedTree struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	layout   *pmdoc.Layout
+	schema   pmdoc.Schema
+	state    *versionState
+	token    string
 	head     *int64
 }
 
@@ -2620,6 +2627,9 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
 		return versionWriteResult{}, err
+	}
+	if err := recordVersionRows(ctx,tx,artifactID,version.Number,markdown,pmdoc.WholeDocument(tree),rendered.layout,rendered.state); err != nil {
+		return versionWriteResult{},err
 	}
 	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, spec.deferBlockIndex)
 	if err != nil {
@@ -2656,15 +2666,19 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 			}
 		}
 		made := rendered
-		if again {
-			made = renderedTree{tree: rendered.tree, head: rendered.head}
+		if again || made.layout == nil || made.schema != schema {
 			var err error
-			if made.markdown, made.offsets, err = documentMarkdownWithOffsets(rendered.tree); err != nil {
-				return stagedVersion{}, err
+			made.markdown,made.offsets,made.layout,err = documentRenderingWithLayout(rendered.tree)
+			if err != nil {
+				return stagedVersion{},err
 			}
+			made.schema = schema
 		}
+		var err error
+		made.layout,err = made.schema.MeasureOwnedTotals(made.layout,made.markdown,func(index int)(*pmdoc.Node,error){ return made.tree.Children[index],nil })
+		if err != nil { return stagedVersion{},err }
 		again = true
-		return stagedVersion{rendered: made, stamp: renderStampOf(s.logger, artifactID, made.tree, schema), since: pmdoc.DocumentSince(made.tree)}, nil
+		return stagedVersion{rendered: made, stamp: renderStampOf(s.logger, artifactID, made.tree, made.schema), since: pmdoc.DocumentSince(made.tree)}, nil
 	})
 }
 

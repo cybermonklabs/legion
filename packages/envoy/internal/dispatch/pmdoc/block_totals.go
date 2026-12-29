@@ -27,6 +27,8 @@ type DocumentTotals struct {
 	Uncreatable int64 `json:"uncreatable"`
 	UncreatableElements []ElementBlocks `json:"uncreatable_elements,omitempty"`
 	Since []SinceBlocks `json:"since"`
+	StoredVersion int `json:"stored_version"`
+	Stored []StoredBlockReading `json:"stored,omitempty"`
 }
 
 // ElementBlocks counts top-level blocks holding an element they cannot create.
@@ -44,10 +46,25 @@ type SinceBlocks struct {
 func (t DocumentTotals) clone() DocumentTotals {
 	t.UncreatableElements = slices.Clone(t.UncreatableElements)
 	t.Since = slices.Clone(t.Since)
+	t.Stored = slices.Clone(t.Stored)
+	for index := range t.Stored {
+		t.Stored[index].Misreads = slices.Clone(t.Stored[index].Misreads)
+		t.Stored[index].Spreads = slices.Clone(t.Stored[index].Spreads)
+	}
 	return t
 }
 
+// Valid reports whether persisted totals cover their complete stored-reading facts.
+func (t DocumentTotals) Valid() bool { return t.valid() }
+
 func (t DocumentTotals) valid() bool {
+	return t.validWithOrdinals(t.Blocks)
+}
+
+func (t DocumentTotals) validWithOrdinals(blocksHeld int64) bool {
+	if t.StoredVersion != 1 {
+		return false
+	}
 	for _, value := range []int64{t.Blocks,t.Weight,t.Nodes,t.Padding,t.ReadSpanless,t.ReadWritten,t.Tasks,t.Checked,t.Uncounted,t.Unrenderable,t.NotReadingBack,t.PaddingRefused,t.Spreading,t.Unaligned,t.Reads,t.Written,t.Uncreatable} {
 		if value < 0 {
 			return false
@@ -71,11 +88,32 @@ func (t DocumentTotals) valid() bool {
 			return false
 		}
 	}
+	spreading := int64(0)
+	for index, stored := range t.Stored {
+		if stored.Block < 0 || int64(stored.Block) >= blocksHeld || index > 0 && t.Stored[index-1].Block >= stored.Block || len(stored.Misreads) == 0 && len(stored.Spreads) == 0 {
+			return false
+		}
+		for _, difference := range stored.Misreads {
+			if difference.Differs == "" || difference.Kind == "" {
+				return false
+			}
+		}
+		if len(stored.Spreads) > 0 {
+			spreading++
+		}
+	}
+	if spreading != t.Spreading {
+		return false
+	}
 	return (t.Uncreatable == 0) == (len(t.UncreatableElements) == 0)
 }
 
 func (t *DocumentTotals) add(block measuredBlock, written bool, sign int64) {
 	record := block.record
+	t.StoredVersion = 1
+	if sign < 0 || written {
+		t.addStored(block.stored, sign)
+	}
 	t.Blocks += sign
 	t.Weight += sign * int64(record.weight)
 	t.Nodes += sign * int64(record.nodes)
@@ -108,6 +146,30 @@ func (t *DocumentTotals) add(block measuredBlock, written bool, sign int64) {
 	if len(t.Since) == 0 { t.Since = nil }
 }
 
+func (t *DocumentTotals) addStored(stored blockStored, sign int64) {
+	at, found := slices.BinarySearchFunc(t.Stored, stored.block, func(entry StoredBlockReading, block int32) int {
+		return cmp.Compare(entry.Block, block)
+	})
+	if sign < 0 {
+		if found {
+			t.Stored = slices.Delete(t.Stored, at, at+1)
+			if len(t.Stored) == 0 {
+				t.Stored = nil
+			}
+		}
+		return
+	}
+	if len(stored.found) == 0 && len(stored.spreads) == 0 {
+		return
+	}
+	entry := stored.reading()
+	if found {
+		t.Stored[at] = entry
+	} else {
+		t.Stored = slices.Insert(t.Stored, at, entry)
+	}
+}
+
 func compareElementBlocks(count ElementBlocks, element Element) int {
 	return cmp.Or(cmp.Compare(count.Element.Kind,element.Kind),cmp.Compare(count.Element.Block,element.Block),cmp.Compare(count.Element.Attribute,element.Attribute),cmp.Compare(count.Element.Name,element.Name))
 }
@@ -125,7 +187,12 @@ func (l *Layout) DocumentTotals() (DocumentTotals,bool) {
 	if l == nil { return DocumentTotals{},false }
 	if records := l.measurements(); records != nil {
 		var totals DocumentTotals
-		records.each(func(index int,block *measuredBlock) bool { totals.add(*block,l.writtenBlock(index),1); return true })
+		records.each(func(index int,block *measuredBlock) bool {
+			measured := *block
+			measured.stored.block = int32(index)
+			totals.add(measured,l.writtenBlock(index),1)
+			return true
+		})
 		return totals,totals.Blocks == int64(len(l.ends)) && totals.valid()
 	}
 	if l.partial != nil { return l.partial.totals.clone(),true }
@@ -186,6 +253,7 @@ func (l *Layout) withMeasuredTotals(markdown string,read func(int)(*Node,error),
 			if _,ok := l.writesItsBytes(index,written,block,own,l.spanCharge(index)); !ok { return nil,fmt.Errorf("%w: block %d writes different bytes",ErrSchema,index) }
 		}
 		measured := l.measuredBlockAt(written,own,index,keys)
+		measured.stored.block = int32(index)
 		partial.totals.add(measured,l.writtenAt(index),1)
 		if keep { partial.blocks[index] = measured }
 	}
@@ -207,6 +275,7 @@ func (l *Layout) MeasureBlock(markdown string,index int,block *Node)(err error) 
 	written := asWritten(block)
 	if _,ok := l.writesItsBytes(index,written,block,own,l.spanCharge(index)); !ok { return fmt.Errorf("%w: block %d writes different bytes",ErrSchema,index) }
 	measured := l.measuredBlockAt(written,own,index,l.footnoteKeys())
+	measured.stored.block = int32(index)
 	if l.Schema() != ServedSchema() { return ErrSchemaChangedTwice }
 	l.partial.blocks[index] = measured
 	return nil
@@ -227,6 +296,7 @@ func (l *Layout) keptTotals(runs []BlockRun)(DocumentTotals,bool) {
 			for index := old; index < old+run.Blocks; index++ {
 				block,held := l.measuredAt(index)
 				if !held { return DocumentTotals{},false }
+				block.stored.block = int32(index)
 				totals.add(block,l.writtenAt(index),-1)
 			}
 			old += run.Blocks

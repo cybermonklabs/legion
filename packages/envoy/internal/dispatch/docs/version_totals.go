@@ -103,7 +103,9 @@ type versionTotalsRow struct {
 const versionTotalsInsert = `
 	insert into document_version_totals (artifact_id,markdown_sha256,schema_version,schema_digest,renderer_version,version,totals)
 	values ($1,$2,$3,$4,$5,$6,$7)
-	on conflict (artifact_id,markdown_sha256,schema_digest,renderer_version) do nothing`
+	on conflict (artifact_id,markdown_sha256,schema_digest,renderer_version) do update set
+	totals=excluded.totals, schema_version=excluded.schema_version, version=excluded.version, written_at=excluded.written_at
+	where document_version_totals.totals->>'stored_version' is distinct from '1'`
 
 const versionRowsInsert = `with totals as (` + versionTotalsInsert + `)` + versionStateInsertAfterTotals
 
@@ -131,6 +133,8 @@ func readStoredTotals(ctx context.Context,q store.Queryer,id,markdown string,sch
 	if err != nil { return pmdoc.DocumentTotals{},false,fmt.Errorf("read document %s's measured totals: %w",id,err) }
 	var totals pmdoc.DocumentTotals
 	if err := json.Unmarshal(raw,&totals); err != nil { return totals,false,fmt.Errorf("decode document %s's measured totals: %w",id,err) }
+	if totals.StoredVersion != 1 { return totals,false,nil }
+	if !totals.Valid() { return totals,false,fmt.Errorf("document %s has invalid complete totals",id) }
 	return totals,true,nil
 }
 

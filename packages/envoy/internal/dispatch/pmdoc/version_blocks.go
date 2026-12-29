@@ -136,7 +136,8 @@ func (l *Layout) WithTotalsSince(markdown string,read func(int)(*Node,error),ver
 	if cause := version.flags.standAloneCause(false); cause != "" { return l,cause }
 	if cause := l.versionFlags().standAloneCause(false); cause != "" { return l,cause }
 	if first,err := read(0); err != nil || first == nil { return l,causeBlockRefused } else if first.Type == "hr" { return l,causeRuleFirst }
-	since := totalsSince{l:l,markdown:markdown,read:read,version:version,old:old,keys:l.footnoteKeys(),totals:totals.clone()}
+	since := totalsSince{l:l,markdown:markdown,read:read,version:version,old:old,keys:l.footnoteKeys(),totals:totals.clone(),stored:totals.Stored}
+	since.totals.Stored = nil
 	if cause := since.walk(runs); cause != "" { return l,cause }
 	if since.totals.Blocks != int64(len(l.ends)) || !since.totals.valid() || l.Schema() != ServedSchema() { return l,causeNotSpliceable }
 	return l.WithDocumentTotals(since.totals),""
@@ -150,6 +151,8 @@ type totalsSince struct {
 	old func(int)(string,bool)
 	keys FootnoteLabelKeys
 	totals DocumentTotals
+	stored []StoredBlockReading
+	addedStored []StoredBlockReading
 	before,after listMarkers
 	labels,sources [2][]string
 	firstRule bool
@@ -170,7 +173,10 @@ func (s *totalsSince) walk(runs []BlockRun) string {
 		}
 	}
 	if s.firstRule { return causeRuleFirst }
-	return s.labelsKept()
+	if cause := s.labelsKept(); cause != "" { return cause }
+	s.totals.Stored = append(s.totals.Stored, s.addedStored...)
+	slices.SortFunc(s.totals.Stored, func(a,b StoredBlockReading) int { return int(a.Block-b.Block) })
+	return ""
 }
 
 func (s *totalsSince) removed(ordinal int) string {
@@ -189,8 +195,8 @@ func (s *totalsSince) removed(ordinal int) string {
 	s.labels[0] = append(s.labels[0],FootnoteDefinitionLabels(written)...)
 	s.sources[0] = append(s.sources[0],sourceLabelsAt(own,first)...)
 	block := s.l.measuredBlockAt(written,own,ordinal,s.keys)
-	if s.version.unheldSpread(ordinal) && len(block.stored.spreads) == 0 { s.totals.Spreading-- }
-	s.totals.add(block,s.version.Blocks() == 1 || own != "",-1)
+	block.stored = s.priorStored(ordinal,block.stored)
+	s.remove(block,s.version.Blocks() == 1 || own != "")
 	return ""
 }
 
@@ -206,7 +212,7 @@ func (s *totalsSince) added(index int) string {
 	if _,ok := s.l.writesItsBytes(index,written,source,own,s.l.spanCharge(index)); !ok { return causeBlockRefused }
 	s.labels[1] = append(s.labels[1],FootnoteDefinitionLabels(written)...)
 	s.sources[1] = append(s.sources[1],sourceLabelsAt(own,index == 0)...)
-	s.totals.add(s.l.measuredBlockAt(written,own,index,s.keys),s.l.writtenAt(index),1)
+	s.add(s.l.measuredBlockAt(written,own,index,s.keys),index,s.l.writtenAt(index))
 	return ""
 }
 
@@ -215,7 +221,13 @@ func (s *totalsSince) kept(ordinal,index int) string {
 	other := s.before.next(class)
 	if cause := s.marker(index); cause != "" { return cause }
 	moved,flipped := (ordinal == 0) != (index == 0),other != (s.l.flags[index]&blockOtherListMarker != 0)
-	if !moved && !flipped { return "" }
+	if !moved && !flipped {
+		if stored, found := s.storedAt(ordinal); found {
+			stored.Block = int32(index)
+			s.totals.Stored = append(s.totals.Stored,stored)
+		}
+		return ""
+	}
 	written,source,cause := s.node(index)
 	if cause != "" { return cause }
 	own := s.own(index)
@@ -232,9 +244,45 @@ func (s *totalsSince) kept(ordinal,index int) string {
 		s.sources[1] = append(s.sources[1],sourceLabelsAt(own,index == 0)...)
 	}
 	empty := class == blockEmptyParagraph
-	s.totals.add(s.l.measuredBlockAt(written,before,ordinal,s.keys),s.version.Blocks() == 1 || !empty,-1)
-	s.totals.add(s.l.measuredBlockAt(written,own,index,s.keys),s.l.writtenAt(index),1)
+	previous := s.l.measuredBlockAt(written,before,ordinal,s.keys)
+	previous.stored = s.priorStored(ordinal,previous.stored)
+	s.remove(previous,s.version.Blocks() == 1 || !empty)
+	s.add(s.l.measuredBlockAt(written,own,index,s.keys),index,s.l.writtenAt(index))
 	return ""
+}
+
+func (s *totalsSince) storedAt(ordinal int) (StoredBlockReading,bool) {
+	at,found := slices.BinarySearchFunc(s.stored,int32(ordinal),func(entry StoredBlockReading,index int32) int { return int(entry.Block-index) })
+	if !found { return StoredBlockReading{},false }
+	return s.stored[at],true
+}
+
+func (s *totalsSince) priorStored(ordinal int, parsed blockStored) blockStored {
+	parsed.block = int32(ordinal)
+	if stored,found := s.storedAt(ordinal); found {
+		parsed.found,parsed.spreads = nil,nil
+		exact := stored.stored()
+		parsed.found,parsed.spreads = exact.found,exact.spreads
+	} else {
+		parsed.found,parsed.spreads = nil,nil
+	}
+	return parsed
+}
+
+func (s *totalsSince) remove(block measuredBlock,written bool) {
+	stored := s.totals.Stored
+	s.totals.Stored = nil
+	s.totals.add(block,written,-1)
+	s.totals.Stored = stored
+}
+
+func (s *totalsSince) add(block measuredBlock,index int,written bool) {
+	block.stored.block = int32(index)
+	stored := s.totals.Stored
+	s.totals.Stored = nil
+	s.totals.add(block,written,1)
+	s.addedStored = append(s.addedStored,s.totals.Stored...)
+	s.totals.Stored = stored
 }
 
 func (s *totalsSince) marker(index int) string {

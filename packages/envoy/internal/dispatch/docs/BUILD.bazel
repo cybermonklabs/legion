@@ -8,6 +8,7 @@ workspace_sources(name = "tree")
 go_library(
     name = "docs",
     srcs = [
+        "batch_rendering.go",
         "accept.go",
         "anchor_blocks.go",
         "anchor_refresh.go",
@@ -125,6 +126,7 @@ go_library(
         "socket_admission.go",
         "socket_caller.go",
         "socket_end.go",
+        "sparse_batch.go",
         "stored_head.go",
         "storedorder.go",
         "task_progress.go",
@@ -604,6 +606,7 @@ go_test(
         "socket_end_awareness_test.go",
         "socket_end_test.go",
         "socket_log_test.go",
+        "sparse_batch_test.go",
         "socket_record_test.go",
         "stale_write_page_test.go",
         "statement_bounds_test.go",

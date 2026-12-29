@@ -102,10 +102,11 @@ func (l *Layout) heldUncreatableFromTotals(doc *Node, present map[Element]bool) 
 			return fmt.Errorf("%w: measured block %d has no rendering provenance", ErrStandIn, index)
 		}
 		if _, stands := unread[index]; !stands {
+			block.stored.block = int32(index)
 			held.add(block, l.writtenAt(index), -1)
 		}
 	}
-	if held.Blocks != int64(len(unread)) || !held.valid() {
+	if held.Blocks != int64(len(unread)) || !held.validWithOrdinals(int64(len(l.ends))) {
 		return fmt.Errorf("%w: the totals hold %d unmeasured blocks and the document %d unread blocks", ErrStandIn, held.Blocks, len(unread))
 	}
 	for _, count := range held.UncreatableElements {

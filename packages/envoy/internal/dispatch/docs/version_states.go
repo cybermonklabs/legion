@@ -118,24 +118,25 @@ func readLoadTotals(ctx context.Context,q store.Queryer,id,markdown string,schem
 	var indexed,mismatched,ownMismatch bool
 	err := q.QueryRow(ctx,`
 		with own as materialized (
-			select totals from document_version_totals where artifact_id=$1 and markdown_sha256=$4 and schema_version=$2 and renderer_version=$3 and schema_digest=$5
+			select totals from document_version_totals where artifact_id=$1 and markdown_sha256=$4 and schema_version=$2 and renderer_version=$3 and schema_digest=$5 and totals->>'stored_version'='1'
 		), latest as materialized (
 			select v.artifact_id,v.number,`+versions.TextSHA256Of("v")+` as markdown_sha256
 			from artifact_versions v where v.artifact_id=$1 and not exists(select from own) order by v.number desc limit 1
 		)
 		select own.totals,v.number,s.renderer_version,s.schema_digest,s.state_vector,s.delete_set,s.block_ends,s.spread_blocks,s.transformed_blocks,s.render_flags,t.totals,
 		case when own.totals is null then exists(select from document_block_versions b where b.artifact_id=$1 and b.version is not null) else false end,
-		case when own.totals is null then exists(select from document_version_totals other where other.artifact_id=$1 and other.markdown_sha256=v.markdown_sha256 and other.renderer_version=$3 and other.schema_digest<>$5) else false end,
-		case when own.totals is null then exists(select from document_version_totals other where other.artifact_id=$1 and other.markdown_sha256=$4 and other.renderer_version=$3 and other.schema_digest<>$5) else false end
+		case when own.totals is null then exists(select from document_version_totals other where other.artifact_id=$1 and other.markdown_sha256=v.markdown_sha256 and other.renderer_version=$3 and (other.schema_digest<>$5 or other.totals->>'stored_version' is distinct from '1')) else false end,
+		case when own.totals is null then exists(select from document_version_totals other where other.artifact_id=$1 and other.markdown_sha256=$4 and other.renderer_version=$3 and (other.schema_digest<>$5 or other.totals->>'stored_version' is distinct from '1')) else false end
 		from (select) one left join own on true left join latest v on true
 		left join document_version_states s on s.artifact_id=v.artifact_id and s.version=v.number and s.markdown_sha256=v.markdown_sha256
-		left join document_version_totals t on t.artifact_id=v.artifact_id and t.markdown_sha256=v.markdown_sha256 and t.schema_version=$2 and t.renderer_version=$3 and t.schema_digest=$5`,
+		left join document_version_totals t on t.artifact_id=v.artifact_id and t.markdown_sha256=v.markdown_sha256 and t.schema_version=$2 and t.renderer_version=$3 and t.schema_digest=$5 and t.totals->>'stored_version'='1'`,
 		id,schema.Version(),pmdoc.RendererVersion,markdownSum(markdown),schema.Digest()).Scan(&own,&number,&renderer,&digest,&state.stateVector,&state.deleteSet,&state.ends,&state.spreads,&state.transformed,&flags,&totals,&indexed,&mismatched,&ownMismatch)
 	if err != nil { return loadTotals{},fmt.Errorf("read document %s's totals and latest state: %w",id,err) }
 	read := loadTotals{indexed:indexed,mismatched:mismatched,ownMismatch:ownMismatch}
 	if own != nil {
 		var decoded pmdoc.DocumentTotals
 		if err := json.Unmarshal(own,&decoded); err != nil { return loadTotals{},fmt.Errorf("decode document %s's totals: %w",id,err) }
+		if !decoded.Valid() { return loadTotals{},fmt.Errorf("document %s has invalid complete totals",id) }
 		read.own = &decoded
 		return read,nil
 	}
@@ -148,6 +149,7 @@ func readLoadTotals(ctx context.Context,q store.Queryer,id,markdown string,schem
 	if totals != nil {
 		var decoded pmdoc.DocumentTotals
 		if err := json.Unmarshal(totals,&decoded); err != nil { return loadTotals{},fmt.Errorf("decode document %s's latest totals: %w",id,err) }
+		if !decoded.Valid() { return loadTotals{},fmt.Errorf("document %s has invalid complete latest totals",id) }
 		read.latest.totals,read.latest.schemaDigest = &decoded,schema.Digest()
 	}
 	return read,nil

@@ -265,7 +265,16 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Sto
 	if !held || prepared.markdown != stored.Markdown {
 		return model.Version{}, fmt.Errorf("queue document %s version: no prepared metadata for the written text", artifactID)
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, stored.Markdown), prepared.schemaVersion, prepared.taskRuns)
+	joined := withLedger(ctx,l)
+	version,err := queueVersionInsert(joined,l.writes.Tx(),artifactID,stored.Markdown,authors,summary != nil,summary,nil,l.RenderStampOf(artifactID,stored.Markdown),prepared.schemaVersion,prepared.taskRuns)
+	if err != nil { return model.Version{},err }
+	rendered := l.writtenRendering(artifactID)
+	if rendered.markdown == stored.Markdown {
+		if err := recordVersionRows(joined,l.writes.Tx(),artifactID,version.Number,stored.Markdown,pmdoc.WholeDocument(rendered.tree),rendered.layout,rendered.state); err != nil {
+			return model.Version{},err
+		}
+	}
+	return version,nil
 }
 
 type pendingRoom struct {
@@ -1042,7 +1051,7 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 		return renderedTree{}
 	}
 	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
+		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets, layout:write.layout, state:write.versionState}
 	}
 	return l.seeds[artifactID].rendered
 }

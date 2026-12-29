@@ -372,6 +372,7 @@ go_test(
         "verbatim_writers_test.go",
         "version_blocks_test.go",
         "version_source_test.go",
+        "version_totals_stored_test.go",
         "waiting_openers_test.go",
         "waiting_type_choices_test.go",
         "waiting_type_install_test.go",
