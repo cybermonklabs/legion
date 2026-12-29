@@ -450,6 +450,13 @@ func (t *Turn) Hold() Outcome {
 	return Outcome{Stop: acp.StopReasonCancelled}
 }
 
+// Dismiss answers the prompt as cancelled while the turn still works. So does the adapter when a stop
+// comes before Claude Code has shown the prompt. The result of the turn follows with its outcome.
+func (t *Turn) Dismiss() {
+	t.live.reply(t.answer, map[string]any{"stopReason": acp.StopReasonCancelled})
+	t.answer = nil
+}
+
 func (t *Turn) end(outcome Outcome) {
 	defer t.cancel()
 	l := t.live

@@ -107,7 +107,7 @@ func (r *runner) tryAgain(ctx context.Context) {
 			if wait <= 0 {
 				message, blocks := r.another(last, failed)
 				r.mu.Lock()
-				if now, end := r.pending(); !now.Due.IsZero() && end.Turn == last.Turn {
+				if now, end := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && end.Turn == last.Turn {
 					if err := r.begin(message, blocks); err != nil {
 						r.log.Error("the new try did not start", "error", err)
 					}
@@ -167,7 +167,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 		if answer == nil && !had && known && r.free() && !r.owes() {
 			if blocks == nil {
 				r.mu.Unlock()
-				blocks = r.promptFor(q)
+				blocks, absent = r.promptFor(q), false
 				continue
 			}
 			switch err := r.begin(q.Message, blocks); {
@@ -193,6 +193,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 		case <-ctx.Done():
 			return nil, false
 		case <-changed:
+			blocks = nil
 		}
 	}
 }

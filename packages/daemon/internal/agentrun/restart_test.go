@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
@@ -701,6 +702,121 @@ func TestNewTryLooksForAPromptThatTheProgramDidNotReport(t *testing.T) {
 				if started, ok := answer.(launcherwire.TurnStarted); !ok || (started.Turn == failed.Turn) != wrote {
 					t.Fatalf("m1 got the answer %+v, want that the turn %s started it: %t", answer, failed.Turn, wrote)
 				}
+			})
+		})
+	}
+}
+
+type meddles struct {
+	agentrun.Program
+	placed, looked func()
+	ending         func(*journal.Ending)
+}
+
+func (p meddles) Place(conversation string, sought agentrun.Sought) (agentrun.Place, error) {
+	place, err := p.Program.Place(conversation, sought)
+	p.placed()
+	return place, err
+}
+
+func (p meddles) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+	shown, err := p.Program.Shows(conversation, sought)
+	if sought.ID == "" {
+		p.looked()
+	}
+	return shown, err
+}
+
+func (p meddles) Ending(response acp.PromptResponse, err error) journal.Ending {
+	ending := p.Program.Ending(response, err)
+	p.ending(&ending)
+	return ending
+}
+
+func TestPromptThatLandsWhileItsTextIsPreparedIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	for name, during := range map[string]bool{"before the runner looks": false, "after it looked": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.settings.NewTries = 0
+				r.agent.Refuse = refusesOnce()
+				var lands atomic.Bool
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return meddles{program, func() {
+						if lands.CompareAndSwap(true, false) {
+							wrotePrompt(t, r, "Do it.")
+						}
+					}, func() {}, func(*journal.Ending) {}}
+				}
+				r.launch()
+				r.turn("m0", "Earlier work.").next()
+				pass(time.Second)
+				if answer := r.turn("m1", "Do it.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
+					t.Fatalf("the program refused m1, and m1 got the answer %+v", answer)
+				}
+				refused := r.daemon.ends()[1].Turn
+				if during {
+					lands.Store(true)
+				} else {
+					wrotePrompt(t, r, "Do it.")
+				}
+				wantStarted(t, r.turn("m1", "Do it.").next(), refused)
+				if lands.Load() {
+					t.Fatal("the row did not come while the runner prepared the text, so this test shows nothing")
+				}
+				pass(time.Minute)
+				wantOnce(t, r, "Do it.")
+				wantPrompts(t, r, "Earlier work.", "Do it.")
+			})
+		})
+	}
+}
+
+func TestNewTryWaitsForATimeThatMovedWhileItLooked(t *testing.T) {
+	t.Parallel()
+	for name, moved := range map[string]bool{"when the time stays": false, "when a turn of the program moves it": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Refuse = refusesOnce()
+				var holds, limited atomic.Bool
+				looks, goes := make(chan struct{}), make(chan struct{})
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return meddles{program, func() {}, func() {
+						if holds.CompareAndSwap(true, false) {
+							close(looks)
+							<-goes
+						}
+					}, func(ending *journal.Ending) {
+						if limited.CompareAndSwap(true, false) {
+							ending.Error.RetryAt = time.Now().Add(time.Hour)
+						}
+					}}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").within(time.Second)
+				holds.Store(true)
+				<-looks
+				due := time.Now()
+				if moved {
+					limited.Store(true)
+					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+					synctest.Wait()
+					ends := r.daemon.ends()
+					if due = ends[len(ends)-1].NextTry; len(ends) != 2 || due.Before(time.Now().Add(time.Hour-time.Minute)) {
+						t.Fatalf("the daemon got the ends %+v, want a second one with a new try in an hour", ends)
+					}
+				}
+				close(goes)
+				pass(time.Until(due) - time.Minute)
+				if prompts := r.prompts(); moved && len(prompts) != 1 {
+					t.Fatalf("the model takes no request before %s, and the program got the prompts %q", due, prompts)
+				}
+				pass(2 * time.Minute)
+				wantPrompts(t, r, "Do it.", "Do it.")
 			})
 		})
 	}
