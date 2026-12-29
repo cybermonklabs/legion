@@ -1198,6 +1198,18 @@ which holds where each row's line is in the file and no words (`src/codex/codex-
 digest and the row it draws against what the live view drew. A rollout that was replaced or cut
 short gets no page, and the plugin says why on its standard error.
 
+Each tool call in those frames, and in a subagent's pages, carries its kind, taken from the tool's
+name (`src/claude-tool-kinds.ts`): Bash is execute, Read read, Edit, MultiEdit, NotebookEdit and
+Write edit, Grep and Glob search, WebFetch and WebSearch fetch, AskUserQuestion question, Agent
+and Task subagent, TodoWrite and the task tools plan, and every other tool, an MCP tool included,
+other. A call also carries what its own input names, such as a command, a path, a search and where
+it looks, an address, a subagent's title and type, a question with its choices, or a to-do list. A
+result carries its end time, its status, and what its row's `toolUseResult` names: an edit's
+changed lines from `structuredPatch`, TodoWrite's list with what changed in it, or TaskList's
+list. A call that the row records as denied (`toolDenialKind`) is incomplete; one whose result is
+an error is failed, and no status is read from the words of a result. A call carries no start time
+and no running state, because Claude Code records neither.
+
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id
 of word characters and hyphens, at most 128 of them, becomes that path, the rule the record's meta
