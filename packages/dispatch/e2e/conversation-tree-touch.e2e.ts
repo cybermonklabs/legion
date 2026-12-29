@@ -239,6 +239,29 @@ test("tree-touch-answer-still: on a touch screen an answer moves no row below th
   expect(moved, "no painted frame drew the row below anywhere else").toEqual([]);
 });
 
+// SLOW(>=2s): one page load; one answer sent by touch and refused by the server.
+test("tree-touch-answer-refused: when the server refuses an answer, the question's form comes back with the chosen option, the typed words and the refusal", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/asks/*/answer", (route) =>
+    route.fulfill({
+      body: JSON.stringify({ code: "ASK_INPUT", error: "Dispatch refused the answer" }),
+      contentType: "application/json",
+      status: 400,
+    })
+  );
+  const { id } = await questionAbovePost(page, "An answer the server refuses");
+  const question = rowOf(page, `ask/${id}`);
+  await question.locator("label:has(> [data-ask-option])").filter({ hasText: "After noon" }).tap();
+  const field = question.locator("[data-ask-answer]");
+  await field.fill("Only after lunch.");
+  await question.locator("[data-ask-action]").tap();
+  await expect(question.getByRole("alert"), "the refusal stands in the question").toBeVisible();
+  await expect(rowOf(page, `ask/${id}/answer`), "no answer row stands").toHaveCount(0);
+  await expect(question.getByRole("radio", { name: "After noon" })).toBeChecked();
+  await expect(field, "the typed words come back").toHaveValue("Only after lunch.");
+});
+
 // SLOW(>=2s): one page load; a whole sentence typed on a rejected requirement.
 test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
   page,
@@ -390,6 +413,43 @@ test("tree-touch-edit-enter: in a proposal's Edit field Enter saves and leaves, 
   ).toContainText("A second line.");
 });
 
+// SLOW(>=2s): one page load; one edit of the person's own post, then a reload.
+test("tree-touch-edit-own: in the Edit field of the person's own post Shift+Enter writes a new line, and Enter saves and starts the next row after it", async ({
+  page,
+}) => {
+  const key = await newIssue("Enter after an own post");
+  const words = "A post of my own.";
+  const post = await comment(key, `dispatch://${key}`, words);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${post}`);
+  const field = row.locator("[data-tree-editor]");
+  await tapWords(page, row, words);
+  await expect(row).toBeFocused();
+  await page.keyboard.press("e");
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("A second line.");
+  await expect(field, "Shift+Enter writes a new line").toHaveValue(`${words}\nA second line.`);
+  await page.keyboard.press("Enter");
+  await expect(field, "Enter leaves the field").toHaveCount(0);
+  const line = page.locator("[data-tree-line]");
+  await expect(line, "Enter starts one new row").toHaveCount(1);
+  await expect(line.locator("textarea"), "the caret stands in the new row").toBeFocused();
+  await expect(line, "the new row stands beside the post, not under it").not.toHaveAttribute(
+    "data-tree-parent"
+  );
+  const [postTop, lineTop] = await Promise.all([
+    row.evaluate((element) => element.getBoundingClientRect().top),
+    line.evaluate((element) => element.getBoundingClientRect().top),
+  ]);
+  expect(lineTop, "the new row comes after the post").toBeGreaterThan(postTop);
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(rowOf(page, `comment/${post}`), "the server stored the edit").toContainText(
+    "A second line."
+  );
+});
+
 // SLOW(>=2s): one page load with a one-line post and a one-line proposal.
 test("tree-touch-line: on a touch screen the words of a one-line row take one line, and its bullet is no taller than the line", async ({
   page,
@@ -415,6 +475,31 @@ test("tree-touch-line: on a touch screen the words of a one-line row take one li
       read.line
     );
   }
+});
+
+// SLOW(>=2s): one page load of the requirements view with one proposal.
+test("tree-touch-view-bullet: on a touch screen a view's bullet is no taller than its line, and a finger above or below it still opens its place", async ({
+  page,
+}) => {
+  const key = await newIssue("A view row one line tall");
+  const post = await comment(key, `dispatch://${key}`, "A short post.");
+  await propose(key, `dispatch://${key}/comment/${post}`, "One order.");
+  await page.goto(`/issues/${key}/spec?conversation=tree`);
+  const bullet = page.locator(
+    '#issue-spec-panel a[data-view-open]:not(.dispatch-inline-link)[aria-label*="One order."]'
+  );
+  await expect(bullet).toHaveCount(1);
+  await expect(bullet).toBeVisible();
+  const read = await bullet.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const x = box.x + box.width / 2;
+    const middle = box.y + box.height / 2;
+    const reaches = (y: number) => element.contains(document.elementFromPoint(x, y));
+    return { above: reaches(middle - 18), below: reaches(middle + 18), height: box.height };
+  });
+  expect(read.height, "the bullet keeps its drawn height").toBeLessThanOrEqual(22);
+  expect(read.above, "a finger 18 px above the bullet's middle opens its place").toBe(true);
+  expect(read.below, "a finger 18 px below the bullet's middle opens its place").toBe(true);
 });
 
 /** The height of each row of the tree in every painted frame from now on. */

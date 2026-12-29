@@ -7,9 +7,10 @@ function pressOf(answer: AnswerSent): string {
   return `${answer.askId}\u0000${answer.at}`;
 }
 
-/** The read, with each answer the reader has sent drawn on its question from the press on: the
-    answer row stands at once and the question shows its options as answered. An answer the server
-    has taken is drawn until the next read comes back, which holds it; a refused one goes. */
+/** The read, with each answer the server has taken from the reader drawn on its question at once:
+    the answer row stands from that moment and the question shows its options as answered, until
+    the next read comes back and holds it. While the answer is out the form stays, so a refusal
+    is said in the form, beside the reader's choice and words. */
 export function useNodesWithSentAnswers(
   nodes: readonly ConversationNode[],
   reader: string | undefined
@@ -25,11 +26,10 @@ export function useNodesWithSentAnswers(
     if (reader === undefined) return nodes;
     const drawn = new Map<string, AnswerSent>();
     for (const answer of sent) {
+      if (!answer.landed) continue;
       const press = pressOf(answer);
-      if (answer.landed) {
-        if (!landedOn.has(press)) landedOn.set(press, nodes);
-        if (landedOn.get(press) !== nodes) continue;
-      }
+      if (!landedOn.has(press)) landedOn.set(press, nodes);
+      if (landedOn.get(press) !== nodes) continue;
       drawn.set(answer.askId, answer);
     }
     if (drawn.size === 0) return nodes;

@@ -22,6 +22,8 @@ export interface TreeKeys {
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
   readonly leave: () => void;
+  /** Saves the words of the reader's own row and starts a new row after it. */
+  readonly next: () => void;
   readonly list: HTMLElement | null;
   readonly option: (key: string) => boolean;
   readonly maySettle: boolean;
@@ -316,12 +318,12 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-save-proposal",
+      id: "tree-save-enter",
       inEditable: true,
       keys: "Enter",
-      label: "Save a proposal's words and stop editing",
-      run: () => keys().leave(),
-      when: () => keys().editing === "proposal",
+      label: "Save the words; after your own row, start the next row",
+      run: () => (keys().editing === "proposal" ? keys().leave() : keys().next()),
+      when: () => keys().editing !== false,
     },
   ];
 }

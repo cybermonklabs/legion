@@ -103,7 +103,7 @@ test("rows that arrive above the row being written leave it in its place in the 
       await secondRow.focus();
       await page.keyboard.press("Enter");
       await expect(liveField(page)).toBeFocused();
-      await page.keyboard.type("Words written under the second post");
+      await page.keyboard.type("Words under the second post");
       const line = treeOf(page).locator("[data-tree-line]");
       const scrollFits = await line.evaluate((element) => {
         let box = element.parentElement;
@@ -126,7 +126,7 @@ test("rows that arrive above the row being written leave it in its place in the 
         await expect(page.locator(`[data-tree-row="comment/${reply}"]`)).toBeVisible();
       }
       await expect(liveField(page)).toBeFocused();
-      await expect(liveField(page)).toHaveValue("Words written under the second post");
+      await expect(liveField(page)).toHaveValue("Words under the second post");
       const after = await topOf(line);
       expect(
         Math.abs(after - before),
