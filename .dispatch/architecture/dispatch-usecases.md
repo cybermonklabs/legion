@@ -1,6 +1,24 @@
 ---
 title: Dispatch use cases
 parent: dispatch-server
-depends_on: {dispatch-lib: build, dispatch-platform: build, dispatch-projects: build, dispatch-identity: build, dispatch-github: build, dispatch-graph: build, dispatch-issues: build, dispatch-documents: build, dispatch-architecture: build, dispatch-priorities: build, dispatch-deploys: build, dispatch-legion: build, dispatch-asks: build, dispatch-posts: build, dispatch-checks: build, dispatch-agents: build, dispatch-search: build, dispatch-going: build}
+depends_on:
+  dispatch-agents: build
+  dispatch-architecture: build
+  dispatch-asks: build
+  dispatch-checks: build
+  dispatch-deploys: build
+  dispatch-documents: build
+  dispatch-github: build
+  dispatch-going: build
+  dispatch-graph: build
+  dispatch-identity: build
+  dispatch-issues: build
+  dispatch-legion: build
+  dispatch-lib: build
+  dispatch-platform: build
+  dispatch-posts: build
+  dispatch-priorities: build
+  dispatch-projects: build
+  dispatch-search: build
 paths: [packages/envoy/internal/dispatch/usecases]
 ---
