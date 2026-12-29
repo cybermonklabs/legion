@@ -390,8 +390,8 @@ go_test(
         "//packages/envoy/cirecord/cirecordtest",  # keep
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/consumernames",  # keep
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/envoybus/envoybustest",  # keep
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bodybudget",  # keep
