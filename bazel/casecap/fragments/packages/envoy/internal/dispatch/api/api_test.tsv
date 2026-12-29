@@ -2252,7 +2252,6 @@
 ["TestCommentHistoryListsEachReplacedBodyNewestFirst"]	300
 ["TestCommentMentionExpectsReplyFollowsTheComment"]	300
 ["TestCommentMentionReadProjectionIncludesReplyChain"]	300
-["TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry"]	300
 ["TestCommentMentionsArrayStillServed"]	300
 ["TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn"]	300
 ["TestCommentPartySetRefusals"]	300
@@ -3288,10 +3287,6 @@
 ["TestPatchIssueRankSerializesConcurrentMovesIntoSameGap"]	300
 ["TestPatchIssueReassignsClearsAndLeavesAssigneeAlone"]	300
 ["TestPatchMovingStatusAndAssigneeNamesBothMovesLogins"]	300
-["TestPendingMentionRetryKeepsItsOriginalDeliveryMode"]	300
-["TestPendingMentionRetryRechecksCapabilityAgainstCurrentRegistration"]	300
-["TestPendingRoleMentionRetryKeepsTheCreateTimeHolder"]	300
-["TestPendingUnresolvedMentionRetryKeepsTheOriginalError"]	300
 ["TestPerKindMeaningWalksKeepExactSortReach"]	300
 ["TestPerUserAgentStateRejectsMalformedAndFutureCutoffs"]	300
 ["TestPerUserAgentStateRoundTripsAndIsIsolated"]	300
@@ -3737,9 +3732,7 @@
 ["TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent"]	300
 ["TestStatusWriteRefusesAParentThatMovesAtEveryAttempt"]	300
 ["TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked"]	300
-["TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheReply"]	300
 ["TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice"]	300
-["TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply"]	300
 ["TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt"]	300
 ["TestSuggestionAcceptAppliesLiveDocument"]	300
 ["TestSuggestionAcceptChecksClosureBeforeApplyingReplacement"]	300
