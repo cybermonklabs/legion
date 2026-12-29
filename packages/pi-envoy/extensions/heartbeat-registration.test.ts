@@ -49,6 +49,45 @@ import type { SessionContext } from "../test/stand-in-host";
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
+  test(
+    "marks the idle registry heartbeat through the managed timer API and clears it at shutdown",
+    inRow(async () => {
+      globalThis.fetch = standInFetch((input, init) => responseWithRegistration(input, init, {}));
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?housekeeping-heartbeat"
+      );
+      const fixture = createPi();
+      const intervals = new Map<object, () => void>();
+      const marked: { handle: unknown; reason: string }[] = [];
+      const context = {
+        ...sessionContext("ses_housekeeping_heartbeat"),
+        setInterval(run: () => void) {
+          const handle = {};
+          intervals.set(handle, run);
+          return handle;
+        },
+        clearTimer: (handle: object) => intervals.delete(handle),
+        housekeeping<T>(handle: T, reason: string): T {
+          marked.push({ handle, reason });
+          return handle;
+        },
+      };
+
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      try {
+        expect(intervals.size).toBe(1);
+        expect(marked).toHaveLength(1);
+        const [heartbeat] = intervals.keys();
+        expect(marked[0]?.handle).toBe(heartbeat);
+        expect(marked[0]?.reason.trim()).not.toBe("");
+      } finally {
+        await rowSessionShutdown(fixture, context)();
+      }
+      expect(intervals.size).toBe(0);
+    })
+  );
+
   // If this test fails because it is brittle, delete it.
   test(
     "registration sends the private proof, preserves it on heartbeat and shutdown, and clears it only on a newer ordered answer",

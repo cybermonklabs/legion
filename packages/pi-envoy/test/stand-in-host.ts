@@ -47,6 +47,7 @@ export type SessionContext = {
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => void;
+  readonly housekeeping?: <T>(handle: T, reason: string) => T;
   readonly isIdle?: () => boolean;
   readonly abort?: (this: SessionContext) => void | Promise<void>;
   readonly withdrawQueued?: HostSessionContext["withdrawQueued"];

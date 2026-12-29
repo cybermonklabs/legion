@@ -265,9 +265,9 @@ import type {
   ContextEvent,
   ContextEventResult,
   ContextUsage,
+  SessionContext as HostSessionContext,
   ImageContent,
   PiApi,
-  SessionContext,
   SessionSwitchReason,
   SideTurn,
   ToolResult,
@@ -343,6 +343,7 @@ import {
   type SubagentTopicTarget,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
+import { markHousekeeping, type TimerHousekeeping } from "../src/housekeeping";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
 import {
@@ -434,6 +435,26 @@ import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
+
+type SessionContext = Omit<HostSessionContext, "setInterval" | "setTimeout"> &
+  TimerHousekeeping & {
+    readonly setInterval: (callback: () => void, intervalMs: number) => Timer | void;
+    readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => Timer | void;
+    readonly clearTimer?: (handle: Timer) => void;
+  };
+
+function managedInterval(
+  context: SessionContext,
+  run: () => void,
+  delayMs: number,
+  reason?: string
+): () => void {
+  const handle = context.setInterval(run, delayMs);
+  const kept = reason === undefined ? handle : markHousekeeping(context, handle, reason);
+  return () => {
+    if (kept !== undefined) context.clearTimer?.(kept);
+  };
+}
 
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
 void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
@@ -2144,8 +2165,17 @@ function installUnwrittenFrames(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { pi, logger, delivered, typedPictures, handCard, hostSettled, cardNotShown, recordTake } =
-    scope;
+  const {
+    pi,
+    logger,
+    active,
+    delivered,
+    typedPictures,
+    handCard,
+    hostSettled,
+    cardNotShown,
+    recordTake,
+  } = scope;
   const matchStreamTurn: EnvoyExtensionLater["matchStreamTurn"] = (...args) =>
     later.matchStreamTurn(...args);
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
@@ -2154,6 +2184,17 @@ function installUnwrittenFrames(
     sessionID: () => vars.sessionID,
     hostIsOn: (card) => hostSessionID() === card,
     settled: hostSettled,
+    scheduleHandBack: (run) => {
+      const context = vars.activeSessionContext;
+      if (
+        vars.shuttingDown ||
+        active === undefined ||
+        typeof context?.housekeeping !== "function"
+      ) {
+        return undefined;
+      }
+      return managedInterval(context, run, active.settings.heartbeatMs);
+    },
     recordDelivered: async (card, identity) => {
       await later.ledger?.recordDeliveredFor(card, identity);
     },
@@ -5936,9 +5977,11 @@ function installAgentStream(
 
   const agentStreamChildren = new AgentStreamChildren();
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
+  const timerContext = () => vars.activeSessionContext;
   const subagentTranscripts = new SubagentTranscripts({
     sessionFile,
     storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
+    timerContext,
   });
   const agentStreamWork = new SessionWork({
     publish: (plan, subagents) => {
@@ -5949,6 +5992,7 @@ function installAgentStream(
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile,
+    timerContext,
     failed: (action, error) =>
       logger.warn(
         action === "read"
@@ -5965,10 +6009,14 @@ function installAgentStream(
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {
     const session = context.sessionManager.getSessionId();
-    context.setTimeout(() => {
-      if (!sessionOpen(session)) return;
-      agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
-    }, PLAN_REREAD_MS);
+    markHousekeeping(
+      context,
+      context.setTimeout(() => {
+        if (!sessionOpen(session)) return;
+        agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
+      }, PLAN_REREAD_MS),
+      "Refresh the to-do list in the live view"
+    );
   };
   later.rereadPlanSoon = rereadPlanSoon;
   const subagentEvents = [
@@ -6032,7 +6080,7 @@ function installAgentStream(
     }
     agentStreamContextHeld = { session, usage, readAt: now };
     if (agentStreamContextTrailing !== undefined) return;
-    agentStreamContextTrailing = setTimeout(() => {
+    const timer = setTimeout(() => {
       agentStreamContextTrailing = undefined;
       const held = agentStreamContextHeld;
       agentStreamContextHeld = undefined;
@@ -6045,7 +6093,12 @@ function installAgentStream(
         Math.max(Date.now(), dueAt)
       );
     }, dueAt - now);
-    agentStreamContextTrailing.unref?.();
+    timer.unref?.();
+    agentStreamContextTrailing = markHousekeeping(
+      context,
+      timer,
+      "Publish the latest context usage in the live view"
+    );
   };
 
   const forgetAgentStreamContext = (): void => {
@@ -7243,9 +7296,10 @@ function installReconcile(
     later.releaseSubagentInterests(...args);
   const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
     later.carriesSession(...args);
-  let heartbeatRegistered = false;
+  let cancelHeartbeat: (() => void) | undefined;
   const ensureHeartbeat = (context: SessionContext): void => {
-    if (heartbeatRegistered) return;
+    if (cancelHeartbeat !== undefined) return;
+    const separatesHandBack = typeof context.housekeeping === "function";
     let heartbeatOutageNotified = false;
     let stallNotified = false;
     let registrationFailed = false;
@@ -7269,7 +7323,7 @@ function installReconcile(
       if (vars.shuttingDown) return;
       if (context.sessionManager.getSessionId() === "") return;
       writeHeartbeatTitle(context);
-      unwritten.handBackWithdrawn();
+      if (!separatesHandBack) unwritten.handBackWithdrawn();
       if (healing) {
         const refreshMs = requireEnvoy().settings.heartbeatMs;
         if (refreshing || registrationState.registrationFresherThan(vars.sessionID, refreshMs))
@@ -7355,8 +7409,12 @@ function installReconcile(
         });
     };
     vars.extraTick = () => tick(true);
-    context.setInterval(() => tick(false), requireEnvoy().settings.heartbeatMs);
-    heartbeatRegistered = true;
+    cancelHeartbeat = managedInterval(
+      context,
+      () => tick(false),
+      requireEnvoy().settings.heartbeatMs,
+      "Maintain the session's listener registration and subscriptions"
+    );
   };
   later.ensureHeartbeat = ensureHeartbeat;
 
@@ -7883,15 +7941,23 @@ function installReconcile(
       if (vars.shuttingDown) return { decided: false, role: desired };
       const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
       if (regain !== undefined && regained !== undefined) {
-        void Promise.resolve()
-          .then(() => regained(desired, regain))
-          .catch((error: unknown) => {
-            logger.warn("envoy: role regain hook failed", {
-              role: desired,
-              reason: regain,
-              error: messageFor(error),
+        const reportRegain = () =>
+          Promise.resolve()
+            .then(() => regained(desired, regain))
+            .catch((error: unknown) => {
+              logger.warn("envoy: role regain hook failed", {
+                role: desired,
+                reason: regain,
+                error: messageFor(error),
+              });
             });
-          });
+        if (typeof context.housekeeping === "function") {
+          context.setTimeout(() => {
+            if (later.sessionOpen(host) && !vars.shuttingDown) return reportRegain();
+          }, 0);
+        } else {
+          void reportRegain();
+        }
       }
       return { decided: checked.decided, role: desired };
     }
@@ -7946,7 +8012,14 @@ function installReconcile(
     return { decided: true, role: desired };
   };
 
-  return { recordedRole, noteMove, reconcile, reconcileNow, registerRoleTopics };
+  return {
+    recordedRole,
+    noteMove,
+    reconcile,
+    reconcileNow,
+    registerRoleTopics,
+    stopHeartbeat: () => cancelHeartbeat?.(),
+  };
 }
 
 type ReconcilePart = ReturnType<typeof installReconcile>;
@@ -8694,6 +8767,7 @@ function installSessionLifecycle(
     noteMove,
     reconcile,
     reconcileNow,
+    stopHeartbeat,
     claimInstance,
     isSubagent,
     subagentWrites,
@@ -8701,6 +8775,12 @@ function installSessionLifecycle(
     agentStreamWork,
     stopAgentStreamWork,
   } = scope;
+  let cancelStartupRetry: (() => void) | undefined;
+  const stopStartupRetry = (): void => {
+    cancelStartupRetry?.();
+    cancelStartupRetry = undefined;
+  };
+
   pi.on("session_start", async (_event, context) => {
     if (await isSubagent(context)) {
       vars.subagentID = context.sessionManager.getSessionId();
@@ -8746,30 +8826,36 @@ function installSessionLifecycle(
     let attempting = false;
     const accepted = (): boolean => failedAtRegistration && registrations.acceptedAfter(began);
     const registered = (): void => {
+      if (vars.shuttingDown) return;
       established = true;
+      stopStartupRetry();
       notify(context, "envoy: this session is registered", "warning");
     };
-    context.setInterval(() => {
-      if (established || attempting || vars.shuttingDown) return;
-      if (accepted()) {
-        registered();
-        return;
-      }
-      attempting = true;
-      void registrationState.passes
-        .run((handle) =>
-          reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
-        )
-        .then((completed) => {
-          if (failedAtRegistration ? accepted() : completed !== undefined) {
-            registered();
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          attempting = false;
-        });
-    }, NATS_RETRY_INTERVAL_MS);
+    cancelStartupRetry = managedInterval(
+      context,
+      () => {
+        if (established || attempting || vars.shuttingDown) return;
+        if (accepted()) {
+          registered();
+          return;
+        }
+        attempting = true;
+        void registrationState.passes
+          .run((handle) =>
+            reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
+          )
+          .then((completed) => {
+            if (failedAtRegistration ? accepted() : completed !== undefined) {
+              registered();
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            attempting = false;
+          });
+      },
+      NATS_RETRY_INTERVAL_MS
+    );
   });
 
   const carriesSession = (reason: SessionSwitchReason | undefined): boolean =>
@@ -8886,6 +8972,9 @@ function installSessionLifecycle(
     stopAgentStreamWork();
     stopRuntimeSubscription({ vars });
     vars.shuttingDown = true;
+    stopStartupRetry();
+    stopHeartbeat();
+    later.unwritten.stopHandBack();
     registrations.stop();
     clearSubagentTopics();
     settleAgentStreamTurn();

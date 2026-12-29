@@ -54,7 +54,7 @@ function notingClaim() {
   return { claim, became };
 }
 
-function harness() {
+function harness(scheduleHandBack?: (run: () => void) => () => void) {
   const dedupe: DeliveryDedupe = createDeliveryDedupe();
   const state = {
     session: "s1",
@@ -78,6 +78,7 @@ function harness() {
     sessionID: () => state.session,
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
     settled: () => state.settled,
+    ...(scheduleHandBack === undefined ? {} : { scheduleHandBack }),
     recordDelivered: async (session, identity) => {
       recorded.push({ session, identity });
     },
@@ -261,6 +262,29 @@ describe("a card handed to the host", () => {
 });
 
 describe("a card the host withdrew unwritten", () => {
+  test("schedules handback only while a card is owed and clears it once written", async () => {
+    let handBack: (() => void) | undefined;
+    const { frames, handed, claim, claimState } = harness((run) => {
+      handBack = run;
+      return () => {
+        handBack = undefined;
+      };
+    });
+    expect(handBack).toBeUndefined();
+
+    const frame = dispatchFrame(1);
+    frames.sendCard("s1", "card", "aside", frame, claim(frame));
+    expect(handBack).toBeDefined();
+    frames.runAborted();
+    handBack?.();
+    expect(handed.map(({ deliverAs }) => deliverAs)).toEqual(["aside", "aside"]);
+    expect(claimState(frame)).toBe("pending");
+
+    await frames.written(writtenCard({ event_id: "event-1" }));
+    expect(claimState(frame)).toBe("settled");
+    expect(handBack).toBeUndefined();
+  });
+
   test("is handed again, as it was and under its claim, only once a host moment passed", () => {
     const { frames, state, handed, claim, claimState } = harness();
     const frame = dispatchFrame(1);

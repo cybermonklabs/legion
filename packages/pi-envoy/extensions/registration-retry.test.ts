@@ -71,6 +71,7 @@ interface OutageHost {
   readonly switchTo: (id: string, reason?: "resume" | "new") => Promise<unknown>;
   readonly subscribe: (topics: readonly string[]) => Promise<unknown>;
   readonly start: () => Promise<unknown>;
+  readonly activeIntervals: () => readonly number[];
   readonly run: (endsAt: () => number) => Promise<void>;
 }
 
@@ -146,6 +147,20 @@ async function withOutageHost<T>(
       ...(transcripts.get(hostID) ?? []),
     ];
     const base = sessionContext(options.firstID);
+    const intervals = new Map<symbol, number>();
+    const intervalControls = {
+      setInterval(run: () => void, everyMs: number) {
+        const handle = Symbol();
+        intervals.set(handle, everyMs);
+        timeline.every(everyMs, () => {
+          if (intervals.has(handle)) run();
+        });
+        return handle;
+      },
+      clearTimer(handle: symbol) {
+        intervals.delete(handle);
+      },
+    };
     const context: SessionContext = {
       ...base,
       sessionManager: {
@@ -155,7 +170,7 @@ async function withOutageHost<T>(
         getBranch: () => (options.transcripts === true ? transcript() : (options.branch ?? [])),
         ...(options.transcripts === true ? { getEntries: transcript } : {}),
       },
-      setInterval: (run, everyMs) => timeline.every(everyMs, run),
+      ...intervalControls,
       setTimeout: (run, delayMs) => {
         timeline.after(delayMs, () => void run());
       },
@@ -192,6 +207,7 @@ async function withOutageHost<T>(
           fixture.tools.find((tool) => tool.name === "envoy_subscribe")?.execute("", { topics })
         ),
       start: () => Promise.resolve(fixture.handlers.get("session_start")?.({}, context)),
+      activeIntervals: () => [...intervals.values()],
       run: (endsAt) =>
         timeline.run(endsAt, async () => {
           await settle();
@@ -643,7 +659,9 @@ describe("envoy OMP extension", () => {
           },
           async (host) => {
             await host.start();
+            expect(host.activeIntervals()).toContain(START_CADENCE_MS);
             await host.run(() => SESSION_HEARTBEAT_MS - 1);
+            expect(host.activeIntervals()).not.toContain(START_CADENCE_MS);
             expect(host.sent).toEqual([
               { atMs: 0, sessionID: "ses_start_unavailable", accepted: false },
               { atMs: START_CADENCE_MS, sessionID: "ses_start_unavailable", accepted: false },

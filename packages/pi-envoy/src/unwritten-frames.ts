@@ -62,6 +62,7 @@ export interface UnwrittenFramesHost {
   recordNotice(id: string, content: string): void;
   noticeHanded(id: string): void;
   recordNoticeFailed(error: unknown): void;
+  scheduleHandBack?(run: () => void): (() => void) | undefined;
 }
 
 export function unwrittenCardKeys(identity: {
@@ -85,6 +86,7 @@ export class UnwrittenFrames {
   #notices: HeldNotice[] = [];
   readonly #handedNotices = new Set<string>();
   #moments = 0;
+  #cancelHandBack: (() => void) | undefined;
 
   constructor(host: UnwrittenFramesHost) {
     this.#host = host;
@@ -149,6 +151,7 @@ export class UnwrittenFrames {
     this.#notices.push(notice);
     this.handNotices();
     if (!this.#notices.includes(notice)) return;
+    this.#syncHandBack();
     try {
       this.#host.recordNotice(notice.id, content);
       notice.recorded = true;
@@ -168,6 +171,7 @@ export class UnwrittenFrames {
       }
       this.#notices.push({ id, sessionID, content, recorded: true });
     }
+    this.#syncHandBack();
   }
 
   awaitTurn(messageID: string, turn: HandedTurn): void {
@@ -181,6 +185,7 @@ export class UnwrittenFrames {
       identity,
       handedAt: turn.via === "text" ? this.#moments : undefined,
     });
+    this.#syncHandBack();
   }
 
   typedTurns(sessionID: string): string[] {
@@ -194,12 +199,14 @@ export class UnwrittenFrames {
   turnSubmitted(messageID: string): void {
     const turn = this.#turns.get(messageID);
     if (turn !== undefined) turn.handedAt = this.#moments;
+    this.#syncHandBack();
   }
 
   async turnHandled(messageID: string): Promise<void> {
     const turn = this.#turns.get(messageID);
     if (turn === undefined) return;
     this.#turns.delete(messageID);
+    this.#syncHandBack();
     await this.#recordWritten(turn);
   }
 
@@ -207,6 +214,7 @@ export class UnwrittenFrames {
     const turn = this.#turns.get(messageID);
     if (turn === undefined) return;
     this.#turns.delete(messageID);
+    this.#syncHandBack();
     this.#host.turnWithdrawn(turn.sessionID, messageID);
     await this.#recordWritten(turn);
   }
@@ -221,6 +229,7 @@ export class UnwrittenFrames {
     const turn = this.#turns.get(messageID);
     if (turn === undefined) return;
     this.#turns.delete(messageID);
+    this.#syncHandBack();
     this.#host.turnWithdrawn(turn.sessionID, messageID);
     turn.claim?.release();
   }
@@ -291,6 +300,7 @@ export class UnwrittenFrames {
       }
     }
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
+    this.#syncHandBack();
   }
 
   handNotices(): void {
@@ -317,6 +327,25 @@ export class UnwrittenFrames {
         this.#host.recordNoticeFailed(error);
       }
     }
+    this.#syncHandBack();
+  }
+
+  stopHandBack(): void {
+    this.#cancelHandBack?.();
+    this.#cancelHandBack = undefined;
+  }
+
+  #syncHandBack(): void {
+    if (this.#host.scheduleHandBack === undefined) return;
+    const pending =
+      this.#cards.size > 0 ||
+      this.#notices.length > 0 ||
+      [...this.#turns.values()].some((turn) => turn.handedAt !== undefined);
+    if (pending) {
+      this.#cancelHandBack ??= this.#host.scheduleHandBack(() => this.handBackWithdrawn());
+    } else {
+      this.stopHandBack();
+    }
   }
 
   async #recordWritten(frame: Unwritten): Promise<void> {
@@ -326,11 +355,13 @@ export class UnwrittenFrames {
 
   #awaitWrite(card: UnwrittenCard): void {
     for (const key of card.keys) this.#cards.set(key, card);
+    this.#syncHandBack();
   }
 
   #stopAwaitingWrite(card: UnwrittenCard): void {
     for (const key of card.keys) {
       if (this.#cards.get(key) === card) this.#cards.delete(key);
     }
+    this.#syncHandBack();
   }
 }

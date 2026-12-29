@@ -6,6 +6,7 @@ import {
   type AgentStreamSubagentState,
   agentStreamSubagentEnded,
 } from "@legion/contracts/agent-stream";
+import { markHousekeeping, type TimerHousekeeping } from "./housekeeping";
 import { fields } from "./transcript-messages";
 
 export const SUBAGENT_LIFECYCLE = "task:subagent:lifecycle";
@@ -101,6 +102,7 @@ function finished(plan: readonly AgentStreamPlanEntry[]): boolean {
 export interface SessionSubagentsDeps {
   readonly publish: (subagents: readonly AgentStreamSubagent[]) => void;
   readonly sessionFile: () => string | undefined;
+  readonly timerContext?: (() => TimerHousekeeping | undefined) | undefined;
   readonly transcriptCursor?: (sessionFile: string) => string | undefined;
   readonly cleared?: () => void;
 }
@@ -185,8 +187,13 @@ export class SessionSubagents {
       this.#publish();
       return;
     }
-    this.#timer = setTimeout(() => this.#publish(), wait);
-    this.#timer.unref?.();
+    const timer = setTimeout(() => this.#publish(), wait);
+    timer.unref?.();
+    this.#timer = markHousekeeping(
+      this.#deps.timerContext?.(),
+      timer,
+      "Publish subagent progress in the live view"
+    );
   }
 
   turnStarted(): void {
@@ -236,6 +243,7 @@ export interface SessionWorkDeps {
     subagents: readonly AgentStreamSubagent[]
   ) => void;
   readonly sessionFile: () => string | undefined;
+  readonly timerContext?: SessionSubagentsDeps["timerContext"];
   readonly failed: (action: SessionWorkAction, error: unknown) => void;
   readonly transcriptCursor?: SessionSubagentsDeps["transcriptCursor"];
   readonly cleared?: SessionSubagentsDeps["cleared"];
@@ -255,6 +263,7 @@ export class SessionWork {
     this.#subagents = new SessionSubagents({
       publish: () => this.publish(),
       sessionFile: deps.sessionFile,
+      timerContext: deps.timerContext,
       transcriptCursor: deps.transcriptCursor,
       cleared: deps.cleared,
     });
