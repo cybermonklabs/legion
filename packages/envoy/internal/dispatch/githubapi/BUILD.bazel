@@ -12,7 +12,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/ratelimit",
