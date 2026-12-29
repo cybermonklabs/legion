@@ -147,7 +147,7 @@ func TestOperatorTokenRequestValidatesTransportBeforeAnyMint(t *testing.T) {
 		{"implicit off-loopback HTTP", "cluster.example", "", false, false, "fixture", "https"},
 		{"loopback insecure TLS", "127.0.0.1", "https", true, false, "", ""},
 		{"implicit loopback insecure TLS", "127.0.0.1", "", true, false, "", ""},
-		{"off-loopback insecure TLS", "cluster.example", "https", true, false, "fixture", "insecure-skip-tls-verify"},
+		{"off-loopback insecure TLS", "cluster.example", "https", true, false, "fixture", "insecure-skip-tls-verify off loopback"},
 		{"loopback HTTP via loopback proxy", "127.0.0.1", "http", false, false, "fixture", "proxy-url"},
 		{"implicit loopback HTTP via loopback proxy", "127.0.0.1", "", false, false, "fixture", "proxy-url"},
 		{"loopback insecure TLS via loopback proxy", "127.0.0.1", "https", true, false, "fixture", "proxy-url"},

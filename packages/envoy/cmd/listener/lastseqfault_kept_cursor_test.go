@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/lastseqfault"
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
@@ -218,9 +219,12 @@ func newCursorRace(t *testing.T, rig *lastseqfault.Rig) *cursorRace {
 	race := &cursorRace{t: t, ctx: testwait.Context(t), first: first.config, second: second.config, secondTally: &lastSeqTally{}}
 	race.secondWalk = race.secondTally.tallied(t, race.second)
 	race.secondWalk.keptDrainMax = lsfWalked
+	keeping := race.first
+	keeping.client = bustest.Client(t, rig.ContenderURL(1), heldClient(t)...)
+	keeping.keepPublish = keeping.client.PublishStoredAckKeptFor
 	for n := range lsfKeptCopies {
 		item := lastSeqRoleMessage(lsfKeptRole, n+1)
-		kept, err := keepRoleMessage(race.first, lsfKeptRole, item, bus.Keep{})
+		kept, err := keepRoleMessage(keeping, lsfKeptRole, item, bus.Keep{})
 		if err != nil {
 			t.Fatalf("keep role message %d on %s's lane: %v", n+1, lsfKeptRole, err)
 		}

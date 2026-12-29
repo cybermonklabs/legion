@@ -116,7 +116,7 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	for range 2 {
 		testwait.Receive(t, "Dispatch to receive the decision's hold query", asks)
 	}
-	const askBudget = 500 * time.Millisecond
+	const askBudget = 300 * time.Millisecond
 	require.Equal(t, 2, armedAt(fake, now.Add(askBudget)), "both Dispatch asks must stop with decision time left")
 	fake.Advance(askBudget)
 	servedErr := testwait.Receive(t, "the connect result for the session kept as not held", servedResult)

@@ -1,23 +1,42 @@
 # proxy-no-call-watcher: only a joined connection is watched, so a gRPC call whose answers
-# stream, a streamed answer and a long poll run on after their grant has ended.
+# stream, a streamed answer and a long poll run on after their grant has ended, and so does a call
+# whose body is still coming.
 # must fail: TestAGRPCStreamEndsWhenItsGrantStopsCarryingIt
 # must fail: TestACarriedStreamEndsWhenItsGrantStopsCarryingIt
 # must fail: TestACallWaitingForItsAnswerIsRefusedWhenItsGrantEnds
+# must fail: TestARevokedGrantEndsACallWhoseBodyIsStillComing
 # Applied with patch -p1 from a copy.
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -708,8 +708,11 @@
- 		end, message = func(*cutCall) { s.endJoined(info.cut, decrypted) }, joinMessage
+@@ -424,9 +424,13 @@
+ 	if picksAccount {
+ 		watched.slot = ""
  	}
+-	joined := s.watchCarried(connection, info, r, watched, rec, message, end)
  	// The call leaves the watch as this function returns, before the cancel above.
--	leave := s.watchCarried(connection, info, r, chosen, rec, message, end)
--	defer leave()
+-	defer s.leaveCarried(joined)
 +	// MUTANT: only a joined connection is watched, as before every carried call was.
++	var joined *carriedCall
 +	if message == joinMessage {
-+		leave := s.watchCarried(connection, info, r, chosen, rec, message, end)
-+		defer leave()
++		joined = s.watchCarried(connection, info, r, watched, rec, message, end)
++		defer s.leaveCarried(joined)
 +	}
- 
- 	upstreamFailed := s.badGateway(info.host, r.URL.Path)
- 	// answered is whether the proxy answered the call itself, as a refusal: the watcher ended it
+ 	// What the watch holds until the body has settled what the call is carried for (settleCarried)
+ 	// is the decision as it stands here: the policy the grant was read under and the request, and
+ 	// nothing the rules read of them (decision.deciding). What the rest of this function reads of
+@@ -807,9 +811,11 @@
+ 	// The body has settled the route and the slot of the call, and the whole of what the request
+ 	// was decided by, which the watch reads from here on (carryRefusal).
+ 	info.decided.deciding = false
+-	if why := s.settleCarried(joined, info, chosen.slot); why != nil {
+-		refuseCut(w, why)
+-		return
++	if joined != nil {
++		if why := s.settleCarried(joined, info, chosen.slot); why != nil {
++			refuseCut(w, why)
++			return
++		}
+ 	}
+ 	// What ReverseProxy is handed: this request with the swap's headers, and the last check of its
+ 	// policy, on the connection it leaves on (beforeSend), which marks the moment it may leave for

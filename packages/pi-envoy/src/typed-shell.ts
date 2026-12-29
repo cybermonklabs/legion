@@ -180,7 +180,7 @@ function statusOf(
 ): string | undefined {
   if (ended === "limit") return SHELL_COMMAND_REPORT_TEXT.timeout(limitMs);
   if (ended === "stop") return SHELL_COMMAND_REPORT_TEXT.stopped;
-  if (child.signalCode !== null) return SHELL_COMMAND_REPORT_TEXT.signal(child.signalCode);
+  if (child.signalCode !== null) return SHELL_COMMAND_REPORT_TEXT.signal(String(child.signalCode));
   if (child.exitCode !== 0) return SHELL_COMMAND_REPORT_TEXT.exitStatus(child.exitCode);
   return undefined;
 }

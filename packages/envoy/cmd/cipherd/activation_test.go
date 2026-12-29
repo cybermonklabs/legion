@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,6 +45,17 @@ func (s *heldReplicaStore) BeatPolicyReplica(_ context.Context, r store.PolicyRe
 	defer s.mu.Unlock()
 	s.landed = append(s.landed, r)
 	return nil
+}
+
+func (s *heldReplicaStore) WithdrawPolicyCandidacy(context.Context, string) error { return nil }
+
+func (s *heldReplicaStore) offered() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.landed) == 0 {
+		return ""
+	}
+	return s.landed[len(s.landed)-1].SnapshotDigest
 }
 
 func (s *heldReplicaStore) EndPolicyReplica(context.Context, string) error { return nil }
@@ -92,6 +105,56 @@ func TestAReplicaBeatNeverLandsAfterALaterOffer(t *testing.T) {
 	if last := st.landed[len(st.landed)-1]; last.SnapshotDigest != "two" {
 		t.Fatalf("the rows landed in the order %+v; want the last to offer snapshot two", st.landed)
 	}
+}
+
+// TestAReplicaThatIsHeldOffersNoSnapshot holds a replica whose offer stands, as the hub's refusal does. An
+// Announce that waited beside that offer would keep it alive with each beat.
+func TestAReplicaThatIsHeldOffersNoSnapshot(t *testing.T) {
+	t.Parallel()
+	st := &heldReplicaStore{}
+	serving, end := context.WithCancel(t.Context())
+	r := newPolicyReplica(st, "https://a.example")
+	r.serving = serving
+	t.Cleanup(func() { end(); r.Ended() })
+	var held atomic.Bool
+	r.held = held.Load
+	offer := func(snapshot string) policy.Candidacy {
+		return policy.Candidacy{Generation: 2, ProfileFile: "two", Configuration: "sha256:c", Snapshot: snapshot}
+	}
+	requireBeatOffers := func(want, when string) {
+		t.Helper()
+		if _, err := r.write(t.Context(), false, func(*store.PolicyReplica) {}); err != nil {
+			t.Fatal(err)
+		}
+		if got := st.offered(); got != want {
+			t.Fatalf("a beat %s offers snapshot %q; want %q", when, got, want)
+		}
+	}
+	if err := r.Announce(t.Context(), offer("one")); err != nil {
+		t.Fatal(err)
+	}
+	requireBeatOffers("one", "of a replica that is not held")
+
+	held.Store(true)
+	if err := r.Announce(testwait.Context(t), offer("one")); !errors.Is(err, policy.ErrPrepareAgain) {
+		t.Fatalf("Announce of a held replica whose offer stands = %v; want %v at once", err, policy.ErrPrepareAgain)
+	}
+	if err := r.Withdraw(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.Announce(ended, offer("two")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Announce of a held replica whose load turned too old = %v; want its context's end", err)
+	}
+	announced := make(chan error, 1)
+	go func() { announced <- r.Announce(t.Context(), offer("three")) }()
+	requireBeatOffers("", "of a held replica whose Announce waits")
+	held.Store(false)
+	if err := testwait.Receive(t, "the announcement once the replica is held no more", announced); err != nil {
+		t.Fatal(err)
+	}
+	requireBeatOffers("three", "of a replica that is held no more")
 }
 
 func TestServingAddressKeepsTheOriginAlone(t *testing.T) {

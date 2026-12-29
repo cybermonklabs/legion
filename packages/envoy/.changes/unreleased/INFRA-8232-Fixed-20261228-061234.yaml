@@ -14,7 +14,7 @@ body: |-
   candidate and one snapshot of it, one of them at each address serves, and those at one address
   were started with the same access settings, which no digest of the policy covers; otherwise it
   commits nothing and the active generation does not move. It leaves a receipt (migration
-  `0073_policy_activation`), and the same request again answers that receipt. A process that starts
+  `0077_policy_activation`), and the same request again answers that receipt. A process that starts
   after the commit with that policy still mounted as its candidate must have the access settings the
   receipt holds for its address, or its start fails, so a rollback of a Deployment brings back no
   entry that the activated roll had taken away; once the policy is the Deployment's own, those
@@ -26,7 +26,7 @@ body: |-
   or when the next process of its pod proves that it has exited, by the lock each process holds in
   the new `BROKER_PROCESS_LOCK_DIR`, a directory that lasts as long as the pod. Without that
   setting, or once a pod is lost as a whole, the row of a process that crashed blocks every later
-  activation. Migration `0073_policy_activation` does not run while a recorded process is silent.
+  activation. Migration `0077_policy_activation` does not run while a recorded process is silent.
   `envoy-broker policy-addresses` now lists silent processes too. Its new `--json` prints
   every process as one document, with each one that has ended and the time that list covers,
   `--prepared-for <request file>` answers whether they hold the request's candidate, and `--served
@@ -51,7 +51,7 @@ body: |-
   a roll that changes the profiles or the configuration. Before the first broker takes this release,
   give each broker's pod the `BROKER_PROCESS_LOCK_DIR` directory and the longer grace period, and
   list the broker pods that run: the record of ended processes starts with migration
-  `0073_policy_activation` and names none that ended before it.
+  `0077_policy_activation` and names none that ended before it.
 time: 2026-12-28T06:12:34Z
 custom:
     Issue: INFRA-8232

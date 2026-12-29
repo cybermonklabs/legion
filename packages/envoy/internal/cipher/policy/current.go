@@ -394,6 +394,13 @@ func (c *Current) validateAgain(ctx context.Context) error {
 // to stop before it served.
 var ErrActivationStopped = errors.New("the activation of this process's profile generation was stopped before it served")
 
+// ErrPrepareAgain is what an Activation answers when this process must take its offer back. Wait
+// answers it when the other addresses offer another snapshot of the candidacy's generation, profile
+// file and configuration, since the store moved between their loads and a load now brings them
+// together. Both Wait and Announce answer it when the NATS hub refuses the process while its offer
+// stands.
+var ErrPrepareAgain = errors.New("this process's offer no longer stands; take it back and load again")
+
 // PrepareEvery is how long a staged Current waits on its prepared load before it loads again, so
 // the candidate it offers stays close to the store, and the validation a commit of it stamps (the
 // moment its listing began) stays well inside requests' PolicyAgeLimit.
@@ -418,13 +425,14 @@ func (c *Current) Activated() <-chan struct{} { return c.activated }
 // alone raises the generation, moves the head (Loader.Activation.Wait), and then cuts over
 // (cutOver): it adopts a head of its prepared snapshot and publishes it, with no read of the secret
 // store. A head that moved otherwise (a revision of the old generation, or its own generation with
-// a snapshot of another listing), and a wait of PrepareEvery, make it prepare again (prepareAgain)
-// and offer the new candidate. A load prepared again tries the cut-over before it waits: over a
-// head already of its generation it commits as every load of that generation does, and no later
-// move of the head need come. Then it starts the reload on ctx, the serving context. until is the
-// process's signal: once it ends, nothing more is offered, the wait and any load end with it, and
-// Activate answers ErrActivationStopped. A Current with no Loader.Activation activates nothing and
-// is never staged.
+// a snapshot of another listing), a load that turns PrepareEvery old, also before its offer was
+// recorded, and a hub that refuses this process while its offer stands, make it prepare again
+// (prepareAgain) and offer the new candidate. A load prepared again tries the cut-over before it
+// waits: over a head already of its generation it commits as every load of that generation does,
+// and no later move of the head need come. Then it starts the reload on ctx, the serving context.
+// until is the process's signal: once it ends, nothing more is offered, the wait and any load end
+// with it, and Activate answers ErrActivationStopped. A Current with no Loader.Activation activates
+// nothing and is never staged.
 func (c *Current) Activate(ctx, until context.Context) error {
 	if c.loader.Activation == nil {
 		return nil
@@ -467,28 +475,30 @@ func (c *Current) Activate(ctx, until context.Context) error {
 		if err := c.lock(active); err != nil {
 			return stopped(err)
 		}
-		candidacy, age, full := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.now().Sub(c.preparedAt), c.prepared.Full
+		candidacy, preparedAt, full := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.preparedAt, c.prepared.Full
 		c.unlock()
-		if age >= PrepareEvery || !full {
+		if c.now().Sub(preparedAt) >= PrepareEvery || !full {
 			prepare = true
 			continue
 		}
-		if err := c.loader.Activation.Announce(active, candidacy); err != nil {
+		offer, cancelOffer := c.clk.WithTimeout(active, PrepareEvery-c.now().Sub(preparedAt))
+		err := c.loader.Activation.Announce(offer, candidacy)
+		if err != nil && offer.Err() == nil && !errors.Is(err, ErrPrepareAgain) {
+			cancelOffer()
 			return stopped(err)
 		}
-		if !again {
-			wait, cancelWait := c.clk.WithTimeout(active, PrepareEvery-age)
-			err := c.loader.Activation.Wait(wait, candidacy)
-			cancelWait()
-			switch {
-			case active.Err() != nil:
-				return stopped(active.Err())
-			case errors.Is(err, context.DeadlineExceeded):
-				prepare = true
-				continue
-			case err != nil:
-				return stopped(err)
-			}
+		if err == nil && !again {
+			err = c.loader.Activation.Wait(offer, candidacy)
+		}
+		cancelOffer()
+		switch {
+		case active.Err() != nil:
+			return stopped(active.Err())
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrPrepareAgain):
+			prepare = true
+			continue
+		case err != nil:
+			return stopped(err)
 		}
 		again = false
 		switch outcome, err := c.cutOver(active, true); {

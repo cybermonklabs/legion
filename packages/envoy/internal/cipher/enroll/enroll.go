@@ -107,8 +107,16 @@ type Enrollment struct {
 	launcher     *string
 	owner        *string
 	issuer       *string
-	bound        bool
+	personPod    personPodNaming
 }
+
+type personPodNaming int
+
+const (
+	notPersonPod personPodNaming = iota
+	personPodForUID
+	personPodForSession
+)
 
 type SessionBinder interface {
 	BindSession(ctx context.Context, session, principal string, fixed bool, expires time.Time) (string, error)
@@ -564,14 +572,19 @@ func (s *Service) createUnder(ctx context.Context, set *policy.Set, cred Credent
 		}
 		in.Subject, in.issuer = &claims.Subject, &issuer
 		if s.podPersonLogin(cred) {
-			if err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot); err != nil {
+			sandbox, err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot)
+			if err != nil {
 				return Enrollment{}, err
 			}
 			name := podperson.SessionName(claims.PodUID)
 			if !exchange.ValidPersonPodSession(name) {
 				return Enrollment{}, fmt.Errorf("%w: the pod UID %q does not make a valid broker-generated session name", ErrPodIdentity, claims.PodUID)
 			}
-			in.SessionID, in.bound = &name, true
+			if recorded := sandbox.Recorded(); exchange.ValidSession(recorded) {
+				in.SessionID, in.personPod = &recorded, personPodForSession
+			} else {
+				in.SessionID, in.personPod = &name, personPodForUID
+			}
 		}
 	}
 	in.Projects = slices.Sorted(slices.Values(in.Projects))
@@ -748,11 +761,11 @@ func (s *Service) carryPrincipal(cred Credential, in Enrollment) *string {
 	if in.SessionID == nil || *in.SessionID == "" {
 		return nil
 	}
-	if in.Kind == "pod" && in.Subject != nil {
+	if in.Kind == "pod" && in.Subject != nil && in.personPod != personPodForSession {
 		switch {
 		case cred.Subject == nil:
 			return nil
-		case in.bound:
+		case in.personPod == personPodForUID:
 			return nullable(exchange.BoundToPod(s.Subjects.PodPrincipal(*in.Subject), in.RuntimeID, record.CanonicalLogin(loginOperator(cred.Operator))))
 		}
 		return nullable(exchange.LaunchedBy(s.Subjects.PodPrincipal(*in.Subject), s.Subjects.PodPrincipal(*cred.Subject)))
@@ -765,7 +778,7 @@ func (s *Service) namePrincipal(cred Credential, in Enrollment) *string {
 		return nil
 	}
 	switch {
-	case in.Kind == "pod" && in.Subject != nil:
+	case in.Kind == "pod" && in.Subject != nil && in.personPod != personPodForSession:
 		return nullable(s.Subjects.PodPrincipal(*in.Subject))
 	case cred.Operator != nil:
 		return nullable(exchange.PersonPrincipal(*cred.Operator))
@@ -819,7 +832,7 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	var launcher *string
 	if in.carry != nil {
 		carries = []string{*in.carry}
-		if in.Kind == "pod" && in.launcher != nil && !in.bound {
+		if in.Kind == "pod" && in.launcher != nil && in.personPod == notPersonPod {
 			legacy, launcher = slices.Concat([]string{*in.name}, paired), in.launcher
 			for _, account := range paired {
 				carries = append(carries, exchange.LaunchedBy(account, s.Subjects.PodPrincipal(*in.launcher)))
@@ -835,11 +848,12 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 		from enrollments e
 		where e.id <> $3
 			and ((`+ofThisSession+`
+					and ($7::text = 'pod' or e.kind <> 'pod' or e.revoked_at is not null)
 					and (`+carriesForItsSession+`
 						or exists (select 1 from withheld_secrets w where w.enrollment_id=e.id)))
 				or (e.owner=$4 and e.owner like '`+claimOwnerPrefix+`%' and e.dormant_since is not null
 					and (`+holdsForItsSession+`)))
-		order by e.id for update of e`, carries, in.SessionID, in.ID, claim, legacy, launcher)
+		order by e.id for update of e`, carries, in.SessionID, in.ID, claim, legacy, launcher, in.Kind)
 	if err != nil {
 		return err
 	}
@@ -1305,18 +1319,15 @@ func (s *Service) podPersonLogin(cred Credential) bool {
 	return s.PersonPodLogin(cred) && cred.Service != nil && *cred.Service == podperson.LoginService
 }
 
-func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string, snapshot podperson.RosterSnapshot) error {
-	person, err := s.Persons.PersonOfPodWithSnapshot(ctx, token, claims, snapshot)
-	if errors.Is(err, podperson.ErrOwnerChanged) {
-		return fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
+func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string, snapshot podperson.RosterSnapshot) (identity.SandboxAssignment, error) {
+	person, sandbox, err := s.Persons.PersonOfPodWithSnapshot(ctx, token, claims, snapshot)
+	switch {
+	case errors.Is(err, podperson.ErrOwnerChanged), err == nil && person != operator:
+		return identity.SandboxAssignment{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
+	case err != nil:
+		return identity.SandboxAssignment{}, err
 	}
-	if err != nil {
-		return err
-	}
-	if person != operator {
-		return fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
-	}
-	return nil
+	return sandbox, nil
 }
 
 func (s *Service) livePersonPodLogin(set *policy.Set, cred Credential, snapshot *podperson.RosterSnapshot) bool {
@@ -1947,21 +1958,6 @@ func (s *Service) Get(ctx context.Context, id string) (Enrollment, error) {
 		return Enrollment{}, ErrNotLive
 	}
 	return e, err
-}
-
-func (s *Service) SessionID(ctx context.Context, id string) (string, error) {
-	var sessionID *string
-	err := s.Store.Pool.QueryRow(ctx, `select session_id from enrollments where id=$1 and revoked_at is null`, id).Scan(&sessionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if sessionID == nil {
-		return "", nil
-	}
-	return *sessionID, nil
 }
 
 const jtiPruneEvery = time.Minute

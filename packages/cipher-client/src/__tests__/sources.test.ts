@@ -5,6 +5,7 @@ import type { LookupFunction } from "node:net";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { MACHINE_AUDIENCE_VAR } from "../machine-audience";
 import { METADATA_HOST_VAR, metadataIdentity } from "../metadata-identity";
 import { projectedToken } from "../projected-token";
 import { SUBJECT_TOKEN_TYPE_GOOGLE, SUBJECT_TOKEN_TYPE_KUBERNETES } from "../wire";
@@ -207,14 +208,27 @@ test("no proxy variable can take the identity token", async () => {
 
 // If this test fails because it is brittle, delete it.
 test("a machine's identity names GCE_METADATA_HOST only while it is set", () => {
-  expect(metadataIdentity("example-audience", {} as NodeJS.ProcessEnv).describe()).toBe(
-    "this machine's Google identity token for example-audience"
+  expect(metadataIdentity("https://audience.example", {} as NodeJS.ProcessEnv).describe()).toBe(
+    "this machine's Google identity token for https://audience.example"
   );
   expect(
-    metadataIdentity("example-audience", {
+    metadataIdentity("https://audience.example", {
       [METADATA_HOST_VAR]: "127.0.0.1:9",
     } as NodeJS.ProcessEnv).describe()
   ).toBe(
-    `this machine's Google identity token for example-audience (${METADATA_HOST_VAR} names the metadata server)`
+    `this machine's Google identity token for https://audience.example (${METADATA_HOST_VAR} names the metadata server)`
   );
+});
+
+test("a machine's identity names an audience that is no clean URL by its variable, never its value", () => {
+  // The token client prints `describe()` whole while it retries a trade (`TradeRetryingError`), and
+  // a value that is no URL may be a secret pasted into the variable.
+  const pasted = fixtureSecret("audience");
+  for (const env of [{}, { [METADATA_HOST_VAR]: "127.0.0.1:9" }]) {
+    const named = metadataIdentity(pasted, env as NodeJS.ProcessEnv).describe();
+    expect(named.toLowerCase(), "describe quotes the audience").not.toContain(pasted.toLowerCase());
+    expect(named).toStartWith(
+      `this machine's Google identity token for the audience ${MACHINE_AUDIENCE_VAR} names`
+    );
+  }
 });

@@ -1218,6 +1218,51 @@ describe("over NATS", () => {
   )
 
   test.skipIf(skipped)(
+    "a person's Send reaches a running turn as their own words, and another agent's message does not",
+    async () => {
+      const setup = await realSetUp()
+      const send = personMessage("PERSON-DURING-A-TURN")
+      const card = "AGENT-DURING-A-TURN"
+      const asThePerson = /^$|The user sent a new message|the user wrote/
+      const labelOf = (request: Seen, words: string): string => {
+        const text = textsOf(request).find((each) => each.includes(words))
+        if (text === undefined) throw new Error(`no text of the request carries ${words}`)
+        return text.slice(0, text.indexOf(words)).trimEnd().split("\n").at(-1) ?? ""
+      }
+      const sent = Promise.withResolvers<void>()
+      cleanup.push(async () => sent.resolve())
+      setup.standin.respond = async (request) => {
+        await sent.promise
+        return carries(request, send.body) && carries(request, card)
+          ? [{ type: "text", text: "Both read." }]
+          : [{ type: "tool_use", name: "Bash", input: { command: "true", description: "Go on" } }]
+      }
+      setup.routes.register(send)
+      const host = streamSession(setup, ["--session-id", setup.session])
+      const turn = host.turn("Work until both messages are here.")
+      await modConnected(setup)
+      await until("the turn's first request", () =>
+        setup.standin.messages.find((request) =>
+          carries(request, "Work until both messages are here."),
+        ),
+      )
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      await relay.hold(send).release()
+      await relay.send(card)
+      sent.resolve()
+      await turn
+
+      const last = setup.standin.messages.at(-1)
+      if (last === undefined) throw new Error("the turn sent no request")
+      expect(labelOf(last, send.body)).toMatch(asThePerson)
+      expect(labelOf(last, card)).not.toMatch(asThePerson)
+      expect(providerTexts(last.body).join("\n").split(send.body)).toHaveLength(2)
+      expect((await terminalRowTake(setup, send.id)).message_id).toBe(send.id)
+      await host.end()
+    },
+  )
+
+  test.skipIf(skipped)(
     "real references: Claude real terminal take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference",
     async () => {
       const setup = await realSetUp()

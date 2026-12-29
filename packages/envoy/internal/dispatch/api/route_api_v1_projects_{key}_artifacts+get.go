@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -20,4 +22,5 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: []artifactRead{}, Params: projectArtifactsQuery{},
 	},
+	AbsentFields: asof.DocumentFields("/*"),
 })

@@ -19,11 +19,17 @@ export function isTaskSubagentAddress(address: string): boolean {
   return address.startsWith(PREFIX);
 }
 
-export function taskSubagentOwner(address: string): string | undefined {
+export function taskSubagentParts(
+  address: string
+): { readonly parent: string; readonly child: string } | undefined {
   if (!isTaskSubagentAddress(address)) return undefined;
   const split = address.indexOf("~", PREFIX.length);
   if (split <= PREFIX.length || split > PREFIX.length + MAX_ENCODED_PARENT) return undefined;
-  const encoded = address.slice(PREFIX.length, split);
-  const parent = Buffer.from(encoded, "base64url").toString();
-  return taskSubagentAddress(parent, address.slice(split + 1)) === address ? parent : undefined;
+  const parent = Buffer.from(address.slice(PREFIX.length, split), "base64url").toString();
+  const child = address.slice(split + 1);
+  return taskSubagentAddress(parent, child) === address ? { parent, child } : undefined;
+}
+
+export function taskSubagentOwner(address: string): string | undefined {
+  return taskSubagentParts(address)?.parent;
 }

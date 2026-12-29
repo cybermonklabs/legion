@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `/metrics` gains the age of the oldest event, delivery or expired role copy the outbox
+  still owes, the outbox's send time by destination, and the events it published.
+time: 2026-12-28T18:00:00Z
+custom:
+  Issue: INFRA-7297

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -104,13 +105,17 @@ type policyReplica struct {
 	// write that must land is tried again. A test shortens both.
 	beat, retry time.Duration
 	woken       chan struct{}
-	writes      sync.Mutex
-	row         store.PolicyReplica
-	live        bool
-	ended       bool
-	beating     sync.Once
-	beats       sync.WaitGroup
-	beyond      atomic.Bool
+	// held reports whether the NATS hub refuses this process while its offer stands; nil never
+	// holds it back. A process the hub holds takes its offer back and loads again
+	// (policy.ErrPrepareAgain).
+	held    func() bool
+	writes  sync.Mutex
+	row     store.PolicyReplica
+	live    bool
+	ended   bool
+	beating sync.Once
+	beats   sync.WaitGroup
+	beyond  atomic.Bool
 	// switchFailed is whether the last switch to the candidate failed: this process then refuses
 	// every decision under the new head, though it still holds the candidate.
 	switchFailed atomic.Bool
@@ -242,6 +247,12 @@ func (r *policyReplica) write(ctx context.Context, announce bool, change func(*s
 		return r.row, err
 	}
 	return r.row, r.register(ctx)
+}
+
+func (r *policyReplica) offers() bool {
+	r.writes.Lock()
+	defer r.writes.Unlock()
+	return r.row.SnapshotDigest != ""
 }
 
 // rejoin registers this process again, whose row is gone though it runs: deleted, or not in a backup
@@ -378,6 +389,14 @@ func isOfHead(row store.PolicyReplica, head policyrev.Head) bool {
 // snapshot, so it names its generation as the one it serves with an empty snapshot digest and
 // offers the load it holds as its candidate, which is what Withdraw takes back.
 func (r *policyReplica) Announce(ctx context.Context, candidacy policy.Candidacy) error {
+	for r.held != nil && r.held() {
+		if r.offers() {
+			return policy.ErrPrepareAgain
+		}
+		if err := clock.Real().Sleep(ctx, time.Second); err != nil {
+			return err
+		}
+	}
 	if _, err := r.write(ctx, true, func(row *store.PolicyReplica) {
 		row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest, row.SnapshotDigest =
 			candidacy.Generation, candidacy.ProfileFile, candidacy.Configuration, candidacy.Snapshot
@@ -424,6 +443,9 @@ func (r *policyReplica) Wait(ctx context.Context, candidacy policy.Candidacy) er
 		}
 		if head.Revision != candidacy.Base {
 			return nil
+		}
+		if r.held != nil && r.held() {
+			return policy.ErrPrepareAgain
 		}
 		if !logged {
 			slog.Info(activationWaitMessage, "generation", candidacy.Generation, "snapshot", candidacy.Snapshot,

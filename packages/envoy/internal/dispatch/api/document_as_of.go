@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -20,25 +21,39 @@ var versionAtTheCutStatement = `
 		from artifact_versions v where v.artifact_id = $1 and ($2 = 0 or v.number = $2)
 		order by v.number desc limit 1`
 
-const blockIndexAtTheCutStatement = `
-		select t.block_id, t.text
+func blocksAtTheCutSQL(column, condition string) string {
+	return `
+		select t.block_id, held.` + column + `
 		from (select max(v.number) as number from artifact_versions v
 			where v.artifact_id = $1 and ($2 = 0 or v.number = $2)) n
 		cross join lateral (
-			select distinct on (b.block_id) b.block_id, b.text
-			from document_block_texts b
+			select distinct on (b.block_id) b.block_id, b.version, b.present
+			from document_block_history b
 			where b.artifact_id = $1 and b.version <= n.number
 			order by b.block_id, b.version desc
 		) t
-		where t.text is not null
+		cross join lateral (
+			-- offset 0 has to stay. Without it Postgres may test the condition on every old row of the
+			-- document first, and then pick the rows again for each row that meets it.
+			select h.` + column + ` from document_block_history h
+			where h.artifact_id = $1 and h.block_id = t.block_id and h.version = t.version` + condition + `
+			offset 0
+		) held
+		where t.present
 		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
+}
 
-func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version int, blocks bool) (versions.Stored, *string, map[string]string, error) {
+var (
+	blockDigestsAtTheCutStatement = blocksAtTheCutSQL("text_sha256", "")
+	checkTextsAtTheCutStatement   = blocksAtTheCutSQL("text", ` and h.opening ~ '^:{3,}check\{'`)
+)
+
+func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version int, blocks string) (versions.Stored, *string, map[string]string, error) {
 	var number int
 	var stored versions.Stored
 	var token *string
 	var typeless bool
-	var texts map[string]string
+	var recorded map[string]string
 	batch := &pgx.Batch{}
 	batch.Queue(versionAtTheCutStatement, artifactID, version).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&number, &stored.Text, &stored.SchemaVersion, &token, &typeless); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -46,15 +61,15 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version
 		}
 		return nil
 	})
-	if blocks {
-		texts = map[string]string{}
-		batch.Queue(blockIndexAtTheCutStatement, artifactID, version).Query(func(rows pgx.Rows) error {
+	if blocks != "" {
+		recorded = map[string]string{}
+		batch.Queue(blocks, artifactID, version).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
-				var id, text string
-				if err := rows.Scan(&id, &text); err != nil {
+				var id, value string
+				if err := rows.Scan(&id, &value); err != nil {
 					return err
 				}
-				texts[id] = text
+				recorded[id] = value
 			}
 			return rows.Err()
 		})
@@ -65,21 +80,31 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version
 	if typeless {
 		return versions.Stored{}, nil, nil, s.bytelessVersionRefusal(artifactID, number, nil)
 	}
-	return stored, token, texts, nil
+	return stored, token, recorded, nil
 }
 
 func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, blocks, kept bool) (docs.AskedText, *[]model.ArtifactBlock, error) {
-	stored, token, recorded, err := s.versionAtTheCut(ctx, artifactID, 0, blocks)
+	statement := ""
+	if blocks {
+		statement = blockDigestsAtTheCutStatement
+	}
+	stored, token, digests, err := s.versionAtTheCut(ctx, artifactID, 0, statement)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
 	if token == nil {
 		leaveOut(ctx, "/token")
 	}
+	original := stored.Text
+	stored.Text, err = s.visiblePlanMarkdown(ctx, s.deps.Store.Pool, original)
+	if err != nil {
+		return docs.AskedText{}, nil, err
+	}
 	text, err := s.deps.Docs.VersionAskedText(ctx, artifactID, stored, blocks, kept)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the text of document %s at the cut: %w", artifactID, err)
 	}
+	text.Kept = original
 	text.Token = deref(token)
 	if !blocks {
 		return text, nil, nil
@@ -88,39 +113,45 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 	if listed == nil {
 		listed = []model.ArtifactBlock{}
 	}
-	blocksAtTheCut(ctx, text.Markdown, listed, recorded, "/blocks")
+	blocksAtTheCut(ctx, text.Markdown, listed, digests, "/blocks")
 	return text, &listed, nil
 }
 
 func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
-	stored, _, recorded, err := s.versionAtTheCut(ctx, artifactID, 0, true)
+	stored, _, digests, err := s.versionAtTheCut(ctx, artifactID, 0, blockDigestsAtTheCutStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
+	}
+	stored.Text, err = s.visiblePlanMarkdown(ctx, s.deps.Store.Pool, stored.Text)
+	if err != nil {
+		return nil, err
 	}
 	rendered, blocks, err := docs.VersionRenderingBlocks(stored)
 	if err != nil {
 		return nil, err
 	}
-	blocksAtTheCut(ctx, rendered, blocks, recorded, "")
+	blocksAtTheCut(ctx, rendered, blocks, digests, "")
 	return blocks, nil
 }
 
-func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.ArtifactBlock, recorded map[string]string, place string) {
+func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.ArtifactBlock, digests map[string]string, place string) {
 	if len(blocks) == 0 {
 		return
 	}
 	leaveOut(ctx, place+"/*/token", place+"/*/embedding", place+"/*/references")
+	digestOf := make([]string, len(blocks))
 	untyped := make(map[string]int, len(blocks))
 	for index := range blocks {
 		if pmdoc.IsTypedBlock(blocks[index].Type) {
-			delete(recorded, blocks[index].ID)
+			delete(digests, blocks[index].ID)
 			continue
 		}
-		untyped[markdown[blocks[index].From:blocks[index].To]]++
+		digestOf[index] = refs.BlockTextSum(markdown[blocks[index].From:blocks[index].To])
+		untyped[digestOf[index]]++
 	}
-	holders := make(map[string][]string, len(recorded))
-	for id, text := range recorded {
-		holders[text] = append(holders[text], id)
+	holders := make(map[string][]string, len(digests))
+	for id, digest := range digests {
+		holders[digest] = append(holders[digest], id)
 	}
 	at := elementsOf(place)
 	for index := range blocks {
@@ -132,8 +163,7 @@ func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.Artifac
 		if pmdoc.IsTypedBlock(block.Type) {
 			continue
 		}
-		text := markdown[block.From:block.To]
-		if ids := holders[text]; len(ids) == 1 && untyped[text] == 1 {
+		if ids := holders[digestOf[index]]; len(ids) == 1 && untyped[digestOf[index]] == 1 {
 			block.ID = ids[0]
 			continue
 		}

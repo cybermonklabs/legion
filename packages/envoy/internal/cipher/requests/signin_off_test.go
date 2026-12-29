@@ -172,19 +172,16 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 		t.Fatalf("Create(DEEL_API_KEY) for another broker = %+v, %v; want it pending", foreign, err)
 	}
 
-	var woken []wakeCall
-	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool), Interval: time.Hour,
-		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
-			woken = append(woken, wakeCall{enrollmentID, requestID, state})
-		}}
+	woken := wakesOf(t, m)
+	sweeper := sweeperOf(t, m)
 	sweeper.Tick(ctx)
 	for _, req := range []Request{owned, shared, foreign} {
 		if got, err := m.Get(ctx, req.ID); err != nil || got.State != "pending" {
 			t.Fatalf("with sign-in on, request %s after a sweep = %+v, %v; want still pending", req.ID, got, err)
 		}
 	}
-	if len(woken) != 0 {
-		t.Fatalf("with sign-in on, the sweep woke %+v; want no one", woken)
+	if calls := woken(); len(calls) != 0 {
+		t.Fatalf("with sign-in on, the sweep woke %+v; want no one", calls)
 	}
 
 	if _, err := m.Store.Pool.Exec(ctx, `update requests set created_at = now() + interval '1 hour' where id = $1`, owned.ID); err != nil {
@@ -209,15 +206,15 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 			t.Fatalf("request %s's request.denied audit rows = %d, %v; want 1", req.ID, audits, err)
 		}
 	}
-	wantWoken := map[string]string{owned.ID: enr, shared.ID: other}
-	for _, w := range woken {
-		if want, ok := wantWoken[w.requestID]; !ok || w.state != "denied" || w.enrollmentID != want {
-			t.Fatalf("the sweep woke %+v; want each of %v once, denied, and nothing else", woken, map[string]string{owned.ID: enr, shared.ID: other})
+	calls, wantWoken := woken(), map[string]string{owned.ID: sessionOf(enr), shared.ID: sessionOf(other)}
+	for _, w := range calls {
+		if want, ok := wantWoken[w.requestID]; !ok || w.state != "denied" || w.sessionID != want {
+			t.Fatalf("the sweep woke %+v; want each of %v once, denied, and nothing else", calls, map[string]string{owned.ID: sessionOf(enr), shared.ID: sessionOf(other)})
 		}
 		delete(wantWoken, w.requestID)
 	}
 	if len(wantWoken) != 0 {
-		t.Fatalf("the sweep woke %+v; it never woke %v", woken, wantWoken)
+		t.Fatalf("the sweep woke %+v; it never woke %v", calls, wantWoken)
 	}
 	if got, err := m.Get(ctx, foreign.ID); err != nil || got.State != "pending" {
 		t.Fatalf("the request signed for another broker on this database = %+v, %v; want it left pending for that broker", got, err)
@@ -234,10 +231,9 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	if released, err := m.Values(ctx, decided.GrantID, other, ReleaseCall{}); err != nil || released.Values["DEEL_API_KEY"] != "deel-v1" {
 		t.Fatalf("Values of the grant approved before = %v, %v; want DEEL_API_KEY=deel-v1", released.Values, err)
 	}
-	woken = nil
 	sweeper.Tick(ctx)
-	if len(woken) != 0 {
-		t.Fatalf("a second sweep woke %+v; want no one, nothing being pending", woken)
+	if calls := woken(); len(calls) != 0 {
+		t.Fatalf("a second sweep woke %+v; want no one, nothing being pending", calls)
 	}
 
 	setSignIn(t, m, true)
@@ -247,8 +243,9 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 		t.Fatalf("Create(DEEL_API_KEY) on a pod with sign-in on = %+v, %v; want it pending", fresh, err)
 	}
 	sweeper.Tick(ctx)
-	if got, err := m.Get(ctx, fresh.ID); err != nil || got.State != "denied" || len(woken) != 1 || woken[0].requestID != fresh.ID || woken[0].state != "denied" {
-		t.Fatalf("the request a pod with sign-in on wrote while this pod runs = %+v, %v (woken %+v); want it denied at the next sweep, its session woken denied", got, err, woken)
+	calls = woken()
+	if got, err := m.Get(ctx, fresh.ID); err != nil || got.State != "denied" || len(calls) != 1 || calls[0].requestID != fresh.ID || calls[0].state != "denied" {
+		t.Fatalf("the request a pod with sign-in on wrote while this pod runs = %+v, %v (woken %+v); want it denied at the next sweep, its session woken denied", got, err, calls)
 	}
 }
 
@@ -282,14 +279,11 @@ func setSignIn(t *testing.T, m *Machine, on bool) policy.Loader {
 	return configure(t, m, policytest.ProfilesFile(), func(c *policy.Configuration) { c.SignInOff = !on })
 }
 
-// sweeperOf is a Sweeper over m's database whose lines go to m's logger, recording each session
-// it wakes in woken.
-func sweeperOf(t *testing.T, m *Machine, woken *[]wakeCall) *Sweeper {
+// sweeperOf is a Sweeper over m's database whose lines go to m's logger.
+func sweeperOf(t *testing.T, m *Machine) *Sweeper {
 	t.Helper()
 	return &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool),
-		Interval: time.Hour, Log: m.Log, Wake: func(_ context.Context, enrollmentID, requestID, state string) {
-			*woken = append(*woken, wakeCall{enrollmentID, requestID, state})
-		}}
+		Interval: time.Hour, Log: m.Log}
 }
 
 // TestASignInOffSweepBehindTheHeadDeniesNothing: the sweep's denial on a broker with sign-in off
@@ -340,9 +334,9 @@ func TestASignInOffSweepBehindTheHeadDeniesNothing(t *testing.T) {
 			if published, head := m.Policy.Get().Head.Revision, headOf(t, m).Revision; published == head {
 				t.Fatalf("the pod publishes revision %d, the head's; want it behind", head)
 			}
+			woken := wakesOf(t, m)
 			published, listed, before := m.Policy.Get(), listings(), committedOf(t, m)
-			var woken []wakeCall
-			sweeperOf(t, m, &woken).Tick(t.Context())
+			sweeperOf(t, m).Tick(t.Context())
 
 			requireUndecided(t, m, req.ID)
 			var denials int
@@ -352,8 +346,8 @@ func TestASignInOffSweepBehindTheHeadDeniesNothing(t *testing.T) {
 			if after := committedOf(t, m); after != before {
 				t.Fatalf("the sweep behind the head committed rows: %+v before, %+v after; want none", before, after)
 			}
-			if len(woken) != 0 {
-				t.Fatalf("the sweep behind the head woke %+v; want no one", woken)
+			if calls := woken(); len(calls) != 0 {
+				t.Fatalf("the sweep behind the head woke %+v; want no one", calls)
 			}
 			if got := listings() - listed; got != 0 {
 				t.Fatalf("the sweep behind the head listed the store %d times; want no catch-up load", got)
@@ -401,10 +395,13 @@ func TestTheSignInOffSweepRecordsTheRevisionItDeniedUnder(t *testing.T) {
 		t.Fatalf("the pod publishes revision %d, the head is %d and the request was asked under %d; want the pod at a head past the request's",
 			m.Policy.Get().Head.Revision, head.Revision, asked.Revision)
 	}
-	var woken []wakeCall
-	sweeperOf(t, m, &woken).Tick(t.Context())
-	if got, err := m.Get(t.Context(), req.ID); err != nil || got.State != "denied" || len(woken) != 1 {
-		t.Fatalf("request %s after the sweep = %+v, %v (woken %+v); want it denied, its session woken", req.ID, got, err, woken)
+	woken := wakesOf(t, m)
+	sweeperOf(t, m).Tick(t.Context())
+	if calls := woken(); len(calls) != 1 || calls[0].requestID != req.ID {
+		t.Fatalf("the sweep woke %+v; want request %s's session once", calls, req.ID)
+	}
+	if got, err := m.Get(t.Context(), req.ID); err != nil || got.State != "denied" {
+		t.Fatalf("request %s after the sweep = %+v, %v; want it denied", req.ID, got, err)
 	}
 
 	requireRevision(t, m, req.ID, head.Revision)

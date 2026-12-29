@@ -1,0 +1,24 @@
+# nats-session-path-login-read-outlives-its-time: a read of the login's database at the start waits for its answer after its time has ended.
+# package: ./internal/cipher/logindb/
+# must fail: TestAReadThatASilentConnectionHoldsEndsWithItsTime/which-tables-are-made
+# must fail: TestAReadThatASilentConnectionHoldsEndsWithItsTime/the-key-of-the-labels
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -54,7 +54,7 @@
+ 	if err != nil {
+ 		return false, fmt.Errorf("the migrations of the NATS login: %w", err)
+ 	}
+-	recorded, err := pgmigrate.ReadRecorded(ctx, d.Pool, versionTable)
++	recorded, err := pgmigrate.ReadRecorded(context.WithoutCancel(ctx), d.Pool, versionTable)
+ 	if err != nil {
+ 		return false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
+ 	}
+@@ -81,7 +81,7 @@
+ // is missing.
+ func (d *Database) LabelKey(ctx context.Context) ([]byte, error) {
+ 	var key []byte
+-	if err := d.Pool.QueryRow(ctx, `select key from `+pgx.Identifier{d.Schema, "connection_label_key"}.Sanitize()).Scan(&key); err != nil {
++	if err := d.Pool.QueryRow(context.WithoutCancel(ctx), `select key from `+pgx.Identifier{d.Schema, "connection_label_key"}.Sanitize()).Scan(&key); err != nil {
+ 		return nil, fmt.Errorf("read the key of the connections' labels: %w", err)
+ 	}
+ 	return key, nil

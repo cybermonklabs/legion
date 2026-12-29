@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
@@ -193,11 +194,11 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	return "", ErrRepositoryUnknown
 }
 
-// askRepositoryOwner reads the status and rate headers of GET /repositories/{id}, and the
-// full_name of a 200 response. A failed request or a 200 without OWNER/REPO returns an error. An
-// answer GitHub gave counts on broker_airlock_github_calls_total under call, by the rule
-// githubCallTransport counts a forwarded call by; a request GitHub did not answer counts nothing. One
-// the last check of decided refused was not sent, and answers errUnsent.
+// askRepositoryOwner reads the status and rate headers of GET /repositories/{id}, the class of a
+// rate-limit refusal, and the full_name of a 200 response. A failed request or a 200 without
+// OWNER/REPO returns an error. An answer GitHub gave counts on broker_airlock_github_calls_total
+// under call, by the rule githubCallTransport counts a forwarded call by; a request GitHub did not
+// answer counts nothing. One the last check of decided refused was not sent, and answers errUnsent.
 func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string, call githubCall, decided requests.AirlockPolicy) (int, string, githubRate, error) {
 	ctx, end := context.WithCancel(ctx)
 	defer end()
@@ -222,7 +223,10 @@ func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, tok
 	rate := githubRateOf(answer.Header)
 	read := io.LimitReader(answer.Body, maxOwnerAnswer)
 	if answer.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, read)
+		body, reading := githubrate.ReadAnswer(answer.StatusCode, answer.Header, io.NopCloser(read), false)
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+		rate.class, rate.gap = reading.Class()
 		return answer.StatusCode, "", rate, nil
 	}
 	var repository struct {

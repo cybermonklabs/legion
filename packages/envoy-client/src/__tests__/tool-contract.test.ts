@@ -353,6 +353,27 @@ describe("message metadata", () => {
     expect(failure.message).toContain("envoy_send was not called: 3 problems");
   });
 
+  test.each([
+    ["false", false],
+    ["none", false],
+    [true, "required"],
+    ["true", "required"],
+    [false, false],
+    ["optional", "optional"],
+    ["required", "required"],
+  ] as const)("reads the expects_reply an agent writes as %j as %j", (written, read) => {
+    const send = { session_id: "s1", message: "m" };
+    expect(parseEnvoyToolArguments("send", { ...send, expects_reply: written })).toEqual({
+      ...send,
+      expects_reply: read,
+    });
+    const publish = { topic: "t", message: "m" };
+    expect(parseEnvoyToolArguments("publish", { ...publish, expects_reply: written })).toEqual({
+      ...publish,
+      expects_reply: read,
+    });
+  });
+
   test("returns the typed arguments of a valid Envoy tool call", () => {
     expect(
       parseEnvoyToolArguments("publish", { topic: "t", message: "m", urgency: "high" })

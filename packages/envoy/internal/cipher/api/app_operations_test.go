@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/sjawhar/envoy/cipherappops"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
@@ -143,6 +145,7 @@ type appOpsSetup struct {
 	unchecked          bool
 	keyVersion         string
 	daemonRepositories []string
+	log                *slog.Logger
 }
 
 func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
@@ -193,7 +196,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 		},
 		Callers:       []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), appAudience)},
 		Proof:         &proof.Verifier{Skew: time.Minute},
-		AppOperations: &appops.Executor{Policy: current, GitHub: githubApp, Bindings: bindings},
+		AppOperations: &appops.Executor{Policy: current, GitHub: githubApp, Bindings: bindings, Log: setup.log},
 	})
 	return &appOpsRig{url: server.URL, issuer: issuer, key: signing, github: github, kms: kms}
 }
@@ -643,6 +646,79 @@ func TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal(t *testing.T) 
 	refusedAs(t, "an operation whose new binding's check GitHub gave no answer to", err, http.StatusBadGateway, "APP_JWT_UNSIGNED")
 	if sent := unchecked.github.requests(); len(sent) != 1 || sent[0].method != http.MethodGet || sent[0].path != "/app" {
 		t.Fatalf("an operation whose new binding's check GitHub gave no answer to sent GitHub %v, want the check's GET /app alone", sent)
+	}
+}
+
+// lockedBuffer is a log destination the server's goroutines write to while the test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestAppOperationsWriteTheRefusalOfAnAnswerTheyCannotCarry: a 429 GitHub gives an App operation is
+// written as github_quota_refusal under the App's budget and the App, from its status and headers,
+// though its body was cut off or passed the relay limit and the broker carries none of it; each also
+// writes github_quota_inspection_gap, since its body was not read whole.
+func TestAppOperationsWriteTheRefusalOfAnAnswerTheyCannotCarry(t *testing.T) {
+	t.Parallel()
+	logs := &lockedBuffer{}
+	rig := newAppOpsRig(t, appOpsSetup{log: slog.New(slog.NewJSONHandler(logs, nil))})
+	rig.github.answerOnce("GET /app/installations/7", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Ratelimit-Resource", "core")
+		w.Header().Set("Retry-After", "30")
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"message":"You have exceeded`)
+	})
+	rig.github.answerOnce("GET /app/hook/deliveries/9", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Ratelimit-Resource", "core")
+		w.Header().Set("X-Ratelimit-Remaining", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write(bytes.Repeat([]byte(" "), wire.AppOperationAnswerLimit+1))
+	})
+	client := rig.client(t, dispatchAccount)
+	_, err := client.GetInstallation(testContext(), 7)
+	refusedAs(t, "a 429 GitHub cut off", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
+	_, err = client.GetHookDelivery(testContext(), 9)
+	refusedAs(t, "a 429 past the limit", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
+	if sent := rig.github.requests(); len(sent) != 2 {
+		t.Fatalf("GitHub was sent %v, want the two operations once each", sent)
+	}
+	var classes []string
+	gaps := 0
+	for line := range strings.Lines(logs.String()) {
+		var written struct {
+			Msg, Installation, App, Resource, Class string
+		}
+		if err := json.Unmarshal([]byte(line), &written); err != nil {
+			t.Fatalf("the broker wrote %q: %v", line, err)
+		}
+		switch written.Msg {
+		case githubrate.QuotaRefusalMsg:
+			classes = append(classes, written.Class)
+		case githubrate.QuotaInspectionGapMsg:
+			gaps++
+		default:
+			continue
+		}
+		if written.Installation != githubrate.AppKey(appID) || written.App != appID || written.Resource != githubrate.Core {
+			t.Errorf("the broker wrote %q; want it under installation %s, app %s and resource core", line, githubrate.AppKey(appID), appID)
+		}
+	}
+	if !slices.Equal(classes, []string{"secondary", "primary"}) || gaps != 2 {
+		t.Errorf("the broker wrote refusals of classes %v and %d gap lines; want secondary (Retry-After) and primary (none remaining), and two gaps:\n%s", classes, gaps, logs.String())
 	}
 }
 

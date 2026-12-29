@@ -28,10 +28,6 @@ export const lazyPieces = {
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
     "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
-  compose:
-    "New Message's form (features/inbox/ComposeDialogBody.tsx), which the Inbox fetches at the " +
-    "reader's first act on it and the dialog that New message opens shows " +
-    "(features/inbox/ComposeDialog.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
   editor:
@@ -44,6 +40,9 @@ export const lazyPieces = {
   "issue-map":
     "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
     "(features/issue/ChildrenTab.tsx)",
+  "issue-threads":
+    "the issue's Threads tab, which the URL switch ?threads=1 turns on " +
+    "(features/issue-threads/ThreadsTab.tsx, features/issue/IssuePage.tsx)",
   "markdown-worker":
     "the Markdown parse worker (features/refs/markdown-parse.worker.ts), which a body longer " +
     "than markdownWorkerThreshold is parsed in rather than on the page's own thread " +

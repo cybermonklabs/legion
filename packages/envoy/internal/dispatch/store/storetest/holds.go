@@ -14,6 +14,34 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// LetSitIdle lets tx sit idle until it ends, for a test that holds it open longer than store.IdleTransactionTimeout. It
+// stands for a session that Dispatch did not open, such as a pg_dump's.
+func LetSitIdle(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		return fmt.Errorf("let the held transaction sit idle: %w", err)
+	}
+	return nil
+}
+
+var storesSitIdle bool
+
+// LetStoresSitIdle takes store.IdleTransactionTimeout off the sessions of each store that this package gives a test, for a
+// package whose tests hold a transaction open while a server starts. Its TestMain calls it before the tests. Product code
+// that runs on such a store has no limit either, so a test that passes there does not show that a transaction ends in time.
+// A server started from the store's connection string keeps the limit.
+func LetStoresSitIdle() { storesSitIdle = true }
+
+func idleLimit() time.Duration {
+	switch {
+	case storesSitIdle:
+		return 0
+	case raceEnabled:
+		return 4 * store.IdleTransactionTimeout
+	default:
+		return store.IdleTransactionTimeout
+	}
+}
+
 type AdvisoryHold struct {
 	PID         uint32
 	XactStart   time.Time

@@ -687,8 +687,8 @@ func TestTheGateReadsAnOldNameThroughTheMapInLegacyMode(t *testing.T) {
 
 // TestTheGateLogsTheRecordReadsOfItsReadAtAHead: #70 and #71 of the issue are both open at
 // headCommit, and the listener's record holds #70's runs there alone. Each gate read at that head
-// writes one line, which names the head it selected and the reads of the record it made: one watch
-// of the keys of each of the two pull requests and one get of the one key the watches found. An
+// writes one line, which names the head it selected and the reads of the record it made: one listing
+// of the keys of each of the two pull requests and one get of the one key the listings found. An
 // issue with no check CI proves reads no record and writes no line.
 func TestTheGateLogsTheRecordReadsOfItsReadAtAHead(t *testing.T) {
 	t.Parallel()
@@ -710,7 +710,7 @@ func TestTheGateLogsTheRecordReadsOfItsReadAtAHead(t *testing.T) {
 		}
 	}
 	want := map[string]any{"issue": r.issue, "repo": r.repo, "number": float64(70), "head": headCommit,
-		"ci_heads": float64(1), "watches": float64(2), "gets": float64(1)}
+		"ci_heads": float64(1), "listings": float64(2), "gets": float64(1)}
 	if len(lines) != 2 {
 		t.Fatalf("two gate reads wrote %d lines %q; want one each: %v", len(lines), line, lines)
 	}

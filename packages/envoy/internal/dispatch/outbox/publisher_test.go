@@ -20,7 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -41,7 +41,7 @@ func answered(err error) <-chan error {
 
 type publishOnly struct{}
 
-func (publishOnly) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (publishOnly) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
 }
 
@@ -56,7 +56,7 @@ func (publishOnly) Connected() bool { return true }
 func (publishOnly) ConnectionChanged() <-chan struct{} { return nil }
 
 type deadlineWindow struct {
-	bus.Sender
+	envoybustest.Sender
 	deadline func() time.Time
 }
 
@@ -68,21 +68,21 @@ func defaultHoldClock() clock.Clock { return (&Outbox{}).holdTime() }
 
 func (w deadlineWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	if w.passed() {
-		return answered(fmt.Errorf("test window: %w", bus.ErrWindowDeadline))
+		return answered(fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline))
 	}
 	return w.Sender.PublishAsync(item)
 }
 
-func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
 	if w.passed() {
-		return answered(fmt.Errorf("test window: %w", bus.ErrWindowDeadline))
+		return answered(fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline))
 	}
 	return w.Sender.Request(subject, item, opts)
 }
 
 func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	if w.passed() {
-		return answered(fmt.Errorf("test window: %w", bus.ErrWindowDeadline))
+		return answered(fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline))
 	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
@@ -98,8 +98,15 @@ type unfenced struct{}
 
 func (unfenced) Deadline() time.Time { return openDeadline }
 
+type resumedPastTheDeadline struct{}
+
+func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
+
 var errMentionPending = errors.New("a mention's delivery is still undecided")
 
+// publish sends one event's copies as a batch of it alone would, deciding each copy of a comment
+// with delivery intents by its mentions (decideIntentCopy), and leaves the intents' own sends, the
+// relay's to make, out.
 func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered recordedSet) error {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
@@ -114,28 +121,36 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		delivered:    delivered,
 	}
 	want := newWanted()
-	_, _ = eventDestinations(ctx, deps, single, want)
+	_, _ = eventDestinations(single, want)
 	found, err := loadLookups(ctx, deps.Store.Pool, want)
 	if err != nil {
 		return err
 	}
-	resolvedRoles := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
-	to, resolveErr := eventDestinations(ctx, deps, single, found)
-	single.destinationsOf, single.mentionPending = to.list, to.mentionPending
-	resolveRoleHolders(ctx, deps, []*batchEvent{single}, resolvedRoles)
+	to, resolveErr := eventDestinations(single, found)
+	single.destinationsOf = to.list
+	resolveRoleHolders(ctx, deps, []*batchEvent{single})
 	sender := deps.Publisher.WindowUntil(nil)
 	var failures []error
+	waits := false
 	for _, dest := range single.destinationsOf {
-		if delivered.has(dest.subject) {
+		if delivered.has(dest.subject) || dest.intent != nil {
 			continue
 		}
-		if dest.waiting {
-			continue
+		send := &chainSend{event: single, dest: dest}
+		if dest.postIntentComment != "" {
+			decided, err := decideIntentCopy(ctx, deps, send)
+			if err != nil {
+				return err
+			}
+			waits = waits || decided == waiting
+			if decided != unsent {
+				continue
+			}
 		}
 		routed := item
 		routed.Topic = dest.subject
-		if dest.dedupeKey != "" {
-			routed.DedupeKey = dest.dedupeKey
+		if send.intentKey != "" {
+			routed.DedupeKey = send.intentKey
 		}
 		var answer <-chan error
 		switch {
@@ -152,14 +167,14 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if err != nil {
 			return err
 		}
-		if err := answerErr; err != nil && !errors.Is(err, bus.ErrRefused) {
+		if err := answerErr; err != nil && !errors.Is(err, envoybustest.ErrRefused) {
 			failures = append(failures, fmt.Errorf("%s %q: %w", dest.label, dest.id, err))
 		}
 	}
 	if err := errors.Join(append(failures, resolveErr)...); err != nil {
 		return err
 	}
-	if single.mentionPending {
+	if waits {
 		return errMentionPending
 	}
 	return nil
@@ -211,19 +226,21 @@ func (p *recordingPublisher) Publish(item contracts.Envelope) error {
 	return nil
 }
 
-func (p *recordingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *recordingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
 func (p *recordingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
-	if !bus.StreamCaptures(item.Topic) {
-		return answered(fmt.Errorf("%w: %q", bus.ErrNotCaptured, item.Topic))
+	if !envoybustest.StreamCaptures(item.Topic) {
+		return answered(fmt.Errorf("%w: %q", envoybustest.ErrNotCaptured, item.Topic))
 	}
 	return answered(p.Publish(item))
 }
 
-func (p *recordingPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	if subject != contracts.LegacyAgentSubject(roleHolder) || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
+func (p *recordingPublisher) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
+	keyed := strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) ||
+		strings.HasPrefix(item.DedupeKey, contracts.AgentSendDedupeKey(roleHolder, ""))
+	if subject != contracts.LegacyAgentSubject(roleHolder) || !keyed {
 		return answered(fmt.Errorf("a Request to %q with dedupe key %q is no role forward to %s", subject, item.DedupeKey, roleHolder))
 	}
 	return answered(p.Publish(item))
@@ -256,7 +273,7 @@ func (p *blockingFailPublisher) Publish(contracts.Envelope) error {
 	return errors.New("publisher unavailable")
 }
 
-func (p *blockingFailPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *blockingFailPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -264,7 +281,7 @@ func (p *blockingFailPublisher) PublishAsync(item contracts.Envelope) <-chan err
 	return answered(p.Publish(item))
 }
 
-func (p *blockingFailPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *blockingFailPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 

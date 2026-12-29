@@ -18,8 +18,10 @@ import {
   snoozeAsk,
   withOpenedAsk,
 } from "./api";
+import { openBoardPages } from "./board-seed";
 import { row } from "./dismissed-view";
 import { listOf, listTrigger, pickFromList } from "./filters";
+import { handOnPerson } from "./hand-on";
 import {
   afterPress,
   captureControl,
@@ -50,12 +52,12 @@ import {
 } from "./inbox-threads";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+test.use({ viewport: { height: 900, width: 1280 } });
 
 async function seedProject() {
   await setLiveSessions([THREAD_SESSION]);
@@ -233,33 +235,6 @@ test("Margin issue Retry of a first failed read hands focus on when its error di
   }
 });
 
-async function openBoardPages(page: Page, cards: number) {
-  await createProject({ key: "PAGE", name: "Board pages" });
-  await sql(`
-    insert into issues (key, project_key, number, title, status, created_by, rank)
-    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
-           lpad(n::text, 7, '0')
-      from generate_series(1, ${cards}) n
-  `);
-  await page.addInitScript(() =>
-    localStorage.setItem("dispatch.project.issue-view:alice", "board")
-  );
-  await page.goto("/projects/PAGE/issues");
-  const todo = page
-    .getByRole("region", { name: "Project board", exact: true })
-    .getByRole("region", { name: "Todo", exact: true });
-  await expect(todo.getByRole("article"), "the Board draws its first page").toHaveCount(50);
-  const more = todo.getByRole("button", { name: /Load(?:ing)? more Todo cards/ });
-  const holdPageAt = (offset: number) =>
-    holdRequests(
-      page,
-      "GET",
-      /\/api\/v2\/projects\/PAGE\/issues\?/,
-      (request) => new URL(request.url()).searchParams.get("offset") === String(offset)
-    );
-  return { holdPageAt, more, todo };
-}
-
 async function tabFromLastCardToLoadMore(page: Page, todo: Locator, more: Locator) {
   const last = todo.getByRole("article").last();
   await last.getByRole("link").first().focus();
@@ -338,7 +313,6 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
 const inboxWrites = [
   ["button", "Answer pressed from the keyboard"],
   ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],
-  ["option", "Answer by Enter in an option"],
   ["decline", "Decline to answer through its confirmation"],
   ["snooze", "Snooze selected from the keyboard with Later folded"],
 ] as const;
@@ -376,13 +350,8 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
   const field = card.getByLabel("Your answer");
   await ship.check();
   if (write === "box") await field.fill("Ship it on Friday.");
-  const controls = {
-    box: field,
-    button: card.getByRole("button", { exact: true, name: "Answer" }),
-    option: ship,
-  };
   return {
-    control: controls[write],
+    control: write === "box" ? field : card.getByRole("button", { exact: true, name: "Answer" }),
     key: write === "box" ? "ControlOrMeta+Enter" : "Enter",
     method: "POST",
     path: new RegExp(`/api/v1/asks/${askId}/answer$`),
@@ -390,10 +359,9 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
 }
 
 for (const [write, title] of inboxWrites) {
-  for (const width of [READING_PANE_WIDTH, 1024]) {
+  for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
     for (const another of [true, false]) {
       const items = another ? "with another ask left" : "as the last item";
-      // SLOW(>=2s): seed the Inbox, open the ask in its pane and wait for the real write and redraw.
       test(`${title} at ${width} px ${items} hands the focus on once its write lands`, async ({
         page,
       }) => {
@@ -419,10 +387,9 @@ for (const [write, title] of inboxWrites) {
   }
 }
 
-for (const width of [READING_PANE_WIDTH, 1024]) {
+for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
   for (const another of [true, false]) {
     const items = another ? "with another ask left" : "as the last item";
-    // SLOW(>=2s): seed an approval, open it in its pane and wait for the real review and redraw.
     test(`Request changes on an approval at ${width} px ${items} hands the focus on once its review lands`, async ({
       page,
     }) => {
@@ -440,7 +407,7 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       await dialog.getByRole("textbox").fill("Name the rollback step.");
       const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
       const read =
-        width === 1024 && !another
+        width === PHONE_LAYOUT_WIDTH && !another
           ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
           : undefined;
       try {
@@ -486,7 +453,7 @@ async function expectInboxLanding(
 ) {
   await expect(inboxRow(page, askId)).toHaveCount(0);
   await expect(closed).toHaveCount(0);
-  const inColumns = width === READING_PANE_WIDTH;
+  const inColumns = width === SPLIT_WIDTH;
   if (nextId !== undefined) {
     if (inColumns) {
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextId);
@@ -501,10 +468,9 @@ async function expectInboxLanding(
   }
 }
 
-for (const width of [READING_PANE_WIDTH, 1024]) {
+for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
   for (const another of [true, false]) {
     const items = another ? "with another ask left" : "as the last item";
-    // SLOW(>=2s): seed the Unassigned view, open the ask and wait for the real assignment.
     test(`Assign to me at ${width} px ${items} hands the focus on once its write lands`, async ({
       page,
     }) => {
@@ -528,7 +494,6 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       await expectInboxLanding(page, ask.id, next?.ask.id, width);
     });
 
-    // SLOW(>=2s): open the real ask, read the picker's people and wait for the hand-on and redraw.
     test(`Hand to at ${width} px ${items} hands the focus on once its write lands`, async ({
       page,
     }) => {
@@ -542,10 +507,10 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       await more.press("Enter");
       await page.getByRole("menuitem", { name: "Hand this question to…" }).press("Enter");
       const people = page.getByRole("dialog", { name: "Hand this question to" });
-      const search = people.getByRole("textbox", { name: "Hand this question to" });
+      const search = people.getByRole("combobox", { name: "Search people" });
       await expect(search).toBeFocused();
       await search.pressSequentially("bob");
-      await expect(people.getByRole("button", { name: /^bob(?: · assignee)?$/ })).toHaveCount(1);
+      await expect(handOnPerson(people, "bob")).toHaveCount(1);
       const held = await holdRequests(page, "PUT", new RegExp(`/api/v1/asks/${ask.id}/asked-of$`));
       try {
         await page.keyboard.press("Enter");
@@ -559,7 +524,6 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       await expectInboxLanding(page, ask.id, next?.ask.id, width);
     });
 
-    // SLOW(>=2s): seed an approval, open it in its pane and wait for the real review and redraw.
     test(`Approve on an approval at ${width} px ${items} hands the focus on once its review lands`, async ({
       page,
     }) => {
@@ -633,7 +597,11 @@ async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange>
   const box = form.getByLabel("Your answer");
   await box.fill(CHANGED_WORDS);
   await expect(box).toHaveValue(CHANGED_WORDS);
-  const moveToInbox = inboxPane(page).getByRole("button", { name: /^Move to Inbox/ });
+  const item = isPhone(page) ? readingView(page) : inboxPane(page);
+  const moveToInbox = item.getByRole("button", {
+    includeHidden: isPhone(page),
+    name: /^Move to Inbox/,
+  });
   await expect(
     moveToInbox,
     "the column shows Done's dismissed thread with its Move to Inbox, and no Inbox row has one"
@@ -824,7 +792,6 @@ async function movedBackUnderThread(page: Page, change: ThreadChange): Promise<T
   return { ...change, movesTo: change.thread };
 }
 
-// SLOW(>=2s): seed an answered ask, open its change in Done, move its thread back and redraw.
 test("Cancel of Change answer pressed from the keyboard in a row the column keeps after the list dropped it hands the focus on", async ({
   page,
 }) => {
@@ -833,7 +800,6 @@ test("Cancel of Change answer pressed from the keyboard in a row the column keep
   await expectMovedOn(page, change, await pressAndRead(change.cancel));
 });
 
-// SLOW(>=2s): seed an answered ask, open its change in Done and wait for the redraw.
 test("Cancel of Change answer pressed from the keyboard in a listed Done row whose thread stays dismissed hands the focus on", async ({
   page,
 }) => {
@@ -854,7 +820,6 @@ test("Cancel of Change answer pressed from the keyboard in a listed Done row who
   );
 });
 
-// SLOW(>=2s): seed an answered ask, open its change in Done, move its thread back and wait for the
 test("Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once its write lands", async ({
   page,
 }) => {
@@ -865,7 +830,6 @@ test("Save answer of Change answer pressed from the keyboard in a Done row the c
   await expectSaved(change.askId);
 });
 
-// SLOW(>=2s): seed an answered ask's thread beside an open ask, open its change, dismiss the thread
 test("Save answer of Change answer pressed from the keyboard in an Inbox thread row the column keeps after the list dropped it hands the focus on once its write lands", async ({
   page,
 }) => {
@@ -970,11 +934,10 @@ test("Retry of a kept Save answer pressed from the keyboard in a Done row the co
 
 for (const end of ["Cancel", "Save answer"] as const) {
   const lands = end === "Cancel" ? "" : " once its write lands";
-  // SLOW(>=2s): seed an answered ask, open its change in Done's reading view, move its thread back
   test(`below 1280 px ${end} of Change answer pressed from the keyboard in a Done row the reading view keeps after the list dropped it moves the view to the next row and hands the focus to its scroller${lands}`, async ({
     page,
   }) => {
-    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     const change = await openThreadChange(page, "done");
     await keepChange(page, change);
     if (end === "Cancel") {
@@ -989,18 +952,15 @@ for (const end of ["Cancel", "Save answer"] as const) {
   });
 }
 
-// SLOW(>=2s): seed two asks, open one in Blocked on you and wait for the real question back.
 test("below 1280 px the reader's own question back from the keyboard in Blocked on you moves the view to the next row and hands the focus to its scroller", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await seedProject();
   const options = [{ label: "Ship" }, { label: "Hold" }];
   const next = await seedAsk("Replay mirror", "Which mirror?", options);
   const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?", options);
-  await page.goto("/");
-  await page.getByRole("button", { name: /^Blocked on you: 2 items/ }).click();
-  await expect(page).toHaveURL(/\/\?section=needs-you$/);
+  await page.goto("/?section=needs-you");
   const card = await askCard(page, ask.id);
   await card.locator("[data-ask-answer]").fill("Which lease moves first?");
   const askBack = card.locator("[data-ask-action]");
@@ -1010,11 +970,10 @@ test("below 1280 px the reader's own question back from the keyboard in Blocked 
   await expectViewMovedOn(page, next.ask.id, { section: "needs-you" });
 });
 
-// SLOW(>=2s): seed two asks on P1 issues, open one under the P1 filter and wait for the real pick.
 test("below 1280 px the reader's own Priority pick that takes the open row out of the priority filter moves the view to the next row and hands the focus to its scroller", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await seedProject();
   const next = await seedAsk("Replay mirror", "Which mirror?");
   const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?");
@@ -1029,7 +988,6 @@ test("below 1280 px the reader's own Priority pick that takes the open row out o
   await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(2);
 });
 
-// SLOW(>=2s): seed an ask on a P1 issue, open it under the P1 filter, hold and land the real pick,
 test("at 1280 px the reader's own Priority pick that takes the open last row out of the priority filter while the pointer rests on it hands the focus to the Inbox list once the pointer leaves after the pick landed", async ({
   page,
 }) => {

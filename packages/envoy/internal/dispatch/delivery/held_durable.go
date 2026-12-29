@@ -38,6 +38,18 @@ const intakeFallbackRetry = 15 * time.Minute
 
 func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
 
+func untilLost(ctx context.Context, hold *duty.Hold) (context.Context, context.CancelFunc) {
+	held, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-hold.Lost():
+			cancel()
+		case <-held.Done():
+		}
+	}()
+	return held, cancel
+}
+
 type intakeHoldToken struct {
 	subject string
 	start   uint64
@@ -90,19 +102,19 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 }
 
 type heldDurable struct {
-	nats           *bus.Client
-	leases         DurableLeases
-	holder         uuid.UUID
-	throttle       *bindThrottle
-	config         func(*intakeTuning) natsgo.ConsumerConfig
-	name           string
-	tuning         *intakeTuning
-	key            func(*natsgo.Msg) (string, *contracts.Envelope, bool)
-	handle         func(delivery *intakeDelivery, message intakeMessage)
-	beforeTakeOver func(ctx context.Context) error
-	fallback       func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
-	createdAtTip   func(ctx context.Context) error
-	missed         func(missed, after, at uint64)
+	nats         *bus.Client
+	leases       DurableLeases
+	holder       uuid.UUID
+	throttle     *bindThrottle
+	config       func(*intakeTuning) natsgo.ConsumerConfig
+	name         string
+	tuning       *intakeTuning
+	fencedHold   bool
+	key          func(*natsgo.Msg) (string, *contracts.Envelope, bool)
+	handle       func(delivery *intakeDelivery, message intakeMessage)
+	fallback     func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
+	createdAtTip func(ctx context.Context) error
+	missed       func(missed, after, at uint64)
 
 	hold        *duty.Hold
 	settled     *atomic.Bool
@@ -319,7 +331,11 @@ func (d *heldDurable) fenced() bool {
 	d.mu.Lock()
 	delivery := d.delivering
 	d.mu.Unlock()
-	return delivery != nil && errors.Is(context.Cause(delivery.handling), duty.ErrFenced)
+	return delivery != nil && fencedOut(delivery.handling)
+}
+
+func fencedOut(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), duty.ErrFenced)
 }
 
 func (d *heldDurable) check(ctx context.Context) {

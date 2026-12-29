@@ -17,8 +17,9 @@ AIRLOCK_BOUND_HOST="priv.airlock.test"
 AIRLOCK_PROFILES_FILE="$WORK_DIR/profiles.json"
 AIRLOCK_IMAGE="${DEV_STACK_AIRLOCK_IMAGE:-docker.io/library/python:3.12-slim}"
 AIRLOCK_CONTAINER="dev-stack-stands-$(printf '%s' "${WORK_DIR##*.}" | tr '[:upper:]' '[:lower:]')"
+AIRLOCK_STANDS_LOG="$LOG_DIR/stands.log"
 AIRLOCK_FRONT_JSON="$WORK_DIR/airlock-proxy-front.json"
-AIRLOCK_FRONT_LOG="$WORK_DIR/logs/airlock-proxy-front.log"
+AIRLOCK_FRONT_LOG="$LOG_DIR/airlock-proxy-front.log"
 AIRLOCK_PROXY_BACKENDS="$WORK_DIR/airlock-proxy-backends"
 AIRLOCK_FRONT_PID=""
 
@@ -31,7 +32,8 @@ project_access_broker_setup() {
     PROJECT_ACCESS_ENV=(BROKER_PROJECT_ACCESS_URL="$DISPATCH_URL" BROKER_PROJECT_ACCESS_TOKEN_FILE="$BROKER_ACCESS_TOKEN_FILE")
     # shellcheck source=lib/airlock-stack.sh
     . "$SCRIPT_DIR/lib/airlock-stack.sh"
-    airlock_stands_start "$BIN_DIR/dev-airlock-stands" "$WORK_DIR" "$AIRLOCK_BOUND_HOST" "$AIRLOCK_IMAGE" "$AIRLOCK_CONTAINER"
+    airlock_stands_start "$BIN_DIR/dev-airlock-stands" "$WORK_DIR" "$AIRLOCK_BOUND_HOST" "$AIRLOCK_IMAGE" "$AIRLOCK_CONTAINER" \
+      "$AIRLOCK_STANDS_LOG"
     airlock_profiles_write "$AIRLOCK_PROFILES_FILE" "$AIRLOCK_KIND" "$AIRLOCK_BOUND_HOST"
     : >"$AIRLOCK_PROXY_BACKENDS"
     "$BIN_DIR/dev-airlock-stands" front --listen 127.0.0.1:0 --backends-file "$AIRLOCK_PROXY_BACKENDS" \

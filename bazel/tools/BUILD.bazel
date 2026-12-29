@@ -49,8 +49,19 @@ go_sdk_tool(
 
 go_stdlib_cache(
     name = "go_stdlib_cache",
+    packages = [
+        "encoding/json",
+        "testing",
+        "testing/internal/testdeps",
+    ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
-    visibility = ["//tools/moves:__subpackages__"],
+    visibility = [
+        "//packages/envoy/loadtest:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+        "//tools/moves:__subpackages__",
+    ],
 )
 
 go_cgo_stdlib_cache(
@@ -99,6 +110,14 @@ go_module_command(
     visibility = ["//visibility:public"],
 )
 
+go_module_command(
+    name = "go-jsonschema",
+    srcs = ["//tools:pinned_go_jsonschema"],
+    package = "github.com/atombender/go-jsonschema",
+    proxy = "@go_jsonschema_proxy//:proxy",
+    visibility = ["//visibility:public"],
+)
+
 linux_tool(
     name = "actionlint",
     macos = True,
@@ -135,6 +154,13 @@ linux_tool(
     name = "duckdb",
     repository = "duckdb",
     target = "duckdb",
+)
+
+linux_tool(
+    name = "golangci_lint",
+    repository = "golangci_lint",
+    row = False,
+    target = "golangci-lint",
 )
 
 linux_tool(
@@ -192,10 +218,10 @@ linux_tool(
     target = "nats-server",
 )
 
-linux_tool(
+alias(
     name = "nats_server_2_15_4",
-    repository = "nats_server",
-    target = "nats-server",
+    actual = "@com_github_nats_io_nats_server_v2//:v2",
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(
@@ -246,6 +272,12 @@ linux_tool(
     name = "crane",
     repository = "crane",
     target = "crane",
+)
+
+linux_tool(
+    name = "docker",
+    repository = "docker",
+    target = "docker",
 )
 
 linux_tool(

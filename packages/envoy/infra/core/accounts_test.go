@@ -398,18 +398,6 @@ type mutatedLayoutRow struct {
 	subject string
 }
 
-func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
-	t.Helper()
-	exporter := layoutAccount(t, l, from)
-	if i := slices.IndexFunc(exporter.ServiceExports, func(e natslayout.ServiceExport) bool { return e.Subject == subject }); i >= 0 {
-		exporter.ServiceExports[i].To = append(exporter.ServiceExports[i].To, to)
-	} else {
-		exporter.ServiceExports = append(exporter.ServiceExports, natslayout.ServiceExport{Subject: subject, To: []string{to}})
-	}
-	importer := layoutAccount(t, l, to)
-	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
-}
-
 func layoutServiceImportOf(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceImport {
 	t.Helper()
 	a := layoutAccount(t, l, account)

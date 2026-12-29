@@ -86,6 +86,7 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
+        "//packages/envoy/githubrate",
         "//packages/envoy/hopheader",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
@@ -124,6 +125,7 @@ go_test(
         "azure_echo_test.go",
         "azure_test.go",
         "ca_test.go",
+        "carried_body_test.go",
         "carried_read_test.go",
         "carry_hold_test.go",
         "chain_test.go",
@@ -139,6 +141,7 @@ go_test(
         "github_conditional_test.go",
         "github_events_test.go",
         "github_graphql_cost_test.go",
+        "github_no_credential_line_test.go",
         "github_owner_test.go",
         "github_repository_id_test.go",
         "github_route_test.go",

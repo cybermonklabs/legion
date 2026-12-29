@@ -9,6 +9,7 @@ go_library(
         "generations.go",
         "nats.go",
         "nats_services.go",
+        "nats_session_path.go",
         "policyinputs.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/config",
@@ -38,9 +39,11 @@ go_library(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/backends",
+        "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
@@ -69,7 +72,9 @@ go_test(
         "nats_clickhouse_test.go",
         "nats_hold_readers_test.go",
         "nats_intake_test.go",
+        "nats_login_database_test.go",
         "nats_services_test.go",
+        "nats_session_path_test.go",
         "person_containers_test.go",
         "person_handover_test.go",
         "person_pod_accounts_test.go",
@@ -83,41 +88,7 @@ go_test(
     # The go_files are the sources that TestEverySettingIsInADigestOrSaysWhyNot reads the names of settings in.
     data = [
         ":go_files",  # keep
-        "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        "//packages/envoy/cmd/cipherd:go_files",  # keep
-        "//packages/envoy/internal/cipher/identity/boot:go_files",  # keep
-        "//packages/envoy/internal/cipher/identity/github:go_files",  # keep
-        "//packages/envoy/internal/cipher/identity/google:go_files",  # keep
-        "//packages/envoy/internal/cipher/identity/kubernetes:go_files",  # keep
-        "//packages/envoy/internal/cipher/podperson:go_files",  # keep
-        "//packages/envoy/internal/cipher/secretstore:go_files",  # keep
-        "//packages/envoy/internal/cipher/secretstore/aws:go_files",  # keep
-        "//packages/envoy/internal/cipher/secretstore/gcp:go_files",  # keep
-        "//packages/envoy/internal/cipher/secretstore/memory:go_files",  # keep
-        "//packages/envoy/internal/cipher/secretstore/onepassword:go_files",  # keep
-        "//packages/envoy/internal/oidc:go_files",  # keep
-    ],
-    embed = [":config"],
-    deps = [
-        "//packages/envoy/internal/cipher/api",
-        "//packages/envoy/internal/cipher/appops",
-        "//packages/envoy/internal/cipher/approval",
-        "//packages/envoy/internal/cipher/enroll",
-        "//packages/envoy/internal/cipher/exchange",
-        "//packages/envoy/internal/cipher/identity",
-        "//packages/envoy/internal/cipher/identity/boot",
-        "//packages/envoy/internal/cipher/identity/github",
-        "//packages/envoy/internal/cipher/identity/google",
-        "//packages/envoy/internal/cipher/identity/kubernetes",
-        "//packages/envoy/internal/cipher/leasetime",
-        "//packages/envoy/internal/cipher/oauthstore",
-        "//packages/envoy/internal/cipher/policy",
-        "//packages/envoy/internal/cipher/proxyrules",
-        "//packages/envoy/internal/cipher/secretstore",
-        "//packages/envoy/internal/cipher/secretstore/aws",
-        "//packages/envoy/internal/cipher/secretstore/backends",
-        "//packages/envoy/internal/cipher/secretstore/gcp",
-        "//packages/envoy/internal/logtest",
+        "config_test.go",  # keep
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testwait",

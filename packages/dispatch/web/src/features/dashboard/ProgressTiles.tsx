@@ -2,7 +2,7 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
-import { MOVING_STATUSES } from "../../components/list/status-glyph";
+import { drawnInProgress } from "../../components/list/status-glyph";
 import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
   pageInkText,
@@ -80,7 +80,7 @@ export function tileViews({
         className:
           status === "done"
             ? pageSegmentDoneBg
-            : MOVING_STATUSES.has(status)
+            : drawnInProgress(status)
               ? pageSegmentProgressBg
               : pageSegmentBg,
         count,

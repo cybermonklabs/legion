@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -113,26 +114,27 @@ func reaches(store *telemetrytest.Store, lane string) bool {
 	return lane == testnatsstream.CIFilter || slices.Contains(store.Carried, lane)
 }
 
-type oneRecordPart struct {
-	cases, tables []string
-}
-
-var oneRecordParts = [4]oneRecordPart{
+var oneRecordParts = [4]map[string][]string{
 	{
-		cases:  []string{"ci-job", "ci-run", "github-delivery", "github-merge-state-copy", "github-rate", "github-review-body"},
-		tables: []string{"ci_jobs", "ci_markers", "ci_runs", "github_deliveries", "github_rate"},
+		"ci-job":                  {"ci_jobs", "ci_markers"},
+		"ci-run":                  {"ci_runs"},
+		"github-delivery":         {"github_deliveries"},
+		"github-merge-state-copy": {"github_deliveries"},
+		"github-rate":             {"github_rate"},
+		"github-review-body":      {"github_deliveries"},
 	},
 	{
-		cases:  []string{"dispatch-event", "refused-message-end"},
-		tables: []string{"dispatch_events", "envoy_delivery_ends"},
+		"dispatch-event":      {"dispatch_events"},
+		"refused-message-end": {"envoy_delivery_ends"},
 	},
 	{
-		cases:  []string{"daemon-state", "dispatch-record"},
-		tables: []string{"dispatch_records", "legion_state_events"},
+		"daemon-state":    {"legion_state_events"},
+		"dispatch-record": {"dispatch_records"},
 	},
 	{
-		cases:  []string{"design-gate", "worker-events", "worker-lane"},
-		tables: []string{"legion_worker_events"},
+		"design-gate":   {"legion_state_events"},
+		"worker-events": {"legion_worker_events"},
+		"worker-lane":   {"legion_worker_events"},
 	},
 }
 
@@ -176,13 +178,13 @@ func oneRecord(t *testing.T, part int) {
 	dirs := oneRecordDirs(t, part)
 	options := telemetrytest.EnvOptions()
 	options.NotificationLanes = []string{refusedLane}
-	options.KeepStore = true
+	options.KeepSchema = true
 	store := sharedStore.Start(t, options)
 	store.Migrate(t)
 	store.GrantReaders(t)
-	reached := map[string]bool{}
 	for _, dir := range dirs {
 		name, ran := filepath.Base(dir), false
+		stored := strings.HasPrefix(dir, absolute(t, "testdata")+string(filepath.Separator))
 		var counts telemetrytest.CaseCounts
 		t.Run(name, func(t *testing.T) {
 			ran = true
@@ -191,20 +193,16 @@ func oneRecord(t *testing.T, part int) {
 				t.Fatal(err)
 			}
 			counts = loaded.DeliverTwice(t, store, telemetrytest.Direct)
+			want := oneRecordParts[part][name]
+			if got := slices.Sorted(maps.Keys(counts)); stored && !slices.Equal(got, want) {
+				t.Errorf("the case %s reaches the tables %v of events, and oneRecordParts names %v for it", name, got, want)
+			}
 		})
 		if !ran {
 			t.Errorf("part %d did not run its case %s: check the -test.run and -test.skip filters", part+1, name)
 		}
-		if control := oneRecordControls[name]; control != nil && dir == absolute(t, filepath.Join("testdata", "one-record", name)) {
+		if control := oneRecordControls[name]; control != nil && stored {
 			control(t, counts)
-		}
-		for table := range counts {
-			reached[table] = true
-		}
-	}
-	for _, table := range oneRecordParts[part].tables {
-		if !reached[table] {
-			t.Errorf("events.%s: no case of part %d reaches it, so its check reads nothing", table, part+1)
 		}
 	}
 	for _, table := range slices.Sorted(maps.Keys(telemetrytest.TypedTables)) {
@@ -222,20 +220,20 @@ func oneRecord(t *testing.T, part int) {
 func oneRecordDirs(t *testing.T, part int) []string {
 	t.Helper()
 	partOf, tables := map[string]int{}, map[string]bool{}
-	for index, named := range oneRecordParts {
-		for _, name := range named.cases {
+	for index, cases := range oneRecordParts {
+		for _, name := range slices.Sorted(maps.Keys(cases)) {
 			if other, twice := partOf[name]; twice {
 				t.Fatalf("parts %d and %d both name the case %s", other+1, index+1, name)
 			}
 			partOf[name] = index
-		}
-		for _, table := range named.tables {
-			tables[table] = true
+			for _, table := range cases[name] {
+				tables[table] = true
+			}
 		}
 	}
 	for _, table := range slices.Sorted(maps.Keys(telemetrytest.TypedTables)) {
 		if !tables[table] {
-			t.Errorf("events.%s: no part names it, so no case has to reach it", table)
+			t.Errorf("events.%s: no case names it, so none has to reach it", table)
 		}
 	}
 	var selected []string

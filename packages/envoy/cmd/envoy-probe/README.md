@@ -1,8 +1,5 @@
 # envoy-probe
 
-The probe of Envoy's delivery.
-It holds a test session of its own on a listener, as a session plugin does, and sends that session a direct message and a role message every interval, as a second session of its own.
-For each path it serves on `/metrics` the time of its last accepted send, the send time of its oldest message with no receipt, the count of messages with no receipt the receipt bound after their send, judged by its own clock, and a send-to-receipt histogram.
 Its target listener and hub are settings, so it runs against any cluster.
 
 The envoy image carries it as `/usr/local/bin/envoy-probe`.
@@ -51,31 +48,6 @@ The probe dials the hub with `bus.Dial` (`internal/bus`), so the hub's rules are
 - A NATS URL the bus would read other than as written is refused before any dial; the connection reconnects for ever once it has connected.
 
 A hub it cannot connect to within the bus's ten first tries ends the probe, exit 1.
-
-## What it does
-
-At its start the probe serves `/metrics`, dials the hub, subscribes its session's relay subject (`bus.DeliverSubject`), registers both sessions in consumer delivery (`POST /v1/interests/subscribe`) under one client instance id it makes for this run, and claims its role for its session as that instance (`POST /v1/roles/set`).
-It registers both again every 90 s, a session plugin's heartbeat (`contracts.SessionHeartbeat`), on the real clock.
-At each heartbeat whose registration of its session succeeds, it reads its role's claim back (`GET /v1/roles/<role>`) where a claim landed, as a session plugin does, since a registration renews a claim the listener holds but makes none: a 404, or a holder that is not its session as its instance or as no instance, or that the listener marked handed back, is a claim the listener lost, which it logs and claims again at once, and a read that fails otherwise changes nothing until the next heartbeat.
-At those passes it also claims its role where its claim has not landed.
-A session whose registration the listener refuses or does not answer, or whose answer the probe cannot read, registers again 20 to 40 s later, a fresh draw for each retry and a session plugin's own window (`heartbeatRetryDelayMs` in `packages/envoy-client`), on the real clock and on top of the heartbeat, and again after each retry that fails, until a registration of it succeeds.
-A role claim the listener refuses or does not answer arms that same retry of its session, unless one is pending, and the retry registers the session and then claims the role where its claim has still not landed, again after each retry whose claim fails, until a claim succeeds; a retry reads no claim back.
-While the observation build's control holds the role released (`POST /test/role`), the probe neither reads the claim back nor claims it.
-The session's registration carries its resume point once the listener or a frame named the stream: the highest sequence it answered done, raised to the one below its consumer's start.
-
-One interval after its start, and every interval from then on, the probe sends, as its sender session, a direct message to its session (`POST /v1/messages/send`) and a role message to its role (`POST /v1/messages/publish`, topic `notifications.role.<role>`).
-A role message the holder itself sends would be an echo the listener delivers to no one, which is why the sender is a session of its own.
-Each message's text is `envoy-probe <id> <send time>`: the id is `<run>-<path>-<n>`, the run an id the probe makes at its start and `n` counting the path's sends from 1.
-A send counts as accepted when the listener answers it 2xx, as refused on a 4xx, and as failed on a 5xx, a redirect it does not follow, or no answer within 10 s; each path's last send is the send time of its newest accepted send, whatever order the listener answered in.
-The probe sends nothing again for a send the listener did not accept.
-
-The probe answers each frame on its relay subject `received`, then `done`.
-A frame of an accepted message of this run records that message's receipt, once, at the moment it arrives on the probe's clock, also when it arrives before the listener answered the send.
-A later copy of a received message counts as a duplicate and nothing else.
-A frame with no id of this run, of a message the listener did not accept, or of no probe at all, is answered `done` and counted in no path; so is the listener's connection probe.
-An overdue scan every second of the probe's clock, from its start, counts each accepted message with no receipt the receipt bound after its send, once; a receipt that comes at the bound or later before a scan reached it is counted overdue at the receipt instead.
-A receipt that comes after the message was counted still records its send-to-receipt time, lowers the overdue gauge and leaves the count.
-The probe keeps each awaited message until its receipt, and of the received ones only their numbers, as ranges.
 
 ## Series
 

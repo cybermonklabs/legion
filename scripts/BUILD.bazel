@@ -8,6 +8,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
+load(":architecture-guides.bzl", "architecture_guide_files")
 
 live_proofs()
 
@@ -80,6 +81,7 @@ tool_harness_test(
     tags = ["x86_64"],
     tools = [
         "jq",
+        "loopback_libpq",
         "postgresql",
         "tmux",
     ],
@@ -108,29 +110,8 @@ tool_harness_test(
     tools = [
         "jj",
         "jq",
+        "loopback_libpq",
         "postgresql",
-        "tmux",
-    ],
-)
-
-# keep
-daemon_proof_test(
-    size = "small",
-    data = [
-        "//packages/pi-legion:forward_count_proof_bundle",
-        "//packages/pi-legion:scripts/forward-count/control-readings.jsonl",
-    ],
-    deadline = 60,
-    env = {"FORWARD_COUNT_RUNFILE": "$(rlocationpath //packages/pi-legion:forward_count_proof_bundle)/forward-count.js"},
-    envoy = [
-        "LEGION_TEST_BUILD_DISPATCH",
-        "LEGION_TEST_BUILD_FIXTUREBUCKETS",
-        "LEGION_TEST_BUILD_LISTENER",
-    ],
-    script = "forward-count-control.sh",
-    tools = [
-        "bun",
-        "git",
         "tmux",
     ],
 )
@@ -196,6 +177,21 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "merger_role_probe_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/merger-role",
+        "test_probe",
+    ],
+    data = [
+        "e2e/merger-role/probe.py",
+        "e2e/merger-role/test_probe.py",
+    ],
+)
+
 tool_harness_test(
     name = "dispatch_compose_credential_live_test",
     size = "small",
@@ -210,11 +206,11 @@ tool_harness_test(
         "LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)",
         "LEGION_HARNESS_READONLY_RUNFILES": "yes",
         "LEGION_TEST_BUSYBOX_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
-        "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:smoke_image_built_load"),
+        "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:dispatch_proof_image_built_load"),
     },
     images = [
         "//bazel/images:ci_busybox",
-        "//packages/envoy:smoke_image_built_load",
+        "//packages/envoy:dispatch_proof_image_built_load",
     ],
     services = ["postgres"],
     shard_count = 1,
@@ -251,6 +247,7 @@ with_tools_test(
         "bun",
         "bun_checkout",
         "jq",
+        "loopback_libpq",
         "postgresql",
         "source_tree",
     ],
@@ -295,15 +292,15 @@ bun_build(
             ":verification_results_bundle",
             "//:bazel_pins",
             "//packages/dispatch:e2e/fake-listener-account-token",
-            "//packages/envoy-client:dispatch_cli_bundle",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
             "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+            "//plugins/pi-dispatch:dispatch_cli_bundle",
             "//scripts/e2e/lib:reads_verification_results",
         ],
         deadline = 60,
         env = {
             "VERIFICATION_RESULTS_BUNDLE_RUNFILE": "$(rlocationpath :verification_results_bundle)",
-            "VERIFICATION_RESULTS_CLI_RUNFILE": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+            "VERIFICATION_RESULTS_CLI_RUNFILE": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
             "VERIFICATION_RESULTS_DISPATCH_RUNFILE": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
             "VERIFICATION_RESULTS_E2E_CASES": ",".join(cases),
             "VERIFICATION_RESULTS_NATSD_RUNFILE": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
@@ -313,6 +310,7 @@ bun_build(
         tools = [
             "bun",
             "git",
+            "loopback_libpq",
             "postgresql",
         ],
     )
@@ -345,6 +343,7 @@ bun_build(
 
 _BROKER_PROOFS = {
     "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
+    "role": "TestARoleWritesEveryKindWithItsOwnToken",
     "controller": "TestBrokerDaemonPublishesProjectController",
     "tmux_pane": "TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession",
 }
@@ -360,20 +359,20 @@ _BROKER_PROOFS = {
             "//:bazel_pins",
             "//packages/daemon/internal/daemon:rig_binary",
             "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
-            "//packages/envoy-client:dispatch_cli_bundle",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//plugins/pi-dispatch:dispatch_cli_bundle",
             "//scripts/e2e/lib:reads_live_daemon_proof",
         ],
         deadline = 60,
         env = {
-            "LEGION_E2E_BROKER_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+            "LEGION_E2E_BROKER_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
             "LEGION_E2E_BROKER_CLIENTS": "$(rlocationpath :dispatch_broker_clients_bundle)/dispatch-broker-clients.js",
             "LEGION_E2E_DRIVER": "$(rlocationpath //packages/daemon/internal/daemon:rig_binary)",
             "LEGION_TEST_BUILD_BAZEL": "1",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         },
         services = [
-            "postgres",
+            "postgres_dispatch",
             "nats_jetstream",
         ],
         test = ":e2e/dispatch-broker.sh",
@@ -381,6 +380,7 @@ _BROKER_PROOFS = {
             "bun",
             "git",
             "jj",
+            "loopback_libpq",
             "postgresql",
             "tmux",
         ],
@@ -412,7 +412,10 @@ DELIVERY_INTENTS_CASES = [
 # keep
 bun_build(
     name = "delivery_intents_driver_bundle",
-    srcs = ["e2e/dispatch-delivery-intents.ts"],
+    srcs = [
+        "e2e/dispatch-delivery-intents.ts",
+        "//scripts/e2e/lib:dispatch-request-line.ts",
+    ],
     command = [
         "bun",
         "build",
@@ -449,7 +452,7 @@ bun_build(
         test = "//bazel/sh:checkout.sh",
         tools = [
             "bun",
-            "postgresql",
+            "loopback_libpq",
             "source_tree",
         ],
     )
@@ -510,6 +513,20 @@ bun_test(
         "third-party-notices.ts",
     ],
     directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_plugin_skills",
+    size = "small",
+    srcs = ["plugin-skills.test.ts"],
+    bun_args = ["scripts/plugin-skills.test.ts"],
+    data = [
+        "plugin-skills.ts",
+        "//skills:skill_files",
+    ],
+    directory = "",
+    install = False,
     script = None,
 )
 
@@ -578,6 +595,42 @@ bun_test(
     script = None,
 )
 
+architecture_guide_files(
+    name = "architecture_guides",
+    srcs = ["//:tree"],
+)
+
+bun_test(
+    name = "bun_test_single_node_tree_stop",
+    size = "small",
+    srcs = ["e2e/single-node-tree-stop.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/e2e/single-node-tree-stop.test.ts",
+    ],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_several_merges_judge",
+    size = "small",
+    srcs = ["e2e/several-merges-judge.test.ts"],
+    bun_args = ["scripts/e2e/several-merges-judge.test.ts"],
+    data = [
+        "e2e/daemon-writes.ts",
+        "e2e/several-merges-judge.ts",
+        "//scripts/e2e/lib:dispatch-time.ts",
+    ],
+    directory = "",
+    script = None,
+)
+
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
@@ -587,23 +640,13 @@ bun_test(
         "e2e/README.md",
         "markdown-tree.ts",
         "semantic-line-breaks.ts",
+        ":architecture_guides",
         ":e2e_files",
+        "//:architecture_tree",
         "//:reads_scripts_guides",
         "//docs/site:reads_scripts_guides",
-        "//packages/cipher-client:ARCHITECTURE.md",
-        "//packages/claude-envoy:ARCHITECTURE.md",
-        "//packages/contracts:ARCHITECTURE.md",
-        "//packages/daemon:ARCHITECTURE.md",
-        "//packages/dispatch:ARCHITECTURE.md",
-        "//packages/envoy:ARCHITECTURE.md",
         "//packages/envoy:reads_scripts_guides",
-        "//packages/envoy-client:ARCHITECTURE.md",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
-        "//packages/pi-envoy:ARCHITECTURE.md",
-        "//packages/pi-legion:ARCHITECTURE.md",
-        "//packages/pi-shared:ARCHITECTURE.md",
-        "//packages/proof-editor:ARCHITECTURE.md",
-        "//packages/test-fixtures:ARCHITECTURE.md",
     ],
     directory = "",
     script = None,
@@ -706,6 +749,7 @@ exports_files(
         "bundled-dependencies.ts",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
+        "plugin-skills.ts",
         "third-party-notices.ts",
     ],
     visibility = [
@@ -718,11 +762,15 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//plugins/pi-dispatch:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
 exports_files(
     [
+        "e2e/approved-version-news.sh",
+        "e2e/broker-boot-recovery.sh",
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
     ],
@@ -736,7 +784,10 @@ exports_files(
 
 exports_files(
     ["daemon-contract-order.sh"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 exports_files(
@@ -768,12 +819,13 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/daemon/internal/prompts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/internal/dispatch/workflowstore:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
@@ -783,6 +835,11 @@ exports_files(
         "e2e/issue-create-receiver.ts",
     ],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+exports_files(
+    ["e2e/session-path-host.ts"],
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
 )
 
 agentsession_controls()  # keep

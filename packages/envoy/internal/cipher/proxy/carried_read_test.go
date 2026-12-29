@@ -93,11 +93,20 @@ func (g *watchedGrants) readsOf(placeholder string) []time.Time {
 	return slices.Clone(g.reads[placeholder])
 }
 
-// newCarriedRig is newRuledRig under rules, on a fake clock, over a watchedGrants whose fake is
-// the rig's own (rig.grants), with the proxy's carried gauges and its value entries on a registry
-// of the row's own.
-func newCarriedRig(t *testing.T, rules proxyrules.Rules) (*rig, *watchedGrants, *metrics.Registry) {
+// newCarriedRig is newServedRig under rules, answering as each host of also, on a fake clock, over a
+// watchedGrants whose fake is the rig's own (rig.grants), with the proxy's carried gauges and its
+// value entries on a registry of the row's own.
+func newCarriedRig(t *testing.T, rules proxyrules.Rules, also ...string) (*rig, *watchedGrants, *metrics.Registry) {
 	t.Helper()
+	watched, options, registry := carriedOptions()
+	watched.setRules(rules)
+	r := newServedRig(t, also, rules, options)
+	r.grants = watched.fakeGrants
+	return r, watched, registry
+}
+
+// carriedOptions is the options of newCarriedRig, with the grants and the registry they hold.
+func carriedOptions() (*watchedGrants, Options, *metrics.Registry) {
 	fake := fakeClock()
 	registry := metrics.New()
 	watched := &watchedGrants{
@@ -105,13 +114,10 @@ func newCarriedRig(t *testing.T, rules proxyrules.Rules) (*rig, *watchedGrants, 
 		clock:       fake,
 		reads:       map[string][]time.Time{},
 	}
-	watched.setRules(rules)
-	r := newRuledRig(t, rules, Options{
+	return watched, Options{
 		Clock: fake, Grants: watched, ValueEntries: NewValueEntries(registry),
 		CarriedCalls: NewCarriedCalls(registry), CarriedGrants: NewCarriedGrants(registry),
-	})
-	r.grants = watched.fakeGrants
-	return r, watched, registry
+	}, registry
 }
 
 // holdCalls has the stand-in service hold every request under heldPrefix until the request ends,

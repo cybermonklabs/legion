@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 
 async function boardAtRest(page: Page): Promise<void> {
-  await page.getByRole("region", { name: "Project board" }).evaluate(async (board) => {
+  await page.getByRole("region", { exact: true, name: "Project board" }).evaluate(async (board) => {
     for (;;) {
       const running = board.getAnimations({ subtree: true });
       if (running.length === 0) {
@@ -12,7 +12,7 @@ async function boardAtRest(page: Page): Promise<void> {
   });
 }
 
-async function clicksDelivered(page: Page): Promise<void> {
+export async function clicksDelivered(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const probe = document.body.appendChild(document.createElement("div"));
     let delivered = false;

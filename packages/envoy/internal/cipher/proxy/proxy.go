@@ -360,6 +360,9 @@ type Server struct {
 	githubCalls *githubCalls
 	// githubOwners caches repository ID lookups only for the tokens that read them.
 	githubOwners githubOwnerCache
+	// slackChannels caches the conversations.info answers that named a post's channel a channel,
+	// only for the tokens that read them (slackChannelLookup).
+	slackChannels slackChannelCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and
@@ -824,9 +827,10 @@ const (
 //     the human tier is a person approving each one. Nor may the answer carry the read's own
 //     words, which for a Postgres connect error are the database's user, name and address. The
 //     line is grantReadFailed at ERROR, but for a read whose context, ctx, ended with
-//     context.Canceled: that is the caller's leaving and no failure of the broker's, so it writes
-//     grantReadCallerEnded at INFO instead. A read its bound ended (grantReads,
-//     context.DeadlineExceeded) is a store that did not answer in time, and keeps the ERROR line.
+//     context.Canceled: that is the caller's leaving or the watch's end of the call and no failure
+//     of the broker's, so it writes grantReadCallerEnded at INFO instead. A read its bound ended
+//     (grantReads, context.DeadlineExceeded) is a store that did not answer in time, and keeps the
+//     ERROR line.
 func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int, string, string) {
 	var uncheckable *projectaccess.MemberKindUncheckable
 	switch {
@@ -881,7 +885,7 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 const grantReadFailed = "airlock proxy: a grant could not be read"
 
 // grantReadCallerEnded is the message of the line that read logs at INFO in grantReadFailed's
-// place when its caller went away first (grantRefusal).
+// place when its caller went away or the watch ended the call first (grantRefusal).
 const grantReadCallerEnded = "airlock proxy: the caller ended before a grant could be read"
 
 // holdUnreadable is the message of the line a check of the hold that decided nothing logs, with
@@ -989,7 +993,7 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	defer cut(nil)
 	toCommand := &commandSide{w: w}
 	defer toCommand.finish()
-	end := func(why *cutCall) { cut(why); toCommand.stop() }
+	end := func(why *cutCall) { cut(why); toCommand.stop(why) }
 	leave := s.watchUnread(s.clock.Now(), &unreadCall{
 		grant: grant, placeholder: placeholder, rec: answerOf(w), host: host, port: 443,
 		bound: &cutCall{http.StatusForbidden, codePlainHTTP, plainHTTPRefused(host)}, end: end,
@@ -1040,7 +1044,7 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 		// bound host, so no answer of a service reads as the proxy's removal; an informational
 		// answer's goes in plainWriter.
 		ModifyResponse: func(answer *http.Response) error {
-			if !toCommand.start() {
+			if toCommand.start() != nil {
 				return context.Cause(carried)
 			}
 			answer.Header.Del(valuesRemovedHeader)

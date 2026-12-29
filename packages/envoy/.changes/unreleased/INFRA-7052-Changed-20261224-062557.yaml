@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Envoy's in-process NATS servers, and the nats-server that the end-to-end scripts and the load
+  test's stack build, run the nats-server fork's release `release/v2.15/2026-12-21.1` (9e6ca93e):
+  the module replaces nats-server with the fork at `v2.0.0-20261221025907-9e6ca93e0c1f`. The
+  ClickHouse identity rig runs the nats-server that `RIG_NATS_SERVER` names, and refuses to run
+  without it. `testnats.HubImage` is the nats-hub image that main built from that release, and
+  `TestTheHubImageAnnouncesTheReplacedRelease` requires its server to announce the version and git
+  commit of that `replace`. `testnats.StartHubImage` starts it for a test, and
+  `testnats.StartImageWithCallout`, which no test called, is gone. `forced-order.sh` hooks a
+  nats-server that `go.mod` replaces with a module version, and refuses one replaced by a directory.
+time: 2026-12-24T06:25:57Z
+custom:
+  Issue: INFRA-7052
