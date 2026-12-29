@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -125,6 +126,60 @@ func TestAServerThatOutlivesItsTestKeepsItsStoreUntilItIsDown(t *testing.T) {
 		t.Fatalf("the directory of the server that is down remains: %v", err)
 	}
 	hold.wantBegunOnce(t, "stop")
+}
+
+// A pipe in place of a stream's metadata file holds nats-server's Start in its recovery of the store until the pipe closes.
+func TestAStartThatGaveUpShutsDownOnlyOnceItHasReturned(t *testing.T) {
+	t.Parallel()
+	server, _ := Start(t)
+	server.Stop(t)
+	stream := filepath.Join(server.StoreDir(), "jetstream", natsserver.DEFAULT_GLOBAL_ACCOUNT, "streams", "held")
+	if err := os.MkdirAll(stream, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pipe := filepath.Join(stream, natsserver.JetStreamMetaFile)
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.OpenFile(pipe, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() {
+		if err := os.RemoveAll(stream); err != nil {
+			t.Errorf("remove the held stream: %v", err)
+		}
+		if err := held.Close(); err != nil {
+			t.Errorf("close the held stream's pipe: %v", err)
+		}
+	})
+	t.Cleanup(release)
+	const shuttingDown = "Initiating Shutdown..."
+	stopped := strings.Count(server.log.String(), shuttingDown)
+	if stopped != 1 {
+		t.Fatalf("the first instance logged %q %d times, want 1", shuttingDown, stopped)
+	}
+
+	start := &fatalRecorder{TB: &lifecycleOwner{errorRecorder: &errorRecorder{TB: t}, deadline: time.Now()}}
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		server.Start(start)
+	}()
+	testwait.Receive(t, "the start to give up", returned)
+	if !strings.Contains(start.message, "nats-server's Start to return") {
+		t.Fatalf("the start failed with %q, want it to give up waiting for nats-server's Start", start.message)
+	}
+	if testwait.Holds(time.Second, testwait.Poll, func() bool { return strings.Count(server.log.String(), shuttingDown) > stopped }) {
+		t.Fatal("the server that gave up its start was shut down while nats-server's Start still ran")
+	}
+	wantStartRefused(t, server)
+
+	release()
+	server.Stop(t)
+	if got := strings.Count(server.log.String(), shuttingDown); got != stopped+1 {
+		t.Fatalf("the two instances logged %q %d times once Start had returned, want %d", shuttingDown, got, stopped+1)
+	}
 }
 
 func TestACompletedShutdownAllowsRestartOnTheSameStore(t *testing.T) {

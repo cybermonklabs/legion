@@ -18,17 +18,19 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/relaywire"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const sessionDeliveryConsumer = "consumer"
 
 var (
-	relayReplyReceived = []byte(bus.RelayReplyReceived)
-	relayReplyDone     = []byte(bus.RelayReplyDone)
+	relayReplyReceived = []byte(relaywire.ReplyReceived)
+	relayReplyDone     = []byte(relaywire.ReplyDone)
 )
 
 type relayFrameRec struct {
@@ -114,7 +116,7 @@ func (r *relaySessions) delivery(session int) *listenerwire.SubscribeDelivery {
 
 func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject string, nonce int64) nats.MsgHandler {
 	return func(m *nats.Msg) {
-		if m.Header.Get(bus.ConnectionProbeHeader) == "1" {
+		if m.Header.Get(relaywire.ConnectionProbeHeader) == "1" {
 			if m.Reply != "" {
 				_ = m.Respond(relayReplyDone)
 			}
@@ -123,16 +125,16 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 		now := time.Now().UnixNano()
 		r.reply(m, relayReplyReceived)
 		r.frameCount.Add(1)
-		rec := relayFrameRec{Session: session, Subject: m.Header.Get(bus.RelayHeaderSubject), Recv: now}
-		rec.Seq, _ = strconv.ParseUint(m.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
-		rec.Delivered, _ = strconv.Atoi(m.Header.Get(bus.RelayHeaderDelivered))
-		if t, err := time.Parse(time.RFC3339Nano, m.Header.Get(bus.RelayHeaderStoredAt)); err == nil {
+		rec := relayFrameRec{Session: session, Subject: m.Header.Get(relaywire.HeaderSubject), Recv: now}
+		rec.Seq, _ = strconv.ParseUint(m.Header.Get(relaywire.HeaderStreamSeq), 10, 64)
+		rec.Delivered, _ = strconv.Atoi(m.Header.Get(relaywire.HeaderDelivered))
+		if t, err := time.Parse(time.RFC3339Nano, m.Header.Get(relaywire.HeaderStoredAt)); err == nil {
 			rec.StoredAt = t.UnixNano()
 		}
 		if rec.Delivered > 1 {
 			r.redelivered.Add(1)
 		}
-		if m.Header.Get(bus.RelayHeaderGap) == "true" {
+		if m.Header.Get(relaywire.HeaderGap) == "true" {
 			r.gaps.Add(1)
 		}
 		_, rec.Duplicate = r.seen[session][rec.Seq]
@@ -164,7 +166,7 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 		}
 		rec.Done = r.reply(m, relayReplyDone)
 		r.frames.add(rec)
-		r.wrote(session, m.Header.Get(bus.RelayHeaderStreamID), rec.Seq)
+		r.wrote(session, m.Header.Get(relaywire.HeaderStreamID), rec.Seq)
 	}
 }
 
@@ -238,7 +240,7 @@ type pullSpy struct {
 	total, sessions atomic.Int64
 }
 
-const pullRequestPrefix = "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "."
+const pullRequestPrefix = "$JS.API.CONSUMER.MSG.NEXT." + testnatsstream.NotificationsStream + "."
 
 func startPullSpy(url string) (*pullSpy, error) {
 	nc, err := nats.Connect(url, nats.Name("loadgen-pull-spy"), nats.MaxReconnects(-1))
@@ -260,7 +262,7 @@ func startPullSpy(url string) (*pullSpy, error) {
 func (p *pullSpy) count(subject string) {
 	p.total.Add(1)
 	consumer := strings.TrimPrefix(subject, pullRequestPrefix)
-	if strings.HasPrefix(consumer, "s-") || strings.HasPrefix(consumer, bus.SessionConsumerNamePrefix+"~") {
+	if strings.HasPrefix(consumer, "s-") || strings.HasPrefix(consumer, consumernames.SessionPrefix+"~") {
 		p.sessions.Add(1)
 	}
 }
@@ -277,10 +279,10 @@ type streamConsumers struct {
 func (st *step) readStreamConsumers(when string) (*int, string) {
 	n, err := streamConsumerCount(st.cfg.ep.nats)
 	if err != nil {
-		st.lg.Printf("%s consumers at the step's %s: %v", bus.Stream, when, err)
+		st.lg.Printf("%s consumers at the step's %s: %v", testnatsstream.NotificationsStream, when, err)
 		return nil, err.Error()
 	}
-	st.lg.Printf("%s consumers at the step's %s: %d", bus.Stream, when, n)
+	st.lg.Printf("%s consumers at the step's %s: %d", testnatsstream.NotificationsStream, when, n)
 	return &n, ""
 }
 
@@ -294,9 +296,9 @@ func streamConsumerCount(url string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("jetstream: %w", err)
 	}
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
-		return 0, fmt.Errorf("stream info %s: %w", bus.Stream, err)
+		return 0, fmt.Errorf("stream info %s: %w", testnatsstream.NotificationsStream, err)
 	}
 	return info.State.Consumers, nil
 }

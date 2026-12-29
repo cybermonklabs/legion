@@ -83,6 +83,7 @@ The search indexes of `search_items` build outside migrations because a producti
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
 pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so a cancel or a terminate takes effect only after the scan and the segment writing and compaction that follow it.
 A pod stopped during that scan can leave its backend finishing the index build.
+A search reads every segment of a `bm25` index, and `worker` processes join segments beside the writes ([the store's rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases), "Joins of the bm25 indexes' segments").
 
 pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
 Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold more than a small share of the rows (`searchBM25WideShare`).
@@ -212,7 +213,7 @@ A PostgreSQL that does not offer the extension `pg_textsearch`, as Aurora Postgr
 Dispatch refuses to start on a database that holds the extension while its server does not load the library, because every read and write of a table with a `bm25` index would fail there.
 The built-in read ranks every match of the query's words with no cap, so a search with many matches can pass the statement's bound and answer `503 SEARCH_TIMEOUT`.
 Keep the access rule inside the built-in read, before its limit, so that a row the reader may not read changes nothing in the answer.
-PostgreSQL limits one vector to 1 MiB, so a document whose body leaves no room for its name has a vector of its body alone.
+PostgreSQL limits one vector to 1 MiB, so a document whose name and body together come near that limit is scored by its body alone.
 
 ### Moving a database to BM25
 
@@ -223,13 +224,15 @@ A database that ranks with the built-in text search moves to BM25 once its serve
    On Cloud SQL, which offers the extension on PostgreSQL 17 and 18, set the database flag `cloudsql.enable_pg_textsearch` to `on`.
    `gcloud sql instances patch --database-flags` replaces the whole list, so name every flag that the instance keeps.
 
-2. Restart the server, then restart Dispatch.
+2. Restart the server, then restart every process of Dispatch.
    The boot creates the extension.
-   Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of Dispatch.
+   Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of every process.
    Where the server refuses the extension for another reason, such as a lock timeout, the boot's line `dispatch: keyword search ranks with PostgreSQL's built-in text search` gives the refusal as its `reason`: mend that, then restart Dispatch again.
 
-3. Wait, in a `worker` process's log, for `dispatch: keyword search ranks with BM25`, or for `dispatch: this process ranks with BM25 now`, whose move the next boot ends.
-   Until every search index is built, a restarted process answers a search of the present that has words to rank from the built-in read, and the answer carries `degraded: indexes_building`, or the mark that its meaning half already set.
+3. The boot logs `dispatch: keyword search ranks with BM25`, and Dispatch builds the BM25 indexes.
+   A BM25 index that no boot or migrate run built is built only by a process whose roles include `worker`, and whose boot found the extension or created it.
+   Until every search index is built, an answer to a question that holds a word to search by carries `degraded: indexes_building`, unless its meaning half already marked it, and can miss the items of a kind whose index is missing, as in every other index build.
+   Once every process from before the restart has stopped, search with `keywords_only` for a word that an item holds, not a stop word such as `the`, and wait until the answer carries no `degraded`.
 
 With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one [repack of `search_items`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build) once its indexes are built.
 

@@ -62,7 +62,6 @@ with_tools_test(
     ],
     data = _GO_COMPARISON.data + _TEST_DATA + [
         ":proxyrules_test_inner",
-        ":test_files",
         "//:MODULE.bazel",
         "//bazel/go:test2json",
         "//tests/models:model_reads",

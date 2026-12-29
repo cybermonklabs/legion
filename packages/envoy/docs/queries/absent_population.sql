@@ -1,7 +1,9 @@
 -- The absent population at each minute of the measured day; A is the largest returned count.
 --
 -- Parameters: window_start and window_end, the day; entries, R10's copy from 72 hours and
--- 5 minutes before the day to 5 minutes after it; registry, the repeated registry read (schemas.md).
+-- 5 minutes before the day to 5 minutes after it; registry, the reads of the session
+-- registry from at least 72 hours before the planned day through the measured day, whose
+-- updated_at is the entry's own last registration time.
 -- A session is seen by an accepted registration or a relay-socket record in the preceding
 -- 72 hours. It is present with a registration at most 300 seconds old or a socket with no closed
 -- record before the minute whose lifetime has a kept record of any kind at or after the minute, the

@@ -80,6 +80,15 @@ func eventLogRoutes(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("GET /test/event-log/held", func(w http.ResponseWriter, _ *http.Request) {
+		heldEventLog.Lock()
+		defer heldEventLog.Unlock()
+		if heldEventLog.release == nil {
+			writeObservationError(w, http.StatusConflict, errors.New("no hold of the event Log's writer stands"))
+			return
+		}
+		writeJSON(w, http.StatusOK, eventline.Held())
+	})
 	mux.HandleFunc("POST /test/v1-socket/close", func(w http.ResponseWriter, _ *http.Request) {
 		ln := servedV1Socket.Load()
 		if ln == nil {

@@ -47,6 +47,12 @@ var observeBeforeHealthCheck = func(context.Context) {}
 
 var observeBeforeOwnershipDrain = func(context.Context) {}
 
+var observeBeforePresenceExit = func() {}
+
+var observeBeforeKVLoopsWait = func() {}
+
+var observeBeforeDrain = func() {}
+
 var observeLoopPass = func(bool) {}
 
 var observeStopAll = func(relayCancelReason) {}

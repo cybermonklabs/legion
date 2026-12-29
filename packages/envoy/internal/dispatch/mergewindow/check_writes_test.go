@@ -85,6 +85,7 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	head := func(digit string) string { return strings.Repeat(digit, 40) }
 	label := map[string]string{head("a"): "#4", head("b"): "#5", head("c"): "#3 (place 30)", head("d"): "#2 (place 20)", head("e"): "#1 (place 10)"}
@@ -163,6 +164,7 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			x := newPairWith(t, row.pFile, true)
+			x.h.Evaluator.FactWait = -1
 			h, w := x.h, x.w
 			if row.queueCap > 0 {
 				// A cap applies where the base branch requires the window's own check.

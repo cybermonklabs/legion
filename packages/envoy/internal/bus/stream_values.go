@@ -10,6 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // StreamSummary is what a stream's leader says of it: its identity and its last sequence.
@@ -110,6 +112,12 @@ type leaderAnswer struct {
 	Config jetstream.StreamConfig
 }
 
+var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
+
+func leaderRuleHolds(cluster *jetstream.ClusterInfo, replicas int) bool {
+	return answeredByLeader(cluster) == nil && (cluster.LeaderSince != nil || replicas <= 1)
+}
+
 func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
 	var body []byte
 	if request != nil {
@@ -123,14 +131,12 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 		return leaderAnswer{}, err
 	}
 	page, err := decodeSubjectsPage(answer.Data)
+	eventline.APIError("leaderInfo", "STREAM.INFO", err)
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	cluster := page.Cluster
-	if cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
-		return peer != nil && peer.Name == cluster.Leader
-	}) {
-		return leaderAnswer{}, errors.New("the copy of the stream that answered is not its leader")
+	if !leaderRuleHolds(page.Cluster, page.Config.Replicas) {
+		return leaderAnswer{}, errNotLeader
 	}
 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
 }
@@ -157,6 +163,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		return StreamValue{}, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if got.Error != nil {
+		eventline.APIErrorCode("storedValue", "STREAM.MSG.GET", int(got.Error.ErrorCode))
 		return StreamValue{}, got.Error
 	}
 	if got.Message == nil {

@@ -305,9 +305,9 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		if answers == 0 {
 			t.Fatalf("UNKNOWN: the server answered no read of the listener's durable by the listener with 10014; it answered %v", clients)
 		}
-		// The start reads the missing durable to refuse a wrong one and again to bind it, and the create
-		// reads it once more. Only the health's reads before the bind have no fixed number.
-		want := map[string]int{"Client.ConsumerInfoWithTime": 2, "refusalReads.AddConsumer": 1, "durableInfo": answers - 3}
+		// The bind reads the missing durable once and its create reads it once more. The rest are the
+		// start's read, which refuses a wrong durable, and the health's before the bind.
+		want := map[string]int{"Client.ConsumerInfoWithTime": 1, "refusalReads.AddConsumer": 1, "durableInfo": answers - 2}
 		got := map[string]int{}
 		for caller := range want {
 			got[caller] = len(linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller}))
@@ -529,9 +529,7 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	var unmodeled []string
 	for _, m := range stored {
 		messages[m.Family]++
-		if !slices.Contains(linesOwnLanes, m.Family) {
-			recipients[recipientsKey{m.Family, "durable"}]++
-		}
+		recipients[recipientsKey{m.Family, "durable"}]++
 		caused := ledger.recipients[m.Seq]
 		if len(caused) == 0 && (m.Family == "agent" || m.Family == "team") && !strings.HasPrefix(m.Subject, linesUnfollowed) {
 			unmodeled = append(unmodeled, fmt.Sprintf("%d %s", m.Seq, m.Subject))
@@ -670,9 +668,7 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		t.Parallel()
 		acked := map[string]int{}
 		for _, m := range stored {
-			if !slices.Contains(linesOwnLanes, m.Family) {
-				acked[m.Family]++
-			}
+			acked[m.Family]++
 		}
 		for family, n := range ledger.deletedAcked {
 			acked[family] += n

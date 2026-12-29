@@ -1,9 +1,10 @@
 -- The native-day flag of each candidate UTC day of the window: one row for each day, with its day
 -- (YYYY-MM-DD) and native, true where the day is flagged and so not measured.
 --
--- Parameters: window_start and window_end bound candidate UTC days; native_reads is schemas.md's
--- recorded request/response rows, including the declaration's account mapping, not a live census.
--- A response is read only where each field it holds has the type schemas.md fixes, so a malformed
+-- Parameters: window_start and window_end bound candidate UTC days; native_reads holds one
+-- row for each request of native_context_head_request.json: its raw response, or the failure that
+-- left none, with the account that asked and the declaration's account mapping, not a live census.
+-- A response is read only where each field it holds has its type in the API, so a malformed
 -- success or stream-not-found answer is unread, never an answer with no head.
 -- A row leaves its whole observation unread where it lacks its start or its completion time, where
 -- its account is a declared reader's and its store account is not that reader's, or where its mode
