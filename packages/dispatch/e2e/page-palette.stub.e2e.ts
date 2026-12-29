@@ -13,6 +13,7 @@ const PAGE_COLOURS: Readonly<Record<string, string>> = {
   success: "page-passed",
   surface: "page-paper",
   "surface-hover": "page-mark",
+  "surface-recessed": "page-paper",
   text: "page-ink",
   "text-disabled": "page-quiet",
   "text-muted": "page-muted",
