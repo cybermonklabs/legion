@@ -150,14 +150,17 @@ function CardBody(flow: PaneFlowProps): ReactNode {
   );
 }
 
-function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
-  const [marked, setMarked] = useState(0);
+function useMarkedBlocks(content: RefObject<HTMLDivElement | null>, of: string): number {
+  const [marked, setMarked] = useState({ count: 0, of });
   useEffect(() => {
     const drawn = content.current;
     if (drawn === null) {
       return;
     }
-    const read = () => setMarked(drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length);
+    const read = () => {
+      const count = drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length;
+      setMarked((was) => (was.count === count && was.of === of ? was : { count, of }));
+    };
     read();
     const watching = new MutationObserver(read);
     watching.observe(drawn, {
@@ -167,8 +170,8 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
       subtree: true,
     });
     return () => watching.disconnect();
-  }, [content]);
-  return marked;
+  }, [content, of]);
+  return marked.of === of ? marked.count : 0;
 }
 
 function MarkingLine({
@@ -290,9 +293,9 @@ function ApprovalBody({
     held.release();
   }, [opened]);
 
-  const marked = useMarkedBlocks(content);
-
   const askId = ask.id;
+  const marked = useMarkedBlocks(content, askId);
+
   const nextChange = useCallback(() => {
     const column = scroller.current;
     const drawn = content.current;

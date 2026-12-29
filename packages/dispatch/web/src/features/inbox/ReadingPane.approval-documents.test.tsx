@@ -1,0 +1,325 @@
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { ChangeDecorations } from "@legion/proof-editor";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { api } from "../../api/client";
+import type {
+  Artifact,
+  ArtifactVersionText,
+  DisplayTree,
+  InboxRow,
+  IssueDetails,
+  Version,
+} from "../../api/types";
+import type { CreateEditor, EditorHandle } from "../doc/editor";
+import { DocumentRuntime } from "../doc/runtime";
+import { MarginProvider } from "../margin/margin-context";
+import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskAssignWritesProvider } from "./AssignToMe";
+import { SnoozeWrites } from "./ask-snooze-fixture";
+import { installInboxApiMocks, installInboxIssueAskReads, issueAsk } from "./inbox-fixture";
+import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
+import { ReadingPane } from "./ReadingPane";
+import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
+
+const SPEC_V3 = "# Spec\n\nThe first rule waits.\n\nThe second rule waits.\n";
+const SPEC_V4 = "# Spec\n\nThe first rule ships.\n\nThe second rule ships.\n";
+const NOTES = "# Notes\n\nThe notes hold.\n";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+installInboxApiMocks();
+installInboxIssueAskReads("CORE-1");
+
+let getArtifact: Mock<typeof api.getArtifact>;
+let getArtifactVersion: Mock<typeof api.getArtifactVersion>;
+let getArtifactText: Mock<typeof api.getArtifactText>;
+let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
+let getIssue: Mock<typeof api.getIssue>;
+
+function engine(): MarkdownEngine {
+  const ready = loadedEngine();
+  if (ready === undefined) throw new Error("the markdown engine is not warm");
+  return ready;
+}
+
+function treeOf(markdown: string): DisplayTree {
+  const parsed = engine().parse(markdown);
+  if (parsed === undefined) throw new Error(`the engine rendered nothing for "${markdown}"`);
+  return parsed.toJSON() as DisplayTree;
+}
+
+function version(number: number): Version {
+  return {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-10-02T00:00:00Z",
+    named: false,
+    number,
+    summary: null,
+  };
+}
+
+function versionText(number: number, markdown: string): ArtifactVersionText {
+  return {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-10-02T00:00:00Z",
+    markdown,
+    markdown_tree: treeOf(markdown),
+    named: false,
+    number,
+    summary: null,
+  };
+}
+
+const SPEC: Artifact = {
+  approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+  created_at: "2026-10-01T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  id: "artifact-1",
+  issue_key: "CORE-1",
+  kind: "doc",
+  name: "spec.md",
+  primary: true,
+  project: "CORE",
+  ref_key: "CORE-1/spec",
+  session_id: null,
+  slug: "spec",
+  versions: [version(4), version(3)],
+};
+
+const NOTES_DOCUMENT: Artifact = {
+  ...SPEC,
+  approval: { carries_version: null, latest_version: 2, state: "awaiting" },
+  id: "artifact-n",
+  name: "notes.md",
+  primary: false,
+  ref_key: "CORE-1/notes-md",
+  slug: "notes-md",
+  versions: [version(2), version(1)],
+};
+
+const DOCUMENTS: readonly Artifact[] = [SPEC, NOTES_DOCUMENT];
+
+let texts: Record<string, ArtifactVersionText> = {};
+
+beforeEach(() => {
+  texts = {
+    "artifact-1:3": versionText(3, SPEC_V3),
+    "artifact-1:4": versionText(4, SPEC_V4),
+    "artifact-n:1": versionText(1, NOTES),
+    "artifact-n:2": versionText(2, NOTES),
+  };
+  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id: string) => {
+    const found = DOCUMENTS.find((artifact) => artifact.id === id);
+    if (found === undefined) throw new Error(`no document seeded for ${id}`);
+    return found;
+  });
+  getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (id: string, number: number) => {
+      const text = texts[`${id}:${number}`];
+      if (text === undefined) throw new Error(`no version seeded for ${id} v${number}`);
+      return text;
+    }
+  );
+  getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "",
+    token: "",
+    version: null,
+    unsettled: true,
+  });
+  getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
+    new Error("no document seeded")
+  );
+  getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    closed_at: null,
+  } as unknown as IssueDetails);
+});
+
+afterEach(() => {
+  getArtifact.mockRestore();
+  getArtifactVersion.mockRestore();
+  getArtifactText.mockRestore();
+  getArtifactTextWithBlocks.mockRestore();
+  getIssue.mockRestore();
+});
+
+function paintChanges(inner: CreateEditor): CreateEditor {
+  return async (root, options) => {
+    const handle: EditorHandle = await inner(root, options);
+    const state = handle.view.state as unknown as { doc: ProseMirrorNode | undefined };
+    const writtenMarkdown = handle.setMarkdown;
+    handle.setMarkdown = (markdown: string) => {
+      writtenMarkdown(markdown);
+      state.doc = engine().parse(markdown);
+    };
+    const writtenDocument = handle.setDocumentJSON;
+    handle.setDocumentJSON = (tree) => {
+      writtenDocument(tree);
+      state.doc = engine().draw(tree as DisplayTree);
+    };
+    handle.setChangeDecorations = (marks: ChangeDecorations) => {
+      for (const mark of marks.text) {
+        if (mark.range !== undefined) continue;
+        const block = globalThis.document.createElement("p");
+        block.className = mark.className;
+        block.textContent = `A marked block ${mark.blockIndex}`;
+        root.append(block);
+      }
+      for (const widget of marks.widgets) {
+        if (widget.offset !== undefined) continue;
+        const removed = globalThis.document.createElement("div");
+        removed.className = widget.className;
+        removed.textContent = widget.text;
+        root.append(removed);
+      }
+    };
+    return handle;
+  };
+}
+
+const EARLIER_APPROVAL = {
+  at: "2026-10-01T00:00:00Z",
+  by: { id: "alice", kind: "user" },
+  carries_version: null,
+} as const;
+
+function specApproval(): InboxRow {
+  return issueAsk({
+    approval: {
+      approved: { ...EARLIER_APPROVAL, version: 3 },
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    id: "ask-spec",
+    kind: "approval",
+    question: "Approve spec.md at version 4?",
+  });
+}
+
+function notesApproval(): InboxRow {
+  return issueAsk({
+    approval: {
+      approved: { ...EARLIER_APPROVAL, version: 1 },
+      artifact_id: "artifact-n",
+      documents: null,
+      name: "notes.md",
+      requested_version: 2,
+      version: 2,
+    },
+    approval_artifact: { name: "notes.md", primary: false, project: "CORE", slug: "notes-md" },
+    id: "ask-notes",
+    kind: "approval",
+    question: "Approve notes.md at version 2?",
+  });
+}
+
+function AnswerWrites({ children }: { children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
+}
+
+function HandOnWrites({ children }: { children: ReactNode }): ReactNode {
+  const writes = useAskHandOnWrites();
+  return <AskHandOnWritesContext value={writes}>{children}</AskHandOnWritesContext>;
+}
+
+function renderApproval(ask: InboxRow) {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const runtime = { ...fake.runtime, createEditor: paintChanges(fake.runtime.createEditor) };
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const tree = (row: InboxRow) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider value={runtime}>
+          <MarginProvider>
+            <AnswerWrites>
+              <HandOnWrites>
+                <SnoozeWrites>
+                  <AskAssignWritesProvider>
+                    <ReadingPane
+                      onAnswered={() => {}}
+                      row={{ ask: row, kind: "ask" }}
+                      viewer="alice"
+                    />
+                  </AskAssignWritesProvider>
+                </SnoozeWrites>
+              </HandOnWrites>
+            </AnswerWrites>
+          </MarginProvider>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(ask));
+  return { client, rerender: (row: InboxRow) => view.rerender(tree(row)), view };
+}
+
+function markingLine(): HTMLElement {
+  const line = screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLElement>("[data-approval-marking]");
+  if (line === null) throw new Error("the card draws no marking line");
+  return line;
+}
+
+function nextChangeOnLine(): HTMLElement | null {
+  return within(markingLine()).queryByRole("button", { name: "Next change" });
+}
+
+test("stepping from an approval with changes to one with none moves the count and takes Next change away", async () => {
+  const { rerender, view } = renderApproval(specApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+    );
+    expect(nextChangeOnLine()).not.toBeNull();
+
+    rerender(notesApproval());
+
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("notes.md v2: 0 changes since v1")
+    );
+    expect(nextChangeOnLine()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("stepping from an approval with no change to one with changes counts them and offers Next change", async () => {
+  const { rerender, view } = renderApproval(notesApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("notes.md v2: 0 changes since v1")
+    );
+    expect(nextChangeOnLine()).toBeNull();
+
+    rerender(specApproval());
+
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+    );
+    expect(nextChangeOnLine()).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
