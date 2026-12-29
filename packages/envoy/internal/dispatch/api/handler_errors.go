@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func documentErrorCode(err error) (apicode.Code, bool) {
@@ -131,15 +129,6 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		}
 	}
 	return &filtered
-}
-
-func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
-	code, _ := refusalPair(r, apicode.EditQueueFull)
-	if r != nil {
-		accesslog.NoteOverloadRefusal(r.Context(), code)
-	}
-	w.Header().Set("Retry-After", strconv.Itoa(1+rand.IntN(3)))
-	writeError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
 func deletedPostError(kind refs.ItemKind) *apiError {
@@ -261,12 +250,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionBusy) {
-		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
-		return
-	}
-	var turn *store.TurnRefusedError
-	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, turn)
+		writeError(w, r, apicode.EditQueueFull, docs.ErrPreconditionBusy.Error())
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept

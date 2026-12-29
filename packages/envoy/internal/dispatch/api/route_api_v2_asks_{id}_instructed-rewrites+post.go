@@ -45,7 +45,7 @@ var _ = declareRow(func(s *server) routeRow {
 		GoingExempt: goingWriteNoToolYet,
 		IDs:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, ownerBusyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
+			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal, rewriteInstructionsRefusal,
 		},
 	}

@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1496,21 +1495,6 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{SettleDelay: settleDelay})
 }
 
-var outsideTurnOpener = regexp.MustCompile(`msg="` + regexp.QuoteMeta(outsideTurnLine) + `" opener=(\S+)`)
-
-func requireListedOutsideTurn(t *testing.T, output *cmdtest.LockedBuffer) {
-	t.Helper()
-	if output == nil {
-		return
-	}
-	listed := storetest.OutsideTurn()
-	for _, line := range outsideTurnOpener.FindAllStringSubmatch(output.String(), -1) {
-		if !slices.Contains(listed, line[1]) {
-			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", line[1])
-		}
-	}
-}
-
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	releaseSlot := dispatchSlots.take(t)
@@ -1595,14 +1579,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	var output *cmdtest.LockedBuffer
-	t.Cleanup(func() { requireListedOutsideTurn(t, output) })
-	started := cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	})
-	output = started.Output
-	return &dispatchProcess{Process: started, port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
 }
 
 func (p *dispatchProcess) url(path string) string {

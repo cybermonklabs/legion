@@ -20,7 +20,7 @@ var routeDeleteAsksIdFollowersSessionId = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathAsk, SessionPath: "session_id",
 		IDs: v2AskIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, ownerBusyRefusal, askMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
+			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
 			{Condition: apicode.SessionNotFollowing, Code: apicode.FollowerNotFound},
 		},
 	}

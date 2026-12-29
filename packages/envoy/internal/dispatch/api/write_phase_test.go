@@ -223,11 +223,12 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 
 	seconds := make(chan *httptest.ResponseRecorder, 1)
 	go func() { seconds <- comment("bravo", "second") }()
-	if response, early := storetest.AwaitWriterInMemory(t, database, "the second comment", seconds); early {
+	response, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the second comment", seconds)
+	if early {
 		t.Fatalf("the second comment answered %d %s without waiting for the owner lock its writer holds", response.Code, response.Body.String())
 	}
-	if holders, running := transactionIDHolders(t, database); holders != 0 {
-		t.Fatalf("%d backends hold a transaction id while the second comment waits for the first, want none: %s", holders, running)
+	if holdingXid != 0 {
+		t.Fatalf("the second comment waits on the owner lock holding a transaction id")
 	}
 	release()
 

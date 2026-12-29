@@ -352,10 +352,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				refused = err
 			}
 		} else {
-			answer, err := s.serveGoingReversal(ctx, goingBarCaller(person, true, id), call, mutation)
-			if err != nil {
-				return line, false, err
-			}
+			answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
 			if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
 				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			}

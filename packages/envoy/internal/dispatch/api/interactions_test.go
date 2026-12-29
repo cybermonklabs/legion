@@ -175,16 +175,19 @@ func (g *firstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, mar
 	return g.API.AcceptSuggestion(ctx, artifactID, markID, replacement, actor)
 }
 
-func waitForSecondAccept(t *testing.T, database *store.Store, secondReplacement <-chan struct{}) {
+func waitForSecondReplacementOrCommentLock(t *testing.T, database *store.Store, secondReplacement <-chan struct{}) {
 	t.Helper()
-	testwait.Until(t, "the second accept to reach the document service or wait for the first (where it stands)", func() (string, bool) {
+	testwait.Until(t, "the second accept to reach the document service or wait for the comment lock (where it stands)", func() (string, bool) {
 		select {
 		case <-secondReplacement:
 			return "reached the document service", true
 		default:
 		}
-		waiting := database.Pool.WritersInMemoryForTest()
-		return fmt.Sprintf("%d writes waiting in memory", waiting), waiting > 0
+		waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%d sessions of the test's database waiting on a lock", waiting), waiting > 0
 	})
 }
 
@@ -1702,7 +1705,7 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	go func() {
 		responses <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+commentID+"/accept", map[string]any{}, "alice")
 	}()
-	waitForSecondAccept(t, database, gate.secondEntered)
+	waitForSecondReplacementOrCommentLock(t, database, gate.secondEntered)
 	releaseFirst()
 
 	var success, conflict int

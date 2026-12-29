@@ -408,15 +408,14 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 		}()
 	}
 	var early *httptest.ResponseRecorder
-	testwait.Until(t, "one save to wait on the comment's owner lock and the other behind it in memory, or one to answer (how many of each last read)", func() ([2]int, bool) {
+	testwait.Until(t, "both saves to wait on the comment's owner lock, or one to answer (the owner-lock waiters last read)", func() (int, bool) {
 		select {
 		case early = <-responses:
-			return [2]int{}, true
+			return 0, true
 		default:
 		}
-		atLock, _ := storetest.OwnerLockWaiters(t, database)
-		inMemory := database.Pool.WritersInMemoryForTest()
-		return [2]int{atLock, inMemory}, atLock == 1 && inMemory == len(bodies)-1
+		waiting, _ := storetest.OwnerLockWaiters(t, database)
+		return waiting, waiting >= len(bodies)
 	})
 	if early != nil {
 		t.Fatalf("a save answered %d %s while this test held the comment's owner lock", early.Code, early.Body.String())

@@ -43,7 +43,7 @@ var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 		IDs:    v2MessageIDs(),
 		Reread: (*server).rereadMessageReply,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, ownerBusyRefusal, messageMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
+			undeclaredKeyRefusal, messageMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			messageInputRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,
 			targetMissingRefusal, quoteAmbiguousRefusal,
 		},

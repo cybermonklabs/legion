@@ -35,9 +35,6 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
-	if boot.TestHooksEnabled {
-		logOutsideTurns()
-	}
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }
 

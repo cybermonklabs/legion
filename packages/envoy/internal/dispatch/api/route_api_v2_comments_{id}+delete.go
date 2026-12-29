@@ -37,7 +37,7 @@ var routeDeleteCommentsId = declareRow(func(s *server) routeRow {
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadDeletedComment,
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, ownerBusyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
+			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
 			editLostRefusal,
 		),
 	}

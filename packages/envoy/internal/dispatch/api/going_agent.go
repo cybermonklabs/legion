@@ -47,7 +47,6 @@ type AgentListener struct {
 	closeIn    func()
 	instance   string
 	slots      chan struct{}
-	rows       rowsInOrder
 	leaseSlots atomic.Int64
 	renewed    atomic.Int64
 	health     atomic.Pointer[agentwire.Health]
