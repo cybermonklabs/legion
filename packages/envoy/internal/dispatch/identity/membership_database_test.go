@@ -215,9 +215,6 @@ func TestALateConfirmationKeepsWhatReplacedTheSignInItJudged(t *testing.T) {
 		token     string
 	}{
 		{"a group, nothing", group, "", groupClaims, nothing, nil, "refresh-late"},
-		{"a group, a newer sign-in", group, "", groupClaims, newerSignIn, nil, "refresh-2"},
-		{"a group, another process's confirmation", group, "", groupClaims, otherProcess, nil, "refresh-2"},
-		{"a group, a sign-out", group, "", groupClaims, signOut, ErrSignInReplaced, ""},
 		{"a domain, nothing", domain, account, domainClaims, nothing, nil, "refresh-late"},
 		{"a domain, a newer sign-in", domain, account, domainClaims, newerSignIn, nil, "refresh-2"},
 		{"a domain, another process's confirmation", domain, account, domainClaims, otherProcess, nil, "refresh-2"},

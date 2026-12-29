@@ -44,6 +44,8 @@ const (
 	windowRepairMergeable     = "mergeable"
 )
 
+const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond'`
+
 type streamSeqKey struct{}
 
 func withStreamSeq(ctx context.Context, seq uint64) context.Context {
@@ -491,7 +493,7 @@ func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error 
 		where f.repo = $1 and f.number = $2
 			and not (f.mergeable_head is not distinct from f.head_sha and f.mergeable_base_ref is not distinct from f.stack_base)
 			and not (f.conflicting_head is not distinct from f.head_sha and f.conflicting_base_ref is not distinct from f.stack_base)
-		on conflict (repo, number) do nothing`,
+		`+windowRepairOwedAgain,
 		e.repo, number, windowRepairMergeable)
 	return err
 }
@@ -516,7 +518,7 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 		where ($6 or not exists (select from pull_request_window_facts f where f.repo = $1 and f.number = $2 and f.head_sha = $3))
 			and not exists (select from pull_request_heads h where lower(h.repo) = lower($1) and h.number = $2
 				and (h.state <> 'open' or h.head_sha = $3 or ($5 and h.head_before_sha = $3)))
-		on conflict (repo, number) do nothing`,
+		`+windowRepairOwedAgain,
 		e.repo, number, head, windowRepairHeadMoved, e.p["kind"] == "checks", created)
 	return err
 }
@@ -524,7 +526,7 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
 	_, err := db.Exec(ctx, `
 		insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, $2, $3, clock_timestamp())
-		on conflict (repo, number) do nothing`, repo, number, reason)
+		`+windowRepairOwedAgain, repo, number, reason)
 	return err
 }
 

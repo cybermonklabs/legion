@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -47,6 +47,25 @@ export function entryChunkIn(html: string, source: string): string {
   )?.[1];
   if (entry === undefined) throw new Error(`${source} names no entry chunk`);
   return entry;
+}
+
+export function chunkHolding(dist: string, source: string): string {
+  const maps = join(dist, "source-maps");
+  const names = readdirSync(maps).filter((name) => name.endsWith(".js.map"));
+  const holders = names.filter((name) => {
+    const map = JSON.parse(readFileSync(join(maps, name), "utf8")) as {
+      readonly sources?: readonly string[];
+    };
+    return map.sources?.includes(source) === true;
+  });
+  const holder = holders.length === 1 ? holders[0] : undefined;
+  if (holder === undefined) {
+    throw new Error(
+      `${holders.length} of the ${names.length} scripts of ${dist} hold ${source}, where one ` +
+        `must: ${holders.join(", ")}`
+    );
+  }
+  return `/assets/${holder.slice(0, -".map".length)}`;
 }
 
 export function pinnedTo(target: DispatchProcess): Record<string, string> {

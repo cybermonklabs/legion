@@ -66,6 +66,8 @@ type delivery struct {
 	found                time.Time
 }
 
+const oneDelivery = `ask_id = $1 and login = $2 and endpoint = $3 and found_at = $4`
+
 func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, error) {
 	now := s.cfg.Clock.Now()
 	if _, err := s.cfg.DB.Exec(ctx, `delete from push_deliveries where sent_at is null and found_at < $1`, now.Add(-deliveryAge)); err != nil {
@@ -115,15 +117,13 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 				p.checked = true
 				p.membership = s.confirm(ctx, d.login)
 				if errors.Is(p.membership, ErrMembershipEnded) {
-					if err := pushstore.DeleteForLogin(ctx, s.cfg.DB, d.login); err != nil {
+					if err := pushstore.DeleteOfEndedSessions(ctx, s.cfg.DB, d.login); err != nil {
 						return time.Time{}, err
 					}
 				}
 			}
-			if !errors.Is(p.membership, ErrMembershipEnded) {
-				if err := s.sendOne(ctx, d, p); err != nil {
-					return time.Time{}, err
-				}
+			if err := s.sendOne(ctx, d, p); err != nil {
+				return time.Time{}, err
 			}
 		}
 	}
@@ -194,7 +194,6 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 		var origin string
 		var current int64
 		var lastRequest *time.Time
-		var found time.Time
 		var attempts int
 		err := tx.QueryRow(ctx, `
 			select s.p256dh, s.auth, s.origin, s.session_generation, p.last_request_at
@@ -204,10 +203,10 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 		`, d.endpoint, d.login).Scan(&registered.keys.p256dh, &registered.keys.auth, &origin, &registered.generation, &lastRequest)
 		if err == nil {
 			err = tx.QueryRow(ctx, `
-				select found_at, attempts from push_deliveries
-				where ask_id = $1 and login = $2 and endpoint = $3 and sent_at is null and next_attempt_at <= $4
+				select attempts from push_deliveries
+				where `+oneDelivery+` and sent_at is null and next_attempt_at <= $5
 				for no key update
-			`, d.ask, d.login, d.endpoint, s.cfg.Clock.Now()).Scan(&found, &attempts)
+			`, d.ask, d.login, d.endpoint, d.found, s.cfg.Clock.Now()).Scan(&attempts)
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -225,7 +224,7 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 		}
 		now := s.cfg.Clock.Now()
 		pair, ok := person.pairs[d.ask]
-		if found.Before(now.Add(-deliveryAge)) || s.cfg.ConfirmMembership == nil && (lastRequest == nil || lastRequest.Before(now.Add(-lastRequestAge))) {
+		if d.found.Before(now.Add(-deliveryAge)) || s.cfg.ConfirmMembership == nil && (lastRequest == nil || lastRequest.Before(now.Add(-lastRequestAge))) {
 			return deleteDelivery(ctx, tx, d)
 		}
 		if !ok {
@@ -234,7 +233,7 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 		if person.membership != nil {
 			return scheduleRetry(ctx, tx, d, attempts, now)
 		}
-		prepared := s.prepare(d, pair, person, origin, registered.keys, found)
+		prepared := s.prepare(d, pair, person, origin, registered.keys)
 		if prepared == nil {
 			return s.failed(ctx, tx, d, attempts, false)
 		}
@@ -246,10 +245,10 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 			return deferDelivery(ctx, tx, d, s.cfg.Clock.Now())
 		}
 		err = tx.QueryRow(ctx, `
-			update push_deliveries set next_attempt_at = $4
-			where ask_id = $1 and login = $2 and endpoint = $3
+			update push_deliveries set next_attempt_at = $5
+			where `+oneDelivery+`
 			returning next_attempt_at
-		`, d.ask, d.login, d.endpoint, s.cfg.Clock.Now().Add(claimLapse)).Scan(&prepared.until)
+		`, d.ask, d.login, d.endpoint, d.found, s.cfg.Clock.Now().Add(claimLapse)).Scan(&prepared.until)
 		if err != nil {
 			return fmt.Errorf("claim the push delivery: %w", err)
 		}
@@ -260,7 +259,7 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 	return c, err
 }
 
-func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson, origin string, keys deviceKeys, found time.Time) *claimed {
+func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson, origin string, keys deviceKeys) *claimed {
 	refused := func() *claimed {
 		s.logDelivery(d, http.StatusBadRequest)
 		return nil
@@ -271,7 +270,7 @@ func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson,
 	key, keyErr := base64.RawURLEncoding.DecodeString(keys.p256dh)
 	secret, authErr := base64.RawURLEncoding.DecodeString(keys.auth)
 	id, idErr := uuid.Parse(d.ask)
-	payload, payloadErr := s.payload(pair, person, origin, found)
+	payload, payloadErr := s.payload(pair, person, origin, d.found)
 	if keyErr != nil || authErr != nil || idErr != nil || payloadErr != nil {
 		return refused()
 	}
@@ -297,9 +296,9 @@ func (s *Sender) record(ctx context.Context, d delivery, c *claimed, status int)
 		if err == nil {
 			err = tx.QueryRow(ctx, `
 				select attempts from push_deliveries
-				where ask_id = $1 and login = $2 and endpoint = $3 and sent_at is null and next_attempt_at = $4
+				where `+oneDelivery+` and sent_at is null and next_attempt_at = $5
 				for no key update
-			`, d.ask, d.login, d.endpoint, c.until).Scan(&attempts)
+			`, d.ask, d.login, d.endpoint, d.found, c.until).Scan(&attempts)
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -314,7 +313,7 @@ func (s *Sender) record(ctx context.Context, d delivery, c *claimed, status int)
 		switch status {
 		case http.StatusCreated:
 			stamp := s.cfg.Clock.Now()
-			if _, err := tx.Exec(ctx, `update push_deliveries set sent_at = $4 where ask_id = $1 and login = $2 and endpoint = $3`, d.ask, d.login, d.endpoint, stamp); err != nil || registeredAgain {
+			if _, err := tx.Exec(ctx, `update push_deliveries set sent_at = $5 where `+oneDelivery, d.ask, d.login, d.endpoint, d.found, stamp); err != nil || registeredAgain {
 				return err
 			}
 			_, err := tx.Exec(ctx, `update push_subscriptions set last_success_at = $3 where endpoint = $1 and login = $2`, d.endpoint, d.login, stamp)
@@ -350,16 +349,16 @@ func (s *Sender) failed(ctx context.Context, tx pgx.Tx, d delivery, attempts int
 }
 
 func scheduleRetry(ctx context.Context, tx pgx.Tx, d delivery, attempts int, now time.Time) error {
-	_, err := tx.Exec(ctx, `update push_deliveries set attempts = attempts + 1, next_attempt_at = $4 where ask_id = $1 and login = $2 and endpoint = $3`, d.ask, d.login, d.endpoint, now.Add(retry.Delay(attempts+1)))
+	_, err := tx.Exec(ctx, `update push_deliveries set attempts = attempts + 1, next_attempt_at = $5 where `+oneDelivery, d.ask, d.login, d.endpoint, d.found, now.Add(retry.Delay(attempts+1)))
 	return err
 }
 
 func deferDelivery(ctx context.Context, tx pgx.Tx, d delivery, now time.Time) error {
-	_, err := tx.Exec(ctx, `update push_deliveries set next_attempt_at = $4 where ask_id = $1 and login = $2 and endpoint = $3`, d.ask, d.login, d.endpoint, now.Add(compareGap))
+	_, err := tx.Exec(ctx, `update push_deliveries set next_attempt_at = $5 where `+oneDelivery, d.ask, d.login, d.endpoint, d.found, now.Add(compareGap))
 	return err
 }
 
 func deleteDelivery(ctx context.Context, tx pgx.Tx, d delivery) error {
-	_, err := tx.Exec(ctx, `delete from push_deliveries where ask_id = $1 and login = $2 and endpoint = $3`, d.ask, d.login, d.endpoint)
+	_, err := tx.Exec(ctx, `delete from push_deliveries where `+oneDelivery, d.ask, d.login, d.endpoint, d.found)
 	return err
 }
