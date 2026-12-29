@@ -53,13 +53,7 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 		joins := 0
 		for _, node := range plan.EveryNode() {
 			if node.NodeType == "Recursive Union" {
-				// A blocker's delivery follows its pull request to the one that landed it, over
-				// pull_request_heads alone. A walk of parents reads some other table.
-				for _, walked := range node.EveryNode() {
-					if walked.RelationName != "" && walked.RelationName != "pull_request_heads" {
-						t.Errorf("%s walks its issues' parents through %s, whose values issue_resolved holds:\n%s", read.name, walked.RelationName, text)
-					}
-				}
+				t.Errorf("%s walks its issues' parents, whose values issue_resolved holds:\n%s", read.name, text)
 			}
 			if !slices.Contains(joinTypes, node.NodeType) || node.Loops == 0 {
 				continue
@@ -110,6 +104,13 @@ func TestABlockReadsOpenAsksThroughTheirIndex(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
+func TestABlockReadsCancelledClosesThroughTheirIndex(t *testing.T) {
+	t.Parallel()
+	fixture := newIssueListFixture(t)
+	plan := apitest.PlanWithoutSeqScans(t, fixture.database, api.IssueFactsQueryForTest, fixture.keys)
+	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan, "events_cancelled_close", "a run", explaintest.CondOptional)
+}
+
 func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)

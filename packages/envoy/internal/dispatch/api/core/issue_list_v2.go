@@ -25,6 +25,7 @@ import (
 
 type issueListItemV2 struct {
 	displaymodel.IssueSummary
+	model.IssueEligibility
 	LastEventID *int64              `json:"last_event_id"`
 	Steps       *[]model.StepRecord `json:"steps,omitempty"`
 	StepCount   *int                `json:"step_count,omitempty"`
@@ -126,11 +127,12 @@ func (s *Server) readIssueBillingOwners(ctx context.Context, issues []issueListI
 
 type issueListRowV2 struct {
 	IssueSummaryRow `dispatch:"private"`
+	unmet           []*string
 	lastEventID     *int64
 }
 
 func (r *issueListRowV2) targets(leading ...any) []any {
-	return append(r.IssueSummaryRow.Targets(leading...), &r.lastEventID)
+	return append(r.IssueSummaryRow.Targets(leading...), &r.unmet, &r.lastEventID)
 }
 
 func (r *issueListRowV2) resolve(actors ActorDecodeCache) (issueListItemV2, error) {
@@ -138,7 +140,7 @@ func (r *issueListRowV2) resolve(actors ActorDecodeCache) (issueListItemV2, erro
 	if err != nil {
 		return issueListItemV2{}, err
 	}
-	return issueListItemV2{IssueSummary: summary, LastEventID: r.lastEventID}, nil
+	return issueListItemV2{IssueSummary: summary, IssueEligibility: summaryEligibility(r.unmet), LastEventID: r.lastEventID}, nil
 }
 
 type v2IssueFilterSet struct {
@@ -908,22 +910,42 @@ var listingValuesSeenV2 = ListingValues{
 	RepoColumns:     refs.IssueRepoColumns,
 }
 
-var issueKeyedSummaryJoins = `left join lateral (
-		select facts.keys, facts.seen_unmet || case when cardinality(facts.every_unmet) > cardinality(facts.seen_unmet)
-		       then array[null::text] else '{}' end as unmet
-		from (
-			select array_agg(l.target_key order by l.target_key) filter (where b.seen) as keys,
-			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.IssueBlockerFact("b", "b_delivery", "i.key") + `) filter (where b.seen)) as seen_unmet,
-			       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.IssueBlockerFact("b", "b_delivery", "i.key") + `)) as every_unmet
-			from issue_links l
-			cross join lateral (
-				select blocker.key, blocker.project_key, blocker.status, blocker.parent_key, blocker.last_seq,
-				       ` + issueSeenV2("$19")("blocker") + ` as seen
-				from issues blocker where blocker.key = l.target_key limit 1
-			) b` + store.IssueBlockerDecisionJoin("b") + `
-			where l.issue_key = i.key and l.kind = 'blocked_by'
-		) facts
-	) blockers on true
+var issueSummaryColumnsV2 = IssueSummaryColumns(IssueAdvancesColumns, listingValuesSeenV2) + `,
+	       coalesce(blockers.unmet, '{}')`
+
+func pageBlockerTerms(issueKeyIn, targetColumns string) string {
+	return `page_links as materialized (
+		select l.issue_key, l.target_key
+		from issue_links l
+		where l.kind = 'blocked_by' and ` + issueKeyIn + `
+	), page_targets as materialized (
+		select t.key, t.status, t.parent_key,
+		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition` + targetColumns + `
+		from issues t` + store.IssueBlockerDecisionJoin("t") + `
+		where t.key = any(array(select target_key from page_links))
+	)`
+}
+
+var issueKeyedSummaryJoins = `left join (
+		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
+			select u.link
+			from unnest(issue_unmet_blockers((
+				select jsonb_object_agg(pl.issue_key || ' ' || pl.target_key, ` + store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)
+				from page_links pl
+				join page_targets pt on pt.key = pl.target_key
+			))) as u(link)
+		), page_blockers as materialized (
+			select pl.issue_key,
+			       array_agg(pl.target_key order by pl.target_key) filter (where pt.seen) as keys,
+			       coalesce(array_agg(pl.target_key order by pl.target_key) filter (where pt.seen and u.link is not null), '{}')
+			         || case when bool_or(pt.seen is not true and u.link is not null) then array[null::text] else '{}' end as unmet
+			from page_links pl
+			join page_targets pt on pt.key = pl.target_key
+			left join unmet_links u on u.link = pl.issue_key || ' ' || pl.target_key
+			group by pl.issue_key
+		)
+		select issue_key, keys, unmet from page_blockers
+	) blockers on blockers.issue_key = i.key
 	left join lateral (
 		select a.id::text as id
 		from artifacts a
@@ -972,7 +994,7 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order 
 		limit %s offset %s
 	)`, order.terms(), limit, offset)
 	columns := "(select count(*) from filtered) as total,\n\t       " +
-		IssueSummaryColumns(IssueAdvancesColumns, listingValuesSeenV2) + ",\n\t       " + issueLastEventIDColumn("i")
+		issueSummaryColumnsV2 + ",\n\t       " + issueLastEventIDColumn("i")
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from page
@@ -1114,7 +1136,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 	), subjects as (
 		select key from page
 	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
-	select ` + IssueSummaryColumns(IssueAdvancesColumns, listingValuesSeenV2) + `,
+	select ` + issueSummaryColumnsV2 + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
 	` + issueKeyedSummaryJoins + `

@@ -2481,7 +2481,7 @@ func ResolveDocumentReferenceMatch[T any](
 	}
 	switch len(matches) {
 	case 0:
-		return none, documentReferenceError(contextAPIVersion(ctx), target, reference, documents)
+		return none, documentReferenceError(ContextAPIVersion(ctx), target, reference, documents)
 	case 1:
 		return onMatch(matches[0])
 	default:

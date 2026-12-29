@@ -108,7 +108,7 @@ func LensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id str
 	}
 	if !found {
 		return model.GraphNode{}, Errorf(apicode.InvalidPointer,
-			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, LensCatalogueRead(contextAPIVersion(ctx)))
+			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, LensCatalogueRead(ContextAPIVersion(ctx)))
 	}
 	return node, nil
 }

@@ -92,31 +92,6 @@ const mainIssueSummaryHead = `
 	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 	       i.assignee, i.route, i.updated_at, i.last_seq,
 	       coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = i.key), 0),
-	       issue_unmet_blockers((select jsonb_object_agg(l.target_key, jsonb_build_object(
-	                 'status', t.status,
-	                 'close', (select e.payload #>> '{close,disposition}' from events e
-	                            where t.status = 'done' and e.issue_key = t.key and e.type = 'issue.closed'
-	                              and e.seq <= t.last_seq
-	                            order by e.seq desc limit 1),
-	                 'delegated', t.parent_key = i.key,
-	                 'integrations', (select count(*) from pull_request_heads h
-	                                    left join merge_window_repositories r on r.repo = lower(h.repo)
-	                                   where h.issue_key = t.key
-	                                     and not (h.attribution_complete and h.state = 'merged' and h.merge_commit_sha <> ''
-	                                              and h.base_ref <> '' and r.default_branch is not null
-	                                              and r.default_branch <> h.base_ref)),
-	                 'qualified', (select count(*) from pull_request_heads h
-	                                 left join merge_window_repositories r on r.repo = lower(h.repo)
-	                                where h.issue_key = t.key and h.attribution_complete and h.state = 'merged'
-	                                  and h.merge_commit_sha <> '' and r.default_branch = h.base_ref),
-	                 'owed', greatest((select count(*) from workflow_task_slots s
-	                                    where s.issue_key = t.key and s.merges and not s.cancelled)
-	                                  - (select count(*) from pull_request_heads h
-	                                       left join merge_window_repositories r on r.repo = lower(h.repo)
-	                                      where h.issue_key = t.key and h.attribution_complete and h.state = 'merged'
-	                                        and h.merge_commit_sha <> '' and r.default_branch = h.base_ref), 0)))
-	                 from issue_links l join issues t on t.key = l.target_key
-	                 where l.issue_key = i.key and l.kind = 'blocked_by')),
 	       i.created_by, i.created_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       i.claimed_by, i.claimed_at,
@@ -277,10 +252,17 @@ func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing
 			t.Fatalf("%s present=%t with cancelled_close_seq=%d, want %d", blocker.Key, found, closed.CancelledCloseSeq, cancelledSeq)
 		}
 		dependent, found := listedRow(page.Issues, waiter.Key)
-		if !found || dependent.Eligible == nil || *dependent.Eligible != eligible || !slices.Equal(dependent.UnmetBlockers, unmet) ||
-			!slices.Equal(dependent.BlockedBy, []string{blocker.Key}) {
-			t.Fatalf("%s present=%t with eligibility %+v and blocked_by=%v, want eligible=%t, unmet_blockers=%v, blocked_by=[%s]",
-				waiter.Key, found, dependent.IssueEligibility, dependent.BlockedBy, eligible, unmet, blocker.Key)
+		if !found || !slices.Equal(dependent.BlockedBy, []string{blocker.Key}) {
+			t.Fatalf("%s present=%t with blocked_by=%v, want [%s]", waiter.Key, found, dependent.BlockedBy, blocker.Key)
+		}
+		target := "/api/v2/issues?advances=" + priority
+		items := apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK)).Items
+		at := slices.IndexFunc(items, func(item apitest.V2IssueListTestItem) bool { return item.Key == waiter.Key })
+		if at < 0 {
+			t.Fatalf("GET %s lists no %s", target, waiter.Key)
+		}
+		if got := items[at].IssueEligibility; got.Eligible == nil || *got.Eligible != eligible || !slices.Equal(got.UnmetBlockers, unmet) {
+			t.Fatalf("GET %s answers %s with eligibility %+v, want eligible=%t, unmet_blockers=%v", target, waiter.Key, got, eligible, unmet)
 		}
 	}
 	t.Run("the done-only rule", func(t *testing.T) { assertPage(t, true, []string{}) })
@@ -295,6 +277,57 @@ func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing
 }
 
 //go:embed testdata/listing-main-8d354c25-unpaged.sql
+func TestTheListAnswersACloseSequenceOnlyWhereTheLastCloseCancelled(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	const project = "CANCELS"
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice")
+	const cancelled, ordinary, reopened = "cancelled", "ordinary", "reopened"
+	want := map[string]int64{}
+	for _, history := range [][]string{
+		{cancelled},
+		{ordinary},
+		{cancelled, reopened},
+		{cancelled, reopened, ordinary},
+		{ordinary, reopened, cancelled},
+		{cancelled, reopened, cancelled},
+	} {
+		key := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": strings.Join(history, ", then ")}).Key
+		for _, step := range history {
+			if step == reopened {
+				apitest.MoveTestIssue(t, handler, key, "todo", "alice")
+				continue
+			}
+			closeTestIssue(t, handler, key)
+			if step == cancelled {
+				recordCloseDisposition(t, database, key, model.IssueCloseCancelled)
+			}
+		}
+		want[key] = 0
+		if history[len(history)-1] == cancelled {
+			var last int64
+			if err := database.Pool.QueryRow(t.Context(), `select max(seq) from events where issue_key = $1 and type = 'issue.closed'`, key).Scan(&last); err != nil || last <= 0 {
+				t.Fatalf("read the last close of %s: sequence %d, error %v", key, last, err)
+			}
+			want[key] = last
+		}
+	}
+	check := func(form string, issues []displaymodel.IssueSummary) {
+		t.Helper()
+		if len(issues) != len(want) {
+			t.Fatalf("%s answers %d issues, want %d", form, len(issues), len(want))
+		}
+		for _, issue := range issues {
+			if issue.CancelledCloseSeq != want[issue.Key] {
+				t.Errorf("%s: %s (%s) has cancelled_close_seq=%d, want %d", form, issue.Key, issue.Title, issue.CancelledCloseSeq, want[issue.Key])
+			}
+		}
+	}
+	path := "/api/v1/issues?project=" + project
+	check("the whole list", apitest.DecodeBody[[]displaymodel.IssueSummary](t, apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)))
+	check("a page", readPriorityPageAnswer(t, handler, path+"&limit=10").Issues)
+}
+
 var main8d354c25Listing string
 
 //go:embed testdata/listing-main-8d354c25-paged.sql
@@ -328,7 +361,7 @@ func mainListing(t *testing.T, sent apitest.SpeedStatement) apitest.SpeedStateme
 
 func frozenSummaryTargets(row *core.IssueSummaryRowForTest, leading ...any) []any {
 	return slices.DeleteFunc(core.IssueSummaryRowTargetsForTest(row, leading...), func(target any) bool {
-		return target == &(*core.IssueSummaryRowUnmetForTest(row)) || target == &core.IssueSummaryRowIssueForTest(row).CancelledCloseSeq
+		return target == &core.IssueSummaryRowIssueForTest(row).CancelledCloseSeq
 	})
 }
 
@@ -390,9 +423,7 @@ func fillHistoricalSummaryFields(ctx context.Context, database *store.Store, iss
 	for i, issue := range issues {
 		keys[i] = issue.Key
 	}
-	rows, err := database.Pool.Query(ctx, `select i.key, `+mainListingCancelledCloseSequence+`,
-		array(select l.target_key from issue_links l join issues t on t.key = l.target_key
-		      where l.issue_key = i.key and l.kind = 'blocked_by' and t.status <> 'done' order by l.target_key)
+	rows, err := database.Pool.Query(ctx, `select i.key, `+mainListingCancelledCloseSequence+`
 		from unnest($1::text[]) with ordinality listed(key, position)
 		join issues i on i.key = listed.key order by listed.position`, keys)
 	if err != nil {
@@ -403,15 +434,13 @@ func fillHistoricalSummaryFields(ctx context.Context, database *store.Store, iss
 	for ; rows.Next(); read++ {
 		var key string
 		var seq int64
-		var unmet []string
-		if err := rows.Scan(&key, &seq, &unmet); err != nil {
+		if err := rows.Scan(&key, &seq); err != nil {
 			return err
 		}
 		if read >= len(issues) || issues[read].Key != key {
 			return fmt.Errorf("the added fields' oracle returned an unexpected key %s at row %d", key, read+1)
 		}
 		issues[read].CancelledCloseSeq = seq
-		issues[read].IssueEligibility = model.NewIssueEligibility(unmet)
 	}
 	if err := rows.Err(); err != nil {
 		return err

@@ -74,5 +74,6 @@ func SeedAskAnsweredPayload(ask model.Ask, changes model.ReferenceChanges, scope
 }
 
 func seededIssue(ctx context.Context, tx pgx.Tx, key string) (model.Issue, error) {
-	return (*server)(nil).LoadIssue(ctx, tx, key)
+	issue, _, err := core.LoadIssueForm(ctx, tx, key, core.IssueRowForm{Progress: true, Eligibility: true})
+	return issue, err
 }

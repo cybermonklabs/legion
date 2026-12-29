@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+var issueRowWithProgressStatementAtCut = core.IssueRowStatements[core.IssueRowForm{Progress: true, AtCut: true}]
+
 func issueRowAtCutSelect(progress string) string {
 	return core.IssueRowSelectForTest(`select $1::text as key`, ``, `i.key = $1`, core.PrioritiesLiveAtCutTermForTest+`,
 		`+core.IssueAdvancesTermsAtCutForTest, core.IssueComponentsTermsAtCutForTest, progress, true)
@@ -34,7 +36,7 @@ var mainIssueRowStatementAtCut = issueRowAtCutSelect(mainIssueProgressLateral)
 
 func requireTheRowAtCutArguments(t *testing.T) {
 	t.Helper()
-	if issueRowAtCutSelect(core.IssueProgressLateralAtCutForTest) != core.IssueRowWithProgressStatementAtCutForTest {
+	if issueRowAtCutSelect(core.IssueProgressLateralAtCutForTest) != issueRowWithProgressStatementAtCut {
 		t.Fatalf("issueRowAtCutSelect(issueProgressLateralAtCut) is not issueRowWithProgressStatementAtCut: " +
 			"the arguments issueRowWithProgressStatementAtCut passes issueRowSelect changed, so main's row statement at a cut is built from others")
 	}
@@ -57,7 +59,7 @@ func (f cutReadForm) At(t testing.TB, cut asof.Cut) cutReadForm {
 
 var (
 	mainCutReads      = cutReadForm{children: api.IssueChildrenStatementForTest, row: mainIssueRowStatementAtCut, blocks: api.IssueBlocksStatementForTest}
-	candidateCutReads = cutReadForm{children: api.IssueChildrenStatementAtCutForTest, row: core.IssueRowWithProgressStatementAtCutForTest, blocks: api.IssueBlocksStatementAtCutForTest}
+	candidateCutReads = cutReadForm{children: api.IssueChildrenStatementAtCutForTest, row: issueRowWithProgressStatementAtCut, blocks: api.IssueBlocksStatementAtCutForTest}
 )
 
 func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {

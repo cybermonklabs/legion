@@ -25,10 +25,10 @@ func RequestAPIVersion(r *http.Request) ApiVersion {
 	if r == nil {
 		return ApiV1
 	}
-	return contextAPIVersion(r.Context())
+	return ContextAPIVersion(r.Context())
 }
 
-func contextAPIVersion(ctx context.Context) ApiVersion {
+func ContextAPIVersion(ctx context.Context) ApiVersion {
 	if served, ok := ctx.Value(MountKey{}).(*Mount); ok {
 		return served.Version
 	}

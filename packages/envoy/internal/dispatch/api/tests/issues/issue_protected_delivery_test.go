@@ -290,6 +290,7 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	storeDeliveryHead(t, rig, blocker, 91, "main", "merged")
 	apitest.SeedExec(t, rig.Database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
 	dependent := newDeliveryWaiter(t, rig, blocker)
+	other := newDeliveryWaiter(t, rig, blocker)
 	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" delivered and not yet a child", dependent, true, []string{})
 
 	refusedParent := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+blocker, map[string]any{"parent": dependent}, "alice")
@@ -300,6 +301,7 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "delegate "+blocker+" to "+dependent, `update issues set parent_key = $2 where key = $1`, blocker, dependent)
 	requireDeliveryCounts(t, rig.Database, "with both planned merges on the protected base", blocker, 2, 2, 0)
 	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" delegated to "+dependent, dependent, false, []string{blocker})
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+blocker+" delegated to "+dependent, other, true, []string{})
 
 	apitest.SeedExec(t, rig.Database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
 	testserver.RequireListedEligibility(t, rig.Handler, "with the delegated child done", dependent, true, []string{})

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type issueFact int
@@ -26,6 +25,7 @@ const (
 	issueFactAdvance
 	issueFactAdvanceRevision
 	issueFactRankRevision
+	issueFactCancelledClose
 	issueFactOwner
 	issueFactOwnerComponent
 	issueFactProjectRepo
@@ -50,10 +50,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactBlocker: {
 		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
-		holds: `cardinality(issue_unmet_blockers(jsonb_build_object(l.target_key, ` +
-			store.IssueBlockerFact("t", "t", "k.key") + `))) > 0`,
-		from: `listed k join page_links l on l.issue_key = k.key
-			left join page_targets t on t.key = l.target_key`,
+		from: `listed k join issue_links l on l.kind = 'blocked_by' and l.issue_key = k.key`,
 	},
 	issueFactOpenAsk: {
 		places: `k.place`,
@@ -76,6 +73,13 @@ var issueFactReads = [issueFactCount]issueFactRead{
 		places: `k.place`, number: `r.revision`,
 		from: `listed k join delivery_rank_issue_revisions r on r.issue_key = k.key`,
 	},
+	issueFactCancelledClose: {
+		places: `k.place`, number: `c.seq`,
+		from: `listed k join events c on c.issue_key = k.key and c.type = 'issue.closed' and c.payload #>> '{close,disposition}' = 'cancelled'
+			where not exists (
+				select from events later where later.issue_key = c.issue_key and later.type = 'issue.closed' and later.seq > c.seq
+			)`,
+	},
 	issueFactOwner: {
 		first: `ic.issue_key`, second: `ic.mode`, optional: `ic.reason`,
 		from: `issue_components ic where ic.issue_key in (select component_owner from listed)`,
@@ -96,7 +100,7 @@ var issueFactsQuery = func() string {
 		select r.issue_key as key, k.place::integer as place, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
 		from unnest($1::text[]) with ordinality as k(key, place)
 		join issue_resolved r on r.issue_key = k.key
-	), ` + pageBlockerTerms(`l.issue_key = any($1::text[])`)
+	)`
 	for fact, read := range issueFactReads {
 		if fact > 0 {
 			query += `
@@ -226,9 +230,6 @@ func (run *issueRun) fill(place int, project string, row *core.IssueSummaryRow) 
 	blockers := &facts[issueFactBlocker]
 	for _, at := range blockers.At(place) {
 		row.Issue.BlockedBy = append(row.Issue.BlockedBy, blockers.First[at])
-		if blockers.Holds[at] {
-			row.Unmet = append(row.Unmet, &blockers.First[at])
-		}
 	}
 	if row.Issue.ClosedAt == nil {
 		row.Issue.OpenAsks = len(facts[issueFactOpenAsk].At(place))
@@ -259,12 +260,18 @@ func (run *issueRun) fill(place int, project string, row *core.IssueSummaryRow) 
 		rankRevision = ranks.Number[at]
 	}
 	row.Issue.RankRevision = &rankRevision
+	if row.Issue.Status == "done" {
+		closes := &facts[issueFactCancelledClose]
+		for _, at := range closes.At(place) {
+			row.Issue.CancelledCloseSeq = closes.Number[at]
+		}
+	}
 }
 
 var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       ` + core.IssueMovedColumns + `,
 	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at, ` + core.IssueClaimColumns + `,
-	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at, ` + core.CancelledCloseSequence + `
+	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
 	from (select $1::text[] as keys offset 0) block
 	cross join lateral (
 		select ` + issueListRowColumns + `
@@ -290,7 +297,7 @@ func newIssueBlock(moved bool) *issueBlock {
 		&row.Issue.Key, &block.project, &row.Issue.Title, &row.Issue.Status, &row.Issue.Priority, &row.Issue.Rank, &row.Issue.Labels, &row.Issue.Parent,
 		&row.Issue.MovedAt, &row.MovedBy,
 		&row.Issue.Assignee, &row.Issue.Route, &row.Issue.UpdatedAt, &row.Issue.LastSeq, &row.CreatedBy, &row.Issue.CreatedAt, &row.Claim.Actor, &row.Claim.At,
-		&row.Progress.TasksDone, &row.Progress.TasksTotal, &row.Repo.Own, &row.Issue.DueDate, &row.Issue.ClosedAt, &row.Issue.CancelledCloseSeq,
+		&row.Progress.TasksDone, &row.Progress.TasksTotal, &row.Repo.Own, &row.Issue.DueDate, &row.Issue.ClosedAt,
 	}
 	return block
 }
