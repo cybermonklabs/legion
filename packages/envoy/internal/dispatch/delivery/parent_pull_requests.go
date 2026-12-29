@@ -125,9 +125,9 @@ var dueParentPullRequestsQuery = `
 	where read_via is not null
 	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
 	    or (state = 'merged' and (checked_at is null
-	        or (checked_at <= $1 and attribution_rule < $3 and attribution_complete and (issue_key is not null or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + `)
-	            and not ` + headAwaitsRepositoryID + `
-	            and (pull_repository_id is null or pull_request_id is null or attribution_rule <= 0)))))
+	        or (checked_at <= $1 and attribution_rule < $3 and not ` + headAwaitsRepositoryID + `
+	            and (attribution_rule <= ` + strconv.Itoa(attributionRuleUnidentified) + `
+	                or (attribution_complete and issue_key is not null and (pull_repository_id is null or pull_request_id is null)))))))
 	order by checked_at nulls first, repo, number
 	limit $2`
 

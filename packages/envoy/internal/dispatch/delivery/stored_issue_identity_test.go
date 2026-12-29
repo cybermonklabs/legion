@@ -32,6 +32,7 @@ type creditedPullRig struct {
 	broker     *events.Broker
 	repo       string
 	updated    string
+	refuses    bool
 }
 
 func newCreditedPullRig(t *testing.T, state string, issue *string, title string, timeline bool) *creditedPullRig {
@@ -79,6 +80,10 @@ func newCreditedPullRig(t *testing.T, state string, issue *string, title string,
 	}
 	r.fake.handle("GET /repos/acme/widgets/pulls/772", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
 	r.fake.handle("GET /repos/acme/widgets/pulls/772/commits", func(w http.ResponseWriter, _ *http.Request) {
+		if r.refuses {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
 		mustEncode(t, w, []any{map[string]any{"sha": head.HeadSHA, "commit": map[string]any{"message": "the work"}}})
 	})
 	return r
@@ -106,12 +111,12 @@ func (r *creditedPullRig) storedPass() {
 func (r *creditedPullRig) event(updated string, facts map[string]string) {
 	r.t.Helper()
 	payload := map[string]string{
-		"kind": "pr", "action": "edited", "merged": "false", "state": "open", "repo": deliveryRepo, "number": strconv.Itoa(creditedPull),
-		"head_repo": deliveryRepo, "base_ref": "main", "base_sha": "7373737373737373737373737373737373737373", "updated_at": updated,
+		"kind": "pr", "action": "edited", "merged": "false", "state": "open", "repo": r.repo, "number": strconv.Itoa(creditedPull),
+		"head_repo": r.repo, "base_ref": "main", "base_sha": "7373737373737373737373737373737373737373", "updated_at": updated,
 	}
 	maps.Copy(payload, facts)
 	intake := newIntake(tuningFor(r.t), nil, r.pool, nil, r.fake.newTestClient(), r.broker, nil, r.attributor)
-	if _, err := intake.recordPullRequestHead(r.ctx, payload, creditedPull); err != nil {
+	if _, err := intake.pullRequestWriter().recordPullRequestHead(r.ctx, payload, creditedPull); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -221,6 +226,39 @@ func TestACreditedPullRequestIsJudgedOnceItsRepositoryIDsAreKnown(t *testing.T) 
 	}
 }
 
+// GitHub refuses some commit lists for good. The row then keeps its issue, so the rule it stores is
+// that of a row with an issue, whatever a pull request without one would wait for.
+func TestACreditedPullRequestWhoseCommitListIsRefusedIsReadOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, title string
+		own, other  int64
+		rule        int
+	}{
+		{name: "its ids are known", title: "fix UTF-8 names", own: creditedRepository, rule: AttributionRuleVersion},
+		{name: "only another project's id is known", title: "fix names", other: creditedRepository, rule: attributionRuleUnidentified},
+	} {
+		for _, state := range []string{"open", "merged"} {
+			t.Run(tc.name+"/"+state, func(t *testing.T) {
+				t.Parallel()
+				r := newCreditedPullRig(t, state, &creditedIssue, tc.title, false)
+				r.refuses = true
+				r.recordProjectID(tc.own)
+				if tc.other != 0 {
+					seedProjectRepositoryID(t, r.ctx, r.pool, "OTHR", deliveryRepo, tc.other)
+				}
+				r.exec(`update project_repository_ids set recorded_at = now() - interval '1 day'`)
+				r.refresh()
+				r.want("after its refresh", &creditedIssue, tc.rule, false)
+				if tc.own == 0 {
+					r.recordProjectID(creditedRepository)
+					r.want("once its project's id is recorded", &creditedIssue, tc.rule, true)
+				}
+			})
+		}
+	}
+}
+
 func TestTheStoredPassTakesAnIssueOnlyByIDsThatDiffer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -262,6 +300,7 @@ func TestAStoredPassTakesNoIssueThatItsVerdictDidNotSee(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		before, while func(r *creditedPullRig)
+		want          *string
 		moves         int
 	}{
 		{
@@ -271,11 +310,13 @@ func TestAStoredPassTakesNoIssueThatItsVerdictDidNotSee(t *testing.T) {
 					creditedPull, creditedRepository, testPullIDOf(creditedRepository, creditedPull))
 			},
 			while: func(r *creditedPullRig) { r.recordProjectID(creditedRepository) },
+			want:  &creditedIssue,
 		},
 		{
 			name:   "the pull request's id",
 			before: func(r *creditedPullRig) { r.recordProjectID(creditedRepository) },
 			while:  func(r *creditedPullRig) { r.refresh() },
+			want:   &creditedIssue,
 		},
 		{
 			name: "a refresh that credits the pull request",
@@ -284,7 +325,23 @@ func TestAStoredPassTakesNoIssueThatItsVerdictDidNotSee(t *testing.T) {
 				r.exec(`update pull_request_heads set issue_key = null, attribution_source = 'none' where number = $1`, creditedPull)
 			},
 			while: func(r *creditedPullRig) { r.refresh() },
+			want:  &creditedIssue,
 			moves: 1,
+		},
+		{
+			name: "the event of another pull request",
+			before: func(r *creditedPullRig) {
+				r.recordProjectID(creditedRepository)
+				r.exec(`update pull_request_heads set issue_key = null, attribution_source = 'none', pull_repository_id = $2, pull_request_id = $3 where number = $1`,
+					creditedPull, creditedRepository, testPullIDOf(creditedRepository, creditedPull))
+				r.exec(`update delivery_pull_requests set issue_key = null where number = $1`, creditedPull)
+			},
+			while: func(r *creditedPullRig) {
+				at := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+				r.event(at, map[string]string{"title": "other work", "head_ref": "other", "head_sha": "8181818181818181818181818181818181818181",
+					"pull_repository_id": "41", "pull_request_id": "999999", "state": "closed", "merged": "true", "merged_at": at,
+					"merge_commit_sha": "9292929292929292929292929292929292929292"})
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -309,8 +366,8 @@ func TestAStoredPassTakesNoIssueThatItsVerdictDidNotSee(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.storedPass()
-			if head := readHead(t, r.ctx, r.pool, deliveryRepo, creditedPull); !sameText(head.IssueKey, &creditedIssue) {
-				t.Errorf("the head row is credited to %q, want %q", creditedTo(head.IssueKey), creditedIssue)
+			if head := readHead(t, r.ctx, r.pool, deliveryRepo, creditedPull); !sameText(head.IssueKey, tc.want) {
+				t.Errorf("the head row is credited to %q, want %q", creditedTo(head.IssueKey), creditedTo(tc.want))
 			}
 			if moves := attributionEvents(t, r.ctx, r.pool, creditedIssue); len(moves) != tc.moves {
 				t.Errorf("%s has the attribution moves %+v, want %d", creditedIssue, moves, tc.moves)
@@ -388,16 +445,26 @@ func TestAPullRequestWithOnlyADeliveryRowKeepsItsIssue(t *testing.T) {
 // A repository that takes the name of another gives its pull requests the numbers of the other's.
 func TestAnotherPullRequestOfTheSameNameAndNumberKeepsNoIssue(t *testing.T) {
 	t.Parallel()
-	for _, cut := range []bool{false, true} {
-		t.Run(fmt.Sprintf("its first event has a cut body: %t", cut), func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		cut, merged bool
+	}{
+		{name: "its first event is whole"},
+		{name: "its first event has a cut body", cut: true},
+		{name: "its first event has a cut body and names a merge without its commit", cut: true, merged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newCreditedPullRig(t, "open", &creditedIssue, creditedIssue+": the work", false)
 			r.refresh()
 			r.want("before the other pull request's event", &creditedIssue, attributionRuleUnidentified, false)
 			other := map[string]string{"title": "other work", "head_ref": "other", "head_sha": "8181818181818181818181818181818181818181",
 				"pull_repository_id": "41", "pull_request_id": "999999"}
-			if cut {
+			if tc.cut {
 				other["body_truncated"] = "true"
+			}
+			if tc.merged {
+				other["state"], other["merged"], other["merged_at"] = "closed", "true", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
 			}
 			event := func(ago time.Duration) {
 				t.Helper()
@@ -407,7 +474,7 @@ func TestAnotherPullRequestOfTheSameNameAndNumberKeepsNoIssue(t *testing.T) {
 				}
 			}
 			event(time.Hour)
-			if cut && !r.due() {
+			if tc.cut && !r.due() {
 				t.Error("after an event with a cut body the reconcile does not offer the pull request a refresh")
 			}
 			delete(other, "body_truncated")
@@ -504,8 +571,8 @@ func TestAMergedParentPullRequestIsReadAgainOnceItsRepositoryIDIsRecorded(t *tes
 			checked := time.Now().Add(-2 * time.Hour)
 			if _, err := pool.Exec(ctx, `
 				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url,
-					read_via, checked_at, attribution_rule, attribution_complete, pull_repository_id, pull_request_id, held_repository_id)
-				values ($1, 85, $2, 'legion/work', 'main', 'merged', $3, 'branch', 'the work', $4, $5, $6, $7, true, 41, 4185, $8)
+					read_via, checked_at, facts_at, attribution_rule, attribution_complete, pull_repository_id, pull_request_id, held_repository_id)
+				values ($1, 85, $2, 'legion/work', 'main', 'merged', $3, 'branch', 'the work', $4, $5, $6, $6, $7, true, 41, 4185, $8)
 			`, parentRepo, fmt.Sprintf("%040x", 85), issue, "https://github.com/"+parentRepo+"/pull/85", deliveryRepo, checked,
 				tc.rule, creditedRepository); err != nil {
 				t.Fatal(err)

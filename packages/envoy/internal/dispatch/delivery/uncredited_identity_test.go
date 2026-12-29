@@ -17,7 +17,6 @@ const (
 
 type arrivingPullRig struct {
 	*creditedPullRig
-	intake        *Intake
 	title, commit string
 	at            string
 	answers       map[string]int64
@@ -60,24 +59,18 @@ func newArrivingPullRig(t *testing.T, repo, title, commit string) *arrivingPullR
 	r.fake.handle(pull+"/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{map[string]any{"sha": arrivingHead, "commit": map[string]any{"message": r.commit}}})
 	})
-	r.intake = newIntake(tuningFor(t), nil, pool, nil, r.fake.newTestClient(), r.broker, nil, r.attributor)
 	return r
 }
 
 func (r *arrivingPullRig) arrive(repositoryID int64) {
 	r.t.Helper()
-	payload := map[string]string{
-		"kind": "pr", "action": "opened", "merged": "false", "state": "open", "repo": r.repo, "number": strconv.Itoa(creditedPull),
-		"title": r.title, "body": "", "head_ref": "topic", "head_repo": r.repo, "head_sha": arrivingHead,
-		"base_ref": "main", "base_sha": arrivingBase, "url": "https://github.com/" + r.repo + "/pull/772",
-		"updated_at": r.at,
+	facts := map[string]string{
+		"title": r.title, "head_ref": "topic", "head_sha": arrivingHead, "url": "https://github.com/" + r.repo + "/pull/772",
 	}
 	if repositoryID != 0 {
-		payload["pull_repository_id"], payload["pull_request_id"] = strconv.FormatInt(repositoryID, 10), "772772"
+		facts["pull_repository_id"], facts["pull_request_id"] = strconv.FormatInt(repositoryID, 10), "772772"
 	}
-	if _, err := r.intake.pullRequestWriter().recordPullRequestHead(r.ctx, payload, creditedPull); err != nil {
-		r.t.Fatal(err)
-	}
+	r.event(r.at, facts)
 }
 
 func (r *arrivingPullRig) branchPass() {
@@ -127,7 +120,7 @@ func TestAPullRequestThatArrivesBeforeItsProjectsRepositoryIDGetsItsIssueOnceThe
 	}
 }
 
-func TestAPullRequestThatArrivesWithoutItsOwnRepositoryIDGetsItsIssueByOneRead(t *testing.T) {
+func TestAPullRequestWithoutItsRepositoryIDGetsItsIssueAtItsNextReadWhereTheProjectsIDIsKnown(t *testing.T) {
 	t.Parallel()
 	r := newArrivingPullRig(t, deliveryRepo, creditedIssue, "the work")
 	r.recordProjectID(creditedRepository)
@@ -138,7 +131,7 @@ func TestAPullRequestThatArrivesWithoutItsOwnRepositoryIDGetsItsIssueByOneRead(t
 	r.want("after the refresh", &creditedIssue, AttributionRuleVersion, false)
 }
 
-func TestAPullRequestThatArrivesWithoutItsOwnRepositoryIDIsReadOnce(t *testing.T) {
+func TestAPullRequestWithoutItsRepositoryIDIsReadOnceBeforeTheProjectsIDAndOnceAfterIt(t *testing.T) {
 	t.Parallel()
 	r := newArrivingPullRig(t, deliveryRepo, creditedIssue, "the work")
 	r.arrive(0)
@@ -282,43 +275,89 @@ func TestAnEventReusesNoReadOfAnIssueThatItsRepositoryIDHoldsNoMore(t *testing.T
 	}
 }
 
+// The pass reads a merged pull request of a fork's parent again only while its row asks for it, so
+// a read that GitHub did not answer whole must not count as the one that the row waited for.
 func TestAMergedParentPullRequestWhoseReadFailsIsJudgedOnALaterPass(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 3)
-	const head = "8585858585858585858585858585858585858585"
-	now := time.Now()
-	storeParentRow(t, ctx, pool, 85, head, issue, now.Add(-2*time.Hour))
-	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', attribution_rule = $2, pull_repository_id = $3, pull_request_id = $4,
-		held_repository_id = $5 where number = $1`, 85, attributionRuleUnidentified, testRepositoryID(parentRepo), testPullRequestID(parentRepo, 85),
-		testRepositoryID(forkRepo)); err != nil {
-		t.Fatal(err)
+	const pull, head = "GET /repos/" + parentRepo + "/pulls/85", "8585858585858585858585858585858585858585"
+	issue := "HEAD-3"
+	for _, tc := range []struct {
+		name, fails, headRef string
+		commit               string
+		credited             *string
+		rule                 int
+		projectID            int64
+		want                 *string
+	}{
+		{name: "it keeps an issue of another repository, the pull request fails", fails: pull, headRef: "legion/" + issue,
+			credited: &issue, rule: attributionRuleUnidentified, projectID: testRepositoryID(forkRepo) + 1},
+		{name: "it keeps an issue it no longer names, the commit list fails", fails: pull + "/commits", headRef: "topic",
+			credited: &issue, rule: attributionRuleUnidentified, projectID: testRepositoryID(forkRepo)},
+		{name: "it is credited to nobody, the pull request fails", fails: pull, headRef: "topic", commit: issue,
+			rule: attributionRuleUncredited, projectID: testRepositoryID(forkRepo), want: &issue},
+		{name: "it is credited to nobody, the commit list fails", fails: pull + "/commits", headRef: "topic", commit: issue,
+			rule: attributionRuleUncredited, projectID: testRepositoryID(forkRepo), want: &issue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedHeadIssue(t, ctx, pool, 3)
+			now := time.Now()
+			storeParentRow(t, ctx, pool, 85, head, issue, now.Add(-2*time.Hour))
+			if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', issue_key = $6, attribution_rule = $2, pull_repository_id = $3,
+				pull_request_id = $4, held_repository_id = $5 where number = $1`, 85, tc.rule, testRepositoryID(parentRepo), testPullRequestID(parentRepo, 85),
+				testRepositoryID(forkRepo), tc.credited); err != nil {
+				t.Fatal(err)
+			}
+			seedProjectRepositoryID(t, ctx, pool, deliveryProject, forkRepo, tc.projectID)
+			if _, err := pool.Exec(ctx, `update project_repository_ids set recorded_at = $1`, now.Add(-30*time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			var failing atomic.Bool
+			var reads atomic.Int32
+			failing.Store(true)
+			merged := parentPullJSON(85, "the work", tc.headRef, head, "closed")
+			merged["merged"], merged["merged_at"], merged["merge_commit_sha"] = true, "2026-12-14T00:00:00Z", arrivingBase
+			for route, answer := range map[string]any{
+				pull:              merged,
+				pull + "/commits": []any{map[string]any{"sha": head, "commit": map[string]any{"message": tc.commit + ": the work"}}},
+			} {
+				fake.handle(route, func(w http.ResponseWriter, _ *http.Request) {
+					if route == pull {
+						reads.Add(1)
+					}
+					if failing.Load() && route == tc.fails {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					mustEncode(t, w, answer)
+				})
+			}
+			reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+			at := now
+			pass := func(step string, want *string, wantReads bool) {
+				t.Helper()
+				before := reads.Load()
+				if err := reconcile.ReadParentPullRequests(ctx, at); err != nil {
+					t.Fatal(err)
+				}
+				if row, held := readParentRow(t, ctx, pool, parentRepo, 85); !held || !sameText(row.issueKey, want) {
+					t.Errorf("after %s the pull request is credited to %q (stored %t), want %q", step, creditedTo(row.issueKey), held, creditedTo(want))
+				}
+				if read := reads.Load() > before; read != wantReads {
+					t.Errorf("%s asks GitHub for the pull request: %t, want %t", step, read, wantReads)
+				}
+			}
+			pass("the pass whose read fails", tc.credited, true)
+			at = now.Add(ParentPullRequestReadEvery / 2)
+			pass("a pass less than a period on", tc.credited, false)
+			failing.Store(false)
+			at = now.Add(ParentPullRequestReadEvery + time.Minute)
+			pass("a pass a period on", tc.want, true)
+			at = at.Add(ParentPullRequestReadEvery + time.Minute)
+			pass("a pass after the answered read", tc.want, false)
+		})
 	}
-	seedProjectRepositoryID(t, ctx, pool, deliveryProject, forkRepo, testRepositoryID(forkRepo)+1)
-	fake := newFakeGitHub(t)
-	fake.answerInstallation(parentRepo, http.StatusNotFound)
-	var failing atomic.Bool
-	failing.Store(true)
-	merged := parentPullJSON(85, "the work", "legion/"+issue, head, "closed")
-	merged["merged"], merged["merged_at"], merged["merge_commit_sha"] = true, "2026-12-14T00:00:00Z", arrivingBase
-	fake.handle("GET /repos/"+parentRepo+"/pulls/85", func(w http.ResponseWriter, _ *http.Request) {
-		if failing.Load() {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		mustEncode(t, w, merged)
-	})
-	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
-	pass := func(at time.Time, step, want string) {
-		t.Helper()
-		if err := reconcile.ReadParentPullRequests(ctx, at); err != nil {
-			t.Fatal(err)
-		}
-		if row, held := readParentRow(t, ctx, pool, parentRepo, 85); !held || creditedTo(row.issueKey) != want {
-			t.Errorf("after %s the pull request is credited to %q (stored %t), want %q", step, creditedTo(row.issueKey), held, want)
-		}
-	}
-	pass(now, "a read that fails", issue)
-	failing.Store(false)
-	pass(now.Add(ParentPullRequestReadEvery+time.Minute), "a read a period on", "")
 }
