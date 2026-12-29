@@ -23,10 +23,8 @@ type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
+	Config  jetstream.StreamConfig `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
-	Config  struct {
-		Replicas int `json:"num_replicas"`
-	} `json:"config"`
 }
 
 // HeldEntries reads live values in stored-key order. It reads a key from the
@@ -108,7 +106,14 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 	return entries, nil
 }
 
+type StoredKeyReads interface {
+	StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error)
+}
+
 func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error) {
+	if reads, ok := kv.legacy.(StoredKeyReads); ok {
+		return reads.StoredKeys(ctx, keys, through)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
