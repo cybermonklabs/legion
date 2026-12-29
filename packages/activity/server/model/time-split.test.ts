@@ -2408,6 +2408,12 @@ const endedArchitect = {
   admissionWaiting: [],
 };
 const unsubscribeAll = { at: at(20), op: "unsubscribe" as const, topics: null };
+const noteOf = (split: ReturnType<typeof splitSession>) => {
+  const noted = split.mayInclude.map((m) => m.member);
+  expect(new Set(noted).size).toBe(noted.length);
+  expect(new Set(split.mayInclude.map((m) => m.reason)).size).toBe(1);
+  return { members: [...noted].sort(), reason: split.mayInclude[0]?.reason };
+};
 
 test("the idle and cause_unknown seconds from a cut call to a read unsubscribe of all topics may include waits on agents", () => {
   const wait = iv("parked", at(0), at(30));
@@ -2426,12 +2432,8 @@ test("the idle and cause_unknown seconds from a cut call to a read unsubscribe o
     ["idle", at(20), at(30)],
   ]);
   expect(split.cutCallMs).toBe(15_000);
-  const reasons = Object.fromEntries(split.mayInclude.map((m) => [m.member, m.reason]));
-  expect(Object.keys(reasons).sort()).toEqual(["cause_unknown", "idle"]);
-  for (const reason of Object.values(reasons)) {
-    expect(reason).toContain("may include waits on agents");
-    expect(reason).toContain("an eval cell cut at 4,000 characters may hold an Envoy call");
-  }
+  const evalNote = noteOf(split);
+  expect(evalNote.members).toEqual(["cause_unknown", "idle"]);
   expect(split.unknownMembers).toEqual([]);
   const blind = splitSession(
     input([wait], { ...over, envoyCalls: { missing: "Envoy calls not read" } }),
@@ -2443,10 +2445,9 @@ test("the idle and cause_unknown seconds from a cut call to a read unsubscribe o
     window
   );
   expect(write.cutCallMs).toBe(15_000);
-  expect(write.mayInclude.map((m) => m.member).sort()).toEqual(["cause_unknown", "idle"]);
-  const evalReasons = split.mayInclude.map((m) => m.reason);
-  for (const { member, reason } of write.mayInclude)
-    expect([member, evalReasons.includes(reason)]).toEqual([member, false]);
+  const writeNote = noteOf(write);
+  expect(writeNote.members).toEqual(["cause_unknown", "idle"]);
+  expect(writeNote.reason).not.toBe(evalNote.reason);
   const declared = splitSession(
     input([iv("message_wait", at(0), at(10))], {
       cutCalls: [{ at: at(0), tool: "eval" }],
@@ -2479,7 +2480,22 @@ test("a cut call's note runs past a read subscribe or unsubscribe of named topic
   expectIdentities(past);
   expect(members(past)).toEqual({ cause_unknown: 10_000, idle: 30_000 });
   expect(past.cutCallMs).toBe(28_000);
-  expect(past.mayInclude.map((m) => m.member)).toEqual(["idle"]);
+  const pastNote = noteOf(past);
+  expect(pastNote.members).toEqual(["idle"]);
+  const pastWrite = splitSession(
+    input([wait], {
+      ...cutAt12,
+      cutCalls: [{ at: at(12), tool: "write" }],
+      envoyCalls: [
+        { at: at(16), op: "subscribe", topics: ["agent.exa.events.>"] },
+        { at: at(20), op: "unsubscribe", topics: ["agent.exa.events.>"] },
+      ],
+    }),
+    window
+  );
+  const pastWriteNote = noteOf(pastWrite);
+  expect(pastWriteNote.members).toEqual(["idle"]);
+  expect(pastWriteNote.reason).not.toBe(pastNote.reason);
   const reset = splitSession(
     input([wait], {
       ...cutAt12,
@@ -2608,6 +2624,19 @@ test("merge_queue_wait from a pull request subscription read before a cut call m
   );
   expect(members(renewed)).toEqual({ merge_queue_wait: 30_000 });
   expect(renewed.cutSubscriptionWaitMs).toBe(3_000);
+  const renewedNote = noteOf(renewed);
+  expect(renewedNote.members).toEqual(["merge_queue_wait"]);
+  const renewedByWrite = splitSession(
+    input([wait], {
+      ...base,
+      cutCalls: [{ at: at(5), tool: "write" }],
+      envoyCalls: [pr, { ...pr, at: at(8) }],
+    }),
+    window
+  );
+  const renewedWriteNote = noteOf(renewedByWrite);
+  expect(renewedWriteNote.members).toEqual(["merge_queue_wait"]);
+  expect(renewedWriteNote.reason).not.toBe(renewedNote.reason);
 });
 
 test("the reverse note: a subscription read after the cut call ends it where both give agent_wait, one read in the cut call's own millisecond keeps it, unknown agent_wait is not counted, and a write's note is the write's", () => {

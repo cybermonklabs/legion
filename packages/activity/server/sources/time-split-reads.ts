@@ -58,7 +58,8 @@ const counted = "x.clock = 'whole' AND x.counted = 1 AND x.ended_at > x.started_
 
 /**
  * Each statement reads by session key (or by issue or repository where the table has no session),
- * so its size grows with the batch, not with the store; `factsColumn` reads schema metadata only.
+ * so its size grows with the batch, not with the store; `admission` reads by project and time, so
+ * its size grows with the window; `factsColumn` reads schema metadata only.
  */
 export const timeSplitSql = {
   /** 1 when `events.session_state_sets` has the `facts` column of R6 `r6-2026-12-28.1`, else 0. */

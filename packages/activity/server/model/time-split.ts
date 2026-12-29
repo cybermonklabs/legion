@@ -64,7 +64,9 @@ export type EnvoyCall = {
 };
 /**
  * An `eval` cell, or a `write` whose kept text gives no whole path, that the pipeline cut at 4,000
- * characters and whose kept text names no Envoy call: it may hold one past the cut. That call may
+ * characters and whose kept text names no Envoy call: it may hold one past the cut. For a `write`,
+ * the kept text is tested for the subscription address (`xd://envoy_subscribe` or
+ * `xd://envoy_unsubscribe`), and a `write` cut inside its path also counts as cut. That call may
  * have changed the subscriptions from the cut call on, until a read Envoy call later than the cut
  * call sets the state of every topic (an unsubscribe of all topics), or to the session's end; a
  * read subscribe or unsubscribe of named topics does not end it. Over that span, the `idle` and
@@ -314,18 +316,20 @@ const precedence: readonly Member[] = [
 ];
 
 type Cause = { member: Member; rule: string };
-type Note = { rank: number; text: string; members?: ReadonlySet<Member> };
+type Note = { rank: number; text: string; members?: ReadonlySet<Member>; cut?: "call" | "end" };
 const cutMembers: ReadonlySet<Member> = new Set(["idle", "cause_unknown"]);
 const cutNote: Readonly<Record<CutCall["tool"], Note>> = {
   eval: {
     rank: 7,
     text: "waits on agents (an eval cell cut at 4,000 characters may hold an Envoy call)",
     members: cutMembers,
+    cut: "call",
   },
   write: {
     rank: 7,
     text: "waits on agents (a write cut at 4,000 characters before its path may hold an Envoy call)",
     members: cutMembers,
+    cut: "call",
   },
 };
 const subscriptionWaits: ReadonlySet<Member> = new Set([
@@ -338,11 +342,13 @@ const cutEndNote: Readonly<Record<CutCall["tool"], Note>> = {
     rank: 7,
     text: "other activities (an eval cell cut at 4,000 characters may have ended an Envoy subscription)",
     members: subscriptionWaits,
+    cut: "end",
   },
   write: {
     rank: 7,
     text: "other activities (a write cut at 4,000 characters before its path may have ended an Envoy subscription)",
     members: subscriptionWaits,
+    cut: "end",
   },
 };
 type Named = Cause & { notes: readonly Note[] };
@@ -1188,15 +1194,13 @@ export function splitSession(input: SessionInput, window: Span): TimeSplit {
     levelTwoMembers.map((m) => [m, session.unknown.has(m) ? null : sums[m]])
   ) as Record<Member, number | null>;
   const passed = new Map<Member, Map<string, number>>();
-  const cutNotes = new Set(Object.values(cutNote));
-  const cutEndNotes = new Set(Object.values(cutEndNote));
   let cutCallMs = 0;
   let cutSubscriptionWaitMs = 0;
   for (const s of split) {
     if (session.unknown.has(s.member)) continue;
     const notes = s.notes.filter((n) => n.members === undefined || n.members.has(s.member));
-    if (notes.some((n) => cutNotes.has(n))) cutCallMs += s.endMs - s.startMs;
-    if (notes.some((n) => cutEndNotes.has(n))) cutSubscriptionWaitMs += s.endMs - s.startMs;
+    if (notes.some((n) => n.cut === "call")) cutCallMs += s.endMs - s.startMs;
+    if (notes.some((n) => n.cut === "end")) cutSubscriptionWaitMs += s.endMs - s.startMs;
     for (const n of notes) {
       const texts = passed.get(s.member) ?? new Map<string, number>();
       texts.set(n.text, n.rank);
