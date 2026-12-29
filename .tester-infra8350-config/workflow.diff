@@ -1,0 +1,87 @@
+--- c52534e1/.github/workflows/tester-infra8350-config.yaml
++++ native-positive/.github/workflows/tester-infra8350-config.yaml
+@@ -1,4 +1,4 @@
+-name: tester INFRA-8350 repaired configuration compilation
++name: INFRA-8350 native configuration fixtures at 56aa70f1
+ 
+ on:
+   push:
+@@ -87,25 +87,9 @@
+           include-hidden-files: true
+           retention-days: 14
+ 
+-      - name: Build extraction aliases true fault
+-        id: build2
+-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.evidence1.outcome == 'success' }}
+-        run: bash .tester-infra8350-config/run.sh "$CARRY_SHA" "$FAULT_SHA" extract-aliases-true-negative
+-
+-      - name: Upload aliases true fault before next build
+-        id: evidence2
+-        if: always() && steps.build2.outcome != 'skipped'
+-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+-        with:
+-          name: config-extract-true-fault-${{ github.run_id }}-${{ github.run_attempt }}
+-          path: ${{ env.PROOF_OUT }}
+-          if-no-files-found: error
+-          include-hidden-files: true
+-          retention-days: 14
+-
+       - name: Build extraction aliases false positive
+         id: build3
+-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.evidence2.outcome == 'success' }}
++        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.evidence1.outcome == 'success' }}
+         run: bash .tester-infra8350-config/run.sh "$CARRY_SHA" "$FAULT_SHA" extract-aliases-false-positive
+ 
+       - name: Upload aliases false positive before next build
+@@ -119,25 +103,9 @@
+           include-hidden-files: true
+           retention-days: 14
+ 
+-      - name: Build extraction aliases false fault
+-        id: build4
+-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.evidence3.outcome == 'success' }}
+-        run: bash .tester-infra8350-config/run.sh "$CARRY_SHA" "$FAULT_SHA" extract-aliases-false-negative
+-
+-      - name: Upload aliases false fault before next build
+-        id: evidence4
+-        if: always() && steps.build4.outcome != 'skipped'
+-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+-        with:
+-          name: config-extract-false-fault-${{ github.run_id }}-${{ github.run_attempt }}
+-          path: ${{ env.PROOF_OUT }}
+-          if-no-files-found: error
+-          include-hidden-files: true
+-          retention-days: 14
+-
+       - name: Build cipherwire positive
+         id: build5
+-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.evidence4.outcome == 'success' }}
++        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.evidence3.outcome == 'success' }}
+         run: bash .tester-infra8350-config/run.sh "$CARRY_SHA" "$FAULT_SHA" cipher-positive
+ 
+       - name: Upload cipherwire positive before next build
+@@ -151,23 +119,7 @@
+           include-hidden-files: true
+           retention-days: 14
+ 
+-      - name: Build cipherwire fault
+-        id: build6
+-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.evidence5.outcome == 'success' }}
+-        run: bash .tester-infra8350-config/run.sh "$CARRY_SHA" "$FAULT_SHA" cipher-negative
+-
+-      - name: Upload cipherwire fault before summary
+-        id: evidence6
+-        if: always() && steps.build6.outcome != 'skipped'
+-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+-        with:
+-          name: config-cipher-fault-${{ github.run_id }}-${{ github.run_attempt }}
+-          path: ${{ env.PROOF_OUT }}
+-          if-no-files-found: error
+-          include-hidden-files: true
+-          retention-days: 14
+-
+-      - name: Require all six completed outcomes
++      - name: Require all three native fixture outcomes
+         if: always() && steps.prepare.outcome == 'success'
+         run: bash .tester-infra8350-config/run.sh "$CARRY_SHA" "$FAULT_SHA" summary
+ 

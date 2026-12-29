@@ -1,0 +1,5 @@
+Original harness carrier: c52534e1a8ac5fd114ede606cbf0357ada2f7088
+Tested carry: 56aa70f1fd2e3ffc477c0efa0fbd5fe083ab54bf
+Selected phases: prepare; extract-aliases-true-positive; extract-aliases-false-positive; cipher-positive; summary
+Retained controls from original producer only; no negative arm claimed as executed.
+Changes: select only positives; omit old fault-source build and old controls from execution; permit build-job only with enforced dependency gate; add build events, action logs and transformed-tree archives. All positive oracles, fixture pins, map files, capture helpers and dependency gates are retained.

@@ -1,0 +1,17 @@
+--- c52534e1/bazel-wrapper.py
++++ native-positive/bazel-wrapper.py
+@@ -60,6 +60,14 @@
+             return finish({'requested': args, 'cwd': os.getcwd(), 'ran': False, 'exit': None,
+                            'dependency_gate': str(gate_prefix) + '.json'}, message, 86)
+         command.append('--jobs=' + jobs)
++    if verb in ('run', 'build', 'test'):
++        command.extend([
++            '--build_event_json_file=' + str(prefix) + '.bep.json',
++            '--nobuild_event_json_file_path_conversion',
++            '--build_event_publish_all_actions',
++            '--execution_log_compact_file=' + str(prefix) + '.execution-log',
++            '--build_metadata=COMMIT_SHA=' + env['CARRY_SHA'],
++        ])
+     command.extend(rest)
+     return execute(prefix, command)['exit']
+ 

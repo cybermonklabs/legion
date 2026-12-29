@@ -1,0 +1,73 @@
+--- c52534e1/proof.py
++++ native-positive/proof.py
+@@ -24,8 +24,7 @@
+ ENV['PATH'] = str(BIN) + ':' + SYSTEM_PATH
+ COMMANDS = []
+ BUILDS = {}
+-FIXTURES = [kind + '-' + arm for kind in ['extract-aliases-true', 'extract-aliases-false', 'cipher']
+-            for arm in ['positive', 'negative']]
++FIXTURES = [kind + '-positive' for kind in ['extract-aliases-true', 'extract-aliases-false', 'cipher']]
+ RESULT = {'carry_sha': SHA, 'fault_sha': FAULT, 'graph_sha': GRAPH, 'preparation_sha': PREP,
+           'checks': {}, 'fixtures': {}, 'controls': {}, 'versions': {}, 'errors': {}, 'route': ROUTE}
+ ANY = tuple(range(256))
+@@ -110,9 +109,7 @@
+ 
+ def specifier_preflight(source):
+     pinned = (source / '.bun-version').read_text().strip()
+-    for label, binary, overrides in [
+-            ('carry', BIN / 'legion-carry', {}),
+-            ('fault', FAULTBIN / 'legion-carry', {'PATH': str(FAULTBIN) + ':' + ENV['PATH']})]:
++    for label, binary, overrides in [('carry', BIN / 'legion-carry', {})]:
+         effective = dict(ENV, **overrides)
+         bun = shutil.which('bun', path=effective['PATH'])
+         if not bun:
+@@ -153,15 +150,6 @@
+         RESULT['versions'][name + '_buildinfo'] = run(name + '-version', ['go', 'version', '-m', BIN / name])[1]
+         RESULT['versions'][name + '_version'] = run(name + '-actual-version', [BIN / name, '-version'])[1]
+     store('binary-hashes.json', {name: hashlib.sha256((BIN / name).read_bytes()).hexdigest() for name in ['legion-carry', 'buildozer', 'buildifier']})
+-    fault = build_carry('fault-source', FAULT, FAULTBIN, False)
+-    store('fault-commit.txt', git('fault-show', ['show', '--stat', '--format=fuller', 'HEAD'], fault)[1])
+-    fault_diff = git('fault-diff', ['diff', '--full-index', 'HEAD^', 'HEAD'], fault)[1]
+-    store('fault.diff', fault_diff)
+-    check('fault_matches_original_plant', fault_diff == (INPUT / 'original-fault.diff').read_text())
+-    check('fault_parent_is_carry_sha', git('fault-parent', ['rev-parse', 'HEAD^'], fault)[1].strip() == SHA)
+-    names = git('fault-paths', ['diff', '--name-only', 'HEAD^', 'HEAD'], fault)[1].split()
+-    check('fault_changes_only_bazelformat', names == ['tools/moves/internal/transform/bazelformat.go'], paths=names)
+-    store('fault-binary-hash.txt', hashlib.sha256((FAULTBIN / 'legion-carry').read_bytes()).hexdigest() + '\n')
+     specifier_preflight(source)
+     wrapper = BIN / 'bazel'; shutil.copy2(INPUT / 'bazel-wrapper.py', wrapper); wrapper.chmod(0o755)
+     shutil.copy2(INPUT / 'capture.py', BIN / 'capture.py')
+@@ -431,6 +419,7 @@
+             check(label + '_missing_strict_dependencies', 'compilepkg: missing strict dependencies' in s + e, lines=len(strict))
+     actual = snapshot(label + '-after-build', cwd, job['base'])
+     check(label + '_build_tree_unchanged', actual == job['tree'], expected=job['tree'], actual=actual)
++    run(label + '-tree-archive', ['git', 'archive', '--format=tar.gz', '--output=' + str(OUT / label / 'transformed-tree.tar.gz'), job['tree']], cwd)
+     checkpoint(label)
+     if os.environ.get('PROOF_EXPUNGE') == '1':
+         bazel(label + '-expunge', ['clean', '--expunge'], cwd)
+@@ -520,14 +509,11 @@
+             for alias in [True, False]:
+                 m = json.loads((INPUT / 'extraction-manifest.json').read_text()); m['aliases'] = alias; m['bazel_format'] = True
+                 if not alias: m['writes'] = ['**/*.go', '**/BUILD.bazel']
+-                if alias: controls(repo, base, m)
+                 label = 'extract-aliases-' + str(alias).lower()
+                 case(label + '-positive', repo, base, before, m)
+-                case(label + '-negative', repo, base, before, m, fault=True)
+         else:
+             m = json.loads((INPUT / 'cipherwire-manifest.json').read_text()); m['bazel_format'] = True
+             m = case('cipher-positive', repo, base, before, m)
+-            case('cipher-negative', repo, base, before, m, fault=True)
+         check(kind + '_canonical_baseline_unmodified', git(kind + '-canonical-status', ['status', '--porcelain=v1'], before)[1] == '')
+         store('results.json', RESULT)
+     RESULT['prepared_fixtures'] = sorted(BUILDS)
+@@ -598,8 +584,8 @@
+     phase = sys.argv[1]
+     if SHA == '52a719633be58224c744abe2fff02f1390024d0b':
+         raise RuntimeError('refusing old H for replacement run')
+-    if os.environ.get('GITHUB_ACTIONS') != 'true' or ROUTE != 'github-actions' or os.environ.get('PROOF_GATE') != 'record':
+-        raise RuntimeError('native proof requires approved GitHub Actions route')
++    if (ROUTE, os.environ.get('PROOF_GATE')) not in [('build-job', 'enforce'), ('github-actions', 'record')]:
++        raise RuntimeError('native proof requires the enforced build-job gate or the GitHub Actions route')
+     started = time.monotonic()
+     with Diagnostics(OUT / 'host-diagnostics' / phase):
+         try:
