@@ -258,12 +258,10 @@ func TestADispatchTargetWithoutACountIsTheStreamsLastMessage(t *testing.T) {
 func TestADispatchTargetBeforeAWaitingEventIsTheStreamsLastMessage(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	js, _ := testJetStream(t)
+	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
 	consumers.stream = filterAnswers{Stream: consumers.stream, uncounted: true, answers: map[string]func(context.Context) error{
 		"notifications.dispatch.issue.>": func(context.Context) error { return jetstream.ErrMsgNotFound },
 	}}

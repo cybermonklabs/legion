@@ -314,7 +314,7 @@ func laneNamed(t *testing.T, consumers *Consumers, name string) intakeLane {
 	return intakeLane{}
 }
 
-func TestReadsOfTheStreamsInfoAndALagReadDoNotDisturbEachOther(t *testing.T) {
+func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
