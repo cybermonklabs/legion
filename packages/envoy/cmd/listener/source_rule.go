@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -26,9 +29,15 @@ type sourceJudgment struct {
 
 func newSourceRefusedCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_source_messages_refused_total",
-		"Copies refused before delivery, forwarding or handover, by forged_source or topic_mismatch and the claimed source; other names a source outside the envelope's source list. Each refusal has an INFO line, and a publisher copy missing its required origin header also has an ERROR line",
+		"Copies refused before delivery, forwarding or handover, by reason (forged_source or topic_mismatch), the claimed source, other for one outside the envelope's source list, and path, the reader that refused: relay, durable, lane, drain, takeover or handover. Each reader judges the copy it reads, so one message counts once for each reader of it. Each refusal has an INFO line, and a publisher copy missing its required origin header also has an ERROR line",
 		metrics.Label{Name: "reason", Values: []string{native.ForgedSourceReason, topicMismatchReason}},
-		metrics.Label{Name: "source", Values: sourceRuleSources})
+		metrics.Label{Name: "source", Values: sourceRuleSources},
+		metrics.Label{Name: "path", Values: []string{originCopyRelay, laneRefusedDurable, originCopyLane, originCopyDrain, originCopyTakeover, originCopyHandover}})
+}
+
+func sourceSessionNamesPublisher(session string) bool {
+	session = strings.TrimSpace(session)
+	return slices.ContainsFunc(sourceRuleSources, func(source string) bool { return strings.EqualFold(source, session) })
 }
 
 func sourceTopicChecked(subject string) bool {
@@ -84,7 +93,7 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data
 	if !cfg.client.SourceCheckEnabled() {
 		return sourceJudgment{}
 	}
-	var source, topic, event, mark json.RawMessage
+	var source, sender, topic, event, mark json.RawMessage
 	var sourceKeys, topicKeys int
 	body := roleframe.TrimBOM(data)
 	if err := roleframe.EachTopLevelField(body, func(key, value []byte) {
@@ -99,6 +108,8 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data
 			if roleframe.KeyNames(key, "topic") {
 				topic = value
 			}
+		case roleframe.KeyNames(key, "source_session"):
+			sender = value
 		case roleframe.KeyNames(key, "event_id"):
 			event = value
 		case roleframe.KeyNames(key, "role"):
@@ -118,6 +129,9 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data
 	if err != nil || string(source) == "null" || sourceAmbiguous && source == nil {
 		judged.source = "other"
 	}
+	if judged.source == "envoy" && !sourceAmbiguous && bus.IsLegionWakeSubject(subject) {
+		return sourceJudgment{}
+	}
 	judged.topic, _ = roleframe.FieldText("topic", topic)
 	judged.event, _ = roleframe.FieldText("event_id", event)
 	if sourceTopicChecked(subject) {
@@ -128,11 +142,14 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data
 		claim, _ := contracts.RoleClaimOf(role)
 		judged.role = claim.Key
 	}
+	sourceSession, _ := roleframe.FieldText("source_session", sender)
 	judged.missing = origin == subject && judged.source != "" && judged.source != "agent" && bus.OriginHeaderTrusted(subject)
 	switch {
 	case sourceAmbiguous:
 		judged.reason = native.ForgedSourceReason
 	case !native.PublisherSourceAllowed(judged.source, origin):
+		judged.reason = native.ForgedSourceReason
+	case sourceSessionNamesPublisher(sourceSession):
 		judged.reason = native.ForgedSourceReason
 	case sourceTopicChecked(subject) && topicAmbiguous:
 		judged.reason = topicMismatchReason
@@ -142,16 +159,33 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data
 	return judged
 }
 
-func (cfg listenerDeliveryHandlerConfig) reportSourceRefusal(session, role, subject, msgID, stream string, sequence uint64, judged sourceJudgment) {
-	cfg.sourceRefused.Inc(judged.reason, judged.source)
-	publication, _ := native.SourcePublicationID(msgID, stream, sequence)
+func (cfg listenerDeliveryHandlerConfig) refusedPublication(msgID, streamID string, sequence uint64) string {
+	publication, _ := native.SourcePublicationID(msgID, streamID, sequence)
+	if publication.Kind != native.PublicationIDKindPosition || streamID != "" {
+		return publication.Text
+	}
+	if sequence == 0 {
+		return ""
+	}
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), relayLaneReReadWait)
+	defer cancel()
+	streamID, err := cfg.client.LastReadStreamID(ctx)
+	if err != nil {
+		return ""
+	}
+	return native.PositionPublicationID(streamID, sequence).Text
+}
+
+func (cfg listenerDeliveryHandlerConfig) reportSourceRefusal(path, session, role, subject, msgID, streamID string, sequence uint64, judged sourceJudgment) {
+	cfg.sourceRefused.Inc(judged.reason, judged.source, path)
+	publication := cfg.refusedPublication(msgID, streamID, sequence)
 	if role == "" {
 		role = judged.role
 	}
 	attrs := []slog.Attr{
 		slog.String("session_id", session), slog.String("role", role), slog.String("subject", subject),
-		slog.String("source", judged.source), slog.String("publication_id", publication.Text),
-		slog.String("event_id", judged.event), slog.String("reason", judged.reason),
+		slog.String("source", judged.source), slog.String("publication_id", publication),
+		slog.String("event_id", judged.event), slog.String("reason", judged.reason), slog.String("path", path),
 	}
 	cfg.logger.LogEvent(slog.LevelInfo, "listener refused a message before delivery: its claimed source or topic does not match its publication subject", attrs...)
 	if judged.missing {
@@ -186,7 +220,11 @@ func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMe
 		session = agentSubjectSession(message.subject)
 	}
 	role, _ = roleframe.RoleOfTopic(message.subject)
-	cfg.reportSourceRefusal(session, role, message.subject, header.Get(nats.MsgIdHdr), bus.Stream, message.storedSeq(), judged)
+	path := laneRefusedDurable
+	if message.mode == coreDelivery {
+		path = originCopyLane
+	}
+	cfg.reportSourceRefusal(path, session, role, message.subject, header.Get(nats.MsgIdHdr), "", message.storedSeq(), judged)
 	message.finalize(false)
 	return true
 }

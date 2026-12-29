@@ -1222,7 +1222,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 			drop: rolenotice.Drop{Reason: rolenotice.ForgedSource, Forwarded: claim.forwardUnconfirmed()},
 			report: func() {
 				untold.count(cfg)
-				cfg.reportSourceRefusal(holder, role, stored.Subject, stored.MsgID, bus.Stream, stored.Sequence, judged)
+				cfg.reportSourceRefusal(originCopyDrain, holder, role, stored.Subject, stored.MsgID, "", stored.Sequence, judged)
 			},
 		}
 	}

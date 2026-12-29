@@ -1118,6 +1118,13 @@ export type InboundEnvelopeReading =
     }
   | { readonly kind: "unrecognised"; readonly content: string };
 
+function withoutPublisherAsSession(envelope: Partial<InboundEnvelope>): InboundEnvelope {
+  const session = envelope.source_session?.trim().toLowerCase();
+  return session !== undefined && KNOWN_SOURCES.has(session)
+    ? { ...envelope, source: envelope.source || "agent", source_session: undefined }
+    : { ...envelope, source: envelope.source ?? "unknown" };
+}
+
 export function readInboundEnvelope(
   raw: string,
   subject?: string,
@@ -1139,7 +1146,9 @@ export function readInboundEnvelope(
     };
   }
   const parsed = InboundEnvelopeSchema.safeParse(value);
-  if (parsed.success) return { kind: "envelope", envelope: parsed.data, parseIssues: [] };
+  if (parsed.success) {
+    return { kind: "envelope", envelope: withoutPublisherAsSession(parsed.data), parseIssues: [] };
+  }
   const parseIssues = parsed.error.issues.map((issue) => issue.path.join(".") || "envelope");
   const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
   if (!tolerant.success) {
@@ -1153,8 +1162,11 @@ export function readInboundEnvelope(
       }),
     };
   }
-  const data = tolerant.data as Partial<InboundEnvelope>;
-  return { kind: "envelope", envelope: { ...data, source: data.source ?? "unknown" }, parseIssues };
+  return {
+    kind: "envelope",
+    envelope: withoutPublisherAsSession(tolerant.data as Partial<InboundEnvelope>),
+    parseIssues,
+  };
 }
 
 export function topicNamesReader(topic: string | undefined, sessionID: string): boolean {
@@ -1655,7 +1667,7 @@ export function inboundCardRecord(
     ...(foreignSession === undefined
       ? {}
       : {
-          note: `body names session ${foreignSession}; the sender is ${envelope.source_session ?? "unknown"}`,
+          note: `body names session ${foreignSession}; the sender is ${envelope.source_session ?? envelope.source}`,
         }),
     ...(unrecognised === undefined ? {} : { unrecognised }),
   };

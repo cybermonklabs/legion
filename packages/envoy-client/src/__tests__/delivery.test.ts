@@ -188,6 +188,48 @@ describe("inbound delivery policy", () => {
     expect(senderLabel(envelope({ source: "human" }))).toBe("human");
   });
 
+  test.each([
+    ["agent", "slack", "agent"],
+    ["agent", "GitHub", "agent"],
+    ["agent", " dispatch\t", "agent"],
+    ["slack", "dispatch", "slack"],
+    ["", "slack", "agent"],
+    [undefined, "slack", "agent"],
+  ])(
+    "a message of source %p that names the session %p is from %s",
+    (source, source_session, from) => {
+      const foreign = "01a03333-4444-7555-6666-777777777777";
+      const sent = {
+        ...envelope({ source_session, payload: `ask ${foreign}` }),
+        source,
+        expects_reply: "optional",
+      };
+      for (const raw of [sent, { ...sent, issued_at: "unreadable" }]) {
+        const { content, envelope: read } = renderInbound(JSON.stringify(raw), reader);
+        const card = (decode(content) as { envoy: Record<string, unknown> }).envoy;
+        expect(card["from"]).toBe(from);
+        expect(card["reply_with"]).toBeUndefined();
+        expect(card["note"]).toBe(`body names session ${foreign}; the sender is ${from}`);
+        expect(read?.source_session).toBeUndefined();
+      }
+    }
+  );
+
+  test.each([
+    ["agent", "legion-daemon:infra"],
+    ["agent", "ses_slack"],
+    [undefined, "ses_slack"],
+  ])("a message of source %p keeps the session it names, %p", (source, source_session) => {
+    const { content, envelope: read } = renderInbound(
+      JSON.stringify({ ...envelope({ source_session }), source }),
+      reader
+    );
+    expect((decode(content) as { envoy: Record<string, unknown> }).envoy["from"]).toBe(
+      source_session
+    );
+    expect(read?.source_session).toBe(source_session);
+  });
+
   test("a card says when the listener kept the message, until when it holds and how urgent it is", () => {
     const { content } = renderInbound(
       JSON.stringify(
@@ -1811,7 +1853,7 @@ describe("renderInbound dispatch events", () => {
       expect(card(copy(owned), reader).envoy.note).toBeUndefined();
       const foreign = "01a04444-5555-7666-8777-888888888888";
       expect(card(copy({ ...owned, body: `Ask ${foreign} first.` }), reader).envoy.note).toBe(
-        `body names session ${foreign}; the sender is unknown`
+        `body names session ${foreign}; the sender is dispatch`
       );
     });
 

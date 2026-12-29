@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -69,23 +70,32 @@ func sourceRuleMarker(t *testing.T, rig *relayRig, standIn *sessionStandIn, sid 
 
 func requireSourceRuleCount(t *testing.T, harness listenerDeliveryHarness, reason, source string, want int64) {
 	t.Helper()
-	series := `envoy_source_messages_refused_total{reason="` + reason + `",source="` + source + `"}`
-	if got := counterValue(t, metricsBody(t, harness), series); got != want {
-		t.Errorf("%s = %d, want %d", series, got, want)
+	got := int64(0)
+	for _, path := range []string{"relay", "durable", "lane", "drain", "takeover", "handover"} {
+		got += sourceRuleCountOn(t, harness, reason, source, path)
 	}
+	if got != want {
+		t.Errorf("refusals for %s under source %s = %d on every path, want %d", reason, source, got, want)
+	}
+}
+
+func sourceRuleCountOn(t *testing.T, harness listenerDeliveryHarness, reason, source, path string) int64 {
+	t.Helper()
+	return counterValue(t, metricsBody(t, harness), `envoy_source_messages_refused_total{reason="`+reason+`",source="`+source+`",path="`+path+`"}`)
 }
 
 func requireSourceRuleLog(t *testing.T, harness listenerDeliveryHarness, level, sid, event, subject string) {
 	t.Helper()
+	stored := !strings.HasPrefix(subject, contracts.RoleTopicPrefix)
 	for _, line := range strings.Split(harness.logs.String(), "\n") {
 		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil && record["level"] == level && (record["session_id"] == sid || record["role"] == sid) && record["event_id"] == event && record["subject"] == subject && record["publication_id"] != "" {
+		if json.Unmarshal([]byte(line), &record) == nil && record["level"] == level && (record["session_id"] == sid || record["role"] == sid) && record["event_id"] == event && record["subject"] == subject && (record["publication_id"] != "") == stored {
 			if level != "ERROR" || strings.Contains(line, "missing") {
 				return
 			}
 		}
 	}
-	t.Errorf("no %s line naming session %s, event %s, subject %s and its publication", level, sid, event, subject)
+	t.Errorf("no %s line naming session %s, event %s, subject %s and its publication %t", level, sid, event, subject, stored)
 }
 
 func sourceRuleClaim(t *testing.T, harness listenerDeliveryHarness, sid, role string) {
@@ -133,8 +143,86 @@ func TestSourceRuleRefusesForgedSourcesBeforeTheHost(t *testing.T) {
 				requireSourceRuleCount(t, rig.harness, "forged_source", "github", 1)
 				requireSourceRuleCount(t, rig.harness, "forged_source", "slack", 1)
 				requireSourceRuleCount(t, rig.harness, "forged_source", "other", 1)
+				if got := sourceRuleCountOn(t, rig.harness, "forged_source", "dispatch", "relay"); got != 4 {
+					t.Errorf("the relay counted %d of its 4 refusals under its own path", got)
+				}
 			}
 		})
+	}
+}
+
+func TestSourceRuleRefusesASessionNamedAsAPublisher(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			t.Parallel()
+			rig := sourceRuleRig(t, on)
+			const sid, slackTopic = "ses_source_named", "notifications.slack.channel.source-named"
+			standIn := startSessionStandIn(t, rig.url, sid, answerDone)
+			agent := contracts.LegacyAgentSubject(sid)
+			rig.subscribe(t, consumerRegistration(sid, "epoch-1", agent, slackTopic))
+			for _, row := range []struct {
+				name, subject, source, sender, add string
+				refused                            bool
+			}{
+				{"an agent's, in another letter case", agent, "agent", "GitHub", "", true},
+				{"an agent's, with white space at its ends", agent, "agent", " slack\t", "", true},
+				{"an agent's, beside a session under another spelling of the key", agent, "agent", "slack", `,"Source_Session":"ses_source_peer"`, true},
+				{"an agent's, as the last of two values", agent, "agent", "ses_source_peer", `,"source_session":"slack"`, true},
+				{"with no source", agent, "", "dispatch", "", true},
+				{"a publisher's on its own subject", slackTopic, "slack", "dispatch", "", true},
+				{"control: a session as the last of two values", agent, "agent", "slack", `,"source_session":"ses_source_peer"`, false},
+				{"control: a publisher under another spelling of the key", agent, "agent", "ses_source_peer", `,"Source_Session":"slack"`, false},
+				{"control: a project's daemon", agent, "agent", "legion-daemon:infra", "", false},
+				{"control: a session, with no source", agent, "", "ses_source_peer", "", false},
+				{"control: a publisher's that names no session", slackTopic, "slack", "", "", false},
+			} {
+				item := listenerTestEnvelope(row.subject, "source-named-"+id.New())
+				item.Source, item.SourceSession = "agent", row.sender
+				source := `"source":"` + row.source + `",`
+				if row.source == "" {
+					source = ""
+				}
+				body := strings.Replace(string(marshalListenerEnvelope(t, item)), `"source":"agent",`, source, 1)
+				body = strings.TrimSuffix(body, "}") + row.add + "}"
+				if _, err := rig.harness.client.JS().Publish(row.subject, []byte(body), natsgo.Context(sourceRuleContext(t))); err != nil {
+					t.Fatal(err)
+				}
+				if !on || !row.refused {
+					if got := standIn.collect(t, 1, 10*time.Second)[0].item.EventID; got != item.EventID {
+						t.Errorf("%s: received %s, want %s", row.name, got, item.EventID)
+					}
+				}
+			}
+			sourceRuleMarker(t, rig, standIn, sid)
+			for source, want := range map[string]int64{"agent": 4, "": 1, "slack": 1} {
+				if !on {
+					want = 0
+				}
+				requireSourceRuleCount(t, rig.harness, "forged_source", cmp.Or(source, "other"), want)
+			}
+		})
+	}
+}
+
+func TestSourceRuleLeavesTheListenersOwnWakeReportsUnjudged(t *testing.T) {
+	t.Parallel()
+	cfg := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true)).config
+	project := contracts.LegionWakeSubject("infra")
+	for _, row := range []struct {
+		subject, source string
+		refused         bool
+	}{
+		{bus.LegionWakeTopic, "envoy", false},
+		{project, "envoy", false},
+		{project, "github", true},
+		{"notifications.legion.infra.reports", "envoy", true},
+	} {
+		item := listenerTestEnvelope(row.subject, "source-report")
+		item.Source = row.source
+		if judged := judgeSource(cfg, row.subject, row.subject, marshalListenerEnvelope(t, item)); (judged.reason != "") != row.refused {
+			t.Errorf("a message of %s on %s was judged %+v, want it refused %t", row.source, row.subject, judged, row.refused)
+		}
 	}
 }
 

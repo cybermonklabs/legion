@@ -379,6 +379,7 @@ type Client struct {
 	beforeRequestFlush          func()
 	consumerNames               consumernames.Mode
 	sourceCheck                 bool
+	lastStreamID                atomic.Pointer[string]
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once

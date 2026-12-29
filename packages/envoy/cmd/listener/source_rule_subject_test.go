@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestSourceRuleUsesExactLastJSONFields(t *testing.T) {
@@ -119,7 +120,9 @@ func TestSourceRuleTakesARoleOnlyFromItsStoredSubject(t *testing.T) {
 	rig.harness.coreHandler(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, forged)})
 	rig.harness.config.roleForwards.settled(t)
 	sourceRuleMarker(t, rig, standIn, sid)
-	requireSourceRuleCount(t, rig.harness, "forged_source", "github", 1)
+	if got := sourceRuleCountOn(t, rig.harness, "forged_source", "github", "lane"); got != 1 {
+		t.Errorf("the role lane counted %d refusals, want 1", got)
+	}
 }
 
 func TestSourceRuleSubagentMailStillReachesItsParent(t *testing.T) {
@@ -175,6 +178,14 @@ func TestSourceRuleDurableAcknowledgesBeforeAnyStoppedAgentEffect(t *testing.T) 
 			if on {
 				requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
 				requireSourceRuleCount(t, harness, "forged_source", "dispatch", 1)
+				streamID, err := harness.client.StreamID(sourceRuleContext(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				named := map[string]any{"event_id": item.EventID, "path": "durable", "publication_id": native.PositionPublicationID(streamID, run.seq).Text}
+				if lines := linesIn(harness.logs.String(), "listener refused a message before delivery: its claimed source or topic does not match its publication subject", named); len(lines) != 1 {
+					t.Errorf("want one refusal line with %v, got %v", named, lines)
+				}
 			}
 		})
 	}

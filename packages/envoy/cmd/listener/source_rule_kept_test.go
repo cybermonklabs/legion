@@ -57,7 +57,9 @@ func TestSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T) {
 				wantRefused, wantNotices, wantForwards = 1, 1, 2
 			}
 			requireSourceRuleCount(t, rig.harness, "forged_source", "dispatch", wantRefused)
-			requireSourceRuleCount(t, rig.harness, "forged_source", "github", wantRefused)
+			if got := sourceRuleCountOn(t, rig.harness, "forged_source", "github", "drain"); got != wantRefused {
+				t.Errorf("the drain counted %d refusals, want %d", got, wantRefused)
+			}
 			forwards := storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(holder))
 			if len(forwards) != wantForwards {
 				t.Errorf("holder has %d stored forwards, want %d", len(forwards), wantForwards)
@@ -123,7 +125,13 @@ func TestSourceRulePassesRefuseBeforeCopyAndSizeChecks(t *testing.T) {
 				if on {
 					count = 2
 				}
-				requireSourceRuleCount(t, harness, "forged_source", "dispatch", count)
+				path := "takeover"
+				if handover {
+					path = "handover"
+				}
+				if got := sourceRuleCountOn(t, harness, "forged_source", "dispatch", path); got != count {
+					t.Errorf("the %s pass counted %d refusals, want %d", path, got, count)
+				}
 				requireSourceRuleCount(t, harness, "topic_mismatch", "dispatch", 0)
 				if on && strings.Contains(harness.logs.String(), originCopyTooLargeLine) {
 					t.Error("forged copy was measured before its source was refused")
