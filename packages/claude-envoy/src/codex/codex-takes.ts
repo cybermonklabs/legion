@@ -149,7 +149,7 @@ export function codexTakes(
     const takesOut =
       isOther &&
       ((await codexThreadGone(stateDirectory, held.thread, held.process)) ||
-        (await read()).turn?.state === "interrupted")
+        false)
     const isFound = await findInput(command, held, takesOut)
     if (isFound) stored.add(held.id)
     const { turn, isShown } = await read()
