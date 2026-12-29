@@ -830,7 +830,7 @@ export class CodexHost {
   requireProofHook(): void {
     if (!this.install.head.namesProofVariable)
       throw new Refusal(
-        "The packed plugin holds and refuses no step; build it with the control patch that lets a schedule do so"
+        "The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
       );
   }
   control(operation: string, action: "hold" | "unavailable" = "hold", eventId?: string): void {

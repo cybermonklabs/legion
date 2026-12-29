@@ -8,11 +8,20 @@ import { killedAtTheRow, watchForRow } from "./host-records-kill-at-the-row";
 import type { PiHost } from "./host-records-pi-host";
 import { keptNotices, piRows, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { aged, type Json, jsonl, Refusal, rowText, until } from "./host-records-runtime";
+import {
+  aged,
+  type Json,
+  jsonl,
+  Refusal,
+  rowText,
+  until,
+  withoutMarks,
+} from "./host-records-runtime";
 import { silentRecords } from "./host-records-unanswered-records";
 
 const STALL_MS = 20_000;
 
+const RECORD_ENTRY = "envoy-host-record";
 const boundaries = [
   { name: "before-effect", rows: 0, completed: false },
   { name: "after-confirmRow", rows: 1, completed: false },
@@ -213,7 +222,16 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   await scenarios.shown(host, words);
   const { journalId } = await scenarios.committed(host, delivery);
   await scenarios.relay.done(delivery);
+  const { event_id: oldest } = JSON.parse(delivery.data) as Json;
   await scenarios.restart(host, async () => {
+    let hidden = 0;
+    host.rewriteStopped((entry) => {
+      const line = JSON.stringify(entry);
+      if (entry.customType === RECORD_ENTRY || !line.includes(oldest)) return entry;
+      if (line.includes(words)) hidden += 1;
+      return JSON.parse(withoutMarks(line.replaceAll(oldest, randomUUID())));
+    });
+    assert.equal(hidden, 1, "The journal does not hold the one card to hide");
     const recordedAt = Date.now();
     const load = Array.from({ length: 20_001 }, (_, index) => {
       const eventId = randomUUID();
@@ -241,12 +259,14 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
     });
     host.appendStopped(
       Array.from({ length: Math.ceil(load.length / 100) }, (_, batch) => ({
-        customType: "envoy-host-record",
+        customType: RECORD_ENTRY,
         data: { records: load.slice(batch * 100, (batch + 1) * 100) },
       }))
     );
   });
   await scenarios.again(host, delivery, words);
+  await scenarios.relay.done(await scenarios.relay.deliverDirectly(host.id, delivery.data));
+  await scenarios.shown(host, words);
   const fresh = piTag("after-load");
   const next = await scenarios.send(host, fresh);
   await scenarios.shown(host, fresh);
@@ -254,6 +274,24 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   await scenarios.relay.done(next);
   const kept = (await scenarios.records(host, "completion")).length;
   assert(kept > 20_000, `The session kept ${kept} completions`);
+
+  await scenarios.restart(host, async () => {
+    host.rewriteStopped((entry) =>
+      entry.customType === RECORD_ENTRY && JSON.stringify(entry).includes(oldest)
+        ? {
+            ...entry,
+            data: {
+              ...entry.data,
+              records: entry.data.records.filter(
+                (row: Json) => !JSON.stringify(row).includes(oldest)
+              ),
+            },
+          }
+        : entry
+    );
+  });
+  await scenarios.relay.done(await scenarios.relay.deliverDirectly(host.id, delivery.data));
+  await scenarios.shown(host, words, 2);
 }
 
 export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<void> {
