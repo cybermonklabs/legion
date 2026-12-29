@@ -10,8 +10,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// DisplayJSONBounded returns the complete display JSON when it fits maxBytes.
-// Empty Markdown returns nil and true for a nonnegative limit.
+// DisplayJSONBounded returns the complete display JSON when it fits maxBytes, read and kept under
+// one served schema. Empty Markdown returns nil and true for a nonnegative limit.
 func DisplayJSONBounded(markdown string, mode DisplayMode, maxBytes int) (json.RawMessage, bool) {
 	if maxBytes < 0 {
 		return nil, false
@@ -19,20 +19,44 @@ func DisplayJSONBounded(markdown string, mode DisplayMode, maxBytes int) (json.R
 	if markdown == "" {
 		return nil, true
 	}
-	key := displayCacheKey{sum: TextSum(markdown), mode: mode}
-	if tree, held := displayCache().Get(key); held {
+	type bounded struct {
+		tree json.RawMessage
+		fits bool
+	}
+	sum := TextSum(markdown)
+	made, schema, err := UnderOneSchema(func(schema Schema) (bounded, error) {
+		tree, fits := DisplayJSONBoundedUnder(schema, sum, markdown, mode, maxBytes)
+		return bounded{tree: tree, fits: fits}, nil
+	})
+	if err != nil || !made.fits {
+		return nil, false
+	}
+	PutStoredDisplayTreeUnder(schema, sum, mode, made.tree)
+	return made.tree, true
+}
+
+// DisplayJSONBoundedUnder returns the complete display JSON of markdown, whose text sum is sum,
+// when it fits maxBytes, read under the captured schema, and keeps nothing: the caller keeps a
+// tree it accepts with PutStoredDisplayTreeUnder. It answers no tree once schema is no longer
+// served, which only the caller's schema check, not a fit, may judge.
+func DisplayJSONBoundedUnder(schema Schema, sum [32]byte, markdown string, mode DisplayMode, maxBytes int) (json.RawMessage, bool) {
+	if maxBytes < 0 {
+		return nil, false
+	}
+	if markdown == "" {
+		return nil, true
+	}
+	if ServedSchema() != schema {
+		return nil, false
+	}
+	if tree, held := HeldDisplayTreeUnder(schema, sum, mode); held {
 		if len(tree) > maxBytes {
 			return nil, false
 		}
 		return tree, true
 	}
 	displayTreeBuilds.Add(1)
-	tree, fits := ReadForDisplay(markdown, mode).DisplayJSONBounded(maxBytes)
-	if !fits {
-		return nil, false
-	}
-	keepDisplayTree(key, tree)
-	return tree, true
+	return ReadForDisplay(markdown, mode).DisplayJSONBounded(maxBytes)
 }
 
 // DisplayJSONBounded returns the node's complete display JSON when it fits maxBytes.

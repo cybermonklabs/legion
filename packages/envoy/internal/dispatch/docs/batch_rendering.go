@@ -7,11 +7,10 @@ import (
 )
 
 const wholeCauseNoRendering = "no held rendering"
-const wholeCauseSchemaInstall = "schema install"
 
 func (w *liveWrite) spliceInto() (*layoutRendering, string) {
 	var held *layoutRendering
-	if w.tree != nil {
+	if w.tree != nil || w.document != nil {
 		if w.layout == nil {
 			return nil, wholeCauseNoRendering
 		}

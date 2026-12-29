@@ -203,14 +203,14 @@ func duplicateGateText(title, spec string) string {
 }
 
 func (s *server) duplicateGate(
-	ctx context.Context, project, title, spec string, ancestors []string,
+	ctx context.Context, parent pgx.Tx, project, title, spec string, ancestors []string,
 ) duplicateGateResult {
 	bound := s.duplicateGateBound()
 	clock := s.clock()
 	start := clock.Now()
 	gateCtx, cancel := clock.WithTimeout(ctx, bound)
 	defer cancel()
-	candidates, err := s.readDuplicateCandidates(gateCtx, project, title, spec, ancestors, bound, duplicateNudgeScore)
+	candidates, err := s.readDuplicateCandidates(gateCtx, parent, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
 	reason := nearCopyNotMadeReason(err)
 	switch reason {
@@ -246,7 +246,7 @@ func nearCopyReadStage(err error) string {
 }
 
 func (s *server) readDuplicateCandidates(
-	ctx context.Context, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
+	ctx context.Context, parent pgx.Tx, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
 ) (candidates []scoredDuplicate, err error) {
 	stage := nearCopyStageConnect
 	defer func() {
@@ -259,7 +259,12 @@ func (s *server) readDuplicateCandidates(
 			return nil, err
 		}
 	}
-	tx, err := s.begin(ctx)
+	var tx pgx.Tx
+	if parent == nil {
+		tx, err = s.begin(ctx)
+	} else {
+		tx, err = parent.Begin(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}

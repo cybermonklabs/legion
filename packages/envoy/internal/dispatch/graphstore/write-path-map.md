@@ -722,6 +722,8 @@ The #7693 clauses below cite working-tree source, leaving the earlier inventory 
   The broker's append moves each project's `last_seq`, the cutover's only write of `projects` (W107).
   Migration `store/migrations/20261207062052_project_rank_orders_one_board_order.up.sql` widens the table's check (its one `alter table project_rank_orders` statement, which drops and re-adds `project_rank_orders_rank_order_check`).
   Its rollback script (`store/migrations/20261207062052_project_rank_orders_one_board_order.down.sql:30-42`) drops the default, replaces `one_board_order` with `board_rank_alone`, inserts missing project rows and narrows the check; it keeps the migration's version row. After a rollback, `api.DeliveryRankCutover` (`widenAfterRollback`) applies that migration's text again once the fleet's latest announced build is another build's.
+  **With #14964:** the insert of `(project_key)` is in `createProject` (`access/create.go`), which `POST /api/v1/projects` and `/api/v2` reach through `access.CreateProject`, and the pass over the private-projects bucket through `access.RestorePrivate`. It leaves a held row as it is, since the pass can make a project again whose setting stayed.
+- **Switches of a project's visibility (#14964).** `project_privacy_preparations`: a person's switch adds a row (`access.SetVisibility`, through `addSwitch`, `access/privacy.go`, from the project access routes), and the pass over the private-projects bucket puts a lost row back or adds one (`access.RestorePrivate`, through `restoreSwitches` and `addSwitch`, run by `privateprojects.Writer`). In the same transaction the pass writes `projects.visibility`, or the project itself where the database does not have it.
 
 ## Read coverage and missing items
 

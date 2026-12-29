@@ -8,6 +8,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -106,4 +107,70 @@ func TestSparseBatchIDRepairIsNotAContentTouch(t *testing.T) {
 		for id, held := range touched.renamed { if strings.TrimSpace(id)=="" || !held.placed { t.Fatalf("unplaced rename %q=%+v",id,held) } }
 		return nil
 	}); err != nil { t.Fatal(err) }
+}
+
+func TestSparseBatchOperationsSeeTheirOwnWritesAndKeepOtherBlocksUnread(t *testing.T) {
+	t.Parallel()
+	service := &Service{}
+	service.startBlockWork()
+	write := &liveWrite{}
+	write.scope = &blockWorkScope{service: service, write: write}
+	doc := documentOf(t, "First paragraph.\n\nSecond paragraph.\n\nUntouched paragraph.\n")
+	whole, err := treeOf(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, _, layout, err := pmdoc.RenderWithLayout(whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := layout.MeasureBlocks(markdown, func(index int) (*pmdoc.Node, error) {
+		return whole.Children[index], nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.TransactE(func(txn *crdt.Transaction) error {
+		fragment := txn.GetXmlFragment(fragmentName)
+		sparse, err := service.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout.ForEdit(), markdown, false)
+		if err != nil {
+			return err
+		}
+		before, err := sparse.token()
+		if err != nil {
+			return err
+		}
+		batch, err := applyBatch(sparseBatchTree(sparse), []model.EditOp{
+			{Op: "replace", Find: "First paragraph.", With: "First changed."},
+			{Op: "replace", Find: "First changed.", With: "First changed again."},
+			{Op: "replace", Find: "Second paragraph.", With: "Second changed."},
+		}, nil, before)
+		if err != nil {
+			return err
+		}
+		if _, read := sparse.doc.Block(2); read {
+			t.Fatal("an operation decoded an untouched block")
+		}
+		if _, err := applyBatch(sparseBatchTree(sparse), []model.EditOp{{Op: "delete", Block: "no-such-block"}}, nil, before); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+			t.Fatalf("missing block answered %v", err)
+		}
+		valid, err := sparse.layout.ValidateSparseDocument(batch.tree, "UpdateDocumentBlocks")
+		if err != nil {
+			return err
+		}
+		runs, _ := sparse.runs(batch.tree)
+		return pmdoc.UpdateDocumentBlocks(txn, fragment, valid, runs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
+	if err != nil || got != "First changed again.\n\nSecond changed.\n\nUntouched paragraph.\n" {
+		t.Fatalf("written markdown=%q error=%v", got, err)
+	}
+	var work blockWorkJSON
+	if err := json.Unmarshal(service.BlockWorkForTest(), &work); err != nil {
+		t.Fatal(err)
+	}
+	if len(work.Read) != 2 || work.Read[whole.Children[0].ID()] != 1 || work.Read[whole.Children[1].ID()] != 1 || write.forkTreeReads != 1 {
+		t.Fatalf("read counts=%v tree reads=%d", work.Read, write.forkTreeReads)
+	}
 }

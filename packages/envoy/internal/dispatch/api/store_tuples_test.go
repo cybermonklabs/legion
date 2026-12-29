@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -331,11 +332,11 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	}
 	const keptText, droppedText = "A block both versions hold.", "A block the second version drops."
 	both := "# Kept\n\n" + keptText + "\n\n" + droppedText + "\n"
-	block := func(markdown, id, text string) model.ArtifactBlock {
+	block := func(markdown, id, text string) pmdoc.BlockOffset {
 		from := strings.Index(markdown, text)
-		return model.ArtifactBlock{ID: id, Type: "paragraph", From: from, To: from + len(text)}
+		return pmdoc.BlockOffset{ID: id, Type: "paragraph", From: from, To: from + len(text)}
 	}
-	index := func(version int, markdown string, blocks ...model.ArtifactBlock) {
+	index := func(version int, markdown string, blocks ...pmdoc.BlockOffset) {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -209,6 +210,13 @@ const scopedCommentThreadRows = `
 var commentThreadPageQuery = commentThreadsWith + selectThreadPage
 
 func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (commentThreadPage, error) {
+		return s.readCommentThreadPageUnder(ctx, who, key, artifact, page, trees)
+	})
+	return answer, err
+}
+
+func (s *server) readCommentThreadPageUnder(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, page.commentArgs(key, artifact)...)
 	if err != nil {
@@ -310,6 +318,13 @@ var messageThreadPageQuery = `
  )` + selectThreadPage
 
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (messageThreadPage, error) {
+		return s.readMessageThreadPageUnder(ctx, who, key, page, trees)
+	})
+	return answer, err
+}
+
+func (s *server) readMessageThreadPageUnder(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
 	if err != nil {
@@ -378,6 +393,13 @@ func askThreadPageStatement(stateFilter string) string {
 }
 
 func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool) (askThreadPage, error) {
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (askThreadPage, error) {
+		return s.readAskThreadPageUnder(ctx, who, key, state, page, withThread, trees)
+	})
+	return answer, err
+}
+
+func (s *server) readAskThreadPageUnder(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool) (askThreadPage, error) {
 	var statement string
 	switch state {
 	case "open":

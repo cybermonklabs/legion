@@ -75,6 +75,11 @@ type comparisonReader struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
+	prefetched        map[[2]string]commitPullRead
+	ciRuns            map[ciHeadKey]ciHeadRead
+	ciRecords         map[ciRecordKey]ciRecordObservation
+	ciEvidence        map[ciHeadKey]ciEvidenceObservation
+	ciCounted         map[ciHeadKey]bool
 }
 
 type applyKey struct {
@@ -167,6 +172,11 @@ func newComparisonReader(s *server, at string, readOnly bool, repos map[string]r
 		askedPulls:     map[[2]string]bool{},
 		spellings:      map[string]string{},
 		completionMark: s.commitPulls.Completions(),
+		prefetched:     map[[2]string]commitPullRead{},
+		ciRuns:         map[ciHeadKey]ciHeadRead{},
+		ciRecords:      map[ciRecordKey]ciRecordObservation{},
+		ciEvidence:     map[ciHeadKey]ciEvidenceObservation{},
+		ciCounted:      map[ciHeadKey]bool{},
 	}
 	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
 	return reader
@@ -608,6 +618,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	}
 	c.readAnsweredElsewhere(ctx, checks)
 	var reads []commitPullRead
+	fetched := make(map[[2]string]commitPullRead)
 	planned := map[[2]string]bool{}
 	walked := map[[3]string]bool{}
 	for _, check := range checks {
@@ -624,12 +635,19 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 				continue
 			}
 			walked[walk] = true
+			if _, asked := c.readThroughs[walk]; asked {
+				continue
+			}
 			repo, read := c.readThroughRepository(ctx, result)
 			key := [2]string{repo, result.CommitSHA}
 			if read != delivery.RepositoryReadable || planned[key] {
 				continue
 			}
 			planned[key] = true
+			if prior, held := c.prefetched[key]; held {
+				fetched[key] = prior
+				continue
+			}
 			if c.server.commitPulls.Refuses(repo, result.CommitSHA, c.server.resultsNow()) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
 				continue
 			}
@@ -641,7 +659,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		}
 	}
 	if len(reads) == 0 {
-		return nil
+		return fetched
 	}
 	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
 		read := &reads[index]
@@ -649,10 +667,10 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, read.repo, read.sha, c.server.resultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
-	fetched := make(map[[2]string]commitPullRead, len(reads))
 	for _, read := range reads {
 		if read.fetched {
 			fetched[[2]string{read.repo, read.sha}] = read
+			c.prefetched[[2]string{read.repo, read.sha}] = read
 		}
 	}
 	return fetched

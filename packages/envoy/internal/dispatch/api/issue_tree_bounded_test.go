@@ -88,7 +88,7 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", wantLabels: labels},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			parsed, err := readFootnoteParse(test.document, true, true)
+			parsed, err := readFootnoteParse(t.Context(), test.document, true, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,11 +109,11 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 			if test.name == "written" && len(augmented) <= len(want) {
 				t.Fatalf("temporary source = %d bytes, final tree = %d; want source larger than final allowance", len(augmented), len(want))
 			}
-			got, fits := boundedBlockTree(pmdoc.DisplayLatest, test.markdown, source, len(want))
+			got, fits := boundedBlockTreeUnder(t.Context(), pmdoc.DisplayLatest, test.markdown, source, len(want))
 			if !fits || !bytes.Equal(got, want) {
 				t.Fatalf("exact final fit = %s, fits %v; want unchanged %s", got, fits, want)
 			}
-			if got, fits := boundedBlockTree(pmdoc.DisplayLatest, test.markdown, source, len(want)-1); fits || got != nil {
+			if got, fits := boundedBlockTreeUnder(t.Context(), pmdoc.DisplayLatest, test.markdown, source, len(want)-1); fits || got != nil {
 				t.Fatalf("one byte short = %s, fits %v; want refusal", got, fits)
 			}
 			requireFootnotedTree(t, test.name, want, &footnotedReference{label: test.wantLabels[0], follows: "Read the note"}, "Read the note", ".")
@@ -128,11 +128,11 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 			t.Fatal("the open fence unexpectedly exposed trailing synthetic definition nodes")
 		}
 		want := pmdoc.DisplayJSON(piece, pmdoc.DisplayLatest)
-		got, fits := boundedBlockTree(pmdoc.DisplayLatest, markdown, source, len(want))
+		got, fits := boundedBlockTreeUnder(t.Context(), pmdoc.DisplayLatest, markdown, source, len(want))
 		if !fits || !bytes.Equal(got, want) {
 			t.Fatalf("fallback exact fit = %s, fits %v; want unchanged %s", got, fits, want)
 		}
-		if got, fits := boundedBlockTree(pmdoc.DisplayLatest, markdown, source, len(want)-1); fits || got != nil {
+		if got, fits := boundedBlockTreeUnder(t.Context(), pmdoc.DisplayLatest, markdown, source, len(want)-1); fits || got != nil {
 			t.Fatalf("fallback one byte short = %s, fits %v; want refusal", got, fits)
 		}
 	})

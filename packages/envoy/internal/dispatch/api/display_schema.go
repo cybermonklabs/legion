@@ -12,12 +12,12 @@ import (
 type displaySchemaKey struct{}
 
 type displaySchemaState struct {
-	mu sync.Mutex
-	schema pmdoc.Schema
-	pinned bool
+	mu       sync.Mutex
+	schema   pmdoc.Schema
+	pinned   bool
 	accepted bool
-	err error
-	keeps []func()
+	err      error
+	keeps    []func()
 }
 
 func displayState(ctx context.Context) *displaySchemaState {
@@ -63,7 +63,7 @@ func displayUnderSchema[T any](ctx context.Context, response bool, work func(con
 	for range 2 {
 		schema := pmdoc.ServedSchema()
 		state := &displaySchemaState{schema: schema, pinned: true}
-		attempt := context.WithValue(ctx, displaySchemaKey{}, state)
+		attempt := context.WithValue(docs.WithCapturedSchema(ctx, schema), displaySchemaKey{}, state)
 		made, err := work(attempt, schema)
 		if pmdoc.ServedSchema() != schema {
 			continue
@@ -76,7 +76,6 @@ func displayUnderSchema[T any](ctx context.Context, response bool, work func(con
 			err = failure
 		}
 		if err != nil {
-			displayFailure(ctx, err)
 			var zero T
 			return zero, schema, err
 		}
@@ -143,10 +142,10 @@ func (s *server) guardDisplayAnswer(handler http.HandlerFunc) http.HandlerFunc {
 
 type displaySchemaWriter struct {
 	http.ResponseWriter
-	server *server
+	server  *server
 	request *http.Request
-	state *displaySchemaState
-	began bool
+	state   *displaySchemaState
+	began   bool
 	failure error
 	refused bool
 }

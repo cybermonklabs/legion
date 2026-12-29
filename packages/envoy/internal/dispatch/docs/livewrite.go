@@ -39,8 +39,13 @@ type liveWrite struct {
 	flushed            *RoomFlush
 	shadow             *roomShadow
 	tree               *pmdoc.Node
+	document           *pmdoc.SparseDocument
+	readAskBlocks      map[string]struct{}
+	readAnchors        map[pmdoc.MarkRef]pmdoc.MarkFound
+	token              string
 	markdown           string
 	offsets            []pmdoc.BlockOffset
+	layout             *pmdoc.Layout
 	pointRendering     *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
@@ -63,7 +68,6 @@ type liveWrite struct {
 	indexHeld          bool
 	totals             *heldTotals
 	batchLayout        *pmdoc.Layout
-	layout             *pmdoc.Layout
 	versionState       *versionState
 	registration       *liveWriteRegistration
 	roomNames          map[string]roomName
@@ -426,15 +430,16 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering() (renderedTree, bool) {
-	if w.tree == nil {
+	if w.tree == nil && w.document == nil {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout, schema: w.layout.Schema(), state: w.versionState}, true
+	return renderedTree{tree: w.tree, document: w.document, markdown: w.markdown, offsets: w.offsets, layout: w.layout, schema: w.layout.Schema(), state: w.versionState, token: w.token}, true
 }
 
 func (w *liveWrite) releaseFork() {
-	w.tree, w.markdown, w.offsets, w.anchorsTree = nil, "", nil, nil
-	w.layout, w.versionState, w.batchLayout, w.totals = nil, nil, nil, nil
+	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree = nil, "", nil, nil, nil
+	w.versionState, w.batchLayout, w.totals = nil, nil, nil
+	w.document, w.readAnchors, w.token = nil, nil, ""
 }
 
 func (w *liveWrite) abandoned(panicked bool) {
