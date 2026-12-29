@@ -33,7 +33,7 @@ func TestAProjectMadePrivateAndAMemberLimitedAtOneTimeBothEnd(t *testing.T) {
 			limited := make(chan error, 1)
 			go func() {
 				limited <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-					_, err := SetMemberKind(ctx, tx, "dave@example.com", model.MemberRestricted, noWaitRestriction)
+					_, err := SetMemberKind(ctx, tx, "dave@example.com", model.MemberRestricted)
 					return err
 				})
 			}()
@@ -44,7 +44,7 @@ func TestAProjectMadePrivateAndAMemberLimitedAtOneTimeBothEnd(t *testing.T) {
 				}
 				return waits, waits
 			})
-			_, _, err = SetVisibility(ctx, project, events.NewBroker(), "PUB", model.ProjectPrivate, model.Actor{Kind: "user", ID: olga}, noWaitRestriction)
+			_, _, err = SetVisibility(ctx, project, events.NewBroker(), "PUB", model.ProjectPrivate, model.Actor{Kind: "user", ID: olga})
 			if err == nil {
 				err = project.Commit(ctx)
 			} else if err := project.Rollback(ctx); err != nil {
@@ -74,13 +74,13 @@ func TestNothingIsHiddenBeforeRowSecurityIsOn(t *testing.T) {
 	by := model.Actor{Kind: "user", ID: olga}
 	visibility := func(key, visibility string) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {
-			_, _, err := SetVisibility(context.Background(), tx, broker, key, visibility, by, noWaitRestriction)
+			_, _, err := SetVisibility(context.Background(), tx, broker, key, visibility, by)
 			return err
 		}
 	}
 	kind := func(email string, kind model.MemberKind) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {
-			_, err := SetMemberKind(context.Background(), tx, email, kind, noWaitRestriction)
+			_, err := SetMemberKind(context.Background(), tx, email, kind)
 			return err
 		}
 	}

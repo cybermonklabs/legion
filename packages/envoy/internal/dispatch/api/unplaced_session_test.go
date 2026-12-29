@@ -28,7 +28,6 @@ func TestAnAcceptFollowsTheReceivingSessionsProject(t *testing.T) {
 		project := ""
 		if placed {
 			project = privateTestProject
-			listener.holdTo(receiver, project)
 			requireTaken(t, "the session uses its own token", rig.send(t, receiverToken, http.MethodGet, "/api/v1/whoami", nil), http.StatusOK)
 			if held := countRows(t, rig.database, `select count(*) from agent_sessions where id = $1 and project_key = $2`, receiver, project); held != 1 {
 				t.Fatalf("its own token did not place the session in %s", project)
@@ -62,8 +61,7 @@ func TestAnAcceptFollowsTheReceivingSessionsProject(t *testing.T) {
 // that a wake would be counted.
 func TestAFileToAHiddenSessionWakesNobody(t *testing.T) {
 	t.Parallel()
-	listener, sends := newBroadcastListener(t, fmt.Sprintf(`[{"session_id":%q,"title":"A live session","capabilities":["aside"],
-		"registration":"current","credential":{"person":%q,"projects":[%q],"broker":true}}]`, placedSession, brokerTestPerson, privateTestProject))
+	listener, sends := newBroadcastListener(t, fmt.Sprintf(`[{"session_id":%q,"title":"A live session","capabilities":["aside"]}]`, placedSession))
 	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.URL, files: filestest.NewMemory()})
 	seedMember(t, rig.database, rig.deps, "carol", "full", "")
 	seedExec(t, rig.database, "a private project's session", `insert into agent_sessions (id, project_key, placed_by_broker, person)

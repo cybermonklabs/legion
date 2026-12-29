@@ -199,7 +199,6 @@ const tables = [
   "merge_group_cancel_events",
   "merge_group_cancel_runs",
   "outbox_role_copy_expiries",
-  "live_undelivered_marks_owed",
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",

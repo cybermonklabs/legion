@@ -27,7 +27,6 @@ func TestLiveSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 	for _, stage := range stages {
 		producers = append(producers, stage.Name+".up.sql")
 	}
-	producers = append(producers, "20261225233021_live_undelivered_marks_owed.up.sql")
 	migrateSubset(t, t.Context(), database, migrationFiles, func(version int) bool {
 		return version >= 20261225163050 && version < 20261225224901
 	})
@@ -79,8 +78,6 @@ func TestLiveSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 			slices.Sort(added)
 			for _, column := range []string{
 				"messages.undelivered_role", "messages.undelivered_event_ids",
-				"live_undelivered_marks_owed.id", "live_undelivered_marks_owed.message_id",
-				"live_undelivered_marks_owed.next_attempt_at",
 			} {
 				if !slices.Contains(added, column) {
 					t.Errorf("actual live producers did not add %s", column)
@@ -159,19 +156,6 @@ func TestLiveSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 			contentReaderGrantSQL(t, tx, `alter table public.messages add column reader_future_probe text`)
 			if err := contentReaderGrantRead(t, tx, probe, `select reader_future_probe from public.messages`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("ungranted later live column SELECT: %v; want SQLSTATE 42501", err)
-			}
-			var queuedID int64
-			if err := tx.QueryRow(t.Context(), `insert into public.live_undelivered_marks_owed (message_id, next_attempt_at)
-				values ('11111111-2222-4333-8444-555555555555', '2000-01-01 00:00:00+00') returning id`).Scan(&queuedID); err != nil {
-				t.Fatal(err)
-			}
-			contentReaderGrantSQL(t, tx, "set local role "+probe)
-			var gotID int64
-			var message string
-			var due bool
-			if err := tx.QueryRow(t.Context(), `select id, message_id::text, next_attempt_at = timestamptz '2000-01-01 00:00:00+00'
-				from public.live_undelivered_marks_owed where id = $1`, queuedID).Scan(&gotID, &message, &due); err != nil || gotID != queuedID || message != "11111111-2222-4333-8444-555555555555" || !due {
-				t.Fatalf("seeded live queue read id=%d message=%q due=%t (%v); want %d, the seeded message, true", gotID, message, due, err, queuedID)
 			}
 			contentReaderGrantSQL(t, tx, "reset role")
 		})

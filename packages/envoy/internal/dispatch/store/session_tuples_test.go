@@ -237,32 +237,6 @@ func TestSessionTuplesProof05SecondChangeBetweenSteps(t *testing.T) {
 	requireSessionTupleProject(t, database, "twice", "BETA")
 }
 
-func TestSessionTuplesLeaveTheProjectThatAnEdgeReported(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
-	const session = "reported"
-	sessionTupleNode(t, database, "session", session)
-	sessionTupleSeed(t, database, session, 150, 150, 0)
-	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{
-		Session: session, Person: "erin", Project: "BETA", Projects: []string{"BETA"}, Broker: true, AtEdge: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	drainSessionTupleTest(t, database, session, 100)
-	requireSessionTupleProject(t, database, session, "BETA")
-	sessionTupleUse(t, database, session, "ALPHA")
-	if !sessionTupleMarked(t, database, session) {
-		t.Fatal("the first proven use of a session with 300 tuples left no mark")
-	}
-	if got := drainSessionTupleTest(t, database, session, 100); got != 300 {
-		t.Fatalf("the walk after the first proven use updated %d tuples, want 300", got)
-	}
-	requireSessionTupleProject(t, database, session, "ALPHA")
-	var left int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where project_key = 'BETA' or 'BETA' = any(target_project_keys)`).Scan(&left); err != nil || left != 0 {
-		t.Errorf("%d tuples of the session keep the project that the edge reported (%v), want none", left, err)
-	}
-}
-
 func TestSessionTuplesProof07TupleThenNodeThenFirstRow(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
 	sessionTupleSeed(t, database, "late-row", 0, 1, 0)
@@ -334,13 +308,8 @@ func TestSessionTuplesProof12KeyFillsWaitForMarks(t *testing.T) {
 		t.Fatalf("done with all fills complete and no marks=%t %v", done, err)
 	}
 	owed := RowSecurityOwedTables()
-	for _, table := range []string{"live_undelivered_marks_owed", "session_tuple_marks"} {
-		if !slices.Contains(owed, table) {
-			t.Fatalf("owed tables=%q, want %s among them", owed, table)
-		}
-	}
-	if !slices.IsSorted(owed) {
-		t.Fatalf("owed tables=%q, want sorted names", owed)
+	if !slices.Contains(owed, "session_tuple_marks") || !slices.IsSorted(owed) {
+		t.Fatalf("owed tables=%q, want sorted names including session_tuple_marks", owed)
 	}
 	for _, table := range owed {
 		t.Run(table, func(t *testing.T) {

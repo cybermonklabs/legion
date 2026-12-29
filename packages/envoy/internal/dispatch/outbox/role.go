@@ -97,8 +97,7 @@ const (
 	// heldStateUnresolved: the claim or the holder's session could not be read.
 	heldStateUnresolved = "unresolved"
 
-	heldControllerVacant     = "unclaimed-controller"
-	heldControllerIneligible = "ineligible-controller"
+	heldControllerVacant = "unclaimed-controller"
 )
 
 // roleResolution is one role's holder as a batch resolved it, and when: at is the publisher's
@@ -112,10 +111,7 @@ type roleResolution struct {
 	at         time.Time
 }
 
-var (
-	errControllerVacant     = errors.New("no live session holds the controller role")
-	errControllerIneligible = errors.New("the controller role's live holder may not read the project")
-)
+var errControllerVacant = errors.New("no live session holds the controller role")
 
 func eventRoleForward(eventType, role string, item contracts.Envelope, result roleResolution) *roleForward {
 	forward := forwardOf(role, item, result.resolution, result.err, result.at)
@@ -1075,10 +1071,6 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	}
 	leads, seq, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder))
 	if err != nil || !leads {
-		return err
-	}
-	allowed, err := recipientMayReceive(ctx, deps, item, handover.holder)
-	if err != nil || !allowed {
 		return err
 	}
 	stamped := keptAt.UnixMilli()

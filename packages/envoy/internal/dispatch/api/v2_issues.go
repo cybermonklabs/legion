@@ -97,7 +97,7 @@ var (
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
-		envoyUnreachableRefusal, sessionOutsideProjectRefusal,
+		envoyUnreachableRefusal,
 	}, more...)
 }
 

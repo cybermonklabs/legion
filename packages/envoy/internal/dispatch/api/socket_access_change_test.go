@@ -19,12 +19,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -38,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -142,9 +138,7 @@ func sharedViewAcrossAPrivateTurn(t *testing.T, kind string, noticeLost bool) {
 	seedPeople(t, database, "alice", "bob")
 	started := noonToday()
 	fake := clocktest.New(started)
-	server, uri := testnats.Start(t)
-	createPrivacyAnswerBucket(t, uri)
-	answer := privacyAnswerOn(t, server, fake)
+	answer := newPrivacyAnswer(t, fake)
 	writes, notices := &heldWrites{}, newNoticeHub(database)
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, notices: notices.hub, clock: fake, privacyAnswer: answer,
@@ -205,7 +199,7 @@ func sharedViewAcrossAPrivateTurn(t *testing.T, kind string, noticeLost bool) {
 	}
 	requireViewSubscribers(t, hub, view, "while everything is public", 3)
 
-	epoch, refresh := turnPrivateFromAnotherProcess(t, rig, fake, started, answer, privacyAnswerOn(t, server, fake), true, func() {
+	epoch, refresh := turnPrivateFromAnotherProcess(t, rig, fake, started, answer, true, func() {
 		writes.hold(t)
 		for _, page := range []*sharedViewPage{alice, bob} {
 			page.mark(t)
@@ -865,28 +859,7 @@ func (page *sharedViewPage) requireStays(t *testing.T) {
 
 func newPrivacyAnswer(t *testing.T, fake *clocktest.Fake) *privacyanswer.Guard {
 	t.Helper()
-	server, uri := testnats.Start(t)
-	createPrivacyAnswerBucket(t, uri)
-	return privacyAnswerOn(t, server, fake)
-}
-
-func createPrivacyAnswerBucket(t *testing.T, uri string) {
-	t.Helper()
-	conn := testnats.Connect(t, uri)
-	t.Cleanup(conn.Close)
-	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: natsgo.MemoryStorage})
-}
-
-func privacyAnswerOn(t *testing.T, server *testnats.Server, fake *clocktest.Fake) *privacyanswer.Guard {
-	t.Helper()
-	uri := server.URL()
-	client, err := envoybus.ConnectPrivacyAnswer("socket-access-test", []string{uri}, testnats.SeedOnly(""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { testwait.Returns(t, "the privacy-answer connection to close", client.Close) })
-	testwait.Eventually(t, "the privacy-answer connection to connect", client.Connected)
-	return &privacyanswer.Guard{Client: client, Clock: clocktest.TimeoutsAtGiveUp(t, fake)}
+	return &privacyanswer.Guard{Clock: clocktest.TimeoutsAtGiveUp(t, fake)}
 }
 
 func requireHeldOpen(t *testing.T, answer *privacyanswer.Guard, database *store.Store) {
@@ -914,35 +887,6 @@ func TestAnOpenSocketReadsNothingOfItsOwnWhileNothingIsPrivate(t *testing.T) {
 		t.Parallel()
 		testAnOpenLiveSocketReadsNoViewer(t, func(t *testing.T, fake *clocktest.Fake) (*privacyanswer.Guard, func(*store.Store) *store.Store) {
 			return newPrivacyAnswer(t, fake), keepStore
-		})
-	})
-	t.Run("live, before the hub has a bucket for the answer", func(t *testing.T) {
-		t.Parallel()
-		testAnOpenLiveSocketReadsNoViewer(t, func(t *testing.T, fake *clocktest.Fake) (*privacyanswer.Guard, func(*store.Store) *store.Store) {
-			server, _ := testnats.Start(t)
-			return privacyAnswerOn(t, server, fake), keepStore
-		})
-	})
-	t.Run("live, while the hub is away for longer than an answer is held", func(t *testing.T) {
-		t.Parallel()
-		testAnOpenLiveSocketReadsNoViewer(t, func(t *testing.T, fake *clocktest.Fake) (*privacyanswer.Guard, func(*store.Store) *store.Store) {
-			answer := newPrivacyAnswer(t, fake)
-			return answer, func(database *store.Store) *store.Store {
-				answer.Client.Close()
-				return database
-			}
-		})
-	})
-	t.Run("live, while the check of another server keeps its lock", func(t *testing.T) {
-		t.Parallel()
-		testAnOpenLiveSocketReadsNoViewer(t, func(t *testing.T, fake *clocktest.Fake) (*privacyanswer.Guard, func(*store.Store) *store.Store) {
-			server, uri := testnats.Start(t)
-			createPrivacyAnswerBucket(t, uri)
-			other := privacyAnswerOn(t, server, clocktest.New(fake.Now()))
-			return privacyAnswerOn(t, server, fake), func(database *store.Store) *store.Store {
-				holdPrivacyCheckUnderItsLock(t, other, database)
-				return database
-			}
 		})
 	})
 	t.Run("document", testAnOpenDocumentSocketReadsItsRoomAtTheOpenPace)
@@ -1207,40 +1151,7 @@ func testAnOpenDocumentSocketReadsItsRoomAtTheOpenPace(t *testing.T) {
 	}
 }
 
-func TestAnOpenSocketStaysWhileOnlyTheMessageServerAnswers(t *testing.T) {
-	t.Parallel()
-	testAnOpenLiveSocketReadsNoViewer(t, func(t *testing.T, fake *clocktest.Fake) (*privacyanswer.Guard, func(*store.Store) *store.Store) {
-		return newPrivacyAnswer(t, fake), func(database *store.Store) *store.Store {
-			pool := storetest.Traced(t, database.Pool, storetest.NewStatementGate(), nil)
-			pool.Close()
-			return &store.Store{Pool: pool}
-		}
-	})
-}
-
 func keepStore(database *store.Store) *store.Store { return database }
-
-// holdPrivacyCheckUnderItsLock leaves a check of guard in progress, with its lock, until the test ends.
-func holdPrivacyCheckUnderItsLock(t *testing.T, guard *privacyanswer.Guard, database *store.Store) {
-	t.Helper()
-	gate := storetest.NewStatementGate()
-	reached, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return strings.Contains(query.SQL, "pg_catalog.pg_locks")
-	}, func(context.Context, *pgx.Conn) {
-		close(reached)
-		<-release
-	})
-	held := tracePublicSocketStore(t, database, gate)
-	go func() { done <- guard.Check(context.WithoutCancel(t.Context()), held) }()
-	testcleanup.Add(t, func() {
-		close(release)
-		if err := testwait.Receive(t, "the other server's check to end", done); err != nil {
-			t.Errorf("the other server's check, whose answer a newer one has replaced: %v", err)
-		}
-	})
-	testwait.Receive(t, "the other server's check to hold its lock", reached)
-}
 
 // testAnOpenLiveSocketReadsNoViewer checks the answer at each tick, as Guard.Run does, for a minute. From the first tick
 // on, the checks read the store that lose answers.
