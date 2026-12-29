@@ -676,6 +676,7 @@ func TestTwoServersJudgeARouteAgainstTheOneStoredListenerAnswer(t *testing.T) {
 	if got := detailReach(t, handler, key); got != "live ses-sre" {
 		t.Fatalf("the first server reads %s, want live ses-sre", got)
 	}
+	testwait.Returns(t, "the storage of the listener's answer to end", served.readWorkers.Wait)
 	roster.end("ses-sre")
 	if got := detailReach(t, other, key); got != "live ses-sre" {
 		t.Fatalf("the second server reads %s inside the TTL of the answer the first stored, want live ses-sre", got)
@@ -704,6 +705,7 @@ func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 	if got := detailReach(t, handler, key); got != "unknown null" {
 		t.Fatalf("the first server reads %s with the listener down, want unknown null", got)
 	}
+	testwait.Returns(t, "the storage of the listener's failure to end", served.readWorkers.Wait)
 	roster.down.Store(false)
 	roster.set("ses-sre", "sre")
 	if got := detailReach(t, other, key); got != "unknown null" {
@@ -736,6 +738,7 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	key := routedIssueKey(t, handler, "role:sre")
 
 	requireReach(t, handler, key, "unknown", "", "refilling")
+	testwait.Returns(t, "the storage of the listener's refill to end", served.readWorkers.Wait)
 	requireReach(t, other, key, "unknown", "", "refilling")
 	requireEnvoyRefilling(t, dispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
 }

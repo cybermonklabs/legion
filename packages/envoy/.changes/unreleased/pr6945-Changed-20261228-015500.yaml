@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The server's database login needs PostgreSQL's `TEMP` right on its database, which it did not
+  need before. PostgreSQL gives it to every login by default, and the owner of a database has
+  it. Where an administrator took it away, run `GRANT TEMPORARY ON DATABASE <database> TO
+  <login>` before this release's migrations. Without it, once they are applied, PostgreSQL
+  refuses with SQLSTATE 42501 each comment, ask and other event of an agent session, each answer
+  to such an ask, each reply to a message, a person's read marks on an agent or on its replies
+  and "Clear now", and the close or reopening of an issue that holds a session's open ask.
+  Servers of the release before are refused as well, and going back to the older image does not
+  end that.
+time: 2026-12-28T01:55:00Z
+custom:
+  Issue: pr6945

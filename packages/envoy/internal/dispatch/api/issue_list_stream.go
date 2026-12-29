@@ -66,7 +66,8 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 	defer cancel()
 
 	if roster == nil {
-		current := s.routeRosterOrUnknown(ctx)
+		current, err := s.readRouteRoster(ctx)
+		current = routeRosterOrUnknown(ctx, current, err)
 		roster = &current
 	}
 	stream := &issueStream{

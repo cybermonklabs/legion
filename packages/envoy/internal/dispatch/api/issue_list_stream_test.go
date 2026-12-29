@@ -2791,7 +2791,7 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 			t.Fatalf("seed stale route_roster: %v", err)
 		}
 		served.rosters.mu.Lock()
-		served.rosters.builtSent = time.Time{}
+		served.rosters.built.sent = time.Time{}
 		served.rosters.mu.Unlock()
 	}
 
@@ -3105,6 +3105,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			roster.down.Store(row.listenerDown)
+			testwait.Returns(t, "the storage of the listener's answer to end", served.readWorkers.Wait)
 			served.rosters.ttl, served.rosters.silenceTTL = 0, 0
 
 			var wroteBeforeLastFetch atomic.Bool
@@ -3323,8 +3324,9 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			}
 			t.Run(sub, func(t *testing.T) {
 				roster.down.Store(tc.listenerDown)
+				testwait.Returns(t, "the storage of the listener's answer to end", served.readWorkers.Wait)
 				served.rosters.mu.Lock()
-				served.rosters.builtSent = time.Time{}
+				served.rosters.built.sent = time.Time{}
 				served.rosters.mu.Unlock()
 				if _, err := database.Pool.Exec(t.Context(), `delete from route_roster`); err != nil {
 					t.Fatalf("clear route_roster: %v", err)

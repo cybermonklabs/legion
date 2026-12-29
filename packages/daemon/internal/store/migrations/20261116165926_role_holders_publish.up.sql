@@ -20,8 +20,6 @@
 -- `delete from outbox where kind = 'role_holders_publish';`
 -- with the daemon stopped, before the earlier image is pinned. This is optional manual cleanup,
 -- not a required way back. It changes no check or version row.
--- docs/rollbacks/20261116165926_role_holders_publish.md gives the Dispatch-first and status-scope
--- requirements and the costs of the rollback.
 --
 -- It carries no way back: a rollback may leave the harmless publication rows in place.
 alter table outbox drop constraint if exists outbox_kind_check;

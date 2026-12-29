@@ -1267,7 +1267,7 @@ func scanIssueRouteCandidatesV2(ctx context.Context, q queryer, listQuery string
 
 func (s *server) readListingRoster(ctx context.Context, routeStatus string) (routeRoster, error) {
 	if routeStatus != "" && routeStatus != model.RouteUnknown {
-		return s.readRouteRoster(ctx)
+		return s.sendRouteRoster(ctx).finish(ctx, s, false)
 	}
 	return s.routeRosterOrUnknown(ctx), nil
 }

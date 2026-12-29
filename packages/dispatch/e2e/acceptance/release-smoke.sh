@@ -250,14 +250,14 @@ elif ! EXTRACT_TOOL=crane bash "$root/packages/envoy/scripts/extract-envoy-image
   stopped="the files of $image@${serve_digest:-$digest_wanted} could not be copied"
 else
   stack=(DISPATCH_E2E_SERVER_BIN="$work/image/envoy-dispatch" DISPATCH_E2E_WEB_DIST="$work/image/web"
-    DISPATCH_E2E_REAL_BROKER=0)
+    DISPATCH_E2E_REAL_BROKER=0 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_NO_TEST_HOOKS=1)
   if [[ -n $earlier ]]; then
-    stack+=(DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_BINARY_B="$earlier/envoy-dispatch")
+    stack+=(DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$earlier/envoy-dispatch")
     ((no_earlier_page)) || stack+=(DISPATCH_E2E_WEB_DIST_B="$earlier/web")
   fi
   (cd "$dispatch_dir" &&
     env -u PLAYWRIGHT_BASE_URL -u DISPATCH_E2E_REUSE_SERVERS -u DISPATCH_E2E_PROCESSES \
-      -u DISPATCH_E2E_EMBEDDER -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B "${stack[@]}" \
+      -u DISPATCH_E2E_SIGNIN -u DISPATCH_E2E_IDENTITY -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B "${stack[@]}" \
       bash e2e/acceptance/with-harness.sh bash "$self" --in-stack "$work") >&2
   [[ -s $work/a.json ]] || stopped="the stack did not come up, or ended before its readings"
 fi

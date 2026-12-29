@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  State reads can use the listener's answer while Dispatch stores it, without letting either agents list read rows or project visibility from an earlier answer.
+  A slow store keeps only the newest answer waiting behind it; agents-list readers wait for that answer or a newer one to be stored. A failed store refuses the v2 page, while v1 keeps its listener response after the attempted store.
+  Fetches ahead of expiry keep their send-based lifetime and never replace a valid answer with a failed refresh.
+time: 2026-12-29T14:30:00Z
+custom:
+  Issue: INFRA-7293

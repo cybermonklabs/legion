@@ -152,8 +152,8 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 			t.Fatalf("the window posted a success on %s (%s) while the read #401's link owes was held: a rank no read gave", posted.Head, posted.Title)
 		}
 	}
-	w.require(t, "the link, before the read that applies it: T keeps its verdict while only #401's facts are owed",
-		windowCreate(s, "failure", "Not judged: the Dispatch issue of #401"))
+	w.require(t, "the link, before the read that applies it: S and T keep their check runs while #401's facts are owed")
+	requireMissingFact(t, h, "the Dispatch issue of #401")
 
 	release()
 	testwait.Until(t, "#401's row naming "+low+" and its owed read ending", func() (string, bool) {
@@ -167,7 +167,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		return fmt.Sprintf("%s; link read owed: %t", got, owed), got == low+", read" && !owed
 	})
 	h.Pass()
-	w.require(t, "the read that applies the link", windowPatch(s, "Held by #402"), windowCreate(tt, "success", windowFree(402)))
+	w.require(t, "the read that applies the link", windowCreate(s, "failure", "Held by #402"), windowCreate(tt, "success", windowFree(402)))
 
 	reads := h.GitHub.PullReads()
 	if len(reads) != 1 || reads[0].Path != "/repos/"+mergewindowtest.Repo+"/pulls/401" || !h.GitHub.Minted(reads[0].Token) {
@@ -289,12 +289,20 @@ func (w *windowWrites) require(t *testing.T, step string, want ...string) {
 	}
 }
 
-func windowCreate(head, conclusion, title string) string {
-	return strings.Join([]string{http.MethodPost, head, conclusion, title}, " ")
+func requireMissingFact(t *testing.T, h *mergewindowtest.Harness, fact string) {
+	t.Helper()
+	var missing []string
+	if err := h.Store.Pool.QueryRow(t.Context(), `select array(select jsonb_object_keys(missing_facts->'since')) from merge_window_passes where repo = $1`,
+		mergewindowtest.Repo).Scan(&missing); err != nil {
+		t.Fatalf("read the facts the last pass lacked: %v", err)
+	}
+	if !slices.Contains(missing, fact) {
+		t.Fatalf("the last pass lacked %q, want %q among them", missing, fact)
+	}
 }
 
-func windowPatch(head, title string) string {
-	return strings.Join([]string{http.MethodPatch, head, "", title}, " ")
+func windowCreate(head, conclusion, title string) string {
+	return strings.Join([]string{http.MethodPost, head, conclusion, title}, " ")
 }
 
 func windowFree(n int) string {
