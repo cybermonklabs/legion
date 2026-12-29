@@ -1205,6 +1205,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
