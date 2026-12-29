@@ -348,10 +348,17 @@ func parentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) boo
 // row the issue does not link (review round 1, finding 4) and a result that names another repository
 // are not such a result.
 func linkedParentHeadRecorded(head delivery.AttributedHead, result displaymodel.CheckResult) bool {
+	return linkedParentRecordedAt(head, head.HeadSHA, result)
+}
+
+// linkedParentRecordedAt is linkedParentHeadRecorded at sha, a head of head's pull request: its
+// current head, or a former one the settler publishes (checkStatesPlacement.linkedParentFormerRecorded,
+// review of 49e9b5cf, finding 4).
+func linkedParentRecordedAt(head delivery.AttributedHead, sha string, result displaymodel.CheckResult) bool {
 	if head.LinkedRepo == "" || !strings.EqualFold(head.LinkedRepo, head.Repo) || strings.EqualFold(head.CommitRepo(), head.Repo) {
 		return false
 	}
-	return head.HeadSHA == result.CommitSHA && result.CommitRepo != nil && strings.EqualFold(*result.CommitRepo, head.Repo) &&
+	return sha == result.CommitSHA && result.CommitRepo != nil && strings.EqualFold(*result.CommitRepo, head.Repo) &&
 		!result.CIAbsent && !strings.HasPrefix(result.ID, ciResultIDPrefix)
 }
 
