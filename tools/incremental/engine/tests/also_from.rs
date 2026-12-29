@@ -84,6 +84,32 @@ fn what_was_withdrawn_in_the_other_store_does_not_serve() {
 }
 
 #[test]
+fn another_store_that_is_not_there_yet_has_no_result_and_is_not_made() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out", "1");
+        with_path(done(name, Vec::new()), "text", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    assert!(matches!(apart(&scratch, &mut plugin, true), End::Ran(..)));
+    assert!(!scratch.store_dir().exists());
+    assert_eq!(apart(&scratch, &mut plugin, true), KEPT, "its own result serves");
+}
+
+#[test]
+fn nothing_of_another_store_serves_while_its_withdrawals_are_not_there() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out", "1");
+        with_path(done(name, Vec::new()), "text", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    fs::remove_dir_all(scratch.store_dir().join("withdrawals")).unwrap();
+    assert!(matches!(apart(&scratch, &mut plugin, true), End::Ran(..)));
+}
+
+#[test]
 fn a_store_of_its_own_alone_has_no_result() {
     let scratch = Scratch::new();
     let run = |name: &str| {

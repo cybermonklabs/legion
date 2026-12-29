@@ -211,9 +211,24 @@ impl Store {
         Ok(store)
     }
 
+    /// Opens the store to read it alone, where there is one: none is made.
+    pub fn open_there(dir: &Path) -> Result<Option<Self>> {
+        if Self::is_whole(dir)? { Self::open(dir).map(Some) } else { Ok(None) }
+    }
+
+    /// Whether a store is there with its records and its withdrawals: [`Store::open`] makes those last.
+    fn is_whole(dir: &Path) -> Result<bool> {
+        let withdrawals = dir.join("withdrawals");
+        Ok(withdrawals.try_exists().on(withdrawals.display())? && dir.join("records").is_dir())
+    }
+
     /// Lets the results of another store serve here too, as those of another machine or of a run that writes apart. That
-    /// store is only read: what is written goes here. What was withdrawn there until now does not serve.
+    /// store is only read: what is written goes here. What was withdrawn there until now does not serve, and nothing does
+    /// where that can't be told: the store is not there, or not all of it is.
     pub fn also_from(&mut self, dir: &Path) -> Result<()> {
+        if !Self::is_whole(dir)? {
+            return Ok(());
+        }
         let mut withdrawn = Rc::default();
         Withdrawn::read(&mut withdrawn, dir)?;
         for (_, records) in self.read_all(dir)? {

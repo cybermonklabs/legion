@@ -577,7 +577,9 @@ fn noted(
     units: Vec<String>,
 ) -> PyResult<HashMap<String, String>> {
     let found = py.detach(|| {
-        let store = Store::open(&store)?;
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
         let of = |unit: &String| {
             let record = store.records(unit).first()?;
             let mut notes = record.notes.iter().flat_map(|list| list.iter());
@@ -594,12 +596,39 @@ fn noted(
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// What the newest record of each of these units asked of the world, as a list in JSON of its questions without their answers.
+/// Those of the host's own are left out, and so is a unit without a record.
+#[pyfunction]
+fn asked(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            let notes = record.notes.iter().flat_map(|list| list.iter());
+            let questions = notes.map(|note| store.facts.question(*note));
+            let questions: Vec<&Question> = questions
+                .filter(|question| !matches!(question, Question::Own(..)))
+                .collect();
+            serde_json::to_string(&questions).ok()
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
 /// When the user gave the result of each of these units, in milliseconds since 1970, where its newest record is of no run
 /// (`"observed_by": "user"`). Each other unit is left out.
 #[pyfunction]
 fn given_by_hand(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, u64>> {
     let found = py.detach(|| {
-        let store = Store::open(&store)?;
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
         let of = |unit: &String| {
             let record = store.records(unit).first()?;
             (record.observed_by == Some(Observer::User)).then_some(record.at_ms)
@@ -622,7 +651,10 @@ fn outputs_in_place(
     units: Vec<String>,
 ) -> PyResult<HashMap<String, bool>> {
     let found = py.detach(|| {
-        let (store, world) = (Store::open(&store)?, World::new(root));
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let world = World::new(root);
         let of = |unit: &String| {
             let record = store.records(unit).first()?;
             let has = |kept: &Kept| match kept {
@@ -806,6 +838,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(noted, module)?)?;
+    module.add_function(wrap_pyfunction!(asked, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;

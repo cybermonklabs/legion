@@ -28,7 +28,8 @@ def notes(lines: Iterable[str | None], *, lost: int = 0) -> bytes:
 
 @pytest.fixture
 def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
-    monkeypatch.setattr(_stage, "_places", _places.places(str(tmp_path), [str(tmp_path / ".host")]))
+    known = _places.places(str(tmp_path), [str(tmp_path / ".host")])
+    monkeypatch.setattr(_stage, "_places", known, raising=False)  # which no stage has set yet
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
     monkeypatch.setattr(_stage, "_files", frozenset())
     monkeypatch.setattr(_stage, "_dirs", frozenset())
@@ -94,6 +95,34 @@ def test_a_file_that_a_program_made_and_then_read_is_left(root: pathlib.Path) ->
     assert record(root, "w~/held", "r~/held")["left"] == ["held"]
     assert record(root, "r~/held", "w~/held")["left"] == ["held"]
     assert record(root, "w~/held", "r~/held")["files"] == []
+
+
+def test_a_directory_whose_names_a_program_noted_is_as_the_stage_saw_it(
+    root: pathlib.Path,
+) -> None:
+    """It lists the directory before its last new name, and one of its names comes and goes."""
+    (root / "there").mkdir()
+    for name in ("a", "own", "last"):
+        (root / "there" / name).write_text("x")
+    lines = ["n~/there\0fa\0", "w~/there/tmp", "w~/there/own", "d~/there", "s~/there/no"]
+    found = record(root, *lines, "w~/there/last")
+    assert found["dirs"] == ["there"]
+    assert found["made_in"] == {"there": ["last", "own"]}
+    assert found["as_of"].keys() == {"there", "there/no"}
+
+
+@pytest.mark.parametrize("names", ["", "fa\0fb\0", "da\0", None])
+def test_a_directory_whose_names_somebody_else_changed_is_not(
+    names: str | None, root: pathlib.Path
+) -> None:
+    """One came, one went, one is another kind now, or nobody knows."""
+    (root / "there").mkdir()
+    for name in ("a", "own"):
+        (root / "there" / name).write_text("x")
+    noted = [] if names is None else [f"n~/there\0{names}"]
+    found = record(root, *noted, "w~/there/own", "d~/there")
+    assert found["dirs"] == ["there"]
+    assert found["as_of"] == {}
 
 
 def test_what_is_installed_and_what_the_host_keeps_does_not_count(root: pathlib.Path) -> None:
