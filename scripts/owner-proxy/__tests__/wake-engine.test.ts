@@ -262,6 +262,29 @@ describe("one owner-proxy wake", () => {
     ]);
   });
 
+  test("a late verdict for an old revision does not requeue the judged current revision", async () => {
+    const current = { ...first, revision: 2 };
+    const records: WakeEntry[] = [
+      ...fakeRecords,
+      { ...first, type: "found", kind: "questions", id: "found-old", at },
+      { ...first, type: "judging", kind: "questions", id: "judging-old", at },
+      { ...current, type: "found", kind: "questions", id: "found-current", at },
+      { ...current, type: "verdict", kind: "questions", id: "verdict-current", at },
+      {
+        ...first,
+        type: "verdict",
+        kind: "questions",
+        id: "verdict-old",
+        at: new Date(Date.parse(at) + 1).toISOString(),
+      },
+    ];
+    const run = fixture({ records, waiting: [{ ok: true, count: 1, items: [current] }] });
+    expect((await run.execute()).work).toEqual([]);
+    expect(
+      run.records.filter(({ type }) => type === "found").map(({ revision }) => revision)
+    ).toEqual([1, 2]);
+  });
+
   test("leaves durable administrative questions with the owner while judging other questions", async () => {
     const run = fixture({
       records: [

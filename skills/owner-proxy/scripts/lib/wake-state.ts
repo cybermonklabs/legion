@@ -133,9 +133,22 @@ export class WakeState {
     if (typeof entry.item !== "string") return;
     const key = itemKey(entry.kind, entry.item);
     if (entry.type === "found") this.found.set(key, entry);
-    if (ITEM_STATES.has(entry.type) || (entry.type === "handled" && entry.state === "closed")) {
-      this.latest.set(key, entry);
-    }
+    if (!ITEM_STATES.has(entry.type) && !(entry.type === "handled" && entry.state === "closed"))
+      return;
+    const found = this.found.get(key);
+    if (
+      entry.type !== "handled" &&
+      entry.type !== "owner_answer" &&
+      found?.revision !== undefined &&
+      entry.revision !== undefined &&
+      (stableRevision(found.revision as JsonValue) !==
+        stableRevision(entry.revision as JsonValue) ||
+        (typeof found.project === "string" &&
+          typeof entry.project === "string" &&
+          found.project !== entry.project))
+    )
+      return;
+    this.latest.set(key, entry);
   }
 
   async append(fields: WakeFields): Promise<WakeEntry> {
