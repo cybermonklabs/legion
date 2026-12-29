@@ -580,6 +580,7 @@ function RecordAskHeader({
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
         <span
+          // biome-ignore lint/plugin/literal-style: the state label keeps main's 6 px; this line only gained the framed card's rule
           className={`min-w-0 [&>[data-ask-state-label]]:mr-1.5 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
           {...firstScreen}
         >

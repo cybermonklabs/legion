@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { TextRewrite } from "../../api/types";
@@ -37,7 +38,7 @@ const REWRITTEN = "Rewritten";
 const ORIGINAL = "Original";
 const TRY_AGAIN = "Try again (r)";
 const CHANGE_INSTRUCTIONS = "Change the instructions (Shift+R)";
-const REASON_PANEL = "w-64 p-3";
+const REASON_PANEL = "w-72 p-3";
 
 const ON_PAGE = {
   failed: `${pageHairBorder} ${pagePaperBg} ${pageFailedText} hover:border-page-failed`,
@@ -49,17 +50,19 @@ const ON_PAGE = {
 
 function ReasonBadge({
   action,
+  children,
   look,
   mark,
   reason,
-  tip,
+  tipProps,
   words,
 }: {
   action: { onPress: () => void; pressed?: boolean; words: string } | undefined;
+  children: ReactNode;
   look: string;
   mark: string;
   reason: string;
-  tip: { description: ReactNode; props: { "aria-describedby"?: string; title?: string } };
+  tipProps: { "aria-describedby"?: string; title?: string };
   words: string;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -71,8 +74,9 @@ function ReasonBadge({
   };
   return (
     <>
+      {/* biome-ignore lint/plugin/native-control: the rewrite badge's own pill, drawn as the badge's other presses are; the shared Button has no pill look */}
       <button
-        {...tip.props}
+        {...tipProps}
         aria-expanded={open}
         aria-haspopup="dialog"
         className={HIT}
@@ -83,7 +87,7 @@ function ReasonBadge({
       >
         <span className={`${PILL} ${groupFocusVisibleRing} ${look}`}>{words}</span>
       </button>
-      {tip.description}
+      {children}
       <PanelPopover
         anchorRef={trigger}
         className={REASON_PANEL}
@@ -98,15 +102,16 @@ function ReasonBadge({
           {reason}
         </p>
         {action === undefined ? null : (
-          <button
-            {...heldPress(false, act(action.onPress))}
-            aria-pressed={action.pressed}
-            className={`mt-2 w-full justify-start text-left ${tooltips ? dsGhostControl : dsPageGhostControl} ${tooltips ? textPrimaryOnSurface : pageInkText}`}
-            data-ask-rewrite-act=""
-            type="button"
-          >
-            {action.words}
-          </button>
+          <div className="mt-2 -ml-3 flex">
+            <Button
+              aria-pressed={action.pressed}
+              data-ask-rewrite-act=""
+              onClick={act(action.onPress)}
+              variant="ghost"
+            >
+              {action.words}
+            </Button>
+          </div>
         )}
       </PanelPopover>
     </>
@@ -169,9 +174,11 @@ export function RewriteBadge({
           look={look}
           mark="failed"
           reason={rewrite.reason}
-          tip={tip}
+          tipProps={tip.props}
           words={FAILED}
-        />
+        >
+          {tip.description}
+        </ReasonBadge>
       );
     }
     return (
@@ -209,9 +216,11 @@ export function RewriteBadge({
         look={tone}
         mark={showingOriginal ? "original" : "rewritten"}
         reason={reason}
-        tip={tip}
+        tipProps={tip.props}
         words={showingOriginal ? ORIGINAL : REWRITTEN}
-      />
+      >
+        {tip.description}
+      </ReasonBadge>
     );
   }
   return (

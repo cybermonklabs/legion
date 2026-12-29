@@ -176,10 +176,10 @@ export function PhoneReadingView({
   );
   return (
     <div
-      // biome-ignore lint/plugin/literal-style: cancels main's 20 px phone page gutter (app.tsx px-5) so the reading strip spans the screen
       className={
         strip
-          ? "relative -mx-5 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
+          ? // biome-ignore lint/plugin/literal-style: cancels main's 20 px phone page gutter (app.tsx px-5) so the reading strip spans the screen
+            "relative -mx-5 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
           : "contents"
       }
       data-inbox-reading-row={strip ? id : undefined}

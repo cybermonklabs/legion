@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   memo,
@@ -14,7 +15,6 @@ import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-ver
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, AskApproval, InboxRow } from "../../api/types";
-import { dsGhostControl } from "../../components/design-controls";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnSurface } from "../../theme/shell-classes";
@@ -248,9 +248,9 @@ function MarkingLine({
               : `${counted}, which ${agentText.label(approved.by)} approved`
           }`}
       {onNextChange === undefined ? null : (
-        <button className={dsGhostControl} onClick={onNextChange} type="button">
+        <Button onClick={onNextChange} variant="ghost">
           Next change
-        </button>
+        </Button>
       )}
     </p>
   );

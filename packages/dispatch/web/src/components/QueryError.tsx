@@ -51,6 +51,7 @@ export function QueryError({
       {onRetry === undefined && children === undefined ? null : (
         <span className="flex shrink-0 items-center gap-3">
           {onRetry === undefined ? null : (
+            // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
             <button
               className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
               {...heldPress(retrying, () => {
