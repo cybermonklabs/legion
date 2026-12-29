@@ -23,15 +23,15 @@ const (
 )
 
 type state struct {
-	V            int              `json:"v"`
-	Run          string           `json:"run,omitempty"`
-	Conversation Conversation     `json:"conversation,omitzero"`
-	Launch       Launch           `json:"launch,omitzero"`
-	Open         *Turn            `json:"open,omitempty"`
-	Ended        uint64           `json:"ended,omitempty"`
-	Ends         []End            `json:"ends,omitempty"`
-	Retry        Retry            `json:"retry,omitzero"`
-	Messages     map[string]entry `json:"messages,omitempty"`
+	V            int               `json:"v"`
+	Run          string            `json:"run,omitempty"`
+	Conversation Conversation      `json:"conversation,omitzero"`
+	Launch       Launch            `json:"launch,omitzero"`
+	Open         *Turn             `json:"open,omitempty"`
+	Ended        map[string]uint64 `json:"ended,omitempty"`
+	Ends         []End             `json:"ends,omitempty"`
+	Retry        Retry             `json:"retry,omitzero"`
+	Messages     map[string]entry  `json:"messages,omitempty"`
 }
 
 type entry struct {
@@ -58,6 +58,9 @@ func decode(data []byte) (state, error) {
 	}
 	if s.V != version {
 		return state{}, fmt.Errorf("its version is %d, and this build reads version %d", s.V, version)
+	}
+	if s.Ended == nil {
+		s.Ended = map[string]uint64{}
 	}
 	if s.Messages == nil {
 		s.Messages = map[string]entry{}
