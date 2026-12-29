@@ -96,8 +96,8 @@ def require_equal(name, expected, actual):
         raise ValueError(f"{name}: missing={sorted(missing)}, unexpected={sorted(extra)}")
 
 
-def declaration_edges(edges, bases, dependency):
-    allowed = {base + suffix for base in bases for suffix in SUFFIXES}
+def declaration_edges(edges, bases, dependency, suffixes=SUFFIXES):
+    allowed = {base + suffix for base in bases for suffix in suffixes}
     unknown = set()
     for owner, child in edges:
         candidates = [base for base in DECLARATIONS if owner == base or owner.startswith(base + "_")]
@@ -198,8 +198,13 @@ def main():
             raise ValueError("listener direct-embed checker accepted its omitted declaration")
         print("listener_test.embed -> listener_lib: direct declaration omission rejected despite helper paths")
         controls += 1
-        omission("outbox.srcs -> batch.go", declaration_edges(edges, [OUTBOX + "outbox"], INPUTS["batch_source"]),
-                 [("batch_source", True, COMPILED)])
+        batch_edges = declaration_edges(edges, [OUTBOX + "outbox"], INPUTS["batch_source"],
+                                        suffixes=("", "_control_sources"))
+        require_equal("outbox.srcs -> batch.go declaration edges", {
+            (OUTBOX + "outbox", INPUTS["batch_source"]),
+            (OUTBOX + "outbox_control_sources", INPUTS["batch_source"]),
+        }, batch_edges)
+        omission("outbox.srcs -> batch.go", batch_edges, [("batch_source", True, COMPILED)])
         direct = (LISTENER + "listener_test_inner", INPUTS["outbox_library"])
         if missing_direct(edges, direct):
             raise ValueError("listener_test.deps must directly name :outbox; telemetrytest's path is insufficient")
