@@ -18,4 +18,5 @@ bazel test //packages/envoy/cmd/dispatch:dispatch_openapi_document_test \
 ```
 
 Use a base that predates the delivery-accept expiry change.
+Run that comparison from a checkout without migration `20261228100954_drop_finished_fill_tables`: such a base reads tables that the migration drops.
 The `without-hooks/base-index` check replaces only that wording in the base response and compares every other byte with the live index.
