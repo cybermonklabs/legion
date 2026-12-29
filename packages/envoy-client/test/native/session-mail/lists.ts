@@ -21,6 +21,14 @@ interface Topics {
   wait: number;
 }
 
+type Decision =
+  | {
+      readonly answer: SessionListResult | SessionCallRefusal;
+      readonly topics?: undefined;
+      readonly isGapDue?: undefined;
+    }
+  | { readonly topics: Topics; readonly isGapDue: boolean; readonly answer?: undefined };
+
 export class Lists {
   constructor(readonly ledger: Ledger) {}
 
@@ -112,33 +120,45 @@ export class Lists {
     return result;
   }
 
-  change(
-    session: string,
-    change: SessionListChange,
-    context: string,
-    scope: CanonicalScope
-  ): SessionListResult | SessionCallRefusal {
+  /** @internal The answer where nothing is written, or what the list would hold. */
+  #decide(session: string, change: SessionListChange, view: ServiceView): Decision {
     if (
       !change.whole &&
       [change.add, change.remove, change.saved].some(
         (names) => bytes.encode(JSON.stringify(names)).length > 64_000
       )
     )
-      return { code: "list_too_large" };
-    const view = this.ledger.view(session);
+      return { answer: { code: "list_too_large" } };
     const { current } = view;
     const basis = listBasis(view, change);
-    if (basis.isNone && !change.whole) return { status: "no_list" };
-    if (view.isLacking) return TRY_AGAIN;
+    if (basis.isNone && !change.whole) return { answer: { status: "no_list" } };
+    if (view.isLacking) return { answer: TRY_AGAIN };
     if (
       !basis.isNone &&
       current !== undefined &&
       (change.whole || change.base?.list_seq !== current.list.list_seq)
     )
-      return { status: "changed", list: current.list, context_id: current.context };
-    const result = this.#topics(session, change, view, basis);
-    if ("code" in result) return result;
-    if ((basis.isGapDue || result.gaps.length > 0) && !view.canNote) return TRY_AGAIN;
+      return { answer: { status: "changed", list: current.list, context_id: current.context } };
+    const topics = this.#topics(session, change, view, basis);
+    return "code" in topics ? { answer: topics } : { topics, isGapDue: basis.isGapDue };
+  }
+
+  needsGap(session: string, change: SessionListChange, view: ServiceView): boolean {
+    const { topics, isGapDue } = this.#decide(session, change, view);
+    return isGapDue === true || (topics?.gaps.length ?? 0) > 0;
+  }
+
+  change(
+    session: string,
+    change: SessionListChange,
+    context: string,
+    scope: CanonicalScope
+  ): SessionListResult | SessionCallRefusal {
+    const view = this.ledger.view(session);
+    const { current } = view;
+    const { answer, topics: result, isGapDue } = this.#decide(session, change, view);
+    if (result === undefined) return answer;
+    if ((isGapDue || result.gaps.length > 0) && !view.canNote) return TRY_AGAIN;
     const written = this.ledger.write(
       session,
       {
@@ -155,7 +175,7 @@ export class Lists {
     );
     if (written === undefined) return TRY_AGAIN;
     const waited = result.gaps.map((since) => ({ since }));
-    if (basis.isGapDue) this.ledger.noteLostList(session, waited);
+    if (isGapDue) this.ledger.noteLostList(session, waited);
     else this.ledger.noteFound(session, waited);
     const record = this.ledger.record(session);
     record.context = context;
@@ -179,10 +199,10 @@ export class Lists {
     };
   }
 
-  /** @internal False where the service has to try again. While the log is short a closed topic stays, and nothing waits. */
+  /** @internal False where the service has to try again. While the log takes no list a closed topic stays, and nothing waits. */
   takeOff(session: string): boolean {
-    const { current: entry, isLogShort } = this.ledger.view(session);
-    if (entry === undefined || entry.ended || isLogShort) return true;
+    const { current: entry, isLogClosed } = this.ledger.view(session);
+    if (entry === undefined || entry.ended || isLogClosed) return true;
     const taken_off = new Map(entry.list.taken_off);
     const topics = entry.list.topics.filter((topic) => {
       const rule = this.ledger.state.topicRules.get(topic);

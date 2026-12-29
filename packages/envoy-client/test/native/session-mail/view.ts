@@ -34,8 +34,8 @@ export interface ServiceView extends Recovery {
   /** @internal The highest number in the log that is known for this session: a list goes in only above it. One that fan-out's row
    * or a base names above the standing list is in `wanted`. */
   readonly floor: bigint;
-  /** @internal The log has not reached `floor`, so nothing goes in yet. */
-  readonly isLogShort: boolean;
+  /** @internal No list goes in yet: the log has not reached `floor`, or fan-out has no place in it. */
+  readonly isLogClosed: boolean;
   readonly wanted: SessionRecord["whole_wanted"];
   /** @internal The list in force has to go into the log again, and until it has, nobody decides by it. The log's new identity
    * shows that, or fan-out's row, which names another one although fan-out has passed this one, or a refused write. */
@@ -66,7 +66,7 @@ function highest(...numbers: readonly bigint[]): bigint {
   return numbers.reduce((high, number) => (number > high ? number : high), 0n);
 }
 
-function isSameEntry(a: StoredList | undefined, b: StoredList | undefined): boolean {
+export function isSameEntry(a: StoredList | undefined, b: StoredList | undefined): boolean {
   return (
     a?.write_id === b?.write_id && a?.list.log_id === b?.list.log_id && a?.log_seq === b?.log_seq
   );
@@ -101,18 +101,18 @@ export function listInForce({ log, records }: ServiceState, session: string, now
   };
 }
 
-/** @internal The highest number that is lost in both stores: fan-out's row or the call's base names it above what stands. */
+/** @internal The number that fan-out's row or the call's `base` names above the newest list, so both stores have lost it. An older
+ * entry can still stand in the log at the row's number: that one is no loss. */
 function lostNumber(
   log_id: string,
-  [current, logged]: readonly [StoredList | undefined, StoredList | undefined],
-  row: StoredList | undefined,
+  { current, logged, row }: Readonly<Record<"current" | "logged" | "row", StoredList | undefined>>,
   base: ListNumber | undefined
 ): { readonly byRow: bigint; readonly byBase: bigint } {
   const place = placeIn(log_id, row);
   const name = nameIn(log_id, base);
   return {
     byRow: place > highest(placeIn(log_id, current), placeIn(log_id, logged)) ? place : 0n,
-    byBase: name > highest(nameIn(log_id, current?.list), nameIn(log_id, logged?.list)) ? name : 0n,
+    byBase: name > nameIn(log_id, current?.list) ? name : 0n,
   };
 }
 
@@ -138,16 +138,17 @@ export function serviceView(
   )
     wanted = { ...wanted, log_id: log.id, every: true, since: wanted?.since ?? now };
   const logged = log.lists.get(session);
-  const { byRow, byBase } = lostNumber(log.id, [current, logged], row, base);
+  const { byRow, byBase } = lostNumber(log.id, { current, logged, row }, base);
   const isNamedLost = highest(byRow, byBase) > (wanted?.above ?? 0n);
   if (isNamedLost)
     wanted = { ...wanted, log_id: log.id, above: highest(byRow, byBase), since: now };
-  const passed = fanout.place.log_id === log.id ? fanout.place.log_seq : 0n;
+  const isPlaced = fanout.place.log_id === log.id;
+  const passed = isPlaced ? fanout.place.log_seq : 0n;
   const above = wanted?.above ?? 0n;
   const floor = highest(passed, placeIn(log.id, records.lists.get(session)), above);
-  const isLogShort = log.last < floor;
+  const isLogClosed = !isPlaced || log.last < floor;
   const isRenewalDue =
-    !isLogShort &&
+    !isLogClosed &&
     above > highest(placeIn(log.id, current), placeIn(log.id, logged)) &&
     now - (wanted?.since ?? now) >= WHOLE_WAIT_MS;
   const isTold = current !== undefined && record.told_list === current.write_id;
@@ -156,7 +157,7 @@ export function serviceView(
     current?.list.log_id === log.id &&
     passed >= current.log_seq &&
     !isSameEntry(row, current);
-  const isRefused = isRenewalDue || (!isLogShort && now - (current?.writtenAt ?? now) >= RENEW_MS);
+  const isRefused = isRenewalDue || (!isLogClosed && now - (current?.writtenAt ?? now) >= RENEW_MS);
   const isLacking =
     current !== undefined &&
     (isPassedOver ||
@@ -169,7 +170,7 @@ export function serviceView(
     current,
     isOutOfPlace,
     floor,
-    isLogShort,
+    isLogClosed,
     wanted,
     isLacking,
     isRenewalDue,

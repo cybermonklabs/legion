@@ -12,12 +12,27 @@ import type { Ledger } from "./ledger";
 import { growLog } from "./log";
 import type { StoredMessage } from "./mailbox";
 import { RETAIN_MS } from "./recovery-view";
-import type { Delivery, Entry, Message, StoredList } from "./types";
+import type { Delivery, Entry, FanoutRow, Message, StoredList } from "./types";
+import { isSameEntry } from "./view";
 
 const bytes = new TextEncoder();
 
+/** @internal The row after fan-out has read `entry`. A list that rests on another one than the row names shows a loss. */
+function nextRow(row: FanoutRow | undefined, entry: StoredList, now: number): FanoutRow {
+  const isBroken =
+    row !== undefined &&
+    now - row.writtenAt < RETAIN_MS &&
+    row.write_id !== entry.write_id &&
+    row.write_id !== entry.write_before;
+  return { ...structuredClone(entry), isGapDue: isBroken || row?.isGapDue === true };
+}
+
+/** @internal Fan-out alone writes its own store and the mailboxes, and `send` takes each entry there to the live readers. */
 export class Fanout {
-  constructor(readonly ledger: Ledger) {}
+  constructor(
+    readonly ledger: Ledger,
+    readonly send: (session: string, entry: Entry) => void
+  ) {}
 
   store(session: string, input: StoredMessage): Entry | undefined {
     const { state, clock } = this.ledger;
@@ -34,9 +49,8 @@ export class Fanout {
         input.origin_subject ?? `notifications.dispatch.${input.project ?? "ACME"}-1.changed`,
       publisher: input.publisher ?? "dispatch",
     };
-    state.log.messages.set(message.id, message);
     state.log.entries.push({ kind: "message", session, message });
-    this.ledger.readLog();
+    this.read();
     return this.#copyOf(session, message.id);
   }
 
@@ -46,15 +60,45 @@ export class Fanout {
       .find((entry) => entry.type === "copy" && entry.message.id === id);
   }
 
-  /** @internal A message that the mailbox holds already is not copied again. */
-  read(session: string, message: Message): Entry | undefined {
-    return this.#copyOf(session, message.id) === undefined
-      ? this.copy(session, message)
-      : undefined;
+  /** @internal Reads the log from fan-out's place to the end: a list goes into the session's row, and a message is copied by the
+   * list that stands there, unless the mailbox holds it already. A log that was set back under its own identity is read again only
+   * above the place, so fan-out goes on by a list that the log has lost until a later one comes. In a log of a new identity it
+   * takes each session's list wherever it stands, and copies only what came after the restore. */
+  read(): void {
+    const { log, fanout, settings } = this.ledger.state;
+    if (settings.isFanoutHeld) return;
+    const now = this.ledger.clock.now();
+    const isNew = fanout.place.log_id !== log.id;
+    const from = isNew ? (log.recovery?.through ?? 0n) : fanout.place.log_seq;
+    for (const read of log.entries) {
+      const row = fanout.rows.get(read.session);
+      if (read.kind === "list" && row !== undefined && isSameEntry(row, read.entry))
+        row.writtenAt = read.entry.writtenAt;
+    }
+    for (const read of log.entries) {
+      const row = fanout.rows.get(read.session);
+      if (read.kind === "message") {
+        const { message } = read;
+        if (message.log_seq > from && this.#copyOf(read.session, message.id) === undefined)
+          this.copy(read.session, message);
+      } else if (isNew)
+        fanout.rows.set(read.session, { ...structuredClone(read.entry), isGapDue: false });
+      else if (read.entry.log_seq > from)
+        fanout.rows.set(read.session, nextRow(row, read.entry, now));
+    }
+    if (isNew || log.last > from) fanout.place = { log_id: log.id, log_seq: log.last };
+  }
+
+  copyAgain(session: string, id: string): Entry | undefined {
+    const read = this.ledger.state.log.entries.find(
+      (entry) => entry.kind === "message" && entry.message.id === id
+    );
+    if (read?.kind !== "message") throw new Error("no message in the log");
+    return this.copy(session, read.message);
   }
 
   /** @internal The list by which fan-out copies: the last one that it has read. */
-  #list(session: string): StoredList | undefined {
+  #list(session: string): FanoutRow | undefined {
     const { fanout, settings } = this.ledger.state;
     if (settings.isFanoutHeld) throw new Error("fan-out is held back");
     const row = fanout.rows.get(session);
@@ -63,17 +107,26 @@ export class Fanout {
       : undefined;
   }
 
+  #append(session: string, entry: Entry): Entry {
+    this.ledger.entries(session).push(entry);
+    this.send(session, entry);
+    return entry;
+  }
+
   copy(session: string, message: Message): Entry | undefined {
-    const current = this.#list(session);
-    if (current === undefined) return undefined;
-    const own = this.ledger.entries(session);
+    const row = this.#list(session);
+    if (row === undefined) return undefined;
+    if (row.isGapDue) {
+      row.isGapDue = false;
+      this.gap(session);
+    }
     const name = {
       session,
       seq: ++this.ledger.state.mailboxes.last,
-      before: own.at(-1)?.seq ?? 0n,
+      before: this.ledger.entries(session).at(-1)?.seq ?? 0n,
       log_id: message.log_id,
       log_seq: message.log_seq,
-      list_seq: current.list.list_seq,
+      list_seq: row.list.list_seq,
       message_id: message.id,
     };
     let copy: SessionMailCopy;
@@ -95,39 +148,34 @@ export class Fanout {
     else if (message.kind === "message" || message.kind === "too_large")
       copy = { ...name, ...contentOf(message), kind: message.kind, handled_elsewhere: "no" };
     else copy = { ...name, kind: "newer_format", word: message.kind };
-    const stored: Entry = {
+    return this.#append(session, {
       type: "copy",
       seq: copy.seq,
       log_id: copy.log_id,
       log_seq: copy.log_seq,
       copy,
       message,
-      context: current.context,
+      context: row.context,
       storedAt: this.ledger.clock.now(),
       lost: false,
-    };
-    own.push(stored);
-    return stored;
+    });
   }
 
   gap(session: string, last_lost_log_seq?: bigint): Entry {
     const { state, clock } = this.ledger;
-    const current = this.#list(session);
-    if (current === undefined) throw new Error("a gap entry needs a list");
-    const own = this.ledger.entries(session);
-    const before = own.at(-1);
-    const entry: Entry = {
+    const row = this.#list(session);
+    if (row === undefined) throw new Error("a gap entry needs a list");
+    const before = this.ledger.entries(session).at(-1);
+    return this.#append(session, {
       type: "gap",
       seq: ++state.mailboxes.last,
       before: before?.seq ?? 0n,
       log_id: last_lost_log_seq === undefined ? (before?.log_id ?? state.log.id) : state.log.id,
       log_seq: last_lost_log_seq ?? before?.log_seq ?? 0n,
-      context: current.context,
-      list_seq: current.list.list_seq,
+      context: row.context,
+      list_seq: row.list.list_seq,
       first_at: clock.now(),
-    };
-    own.push(entry);
-    return entry;
+    });
   }
 
   #wire(session: string, entry: Entry): { headers: NativeHeaders; body: string } {
