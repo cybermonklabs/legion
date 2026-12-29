@@ -364,6 +364,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			rig.awaitStartJudged(t)
 			standIn.reply(opened, bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, rig.sessionID, old)
+			rig.awaitAnswersJudged(t)
 			answered, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 			frames := standIn.receive(t, 2)
 			if frames[0].seq != answered || frames[1].seq != waits {
@@ -622,10 +623,12 @@ func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 			began := rig.now()
 			back := expiryReturn{confirms: true}
 			var standIn *sessionStandIn
-			hoursPass := func(hours int) {
+			hoursPass := func(steps ...int) {
 				t.Helper()
-				for range hours {
-					rig.hourPasses(t)
+				for _, hours := range steps {
+					for range hours {
+						rig.hourPasses(t)
+					}
 					if relayed {
 						rig.awaitLook(t)
 					}
@@ -647,7 +650,7 @@ func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 				for range 3 {
 					rig.leave(t)
 					relayed = false
-					hoursPass(12)
+					hoursPass(1, 10, 1)
 				}
 			}
 
@@ -658,7 +661,7 @@ func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 			}
 			rig.requireOwed(t, "before the session reads it", last)
 			if !row.relayed {
-				hoursPass(int((agedMailLife - walkedAge) / time.Hour))
+				hoursPass(int((agedMailLife-walkedAge)/time.Hour)-1, 1)
 			}
 			var reads atomic.Bool
 			reads.Store(row.read)
@@ -677,7 +680,7 @@ func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 			}
 			rig.awaitStartJudged(t)
 			relayed = true
-			hoursPass(48)
+			hoursPass(1, 1, 20, 1, 1, 1, 22, 1)
 			reads.Store(true)
 			stopsPass()
 			last = rig.keep(t, rig.inbox())
@@ -685,7 +688,7 @@ func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 				t.Fatalf("UNKNOWN: the session answers the message at %d, want the new one at %d", got, last)
 			}
 			back.resume = &last
-			hoursPass(12)
+			hoursPass(1, 10, 1)
 			stopsPass()
 			if len(heard) != row.want {
 				t.Fatalf("the session is told %d times, want %d; it has heard, by the age of its first message then,\n%s\nits record: %s",
