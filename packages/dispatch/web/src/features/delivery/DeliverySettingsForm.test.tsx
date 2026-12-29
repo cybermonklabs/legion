@@ -13,6 +13,7 @@ import { type HeldNotifications, holdNotifications, recordCommits } from "../../
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { refusal } from "../../__tests__/kept-page";
 import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -1230,6 +1231,34 @@ test("a reader who types on in the field they saved from is not moved to Retry w
     expect(focusedName(retry, "Retry")).toBe("BODY");
   } finally {
     form.release();
+  }
+});
+
+test("a letter pressed in the field that is locked while it saves is no typing, so Retry gets the focus when the Save's refresh fails", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const saved = Promise.withResolvers<DeliverySettings>();
+  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(record);
+  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(saved.promise);
+  try {
+    renderForm({ inMain: true });
+    await screen.findByDisplayValue("acme/widgets");
+    const box = field("Deploy workflow");
+    await user.click(box);
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(box.readOnly).toBe(true);
+    await user.keyboard("x");
+    expect(box.value).toBe(record.deploy_workflow_path);
+    getDeliverySettings.mockRejectedValue(refusal());
+    await act(async () => saved.resolve({ ...record, updated_at: "2026-10-10T00:00:00Z" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  } finally {
+    cleanup();
+    stopFocusFixup();
+    getDeliverySettings.mockRestore();
+    putDeliverySettings.mockRestore();
   }
 });
 

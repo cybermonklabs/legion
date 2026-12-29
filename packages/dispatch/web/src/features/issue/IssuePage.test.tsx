@@ -59,6 +59,7 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
+import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
@@ -2981,6 +2982,40 @@ test("IssuePage shows an unavailable image version instead of the latest image",
     expect(screen.queryByRole("img", { name: "diagram.png version 1" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+test("an issue opened from the cache in an outage shows its questions once Retry has brought the page back", async () => {
+  const restore = stubIssuePage(issue);
+  const question = asksOpenBody.find(
+    ({ waiting_on, waiting_on_person }) => waiting_on === "human" && waiting_on_person === "alice"
+  );
+  if (question === undefined) throw new Error("the fixture holds no question for alice");
+  api.getIssue = () => Promise.reject(noAnswer());
+  api.listIssueAsks = () => Promise.reject(noAnswer());
+  const results = spyOn(api, "getIssueResults").mockRejectedValue(noAnswer());
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issue", "CORE-1"], issue, { updatedAt: 1 });
+  const view = renderIssuePage("/issues/CORE-1/dashboard", undefined, undefined, queryClient);
+  try {
+    const line = await screen.findByText(
+      "Could not refresh this issue. Showing what was last loaded."
+    );
+    const alert = line.closest<HTMLElement>('[role="alert"]');
+    if (alert === null) throw new Error("the line stands in no alert");
+    const item = `dashboard-item-question-${question.id}`;
+    expect(screen.queryByTestId(item)).toBeNull();
+
+    api.getIssue = async () => issue;
+    api.listIssueAsks = async () => [{ ...question, issue_key: "CORE-1" }] as never;
+    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId(item)).toBeInTheDocument();
+    expect(line).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    results.mockRestore();
     restore();
   }
 });

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
-import { type PageRead, readOldAgain } from "../api/page-error";
+import { type PageRead, readUnansweredAgain } from "../api/page-error";
 import { QueryError } from "./QueryError";
 
 function useReadAgainOnceBack(reads: readonly PageRead[]): void {
@@ -13,7 +13,7 @@ function useReadAgainOnceBack(reads: readonly PageRead[]): void {
     if (before.length === 0 || old.current.length > 0) return;
     const back = (hash: string) =>
       reads.some((read) => read.hash === hash && read.kind === "current");
-    if (before.every(back)) readOldAgain(client);
+    if (before.every(back)) readUnansweredAgain(client);
   });
 }
 

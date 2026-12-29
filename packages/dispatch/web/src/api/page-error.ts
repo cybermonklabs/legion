@@ -10,7 +10,7 @@ import {
 import { useCallback, useState, useSyncExternalStore } from "react";
 
 import { type FailedRead, failedRead } from "./query-client";
-import { isGitHubQuery, isLiveQuery } from "./query-refresh";
+import { isGitHubQuery, isLiveQuery, refreshQueries } from "./query-refresh";
 
 export type ReadState = {
   readonly replaced: boolean;
@@ -42,17 +42,18 @@ export function readState(client: QueryClient, queryKey: QueryKey): ReadState {
   return stateOf(failedRead(client, queryKey), client.getQueryData(queryKey) !== undefined);
 }
 
-export function readOldAgain(client: QueryClient): void {
-  const isOld = (query: Query) =>
-    !(isGitHubQuery(query) || isLiveQuery(query)) &&
-    readState(client, query.queryKey).kind === "old";
-  for (const query of client.getQueryCache().findAll({ predicate: isOld, type: "active" })) {
-    const again = () =>
-      void client.refetchQueries({ exact: true, queryKey: query.queryKey, type: "active" });
+export function readUnansweredAgain(client: QueryClient): void {
+  const unanswered = (query: Query) => {
+    if (isGitHubQuery(query) || isLiveQuery(query)) return false;
+    const { kind } = readState(client, query.queryKey);
+    return kind === "old" || kind === "failed";
+  };
+  for (const query of client.getQueryCache().findAll({ predicate: unanswered })) {
+    const again = () => refreshQueries(client, [{ exact: true, queryKey: query.queryKey }]);
     if (query.state.fetchStatus === "idle") again();
     else {
       void query.promise?.catch(() => {
-        if (isOld(query)) again();
+        if (unanswered(query)) again();
       });
     }
   }

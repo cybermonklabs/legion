@@ -688,12 +688,15 @@ const DELIVERY_SETTINGS = {
   updated_by: { id: "alice@example.com", kind: "user" },
 };
 
-async function wheelOutOfSight(page: Page, control: Locator): Promise<void> {
+async function wheelOutOfSight(page: Page, control: Locator, by: number): Promise<void> {
   await page.mouse.move(WINDOW_WIDTH / 2, 250);
   await expect
     .poll(async () => {
-      await page.mouse.wheel(0, 700);
-      return control.evaluate((node) => node.getBoundingClientRect().bottom < 0);
+      await page.mouse.wheel(0, by);
+      return control.evaluate((node) => {
+        const { bottom, top } = node.getBoundingClientRect();
+        return bottom < 0 || top > window.innerHeight;
+      });
     })
     .toBe(true);
   let at = Number.NaN;
@@ -707,6 +710,15 @@ async function wheelOutOfSight(page: Page, control: Locator): Promise<void> {
       { intervals: [200], message: "the scroll has come to rest" }
     )
     .toBe(true);
+}
+
+async function readPast(page: Page, box: Locator): Promise<() => Promise<number>> {
+  await wheelOutOfSight(page, page.locator("form").filter({ has: box }), -700);
+  const read = await page.evaluateHandle(([x, y]) => document.elementFromPoint(x, y) as Element, [
+    WINDOW_WIDTH / 2,
+    250,
+  ] as const);
+  return () => read.evaluate((node) => Math.round(node.getBoundingClientRect().top));
 }
 
 for (const scrolled of [false, true]) {
@@ -732,16 +744,16 @@ for (const scrolled of [false, true]) {
     await box.focus();
     await page.keyboard.press("Enter");
     await expect.poll(() => asked, { message: "the settings are read after the save" }).toBe(true);
-    if (scrolled) await wheelOutOfSight(page, box);
-    const before = await page.evaluate(() => window.scrollY);
+    const topOfWhatIsRead = scrolled ? await readPast(page, box) : undefined;
+    const before = await topOfWhatIsRead?.();
     reread.resolve();
     const error = page
       .getByRole("alert")
       .filter({ hasText: "Couldn't load the delivery settings." });
     const retry = error.getByRole("button", { exact: true, name: "Retry" });
     await expectFocus(retry, { message: "Retry has the focus", timeout: 5000 });
-    if (scrolled) expect(await page.evaluate(() => window.scrollY)).toBe(before);
-    else await expect(retry).toBeInViewport({ ratio: 1 });
+    if (topOfWhatIsRead === undefined) await expect(retry).toBeInViewport({ ratio: 1 });
+    else expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
   });
 }
 
@@ -775,7 +787,7 @@ test("a reader who saved an issue's title and scrolled on gets the focus on the 
   await page.keyboard.press("Enter");
   await expect.poll(() => saved).toBe(true);
   await expect(edit).toBeFocused();
-  await wheelOutOfSight(page, edit);
+  await wheelOutOfSight(page, edit, 700);
   reread.resolve();
   const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
   await expectFocus(back, { message: "focus goes to Back to inbox", timeout: 5000 });

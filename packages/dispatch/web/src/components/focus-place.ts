@@ -1034,6 +1034,10 @@ export function focusGoesWithPlace(): boolean {
   return savesOfPage.out > 0 || savesOfPage.lost === lastFocused;
 }
 
+function isLocked(box: Element): boolean {
+  return "readOnly" in box && box.readOnly === true;
+}
+
 export interface FocusOfReplaced {
   readonly goes: boolean;
   readonly outOfSight?: boolean;
@@ -1469,7 +1473,7 @@ if (typeof window !== "undefined") {
       if (!(target instanceof Element && takesText(target))) return;
       if (key === "Enter") {
         enteredSinceTyping = true;
-      } else if (key.length === 1 && !(altKey || ctrlKey || metaKey)) {
+      } else if (key.length === 1 && !(altKey || ctrlKey || metaKey || isLocked(target))) {
         typedSinceSave.add(target);
         enteredSinceTyping = false;
       }

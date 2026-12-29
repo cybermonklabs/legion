@@ -184,11 +184,11 @@ interface Outage {
 const ENDS: Record<string, { asked: Record<Part, number>; end: (page: Outage) => Promise<void> }> =
   {
     "the page's own read answers again": {
-      asked: { quick: 1, slow: 1, "still down": 1, refused: 0, "never loaded": 0, "of GitHub": 0 },
+      asked: { quick: 1, slow: 1, "still down": 1, refused: 0, "never loaded": 1, "of GitHub": 0 },
       end: ({ client }) => client.invalidateQueries({ queryKey: ["page", "one"] }),
     },
     "a second line goes in the same draw": {
-      asked: { quick: 1, slow: 1, "still down": 2, refused: 0, "never loaded": 0, "of GitHub": 0 },
+      asked: { quick: 1, slow: 1, "still down": 1, refused: 0, "never loaded": 1, "of GitHub": 0 },
       end: ({ client }) => client.invalidateQueries({ queryKey: ["page"] }),
     },
     "an event reads all again, some parts slower than the page": {
@@ -202,7 +202,7 @@ const ENDS: Record<string, { asked: Record<Part, number>; end: (page: Outage) =>
   };
 
 test.each(Object.keys(ENDS))(
-  "after an outage, each part that still shows an old answer is asked again, and once more only where it failed again: %s",
+  "after an outage, each part that had no answer is asked again, and once more only where it has none again: %s",
   async (how) => {
     const row = ENDS[how];
     if (row === undefined) throw new Error(`no row "${how}"`);
@@ -219,7 +219,7 @@ test.each(Object.keys(ENDS))(
       slow: () => (down ? noAnswer : undefined),
       "still down": () => (outage ? noAnswer : undefined),
       refused: () => (outage ? refusal : undefined),
-      "never loaded": () => noAnswer,
+      "never loaded": () => (down || !outage ? noAnswer : undefined),
       "of GitHub": () => (down ? noAnswer : undefined),
     };
     let outage = false;
