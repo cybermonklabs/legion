@@ -88,6 +88,8 @@ test("FO4: not-known whole recovery retries save after five seconds before signi
   expect(rig.last("list").request).toMatchObject({
     request: { start: true, whole: true, add: [] },
   });
+  rig.answer("list", STORED).answer("mail", page([copy(1)]));
+  expect(messages(rig)).toEqual(["m1"]);
 });
 
 for (const isCrashed of [false, true]) {

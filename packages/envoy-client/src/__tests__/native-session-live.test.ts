@@ -175,6 +175,17 @@ test("LV11: a live gap is read and its notice precedes the following copy", () =
     "gap",
     "message",
   ]);
+  rig.word("m42", "handled");
+  ack(rig);
+  const notice = rig.given()[0];
+  if (notice === undefined) throw new Error("no gap");
+  rig.event({ kind: "word", call: notice.call, word: "handled" }).run();
+  expect(rig.last("receipt").request).toMatchObject({
+    request: expect.objectContaining({
+      places: new Map([[session, { seq: 42n, log_seq: 420n, log_id: "l1" }]]),
+      gaps: [gap()],
+    }),
+  });
 });
 
 test("LV12: a restored live identity replaces the in-flight read without either old reach", () => {
@@ -194,6 +205,15 @@ test("LV12: a restored live identity replaces the in-flight read without either 
   expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
   expect(messages(rig)).toEqual([]);
   expect(rig.state.mailbox.reach).toBe(0n);
+  rig.answer(
+    "mail",
+    page([copy(47_499), copy(47_500)], 47_500n, {
+      mailbox_id: "m2",
+      gaps: [{ ...gap(), mailbox_id: "m2" }],
+    })
+  );
+  expect(rig.given().map(({ item }) => item.kind)).toEqual(["gap", "message", "message"]);
+  expect(messages(rig)).toEqual(["m47499", "m47500"]);
 });
 
 test("LV12: other_mailbox discards the old read and sends an unnumbered one", () => {
@@ -208,6 +228,12 @@ test("LV12: other_mailbox discards the old read and sends an unnumbered one", ()
     .run();
   expect(rig.calls("mail")).toHaveLength(2);
   expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  rig.answer(
+    "mail",
+    page([copy(1), copy(2)], 2n, { mailbox_id: "m2", gaps: [{ ...gap(), mailbox_id: "m2" }] })
+  );
+  expect(rig.given().map(({ item }) => item.kind)).toEqual(["gap", "message", "message"]);
+  expect(messages(rig)).toEqual(["m1", "m2"]);
 });
 
 test("LV12: a stale page of the new mailbox still names the wait before its reset read", () => {

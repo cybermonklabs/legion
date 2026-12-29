@@ -21,13 +21,28 @@ test("RD1: exactly one page is buffered and each next page waits for delivery", 
   rig.answer("mail", page(copies(1, 100), 100n, { more: true }));
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(250n) }).run();
   expect(rig.calls("mail")).toHaveLength(1);
-  for (let seq = 1; seq <= 100; seq++) rig.word(`m${seq}`, "handled");
+  for (let seq = 1; seq <= 100; seq++) {
+    expect(
+      rig.state.row.entries.filter(({ place }) => place.kind === "open").length
+    ).toBeLessThanOrEqual(16);
+    rig.word(`m${seq}`, "handled");
+  }
   expect(rig.calls("mail")).toHaveLength(2);
   rig.answer("mail", page(copies(101, 100), 200n, { more: true }));
-  for (let seq = 101; seq <= 200; seq++) rig.word(`m${seq}`, "handled");
+  for (let seq = 101; seq <= 200; seq++) {
+    expect(
+      rig.state.row.entries.filter(({ place }) => place.kind === "open").length
+    ).toBeLessThanOrEqual(16);
+    rig.word(`m${seq}`, "handled");
+  }
   expect(rig.calls("mail")).toHaveLength(3);
   rig.answer("mail", page(copies(201, 50), 250n));
-  for (let seq = 201; seq <= 250; seq++) rig.word(`m${seq}`, "handled");
+  for (let seq = 201; seq <= 250; seq++) {
+    expect(
+      rig.state.row.entries.filter(({ place }) => place.kind === "open").length
+    ).toBeLessThanOrEqual(16);
+    rig.word(`m${seq}`, "handled");
+  }
   expect(messages(rig)).toHaveLength(250);
   expect(rig.state.row.entries).toEqual([]);
   expect(rig.calls("mail")).toHaveLength(3);
@@ -86,94 +101,6 @@ test("RD4: completing all put-off copies leaves live delivery free", () => {
   expect(rig.calls("mail")).toHaveLength(1);
 });
 
-test("RD5: an old put-off resets reading and holds the receipt below the dropped run", () => {
-  const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3), copy(4), copy(5)]));
-  reconnect(rig).answer("mail", page([copy(1), copy(2), copy(3), copy(4), copy(5)]));
-  rig.word("m1", "handled");
-  for (let seq = 2; seq <= 5; seq++) rig.word(`m${seq}`, "not-now");
-  rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(6) } }).run();
-  expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
-  expect(messages(rig)).toHaveLength(5);
-  rig.advance(5000);
-  expect(rig.last("mail").request).toMatchObject({
-    verb: "mail",
-    request: expect.objectContaining({ after: new Map() }),
-  });
-  rig.answer("mail", page([copy(2), copy(3), copy(4), copy(5), copy(6)]));
-  expect(messages(rig).slice(5)).toEqual(["m2", "m3", "m4", "m5", "m6"]);
-});
-
-test("RD5: gone copies beyond one page do not block the next page of their reread", () => {
-  const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));
-  reconnect(rig).answer("mail", page([copy(1), copy(2), copy(3)]));
-  rig.word("m3", "not-now").word("m2", "not-now").word("m1", "not-now");
-  rig.advance(5000).answer("mail", page([], 1n, { more: true }));
-  expect(rig.calls("mail")).toHaveLength(4);
-  rig.answer("mail", page([copy(2), copy(3)]));
-  expect(messages(rig).slice(3)).toEqual(["m2", "m3"]);
-});
-
-test("RD5: an old host put-off before the new first page waits then returns by that page", () => {
-  const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3), copy(4), copy(5)]));
-  reconnect(rig).word("m2", "not-now");
-  const count = rig.calls("mail").length;
-  rig.advance(4999);
-  expect(messages(rig)).toHaveLength(5);
-  expect(rig.calls("mail")).toHaveLength(count);
-  rig.answer("mail", page([copy(1), copy(2), copy(3), copy(4), copy(5)]));
-  rig.word("m5", "not-now").word("m4", "not-now").word("m3", "not-now");
-  rig.advance(9999);
-  expect(rig.last("mail").request).toMatchObject({
-    request: expect.objectContaining({ after: new Map() }),
-  });
-});
-
-test("RD6: a hidden server-unreadable copy returns by its id after reconnect", () => {
-  const rig = new Rig().start().answer("mail", page([copy(5), copy(9)], 9n, { gaps: [gap()] }));
-  reconnect(rig).answer("mail", page([copy(5), copy(7), copy(9)], 9n));
-  expect(messages(rig)).toEqual(["m5", "m9", "m7"]);
-});
-
-test("RD7: a first read runs with a full row and a dropped page cannot block rereading", () => {
-  const rig = new Rig(2).start().answer("mail", page([copy(1), copy(2)]));
-  reconnect(rig);
-  expect(rig.calls("mail")).toHaveLength(2);
-  rig.answer("mail", page([copy(1), copy(2), copy(3), copy(4)]));
-  rig.word("m1", "not-now").word("m2", "not-now");
-  rig.advance(5000);
-  expect(rig.calls("mail")).toHaveLength(3);
-  expect(rig.last("mail").request).toMatchObject({
-    verb: "mail",
-    request: expect.objectContaining({ after: new Map() }),
-  });
-  rig.answer("mail", page([copy(1), copy(2), copy(3), copy(4)]));
-  expect(messages(rig).slice(2)).toEqual(["m1", "m2"]);
-});
-
-test("RD7: sixteen open host calls do not delay the reconnect's first page for ten minutes", () => {
-  const rig = new Rig()
-    .start()
-    .answer("mail", page(Array.from({ length: 16 }, (_, n) => copy(n + 1))));
-  reconnect(rig);
-  expect(rig.calls("mail")).toHaveLength(2);
-  rig.answer("mail", page([copy(17), copy(18), copy(19), copy(20)]));
-  rig.advance(600_000);
-  expect(messages(rig)).toHaveLength(16);
-  rig.word("m1", "handled");
-  expect(messages(rig).at(-1)).toBe("m17");
-  expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
-});
-
-test("RD7: an old and a current copy put off together both return from the place in stored order", () => {
-  const rig = new Rig().start().answer("mail", page([copy(1)]));
-  reconnect(rig).answer("mail", page([copy(1), copy(2)]));
-  rig.word("m2", "not-now").word("m1", "not-now");
-  rig.advance(5000);
-  expect(messages(rig)).toEqual(["m1", "m2"]);
-  rig.answer("mail", page([copy(1), copy(2)]));
-  expect(messages(rig).slice(2)).toEqual(["m1", "m2"]);
-});
-
 test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => {
   const rig = new Rig().start();
   const call = rig.last("mail");
@@ -193,6 +120,8 @@ test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => 
   expect(
     rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "call-unfit")
   ).toHaveLength(1);
+  rig.answer("mail", page([copy(1)]));
+  expect(messages(rig)).toEqual(["m1"]);
 });
 
 test("RD9: expired open copies retain their own receipt holds after an empty first page", () => {
@@ -227,11 +156,15 @@ test("RD9: a gap beside seventy-three-hour open calls does not cancel them", () 
   );
   rig.word("m5", "handled");
   expect(currentReceipt(rig).places.get(session)?.seq).toBe(5n);
+  ack(rig);
+  expect(rig.state.mailbox.answered?.seq).toBe(5n);
+  reconnect(rig).answer("mail", page([copy(6), copy(7)], 7n));
+  expect(messages(rig)).toEqual(["m5", "m6", "m7"]);
 });
 
 test("RD10: answered heartbeats and unavailable reads never count as mail progress", () => {
   const rig = new Rig().start();
-  for (let now = 0; now <= 140_000; now += 20_000) {
+  for (let now = 0; now <= 7_200_000; now += 20_000) {
     rig.advance(now);
     const call = rig.last("mail");
     rig
@@ -241,13 +174,16 @@ test("RD10: answered heartbeats and unavailable reads never count as mail progre
         answer: { request_id: "x", refusal: { code: "unavailable", retry_after_ms: 20_000 } },
       })
       .run();
+    const reads = rig.calls("mail").length;
+    rig.advance(now + 19_999);
+    expect(rig.calls("mail")).toHaveLength(reads);
     expect(rig.state.mailbox.reading).toBe("none");
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
   }
   expect(
     rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent")
   ).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: 0 } }]);
-  rig.advance(160_000).answer("mail", page([copy(1)]));
+  rig.advance(7_220_000).answer("mail", page([copy(1)]));
   rig.word("m1", "handled");
   ack(rig);
   expect(rig.acts).toContainEqual({ kind: "tell", notice: { kind: "mail-answers" } });

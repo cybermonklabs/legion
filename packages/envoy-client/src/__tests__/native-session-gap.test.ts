@@ -24,11 +24,15 @@ test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers 
     .answer("mail", page([], 0n, { gaps: [gap()] }));
   expect(rig.given().filter((act) => act.item.kind === "gap")).toHaveLength(1);
   const fence = heartbeatFence(rig.state);
-  for (let n = 0; n < 5; n++) rig.event({ kind: "heartbeat", fence, mail }).run();
+  for (let now = 90_000; now <= 600_000; now += 90_000)
+    rig.advance(now).event({ kind: "heartbeat", fence, mail }).run();
+  rig.advance(600_000);
   expect(rig.calls("mail")).toHaveLength(2);
   giveGap(rig, "handled");
   expect(currentReceipt(rig).gaps).toEqual([gap()]);
   ack(rig);
+  expect(currentReceipt(rig).handled).toBeNull();
+  expect(currentReceipt(rig).places.get(session)).toEqual({ seq: 0n, log_seq: 0n, log_id: "l1" });
   rig.event({ kind: "heartbeat", fence, mail }).run();
   expect(rig.calls("mail")).toHaveLength(2);
 });

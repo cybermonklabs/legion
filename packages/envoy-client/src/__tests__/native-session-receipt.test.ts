@@ -236,6 +236,10 @@ for (const status of ["refused", "not_here", "future_status"]) {
     expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
     expect(currentReceipt(rig).handled).toBeNull();
     expect(rig.state.refusals.pending.size).toBe(0);
+    const tells = rig.acts.filter(({ kind }) => kind === "tell");
+    ack(rig).advance(600_000);
+    expect(rig.calls("refuse")).toHaveLength(1);
+    expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual(tells);
   });
 }
 
@@ -336,6 +340,17 @@ test("RC12: a refused unreadable copy never replaces the host's actual handled i
   expect(currentReceipt(rig).handled?.message_id ?? rig.state.handledAnswered?.message_id).toBe(
     "m5"
   );
+  const restart = new Rig().start().answer(
+    "mail",
+    page([], 6n, {
+      host_handled: { message_id: "m5", log_id: "l1", log_seq: 50n },
+    })
+  );
+  expect(
+    restart.acts.flatMap((entry) =>
+      entry.kind === "tell" && entry.notice.kind === "last-handled" ? [entry.notice.messageId] : []
+    )
+  ).toEqual(["m5"]);
 });
 
 for (const hiddenTail of [false, true]) {
@@ -370,6 +385,18 @@ test("RC14: an empty visible page is receipted immediately with its own through"
       places: new Map([[session, { seq: 43n, log_seq: 430n, log_id: "l1" }]]),
     }),
   });
+  ack(rig);
+  for (let hour = 1; hour <= 73; hour++)
+    rig
+      .advance(hour * 3_600_000)
+      .event({
+        kind: "heartbeat",
+        fence: heartbeatFence(rig.state),
+        mail: known(43n),
+      })
+      .run();
+  expect(rig.calls("mail")).toHaveLength(1);
+  expect(rig.given()).toEqual([]);
 });
 
 for (const hole of [false, true]) {

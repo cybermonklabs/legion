@@ -65,6 +65,7 @@ export const page = (
 export class Rig {
   state: Session;
   now = 0;
+  random = () => 0;
   at: number | undefined;
   readonly acts: SessionAct[] = [];
   constructor(limit = 16) {
@@ -76,7 +77,7 @@ export class Rig {
     this.event({ kind: "capabilities", capabilities: ["steer"] });
   }
   event(event: SessionEvent): this {
-    const result = step(this.state, event, this.now, () => 0);
+    const result = step(this.state, event, this.now, this.random);
     this.state = result.state;
     this.at = result.at;
     this.acts.push(...result.acts);
@@ -94,7 +95,12 @@ export class Rig {
     return this.run();
   }
   calls(verb: "list" | "mail" | "receipt" | "refuse") {
-    return this.acts.filter((act) => act.kind === "call" && act.request.verb === verb);
+    return structuredClone(
+      this.acts.filter(
+        (act): act is Extract<SessionAct, { kind: "call" }> =>
+          act.kind === "call" && act.request.verb === verb
+      )
+    );
   }
   last(verb: "list" | "mail" | "receipt" | "refuse") {
     const call = this.calls(verb).at(-1);
@@ -115,7 +121,7 @@ export class Rig {
       .answer("list", { status: "stored", list, added: [], refused: [] });
   }
   given() {
-    return this.acts.filter((act) => act.kind === "give");
+    return structuredClone(this.acts.filter((act) => act.kind === "give"));
   }
   word(id: string, word: HostWord): this {
     const given = this.given()

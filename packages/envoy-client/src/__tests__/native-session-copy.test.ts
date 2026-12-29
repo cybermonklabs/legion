@@ -87,6 +87,30 @@ for (const source of ["page", "live"] as const) {
       rig.given().filter((act) => act.kind === "give" && act.item.kind === "unreadable")
     ).toHaveLength(2);
     expect(rig.calls("refuse")).toHaveLength(4);
+    const first = rig.calls("refuse").at(-2);
+    const second = rig.calls("refuse").at(-1);
+    if (first === undefined || second === undefined) throw new Error("no refusals");
+    rig.word("m7", "handled");
+    const before = currentReceipt(rig).places.get(session)?.seq ?? 0n;
+    expect(before).toBeLessThan(5n);
+    ack(rig);
+    rig
+      .event({
+        kind: "answer",
+        call: first.call,
+        answer: { request_id: "five", result: { status: "refused" } },
+      })
+      .run();
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(5n);
+    ack(rig);
+    rig
+      .event({
+        kind: "answer",
+        call: second.call,
+        answer: { request_id: "six", result: { status: "refused" } },
+      })
+      .run();
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(7n);
   });
   test(`NF2: ${source} a crash before saving a newer-format word leaves its copy unread`, () => {
     const mail = copy(1, { kind: "newer_format", word: "future" });
@@ -104,6 +128,13 @@ for (const source of ["page", "live"] as const) {
     expect(rig.calls("refuse")).toHaveLength(0);
     const restart = new Rig().start().answer("mail", page([mail]));
     expect(restart.given()[0]).toMatchObject({ item: { kind: "unreadable", messageId: "m1" } });
+    const notice = restart.given()[0];
+    if (notice === undefined) throw new Error("no restarted notice");
+    expect(restart.calls("refuse")).toHaveLength(0);
+    restart.event({ kind: "word", call: notice.call, word: "handled" }).run();
+    expect(restart.last("refuse").request).toMatchObject({
+      request: { seq: 1n, reason: { kind: "newer_format" } },
+    });
   });
   test(`NF5: ${source} too_large is a normal host message and is receipted`, () => {
     const mail = copy(1, { kind: "too_large" });
@@ -143,6 +174,29 @@ for (const source of ["page", "live"] as const) {
     expect(rig.calls("refuse")).toHaveLength(2);
     for (const act of rig.calls("refuse"))
       expect(act).toMatchObject({ request: { request: { reason: { kind: "host_refused" } } } });
+    const first = rig.calls("refuse")[0];
+    const second = rig.calls("refuse")[1];
+    if (first === undefined || second === undefined) throw new Error("no refusals");
+    rig.word("m3", "handled");
+    expect(currentReceipt(rig).places.get(session)?.seq ?? 0n).toBe(0n);
+    ack(rig);
+    rig
+      .event({
+        kind: "answer",
+        call: first.call,
+        answer: { request_id: "first", result: { status: "refused" } },
+      })
+      .run();
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+    ack(rig);
+    rig
+      .event({
+        kind: "answer",
+        call: second.call,
+        answer: { request_id: "second", result: { status: "refused" } },
+      })
+      .run();
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(3n);
   });
 }
 

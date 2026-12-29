@@ -1,0 +1,66 @@
+import type { SessionMailOptions } from "../../src/native/follows";
+import type { SessionNews, TopicChange } from "../../src/native/session-news";
+import { type Rig, withOptions } from "./session-bench";
+
+/** What a host has on disk: only a write that ended counts, and a program that starts gets just this. */
+export class SessionRecord {
+  readonly saved: SessionNews[] = [];
+  constructor(public options: SessionMailOptions) {}
+
+  start(): Rig {
+    return withOptions(this.options).event({ kind: "up" }).run();
+  }
+
+  change(rig: Rig, words: readonly TopicChange[]): void {
+    this.options = { ...this.options, changes: [...this.options.changes, ...words] };
+    rig.event({ kind: "changes", changes: words }).run();
+  }
+
+  whole(rig: Rig, words: readonly TopicChange[]): void {
+    const { changes, isNew } = this.options;
+    const fresh = words.filter(({ id }) => !changes.some((old) => old.id === id));
+    this.options = { ...this.options, changes: [...fresh, ...changes], listWasAsked: !isNew };
+    rig.event({ kind: "whole", words }).run();
+  }
+
+  save(rig: Rig): SessionNews {
+    const act = rig.acts
+      .slice()
+      .reverse()
+      .find((act) => act.kind === "save");
+    if (act?.kind !== "save" || act.id !== rig.state.saving?.id) throw new Error("no save is open");
+    const { news } = act;
+    const { answered, changes: made = [], list, listWasAsked, listAskIsOver } = news;
+    this.options = {
+      ...this.options,
+      changes: [...made, ...this.options.changes].filter(({ id }) => !answered.includes(id)),
+      ...(list === undefined ? {} : { savedList: list, isNew: false }),
+      ...(listWasAsked ? { listWasAsked } : {}),
+      ...(listAskIsOver ? { listWasAsked: false } : {}),
+    };
+    this.saved.push(news);
+    rig.event({ kind: "saved", id: act.id }).run();
+    return news;
+  }
+
+  saveAll(rig: Rig): void {
+    while (rig.state.saving !== undefined) this.save(rig);
+  }
+
+  saveGap(rig: Rig): void {
+    const act = rig
+      .given()
+      .reverse()
+      .find(({ item }) => item.kind === "gap");
+    if (act?.item.kind !== "gap") throw new Error("no gap");
+    if (act.item.followsSlept) this.options = { ...this.options, listWasAsked: false };
+    rig.event({ kind: "word", call: act.call, word: "handled" }).run();
+  }
+
+  told(): { readonly on: readonly string[]; readonly off: readonly string[] } {
+    return {
+      on: this.saved.flatMap(({ takenOn }) => takenOn.map(({ topic }) => topic)),
+      off: this.saved.flatMap(({ takenOff }) => takenOff.map(({ topic }) => topic)),
+    };
+  }
+}
