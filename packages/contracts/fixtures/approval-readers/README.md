@@ -73,8 +73,7 @@ bearer, its daemon contract and the client's unstamped `User-Agent` among the he
 
 ## Who replays them
 
-The readers with a replay test below replay these files, each test over the files it names; the
-approval reader inventory's other entries replay none of them.
+Each test below replays the files it names.
 
 - `packages/contracts/src/approval-readers.test.ts`: the contract parsers over `v1-artifact.json`,
   `v1-artifact-trees.json`, `v2-artifact.json` and `events.json`.
