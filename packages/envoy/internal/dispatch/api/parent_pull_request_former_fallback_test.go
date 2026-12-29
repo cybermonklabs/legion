@@ -39,9 +39,11 @@ const (
 	parentFormerParent = "acme-upstream/widgets"
 )
 
-// parentFormerChecks holds pf, a check CI proves whose ci_repo names the parent, and po, a check CI
-// does not prove whose ci_repo names the parent: the control, whose recorded pass names the fork.
+// parentFormerChecks holds pf, a check CI proves whose ci_repo names the parent; pn, a check CI proves
+// with no ci_repo (review of 49e9b5cf, finding 2); and po, a check CI does not prove whose ci_repo
+// names the parent: the control, whose recorded pass names the fork.
 var parentFormerChecks = checkStatesBlock("pf", ciCheckOrdinary+` ci_check="`+checkStatesJob+`" ci_repo="`+parentFormerParent+`"`, "The parent runs the unit job.") + "\n" +
+	checkStatesBlock("pn", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "The unit job runs.") + "\n" +
 	checkStatesBlock("po", ciCheckOrdinary+` ci_repo="`+parentFormerParent+`"`, "The tester reads the parent's change.")
 
 // parentFormerRecords is the listener's CI record of each repository's pull request #70 at
@@ -197,19 +199,25 @@ func newParentFormerRig(t *testing.T, attributed bool) *parentFormerRig {
 // parentFormerRows is how the tester's CI-absent pass of pf at eachHeadH1 came to be stored.
 var parentFormerRows = []string{"written now", "stored as the parent's before the roll"}
 
-// fallback stores the tester's CI-absent pass of pf at eachHeadH1 as row says, and po's recorded pass
-// there naming the fork; it returns the id of pf's. Written now, it is written through the results
-// route, which verifies the job's absence in the parent's record (commit_repo the parent on main and
-// the fork on this branch); stored before the roll, it is the row main's writer stored, under the
-// parent.
+// fallback stores the tester's CI-absent pass of pf at eachHeadH1 as row says (fallbackOf), and po's
+// recorded pass there naming the fork; it returns the id of pf's.
 func (r *parentFormerRig) fallback(t *testing.T, row string) string {
 	t.Helper()
 	storedResult(t, r.checkStatesRig, "po", "tester", "pass", eachHeadH1, parentFormerFork)
+	return r.fallbackOf(t, "pf", row)
+}
+
+// fallbackOf stores the tester's CI-absent pass of check at eachHeadH1 as row says and returns its id.
+// Written now, it is written through the results route, which verifies the job's absence in the
+// parent's record (commit_repo the parent on main and the fork on this branch); stored before the
+// roll, it is the row main's writer stored, under the parent.
+func (r *parentFormerRig) fallbackOf(t *testing.T, check, row string) string {
+	t.Helper()
 	if row == "written now" {
-		response := recordResult(t, r.route, r.issue, resultBody("pf", "pass", eachHeadH1, map[string]any{"role": "tester"}))
+		response := recordResult(t, r.route, r.issue, resultBody(check, "pass", eachHeadH1, map[string]any{"role": "tester"}))
 		if response.Code != http.StatusCreated {
-			t.Fatalf("the tester's pass of pf where the parent's record proves the job absent: status=%d body=%s, want 201",
-				response.Code, response.Body.String())
+			t.Fatalf("the tester's pass of %s where the parent's record proves the job absent: status=%d body=%s, want 201",
+				check, response.Code, response.Body.String())
 		}
 		return decodeBody[recordedResult](t, response).Result.ID
 	}
@@ -219,10 +227,10 @@ func (r *parentFormerRig) fallback(t *testing.T, row string) string {
 			check_sha256, role, commit_sha, verdict, failed, actor, commit_repo, ci_absent)
 		select $1, $1, artifact_id, block_id, changed_version, text_sha256, 'tester', $2, 'pass', 0,
 			'{"kind":"user","id":"alice"}'::jsonb, $4, true
-		from document_blocks where artifact_id = $3::uuid and block_id = 'pf'
+		from document_blocks where artifact_id = $3::uuid and block_id = $5
 		returning id::text`,
-		r.issue, eachHeadH1, r.verification, parentFormerParent).Scan(&id); err != nil {
-		t.Fatalf("store the tester's CI-absent pass of pf under the parent: %v", err)
+		r.issue, eachHeadH1, r.verification, parentFormerParent, check).Scan(&id); err != nil {
+		t.Fatalf("store the tester's CI-absent pass of %s under the parent: %v", check, err)
 	}
 	return id
 }
@@ -322,6 +330,54 @@ func TestAParentScopedFallbackAtAFormerHeadStandsOnlyWhereTheParentsListenerReco
 				}
 				wantParentFormerControl(t, read)
 			})
+		}
+	}
+}
+
+// TestAnUnscopedFallbackAtAFormerHeadIsVerifiedInTheParentsRetainedListenerRecord: pn, whose
+// ci_check names the job and which has no ci_repo, holds the tester's CI-absent pass at eachHeadH1,
+// the head of the installed parent's pull request #70 whose head is the fork's commit, where the
+// listener's record of the parent's pull request proves the job absent. After a push moves #70 to
+// eachHeadH2, the results route's read naming eachHeadH1 verifies the pass in the parent's record,
+// which the listener keeps at eachHeadH1, as main did, whose former subject is the parent's (review
+// of 49e9b5cf, finding 2): the same pass stands while that record proves the job absent, and stands
+// nowhere once a counted failure of the job (run 912) replaces the absence there. The fork's record
+// holds the job's success (run 902) throughout and decides neither answer. The pass is written
+// through the results route (the fork's key on this branch) or stored before the roll under the
+// parent (main's key); the issue holds the pull request attributed or linked.
+//
+// Control: the counted parent failure; the pass stands nowhere there.
+//
+// Mutants: the read admits the former head of a check with no ci_repo by the fork alone
+// (M-FormerUnscopedBareFork), or reads the record of an admitted parent row at a former head without
+// asking whether the parent's record holds a fact of the commit (M-FormerRowNoFact).
+func TestAnUnscopedFallbackAtAFormerHeadIsVerifiedInTheParentsRetainedListenerRecord(t *testing.T) {
+	t.Parallel()
+	for _, holder := range parentFormerHolders {
+		for _, row := range parentFormerRows {
+			for _, failed := range []bool{false, true} {
+				name := holder.name + "/" + row + "/the parent's record proves the job absent"
+				if failed {
+					name = holder.name + "/" + row + "/the parent's record holds a counted failure"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					r := newParentFormerRig(t, holder.attributed)
+					id := r.fallbackOf(t, "pn", row)
+					parentFormerPush(t, r.checkStatesRig, parentFormerParent, r.attributed)
+					if failed {
+						r.records.set(parentFormerParent, "failure")
+					}
+					stands := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), "pn").PassStands
+					switch {
+					case !failed && (stands.Answer != model.PassStandsYes || !slices.Contains(stands.Results, id)):
+						t.Errorf("pn's fallback %s stands %+v at the read at the former head %.7s, want yes on it, as on main", id, stands, eachHeadH1)
+					case failed && (stands.Answer == model.PassStandsYes || slices.Contains(stands.Results, id)):
+						t.Errorf("control: once the parent's record holds a counted failure, pn stands %+v at the read at the former head %.7s, want neither yes nor its fallback %s",
+							stands, eachHeadH1, id)
+					}
+				})
+			}
 		}
 	}
 }
