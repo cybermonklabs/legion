@@ -70,6 +70,9 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
+// Caller is who presents a token, as the broker's answer names them. StoredPath, PathProblem and
+// PathInstall are the answer's members of the same names (oauthwire.Introspection), "" from a
+// verifier that does not ask for them and from a broker built before them.
 type Caller struct {
 	Session       string
 	Person        string
@@ -99,8 +102,14 @@ type Caller struct {
 	Cut           time.Time
 	LegionStatus  bool
 	IssueCreate   bool
+	StoredPath    string
+	PathProblem   string
+	PathInstall   string
 }
 
+// Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
+// the stored mail path of the token's session. It holds for the verifier's whole life, since the
+// verifier keeps and shares each answer by its token alone.
 type Options struct {
 	BrokerURL    string
 	Account      Account
@@ -123,6 +132,7 @@ type Options struct {
 	ServesApproveOnly bool
 	ServesDelegation  bool
 	ServesDeploys     bool
+	AsksStoredPath    bool
 }
 
 type Verifier struct {
@@ -154,6 +164,7 @@ type Verifier struct {
 	servesApproveOnly bool
 	servesDelegation  bool
 	servesDeploys     bool
+	asksStoredPath    bool
 }
 
 type proofOrigin struct {
@@ -236,6 +247,7 @@ func New(options Options) (*Verifier, error) {
 		servesApproveOnly: options.ServesApproveOnly,
 		servesDelegation:  options.ServesDelegation,
 		servesDeploys:     options.ServesDeploys,
+		asksStoredPath:    options.AsksStoredPath,
 	}, nil
 }
 
@@ -341,6 +353,39 @@ func (v *Verifier) FreshCaller(ctx context.Context, r *http.Request) (Caller, er
 	if err := kept.check(v.elapsed()); err != nil {
 		return Caller{}, err
 	}
+	return caller, nil
+}
+
+// RecheckCurrent asks the broker about the token of an already authenticated request. It
+// checks the bound key without spending the same proof again or reading a cached answer.
+func (v *Verifier) RecheckCurrent(ctx context.Context, r *http.Request, keyThumbprint string) (Caller, error) {
+	token, ok := Presented(r)
+	if !ok {
+		return Caller{}, ErrNotPresented
+	}
+	if keyThumbprint == "" {
+		return Caller{}, ErrKeyMismatch
+	}
+	answer, sent, err := v.introspect(ctx, token)
+	if err != nil {
+		return Caller{}, err
+	}
+	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesDeploys)
+	if err != nil {
+		return Caller{}, err
+	}
+	if answer.Thumbprint != keyThumbprint {
+		return Caller{}, ErrKeyMismatch
+	}
+	validFor, err := ValidFor(answer)
+	if err != nil {
+		return Caller{}, err
+	}
+	kept := timedAnswer{answer: answer, deadline: sent + validFor}
+	if err := kept.check(v.elapsed()); err != nil {
+		return Caller{}, err
+	}
+	caller.KeyThumbprint = answer.Thumbprint
 	return caller, nil
 }
 

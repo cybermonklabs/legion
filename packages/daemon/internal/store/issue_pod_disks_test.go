@@ -12,6 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+func seedRunningRoot(t *testing.T, store *Store, generation int) {
+	t.Helper()
+	seedRunningRootAt(t, store, generation, phase.Implementing)
+}
+
 const keptPodProject = "infra"
 
 func keptPodStore(t *testing.T) *Store {

@@ -876,9 +876,9 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 // subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private
 // project it does not see too, and refuse every other caller: as for a key no project holds where
 // it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and the same 403 for another
-// workload's service-account token. On a server whose settings list no entry, the answers' own
-// check (isAccessAccount) refuses the token 403 ACCESS_ACCOUNT_REQUIRED, the account's own subject
-// included.
+// workload's service-account token. On a server whose settings list no entry, the answers' caller
+// rule (callerKindFacts.services) refuses the token 403 ACCESS_ACCOUNT_REQUIRED, the account's own
+// subject included.
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

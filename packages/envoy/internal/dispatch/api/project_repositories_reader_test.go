@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"regexp"
 	"slices"
@@ -12,30 +11,28 @@ import (
 
 func TestServiceTokenRoutingLeavesAdmissionToTheListedRoutes(t *testing.T) {
 	t.Parallel()
-	const (
-		accountRoute = "GET /api/v2/access/person"
-		otherRoute   = "GET /api/v1/whoami"
-	)
-	at := func(route string) context.Context {
-		return context.WithValue(context.Background(), mountKey{}, &mount{name: route})
-	}
 	for _, c := range []struct {
 		name   string
-		route  string
+		route  serviceList
 		served bool
 	}{
-		{"a route with no list", otherRoute, false},
-		{"the repositories route", projectRepositoriesRoute, true},
-		{"an access answer", accountRoute, true},
-		{"a request with no API mount", "", false},
+		{"a route with no list", serviceListNone, false},
+		{"the repositories route", serviceListProjectRepositoryReaders, true},
+		{"an access answer", serviceListAccessAccounts, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if got := servesServiceToken(at(c.route)); got != c.served {
-				t.Errorf("servesServiceToken(%s) = %t, want %t", c.route, got, c.served)
+			if got := servesServiceToken(c.route); got != c.served {
+				t.Errorf("servesServiceToken(%d) = %t, want %t", c.route, got, c.served)
 			}
 		})
 	}
+	t.Run("a request with no API mount", func(t *testing.T) {
+		t.Parallel()
+		if got := servesServiceToken(mountedServiceList(t.Context())); got {
+			t.Errorf("servesServiceToken(mountedServiceList(a request with no API mount)) = %t, want false", got)
+		}
+	})
 }
 
 var walkWildcard = regexp.MustCompile(`\{[^}]*\}`)
@@ -68,8 +65,8 @@ var walkAccessAnswerRoutes = []string{
 // test hooks and public routes included, GET /api/v1/whoami among them, and to the live socket,
 // each token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not know gets, before the
 // route reads anything. In a deployment the reader is cipherd and the access account the secrets
-// broker's, two subjects. Control: add a route to accessAnswerRoutes, and the walk finds a route
-// it does not list taking the access account's token.
+// broker's, two subjects. Control: name serviceListAccessAccounts on another caller kind, and the
+// walk finds a route it does not list taking the access account's token.
 func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	t.Parallel()
 	const (

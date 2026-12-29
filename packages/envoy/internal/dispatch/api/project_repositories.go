@@ -18,8 +18,6 @@ import (
 
 const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 
-const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
-
 var serviceTokenOffRouteRefusal = apicode.Refusal{Condition: apicode.ServiceAccountOffRoute, Code: apicode.Unauthorized}
 var errServiceTokenOffItsRoute = errorf(serviceTokenOffRouteRefusal.Code, "invalid bearer token")
 
@@ -30,16 +28,46 @@ type ServiceSubject struct {
 	Issuer, Subject string
 }
 
-func servesServiceToken(ctx context.Context) bool {
-	route := routeName(ctx)
-	return route == projectRepositoriesRoute || slices.Contains(accessAnswerRoutes, route)
+type serviceList int
+
+const (
+	serviceListNone serviceList = iota
+	serviceListProjectRepositoryReaders
+	serviceListAccessAccounts
+	serviceListPrivacyStores
+	serviceListSessionMoveConsumers
+	serviceListCount
+)
+
+type serviceSubjectList struct {
+	entries []ServiceSubject
+	stores  PrivacyStores
 }
 
-func (s *server) listsServiceToken(ctx context.Context, issuer, subject string) bool {
-	pair := ServiceSubject{Issuer: issuer, Subject: subject}
-	route := routeName(ctx)
-	return slices.Contains(sessionMoveWatchRoutes, route) && slices.Contains(s.deps.SessionMoveConsumers, pair) ||
-		slices.Contains(privacyStoreRoutes, route) && s.deps.PrivacyStores[pair] != ""
+type serviceSubjectLists [serviceListCount]serviceSubjectList
+
+func (s *server) serviceSubjectLists() serviceSubjectLists {
+	return serviceSubjectLists{
+		serviceListProjectRepositoryReaders: {entries: s.deps.ProjectRepositoryReaders},
+		serviceListAccessAccounts:           {entries: s.deps.AccessAccounts},
+		serviceListPrivacyStores:            {stores: s.deps.PrivacyStores},
+		serviceListSessionMoveConsumers:     {entries: s.deps.SessionMoveConsumers},
+	}
+}
+
+func servesServiceToken(served serviceList) bool {
+	return served == serviceListProjectRepositoryReaders || served == serviceListAccessAccounts
+}
+
+func (s *server) listsServiceToken(served serviceList, issuer, subject string) bool {
+	if served != serviceListSessionMoveConsumers && served != serviceListPrivacyStores {
+		return false
+	}
+	return s.serviceSubjectLists()[served].names(ServiceSubject{Issuer: issuer, Subject: subject})
+}
+
+func (list serviceSubjectList) names(subject ServiceSubject) bool {
+	return slices.Contains(list.entries, subject) || list.stores[subject] != ""
 }
 
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
@@ -100,9 +128,14 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
 
-func listsServiceAccount(caller model.Actor, subjects []ServiceSubject) bool {
+func serviceSubjectOf(caller model.Actor) (subject ServiceSubject, proved bool) {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
-		return false
+		return ServiceSubject{}, false
 	}
-	return slices.Contains(subjects, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
+	return ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}, true
+}
+
+func listsServiceAccount(caller model.Actor, subjects []ServiceSubject) bool {
+	subject, proved := serviceSubjectOf(caller)
+	return proved && slices.Contains(subjects, subject)
 }

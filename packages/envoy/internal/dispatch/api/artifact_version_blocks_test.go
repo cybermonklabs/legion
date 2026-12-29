@@ -11,19 +11,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -322,40 +315,6 @@ func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
 	}
 }
 
-var versionBlocksFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks")
-
-const paragraphsOnlyManifest = 19
-
-func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, func()) {
-	t.Helper()
-	service := docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	deps, err := NewDeps(DepsInput{
-		Store:       database,
-		Identity:    headerIdentity(database),
-		AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs:        service,
-		ServerURL:   testServerURL,
-	})
-	if err != nil {
-		t.Fatalf("new API dependencies: %v", err)
-	}
-	lifetime, end := context.WithCancel(t.Context())
-	mux := http.NewServeMux()
-	background := Register(mux, lifetime, deps)
-	var once sync.Once
-	stop := func() {
-		once.Do(func() {
-			end()
-			background.Wait()
-			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-				t.Errorf("shut down the process's document service: %v", err)
-			}
-		})
-	}
-	testcleanup.Add(t, stop)
-	return mux, stop
-}
-
 func requireTaskAttribute(t *testing.T, what string, answer versionBlocksAnswer, name string, kind pmdoc.BlockAttributeKind, want map[string]string) {
 	t.Helper()
 	got := map[string]string{}
@@ -377,23 +336,6 @@ func requireTaskAttribute(t *testing.T, what string, answer versionBlocksAnswer,
 	if !maps.Equal(got, want) {
 		t.Fatalf("%s lists the task blocks and their %s %v, want %v (markdown %q)", what, name, got, want, answer.Markdown)
 	}
-}
-
-func blocksBesideTheirTokens(blocks []model.ArtifactBlock) []model.ArtifactBlock {
-	stripped := make([]model.ArtifactBlock, len(blocks))
-	for index, block := range blocks {
-		block.Token = ""
-		stripped[index] = block
-	}
-	return stripped
-}
-
-func sameVersionRead(fixture, answer []byte) bool {
-	var held, served versionBlocksAnswer
-	if json.Unmarshal(fixture, &held) != nil || json.Unmarshal(answer, &served) != nil || held.Blocks == nil || served.Blocks == nil {
-		return false
-	}
-	return held.Markdown == served.Markdown && reflect.DeepEqual(blocksBesideTheirTokens(*held.Blocks), blocksBesideTheirTokens(*served.Blocks))
 }
 
 func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same func(fixture, answer []byte) bool) {
@@ -421,6 +363,15 @@ func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same
 	if !same(fixture, indented.Bytes()) {
 		t.Fatalf("%s is not what this build answers. Write it again with -update.\nfixture: %s\nanswer:  %s", path, fixture, indented.Bytes())
 	}
+}
+
+func manifestAsOf(t *testing.T, version int) []byte {
+	t.Helper()
+	manifest, err := pmdoc.ManifestAsOfForTest(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manifest
 }
 
 const sizedPlanLists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""

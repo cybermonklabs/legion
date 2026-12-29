@@ -445,10 +445,10 @@ func heldBeforeGrantReads(t *testing.T) {
 	grant := heldConnection()
 	info, chosen := rigCarriedCall(grant)
 	cuts := make(chan *cutCall, 1)
-	leave := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+	call := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
 		cuts <- cut
 	})
-	defer leave()
+	defer s.leaveCarried(call)
 	wake := clk.AwaitArmed(t, "the first watch after the cached answer expires", 1)[0]
 	if wake.After(deadline) {
 		t.Fatalf("the watch first wakes at R+%s, past the cut's deadline", wake.Sub(refresh))
@@ -528,10 +528,10 @@ func heldDuringAnotherValuesRead(t *testing.T) {
 	clk.Set(firstWake.Add(-interval))
 	info, chosen := rigCarriedCall(grant)
 	cuts := make(chan *cutCall, 1)
-	leave := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+	call := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
 		cuts <- cut
 	})
-	defer leave()
+	defer s.leaveCarried(call)
 	clk.AwaitArmedAt(t, "the watch just before the not-held answer expires", firstWake)
 	clk.Set(firstWake)
 	testwait.Receive(t, "the first watch to reach the busy value refresh", (<-chan struct{})(grants.watcher))
@@ -603,10 +603,10 @@ func TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut(t *testing.T) {
 				at  time.Time
 			}
 			cuts := make(chan decision, 1)
-			leave := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+			call := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
 				cuts <- decision{cut, clk.Now()}
 			})
-			defer leave()
+			defer s.leaveCarried(call)
 			clk.AwaitArmedAt(t, "the last wake before the not-held answer expires", lastServedWake)
 			clk.Set(lastServedWake)
 			testwait.Receive(t, "the watch's own grant value read to start", (<-chan struct{})(grants.started))
@@ -687,10 +687,10 @@ func carriedCallWithOlderAsk(t *testing.T, replyAfter time.Duration) {
 		at   time.Time
 	}
 	cuts := make(chan decision, 1)
-	leave := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+	call := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
 		cuts <- decision{cut.code, clk.Now()}
 	})
-	defer leave()
+	defer s.leaveCarried(call)
 	clk.AwaitArmedAt(t, "the airlock's wake at R+56.49s", wake)
 	clk.Set(start)
 	first := make(chan hold.Verdict, 1)
