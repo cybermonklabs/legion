@@ -274,7 +274,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	if err != nil {
 		return Prepared{}, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded), err
 	}
-	index, err := c.Objects.readCandidateIndex(ctx, best.bucket, repo, repositoryID, engine)
+	index, _, err := c.Objects.readCandidateIndex(ctx, best.bucket, repo, repositoryID, engine)
 	if err != nil {
 		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, err)
 	}
@@ -390,7 +390,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	defer lock.Close()
 	var failures []error
 	for _, bucket := range order {
-		index, err := c.Objects.readCandidateIndex(ctx, bucket, repo, source.RepositoryID, engine)
+		index, _, err := c.Objects.readCandidateIndex(ctx, bucket, repo, source.RepositoryID, engine)
 		if err != nil {
 			failures = append(failures, err)
 			continue

@@ -93,6 +93,57 @@ func TestMarksTracksRepositoryFreshnessIndependentlyInOneBucket(t *testing.T) {
 	lifecycleExists(t, filepath.Join(root, engine, "forge.example/team/other", "bases", lifecycleGeneration, "withdrawn"), true)
 }
 
+func TestMarksAppliesWithdrawalsWithAnInvalidSiblingGeneration(t *testing.T) {
+	const bucket = "fixture-west"
+	const repoKey = "v1/forge.example/team/project/repositories/123456789"
+	const previousRead = 1234
+	for _, tc := range []struct {
+		name           string
+		generationJSON string
+		complete       bool
+	}{
+		{"canonical", `"` + lifecycleOtherGeneration + `"`, true},
+		{"invalid string", `"../outside-staging"`, false},
+		{"null", `null`, false},
+		{"number", `12`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			identity := prepareContractIdentity(1000)
+			engine := identity.index.Hash
+			repoDir := filepath.Join(root, engine, lifecycleRepo)
+			marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
+			lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"`+repoKey+`":{"fixture-west":1234}}`)
+
+			client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/storage/v1/b/"+bucket+"/o/"+repoKey+"/engines/"+engine+"/index.json" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Goog-Generation", "42")
+				fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[{"generation":%s,"repositoryId":123456789,"runSequence":1,"publishedAt":"2026-01-01T00:00:00Z","withdrawn":false}],"withdrawn":[%q],"retired":[]}`, engine, tc.generationJSON, lifecycleGeneration)
+			})
+			c := Consumer{Root: root, Objects: Store{Client: client}}
+			before := time.Now().UnixMilli()
+			if err := c.Marks(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, filepath.Join(repoDir, "withdrawn", lifecycleGeneration), true)
+			lifecycleExists(t, filepath.Join(repoDir, "bases", lifecycleGeneration, "withdrawn"), true)
+			got := marksClock(t, root, engine)[repoKey][bucket]
+			if tc.complete {
+				if got < before || got > time.Now().UnixMilli() {
+					t.Errorf("complete index clock = %d, want a recent observation", got)
+				}
+			} else if got != previousRead {
+				t.Errorf("incomplete index clock = %d, want unchanged %d", got, previousRead)
+			}
+		})
+	}
+}
+
 func TestMarksIgnoresLegacyBucketClock(t *testing.T) {
 	root := t.TempDir()
 	identity := prepareContractIdentity(1000)

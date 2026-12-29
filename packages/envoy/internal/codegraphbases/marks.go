@@ -225,11 +225,14 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			if pass == optionalMarks && buckets[bucket] {
 				continue
 			}
-			index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, id, engine)
+			index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, id, engine)
 			readAt := time.Now().UnixMilli()
 			if err != nil {
 				c.log("read index for %s engine %s from %s: %v", repo, engine, bucket, err)
 				continue
+			}
+			if !complete {
+				c.log("read index for %s engine %s from %s: skipped entries with invalid generation identifiers", repo, engine, bucket)
 			}
 			onlyFromBucket := bucket
 			if pass == selectionMarks {
@@ -239,7 +242,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 				failures = append(failures, fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, err))
 				continue
 			}
-			if observed != nil {
+			if observed != nil && complete {
 				observed[bucket] = readAt
 			}
 		}

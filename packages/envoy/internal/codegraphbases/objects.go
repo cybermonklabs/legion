@@ -46,31 +46,33 @@ type storedIndex struct {
 // ReadIndex returns the complete chain index and its Cloud Storage generation.
 // Administrative callers use this reader before rewriting the index or deleting objects.
 func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, int64, error) {
-	return s.readIndex(ctx, bucket, repo, repositoryID, engineHash, false)
+	index, generation, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, false)
+	return index, generation, err
 }
 
-func (s Store) readCandidateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, error) {
-	index, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, true)
-	return index, err
+// readCandidateIndex returns whether every listed entry had a valid generation.
+func (s Store) readCandidateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (index Index, complete bool, err error) {
+	index, _, complete, err = s.readIndex(ctx, bucket, repo, repositoryID, engineHash, true)
+	return index, complete, err
 }
 
-func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, skipInvalidGenerations bool) (Index, int64, error) {
+func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, skipInvalidGenerations bool) (Index, int64, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
 	defer cancel()
 	name, err := IndexObjectName(repo, repositoryID, engineHash)
 	if err != nil {
-		return Index{}, 0, err
+		return Index{}, 0, false, err
 	}
 	stored, generation, err := readStoreJSON[storedIndex](ctx, s, bucket, name)
 	if err != nil {
-		return Index{}, 0, err
+		return Index{}, 0, false, err
 	}
 	index := stored.Index
 	if stored.Entries == nil || index.Withdrawn == nil || index.Retired == nil || index.Engine.Settings == nil {
-		return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: index requires entries, withdrawn, retired and engine settings", bucket, name, ErrObjectIntegrity)
+		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: index requires entries, withdrawn, retired and engine settings", bucket, name, ErrObjectIntegrity)
 	}
 	if index.Engine.Hash != engineHash {
-		return Index{}, 0, fmt.Errorf("read gs://%s/%s: index engine hash is %q, expected %q", bucket, name, index.Engine.Hash, engineHash)
+		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: index engine hash is %q, expected %q", bucket, name, index.Engine.Hash, engineHash)
 	}
 	index.Entries = make([]Entry, 0, len(stored.Entries))
 	for i, entry := range stored.Entries {
@@ -79,18 +81,18 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 			if skipInvalidGenerations {
 				continue
 			}
-			return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: entry %d has an invalid generation", bucket, name, ErrObjectIntegrity, i)
+			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: entry %d has an invalid generation", bucket, name, ErrObjectIntegrity, i)
 		}
 		if entry.Withdrawn == nil {
-			return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w: generation %s requires withdrawn", bucket, name, ErrObjectIntegrity, entry.Entry.Generation)
+			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: generation %s requires withdrawn", bucket, name, ErrObjectIntegrity, entry.Entry.Generation)
 		}
 		entry.Entry.Withdrawn = *entry.Withdrawn
 		index.Entries = append(index.Entries, entry.Entry)
 	}
 	if err := validateIndexEntries(index, repositoryID); err != nil {
-		return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
-	return index, generation, nil
+	return index, generation, len(index.Entries) == len(stored.Entries), nil
 }
 
 // ReadSources returns the source list and the Cloud Storage generation of the payload it read.
