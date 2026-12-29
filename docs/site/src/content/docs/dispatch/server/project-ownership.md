@@ -12,6 +12,13 @@ envoy-dispatch project-owner <KEY> <email>
 Keep the ownerless-project refusal free of people's emails because the release pass writes it to the log.
 To repair a project with no owner, use this command or set `DISPATCH_PROJECT_OWNER_FALLBACK` to a full member's lowercase email before running `envoy-dispatch migrate`.
 
+### Switching a project's visibility by SQL
+
+A hand-written `UPDATE` of `projects.visibility` also raises the delivery-rank revision of each project whose order counts the switched project's issues.
+Run it at READ COMMITTED: at any other isolation the database refuses it with SQLSTATE `55000` and stores nothing, because a fixed snapshot can miss a link that another write committed while the switch waited.
+Switch one project in a transaction, or several with one `UPDATE`.
+A transaction that goes on after a switch can meet a deadlock with another write, and PostgreSQL then rolls back one of the two with SQLSTATE `40P01`.
+
 ### The person a session acts for
 
 A results token ties its session to nobody: its entry can take the runs of every ref that its `RefPattern` matches, so the person that it names need not be the one whose code the run executes.
