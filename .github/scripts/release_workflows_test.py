@@ -1659,6 +1659,11 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         rows = run.ledger()
         dist_tag = f"{DIST_IMAGE}:11.2.3"
         [(_, signer)] = run.ledger("dist-signer")
+        guide = (SCRIPTS.parents[1] / "docs/kubernetes/worker-image.md").read_text().split("## Distribution image\n", 1)[1]
+        [documented_signer] = re.findall(
+            r"--cert-identity 'https://github\.com/cybermonklabs/legion/\.github/workflows/([^']+)@refs/heads/main'", guide
+        )
+        self.assertEqual(signer, documented_signer)
         dist_read = ("dist-check", dist_tag, signer, run.sha)
         reserve_end = max(map(rows.index, run.ledger("reserve")))
         self.assertLess(reserve_end, min(map(rows.index, run.ledger("consume"))))
