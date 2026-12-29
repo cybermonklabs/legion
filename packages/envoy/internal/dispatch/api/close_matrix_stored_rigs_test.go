@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -437,4 +438,374 @@ func closeRecreditedMergeRig(t *testing.T, _ closePath) closeRig {
 		}
 	}
 	return rig
+}
+
+func closeProposedHoldMissRig(t *testing.T, _ closePath) closeRig {
+	const (
+		integration = "integration/work"
+		side        = "8b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+		oldHead     = "8b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+		older       = "8b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b"
+		newest      = "8b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b"
+	)
+	landingHead := func(n int) string { return fmt.Sprintf("8c%038x", n) }
+	landingMerge := func(n int) string { return fmt.Sprintf("8d%038x", n) }
+	rig := closeCompareRig(t, map[string]bool{closeCheckRepo: true}, func(base, head string) (int, string) {
+		if base == "main" && (head == older || head == newest) || base == oldHead && head == side || base == newest && head == older {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	rig.open(t, "A proposed basis whose decision misses a hold no answer uses", ciCheckBlock("k9", `when="after_merge"`))
+	writeKnownMergeOnBase(t, rig.database, closeCheckRepo, 70, side, rig.issue, integration, side)
+	writeKnownBranchLanding(t, rig.database, 5, integration, "main", oldHead, older)
+	closeCheckResult(t, rig.handler, rig.issue, "k9", "pass", older)
+	closeCheckResult(t, rig.handler, rig.issue, "k9", "pass", newest)
+	rig.expect(t, map[string]string{"k9": model.PassStandsYes})
+	rig.fields = map[string]any{"repo": closeCheckRepo}
+	var landings atomic.Int32
+	rig.eachConfirmation(func(int) {
+		if int(landings.Load()) >= closeCheckAttempts {
+			return
+		}
+		n := int(landings.Add(1))
+		writeKnownBranchLanding(t, rig.database, 100+n, integration, "main", landingHead(n), landingMerge(n))
+		seedExec(t, rig.database, "the new landing merges later", `
+			update pull_request_heads set merged_at = merged_at + make_interval(hours => $3) where repo = $1 and number = $2
+		`, closeCheckRepo, 100+n, n)
+		closeHolds(t, rig.database, closeCheckRepo, landingHead(n), side, true)
+		closeHolds(t, rig.database, closeCheckRepo, newest, landingMerge(n), true)
+	})
+	rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+		if path == closeByPatch && landings.Load() == 0 {
+			t.Error("the close confirmed no read: no landing was stored")
+		}
+	}
+	return rig
+}
+
+func closeProposedLinkedMissRig(t *testing.T, _ closePath) closeRig {
+	const (
+		integration = "integration/work"
+		ownHead     = "8e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+		ownMerge    = "8e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"
+		linkedHead  = "8e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e"
+		linkedMerge = "8e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e"
+	)
+	rig := closeCompareRig(t, map[string]bool{closeCheckRepo: true, closeTools: true}, closeBehind())
+	rig.open(t, "A proposed basis whose decision misses a linked merge no answer uses", ciCheckBlock("k9", `when="after_merge"`))
+	writeKnownMergeOnBase(t, rig.database, closeCheckRepo, 12, ownHead, rig.issue, "main", ownMerge)
+	writeBranchAnswer(t, rig.database, closeCheckRepo, "main", ownMerge, true)
+	writeKnownMergeOnBase(t, rig.database, closeTools, 70, linkedHead, "", integration, linkedMerge)
+	linkPullRequests(t, rig.handler, rig.issue, "https://github.com/acme/tools/pull/70")
+	closeCheckResult(t, rig.handler, rig.issue, "k9", "pass", ownMerge)
+	rig.expect(t, map[string]string{"k9": model.PassStandsYes})
+	rig.fields = map[string]any{"repo": closeCheckRepo}
+	var landings atomic.Int32
+	rig.eachConfirmation(func(int) {
+		if int(landings.Load()) >= closeCheckAttempts {
+			return
+		}
+		n := int(landings.Add(1))
+		writeKnownMergeOnBase(t, rig.database, closeTools, 70+n, linkedMerge, "", "main", "")
+		seedExec(t, rig.database, "an unlinked landing of the linked merge comes from the integration branch, later", `
+			update pull_request_heads set head_ref = $3, merged_at = merged_at + make_interval(hours => $4)
+			where repo = $1 and number = $2
+		`, closeTools, 70+n, integration, n)
+	})
+	rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+		if path == closeByPatch && landings.Load() == 0 {
+			t.Error("the close confirmed no read: no landing was stored")
+		}
+	}
+	return rig
+}
+
+func closeRefusedBranchRig(turns bool) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		const (
+			head   = "8f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+			merge  = "8f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
+			passed = "8f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f"
+		)
+		rig := closeCompareRig(t, map[string]bool{closeCheckRepo: true}, closeBehind())
+		rig.open(t, "A refused close whose branch answer may turn before the write", ciCheckBlock("k9", `when="after_merge"`))
+		writeKnownMergeOnBase(t, rig.database, closeCheckRepo, 12, head, rig.issue, "main", merge)
+		closeHolds(t, rig.database, closeCheckRepo, passed, merge, true)
+		writeBranchAnswer(t, rig.database, closeCheckRepo, "main", passed, false)
+		closeCheckResult(t, rig.handler, rig.issue, "k9", "pass", passed)
+		rig.expect(t, map[string]string{"k9": model.PassStandsNo})
+		if !turns {
+			return rig
+		}
+		var turned atomic.Bool
+		rig.atFirstConfirmation(func() {
+			writeBranchAnswer(t, rig.database, closeCheckRepo, "main", passed, true)
+			turned.Store(true)
+		})
+		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+			if path != closeByDryRun && !turned.Load() {
+				t.Errorf("the %s confirmed no read: the branch answer never turned", path)
+			}
+		}
+		return rig
+	}
+}
+
+func closeGroupMember(t *testing.T, handler http.Handler, parent, title string) string {
+	t.Helper()
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "CLOSE", "title": title, "parent": parent}, "alice")
+	requireTaken(t, "create "+title, created, http.StatusCreated)
+	return decodeBody[model.Issue](t, created).Key
+}
+
+// A status change that closes several issues confirms every one of them again, before it writes
+// any, after one of them is read again and stores a branch answer the others read: the child's
+// check fails once another issue's read again learns that the child's failing commit is on main,
+// so the close is refused with nothing written. It holds for a read again while the group
+// confirms and for one in the attempts of the group's first write.
+func TestAGroupCloseConfirmsEveryIssueAgainAfterAReadStoresABranchAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		reader   int
+		changeAt int
+	}{
+		{"the_named_issue_read_again_while_confirming", 2, 1},
+		{"the_first_write_read_again", 0, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const (
+				childHead   = "9b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+				childMerge  = "9a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+				childPass   = "9a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+				readerHead  = "9b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+				readerMerge = "9a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+				readerPass  = "9a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
+				landed      = "9a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+			)
+			var onMain atomic.Bool
+			var landedAsks atomic.Int32
+			merges := map[string]bool{childMerge: true, readerMerge: true}
+			passes := map[string]bool{childPass: true, readerPass: true, landed: true}
+			handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main", func(base, head string) (int, string) {
+				switch {
+				case base == "main" && head == landed:
+					landedAsks.Add(1)
+					if onMain.Load() {
+						return http.StatusOK, "behind"
+					}
+				case base == "main" && (merges[head] || passes[head]), passes[base] && merges[head]:
+					return http.StatusOK, "behind"
+				}
+				return http.StatusOK, "diverged"
+			})
+			parent := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A group close whose issues read one branch answer").Key
+			child := closeGroupMember(t, handler, parent, "The child that fails once its failing commit is on main")
+			grandchild := closeGroupMember(t, handler, child, "The grandchild the group writes first")
+			members := []string{grandchild, child, parent}
+			reader := members[row.reader]
+			closeCheckDocument(t, handler, child, ciCheckBlock("c9", `when="after_merge"`))
+			closeCheckDocument(t, handler, reader, ciCheckBlock("r9", `when="after_merge"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 31, childHead, child, "main", childMerge)
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 32, readerHead, reader, "main", readerMerge)
+			writeBranchAnswer(t, database, closeCheckRepo, "main", landed, false)
+			closeCheckResult(t, handler, child, "c9", "pass", childPass)
+			closeCheckResult(t, handler, child, "c9", "fail", landed)
+			retracted := recordAfterMerge(t, handler, reader, "r9", "tester", "pass", readerPass)
+			closeCheckResult(t, handler, reader, "r9", "pass", readerPass)
+			closeCheckResult(t, handler, reader, "r9", "pass", landed)
+			for key, check := range map[string]string{child: "c9", reader: "r9"} {
+				if stands := checkOf(t, readResults(t, handler, key), check).PassStands; stands.Answer != model.PassStandsYes {
+					t.Fatalf("before the close %s of %s stands %+v, want yes", check, key, stands)
+				}
+			}
+			var mu sync.Mutex
+			confirmed := map[string]int{}
+			served.closeConfirming = func(_ context.Context, key string) func() {
+				mu.Lock()
+				confirmed[key]++
+				change := key == reader && confirmed[key] == row.changeAt
+				mu.Unlock()
+				if change {
+					seedExec(t, database, "another request retracts one of the reading issue's passes", `
+						insert into check_result_retractions (result_id, reason, actor)
+						select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}' from check_results where id::text = $1
+					`, retracted)
+					seedExec(t, database, "the answer that the landed commit is off main expires", `
+						update branch_commits set checked_at = now() - interval '1 hour' where repo = $1 and branch = 'main' and sha = $2
+					`, closeCheckRepo, landed)
+					onMain.Store(true)
+				}
+				return nil
+			}
+			answer := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(parent),
+				map[string]any{"status": "done", "include_children": true}, "alice")
+			closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, child, "c9 (no, fail)")
+			closeCheckNoChanges(t, answer)
+			if landedAsks.Load() == 0 {
+				t.Error("no read again asked GitHub whether the landed commit is on main")
+			}
+			for _, key := range members {
+				closeCheckStatus(t, database, key, "triage", false)
+			}
+		})
+	}
+}
+
+// A status change counts the stale windows of each issue it closes apart: the named issue is stale
+// in three windows, and its read in the fourth stores a branch answer and confirms, so the child it
+// confirmed in the first window is confirmed again in a fifth, and the close is taken.
+func TestAGroupCloseCountsTheStaleWindowsOfEachIssue(t *testing.T) {
+	t.Parallel()
+	const (
+		parentHead = "9c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
+		merge      = "9c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+		passed     = "9c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+		landed     = "9c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c"
+	)
+	var onMain atomic.Bool
+	var landedAsks atomic.Int32
+	handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main", func(base, head string) (int, string) {
+		switch {
+		case base == "main" && head == landed:
+			landedAsks.Add(1)
+			if onMain.Load() {
+				return http.StatusOK, "behind"
+			}
+		case base == "main" && (head == merge || head == passed), (base == passed || base == landed) && head == merge:
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	parent := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A group close whose named issue is stale in three windows").Key
+	child := closeGroupMember(t, handler, parent, "The child the group close confirms first")
+	closeCheckDocument(t, handler, parent, ciCheckBlock("k9", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 33, parentHead, parent, "main", merge)
+	writeBranchAnswer(t, database, closeCheckRepo, "main", landed, false)
+	closeCheckResult(t, handler, parent, "k9", "pass", passed)
+	closeCheckResult(t, handler, parent, "k9", "pass", landed)
+	if stands := checkOf(t, readResults(t, handler, parent), "k9").PassStands; stands.Answer != model.PassStandsYes {
+		t.Fatalf("before the close k9 stands %+v, want yes", stands)
+	}
+	var mu sync.Mutex
+	confirmed := map[string]int{}
+	served.closeConfirming = func(_ context.Context, key string) func() {
+		mu.Lock()
+		confirmed[key]++
+		n := confirmed[key]
+		mu.Unlock()
+		if key != parent || n > 3 {
+			return nil
+		}
+		closeCheckResult(t, handler, parent, "k9", "pass", passed)
+		if n == 3 {
+			seedExec(t, database, "the answer that the landed commit is off main expires", `
+				update branch_commits set checked_at = now() - interval '1 hour' where repo = $1 and branch = 'main' and sha = $2
+			`, closeCheckRepo, landed)
+			onMain.Store(true)
+		}
+		return nil
+	}
+	answer := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(parent),
+		map[string]any{"status": "done", "include_children": true}, "alice")
+	requireTaken(t, "the group close", answer, http.StatusOK)
+	mu.Lock()
+	parentConfirmed, childConfirmed := confirmed[parent], confirmed[child]
+	mu.Unlock()
+	if parentConfirmed != 5 || childConfirmed != 3 {
+		t.Errorf("the close confirmed the named issue %d times and the child %d times, want 5 and 3: "+
+			"the named issue in four windows and its write, the child before and after the named issue's fourth read and in its write",
+			parentConfirmed, childConfirmed)
+	}
+	if landedAsks.Load() == 0 {
+		t.Error("the named issue's fourth read did not ask GitHub whether the landed commit is on main")
+	}
+	closeCheckStatus(t, database, child, "done", true)
+	closeCheckStatus(t, database, parent, "done", true)
+}
+
+// A close whose pre-run fails after a fill asked for the whole read of a head still stores that
+// request, outside its write's transaction, and answers the failure.
+func TestACloseStoresItsPreRunsWholeReadRequestsWhenALaterStatementFails(t *testing.T) {
+	t.Parallel()
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			const (
+				headY = "4f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+				headX = "4f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
+			)
+			merged := fmt.Sprintf("%040d", 12)
+			runs := newCheckRunsFake()
+			runs.record = newListenerCIRig(t)
+			runs.set(merged, completedRun(20, ciCheckRun, "success"))
+			runs.set(headX, completedRun(21, ciCheckRun, "success"))
+			runs.set(headY, completedRun(22, ciCheckRun, "success"))
+			var armed, closing, refuse atomic.Bool
+			var issue string
+			refused := &refusedStatement{match: func(sql string) bool {
+				return strings.Contains(sql, "select array(select key from projects)") && refuse.CompareAndSwap(true, false)
+			}}
+			options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged,
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: func(w http.ResponseWriter, r *http.Request) {
+					if closing.Load() && r.PathValue("sha") == headY {
+						refuse.Store(true)
+					}
+					runs.serve(w, r)
+				}},
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, r *http.Request) {
+					if armed.Load() && r.PathValue("sha") == headX {
+						fmt.Fprint(w, openPullAt(13, issue)(closeCheckRepo, headX))
+						return
+					}
+					fmt.Fprint(w, `[]`)
+				}},
+				closeCommitList)
+			options.stagedCI, options.ciRecords = true, runs.record.reader
+			options.store, options.tracer = storetest.Open(t), refused
+			handler, _, _, served := newRegisteredTestServer(t, options)
+			database := options.store
+			issue = issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A pre-run that fails after it asked for a whole read").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k0", ciCheckOrdinary)+"\n"+ciCheckBlock("k1", ciCheckKept))
+			closeCheckStoredMerge(t, database, issue)
+			writeHead(t, database, closeCheckRepo, 13, headY, "open", issue)
+			seedExec(t, database, "the read may lay its answer on the open pull request", `
+				update pull_request_heads set event_at = null where repo = $1 and number = 13
+			`, closeCheckRepo)
+			for _, commit := range []string{merged, headY, headX} {
+				closeCheckResult(t, handler, issue, "k0", "pass", commit)
+			}
+			runs.deliver(t, 13, headX)
+			foldListenerCIWorkflowRun(t, runs.record, closeCheckRepo, 13, headY, ciWorkflowRun{
+				suite: 22, path: ciWorkflowPath, event: "pull_request", runID: 22, attempt: 1, startedAt: ciSuiteStartedAt,
+			})
+			armed.Store(true)
+			finish := closeCheckArmOverlay(t, handler, database, served, false, issue, closeCheckRepo, headX, 13)
+			defer finish()
+			for _, check := range readResults(t, handler, issue).Checks {
+				if check.PassStands.Answer != model.PassStandsYes {
+					t.Fatalf("before the close %s stands %+v, want yes", check.BlockID, check.PassStands)
+				}
+			}
+			if asked := ciReadWholeSHA(t, database, closeCheckRepo, 13); asked != "" {
+				t.Fatalf("before the close %s#13 asks a whole read at %q, want none", closeCheckRepo, asked)
+			}
+
+			closing.Store(true)
+			answer := closeRequestClose(t, handler, issue, path.statusChange)
+			if answer.Code == http.StatusOK {
+				t.Fatalf("the close whose pre-run statement failed answered 200: %s", answer.Body.String())
+			}
+			if got := refused.refused.Load(); got != 1 {
+				t.Errorf("the close's pre-run met %d refused statements, want one after its fill read %s", got, headY)
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+			if asked := ciReadWholeSHA(t, database, closeCheckRepo, 13); asked != headY {
+				t.Errorf("after the close %s#13 asks a whole read at %q, want %s, which the pre-run's fill asked for", closeCheckRepo, asked, headY)
+			}
+		})
+	}
 }

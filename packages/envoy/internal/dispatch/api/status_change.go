@@ -434,6 +434,7 @@ type statusChangeRun struct {
 	namedRan    bool
 	moved       []statusChangeMove
 	closeReads  map[string]*closeCheckRead
+	closing     []string
 }
 
 func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep) ([]statusChangeEntry, error) {
@@ -448,7 +449,12 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 		claim = &held
 	}
 	for index, step := range steps {
-		written, err := s.writeIssue(ctx, run.call(step, fence, claim))
+		call := run.call(step, fence, claim)
+		var readAgain func(context.Context) (*closeCheckRead, error)
+		if len(ran) == 0 && len(run.closing) > 1 && call.closeRead != nil {
+			readAgain = run.readAgainInGroup(step.key)
+		}
+		written, err := s.writeIssueReadAgain(ctx, call, readAgain)
 		if err != nil {
 			return ran, err
 		}

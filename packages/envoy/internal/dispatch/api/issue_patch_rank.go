@@ -18,12 +18,21 @@ const rankMoveAttempts = 3
 const closeCheckAttempts = 3
 
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	return s.writeIssueReadAgain(ctx, call, nil)
+}
+
+func (s *server) writeIssueReadAgain(ctx context.Context, call issueWriteCall, readAgain func(context.Context) (*closeCheckRead, error)) (issueWriteResult, error) {
 	ctx = withCloseRequest(ctx)
 	var written issueWriteResult
 	err := s.closeWindows(ctx, []string{call.key}, map[string]*closeCheckRead{call.key: call.closeRead}, closeCheckAttempts,
 		func(ctx context.Context, _ string, read *closeCheckRead) error {
-			call.closeRead = read
 			var err error
+			if read == nil && readAgain != nil {
+				if read, err = readAgain(ctx); err != nil {
+					return err
+				}
+			}
+			call.closeRead = read
 			written, err = s.writeIssueWithRank(ctx, call)
 			return err
 		})
