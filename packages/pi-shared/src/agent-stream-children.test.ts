@@ -225,7 +225,7 @@ describe("a subagent's transcript", () => {
 
   test("a page without a describer carries no tool fields, and one with a describer carries them and nothing else new", async () => {
     const plain = new AgentStreamChildren();
-    const described = new AgentStreamChildren({ describeTools: describing });
+    const described = new AgentStreamChildren({ describeTools: () => describing });
     const rows = commandRun("ls");
     const before = await page(plain, plain.cursor("/sessions/parent/Scout.jsonl", recorded(rows)));
     const after = await page(
@@ -282,24 +282,37 @@ describe("a subagent's transcript", () => {
     });
   });
 
-  test("one describer serves each child its own calls, also when two children use the same call id", async () => {
-    const children = new AgentStreamChildren({ describeTools: describing });
-    const commands = async (name: string, command: string) =>
-      (
-        await page(
-          children,
-          children.cursor(`/sessions/parent/${name}.jsonl`, recorded(commandRun(command)))
-        )
-      ).frames.flatMap((frame) =>
-        frame.kind === "message"
-          ? frame.message.parts.flatMap((part) =>
-              part.type === "tool-call" && part.view?.kind === "execute" ? [part.view.command] : []
-            )
-          : []
+  test("each child's page is described by the describer of its own record, and a child whose describer knows nothing carries nothing, also when two children use the same call id", async () => {
+    const asked: string[] = [];
+    const knowing = "/sessions/parent/Scout.jsonl";
+    const children = new AgentStreamChildren({
+      describeTools: (record) => {
+        asked.push(record);
+        return record === knowing
+          ? describing
+          : { call: () => ({}), result: () => ({}), started: () => undefined };
+      },
+    });
+    const parts = async (record: string, command: string) =>
+      (await page(children, children.cursor(record, recorded(commandRun(command))))).frames.flatMap(
+        (frame) => (frame.kind === "message" ? frame.message.parts : [])
       );
 
-    expect(await commands("Scout", "ls")).toEqual(["ls"]);
-    expect(await commands("Wren", "pwd")).toEqual(["pwd"]);
-    expect(await commands("Scout", "ls")).toEqual(["ls"]);
+    expect(await parts(knowing, "ls")).toEqual([
+      expect.objectContaining({ kind: "execute", startedAt: 5, toolCallId: "call-1" }),
+    ]);
+    expect(await parts("/sessions/parent/Wren.jsonl", "pwd")).toEqual([
+      {
+        argsText: '{\n  "command": "pwd"\n}',
+        title: "pwd",
+        toolCallId: "call-1",
+        toolName: "bash",
+        type: "tool-call",
+      },
+    ]);
+    expect(await parts(knowing, "ls")).toEqual([
+      expect.objectContaining({ kind: "execute", view: { command: "ls", kind: "execute" } }),
+    ]);
+    expect(new Set(asked)).toEqual(new Set([knowing, "/sessions/parent/Wren.jsonl"]));
   });
 });
