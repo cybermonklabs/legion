@@ -62,10 +62,20 @@ impl Began {
         (there.ctime(), there.ctime_nsec()) >= (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
     }
 
+    /// Whether these are the rights that it had when the compile began. Only root changes those of what is root's.
+    fn has_the_rights_of_before(&self, there: &Metadata) -> bool {
+        there.uid() == 0 || !self.changed(there)
+    }
+
+    /// Whether what a compile opened at `name` can be opened now as it could then. Of a file the engine asks this itself: a
+    /// record whose file changed while the unit ran is incomplete (`{"file":"x"} changed while it ran`). It lets a directory
+    /// pass, whose time also changes with each new entry, and then nobody can tell whether its rights changed too.
+    pub fn opens_as_before(&self, name: &str) -> bool {
+        let there = self.world.place(name).metadata();
+        there.is_ok_and(|there| !there.is_dir() || self.has_the_rights_of_before(&there))
+    }
+
     /// Whether nothing was at `name` for the same reason all the time, as far as the times of all that is on the way show it.
-    /// Of a path that is there the engine asks this itself: a record whose file or directory changed while the unit ran is
-    /// incomplete (`{"file":"x"} changed while it ran`), so what a compile opened cannot be recorded with rights that came
-    /// after it.
     pub fn is_missing_as_before(&self, name: &str) -> bool {
         if self.world.since(&Question::File(name.to_owned()), self.moment, false) != Since::Same {
             return false;
@@ -75,7 +85,7 @@ impl Began {
         let there = self.world.place(name).ancestors().find_map(|path| path.canonicalize().ok());
         let mut way =
             there.iter().flat_map(|there| there.ancestors()).filter(|dir| !self.world.root().starts_with(dir));
-        way.all(|dir| dir.metadata().is_ok_and(|there| there.uid() == 0 || !self.changed(&there)))
+        way.all(|dir| dir.metadata().is_ok_and(|there| self.has_the_rights_of_before(&there)))
     }
 }
 
@@ -130,6 +140,9 @@ mod tests {
         dir.mode("file", 0);
         let is_bound = fs::read(dir.0.join("file")).is_err();
         dir.mode("file", 0o644);
+        if !is_bound {
+            eprintln!("UNKNOWN: access rights do not bind this user, so this test shows nothing of them");
+        }
         is_bound
     }
 
@@ -170,6 +183,41 @@ mod tests {
         assert!(!began.is_missing_as_before("deep/none"));
         dir.mode("file", 0o600);
         assert!(!began.is_missing_as_before("file/none"));
+    }
+
+    #[test]
+    fn a_directory_that_was_opened_and_then_shut_is_seen() {
+        let dir = Dir::new("shut");
+        if !is_bound(&dir) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        let began = dir.began();
+        assert!(began.opens_as_before("deep") && began.opens_as_before("deep/deeper") && began.opens_as_before("file"));
+        dir.mode("deep/deeper", 0o111);
+        assert!(!began.opens_as_before("deep/deeper"));
+        assert!(began.opens_as_before("deep"));
+        dir.mode("deep", 0o333);
+        std::thread::sleep(Duration::from_millis(30));
+        fs::write(dir.0.join("deep/new"), "").unwrap();
+        assert!(!began.opens_as_before("deep"), "the new entry has a later time than the change of rights");
+        assert!(!began.opens_as_before("gone"));
+    }
+
+    #[test]
+    fn a_right_that_came_after_the_look_is_seen() {
+        let dir = Dir::new("came-later");
+        if !is_bound(&dir) {
+            return;
+        }
+        dir.mode("file", 0);
+        dir.mode("deep/deeper", 0o111);
+        let began = dir.began();
+        assert!(began.is_missing_as_before("file") && began.is_missing_as_before("deep/deeper"));
+        dir.mode("file", 0o644);
+        dir.mode("deep/deeper", 0o755);
+        assert!(!began.is_missing_as_before("file"));
+        assert!(!began.is_missing_as_before("deep/deeper"));
     }
 
     #[test]

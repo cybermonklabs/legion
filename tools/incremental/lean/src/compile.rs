@@ -1428,6 +1428,9 @@ fn reads_of(
         if is_absent && !began.is_missing_as_before(&name) {
             missing.push(format!("nobody can tell why {path} was missing while it compiled"));
         }
+        if !is_absent && !began.opens_as_before(&name) {
+            missing.push(format!("nobody can tell how {path} could be opened while it compiled"));
+        }
         if seen.insert((3, name.clone())) {
             used.push(Asked::Got(Question::Own(opens::OPENS.to_owned(), name), answer));
         }
