@@ -18,6 +18,7 @@ use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Once;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -152,6 +153,139 @@ pub fn path_of(question: &Question) -> Option<&str> {
         | Question::OthersIn(path, _)
         | Question::Tree(path) => Some(path),
         _ => None,
+    }
+}
+
+/// How a path leads elsewhere than its text says. What a question about it asks is at the end, and each link on the way says
+/// where that is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Way {
+    /// Where each link on the way lies, without a link before it and without `..`.
+    links: Vec<PathBuf>,
+    /// Where the path ends, without a link and without `..`.
+    end: PathBuf,
+}
+
+/// The path of a question, or of an output, with all that says what is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct At {
+    /// The path from the root of the file system, as it is written.
+    path: PathBuf,
+    /// Whether the question asks about what is below that too.
+    has_below: bool,
+    /// How it leads there, or `None` where its text says it, as for most.
+    way: Option<Rc<Way>>,
+}
+
+impl At {
+    /// Each path at which a write changes what is asked about, and whether one below it does so too: nothing is below a
+    /// link.
+    pub fn places(&self) -> impl Iterator<Item = (&Path, bool)> {
+        let way = self.way.as_deref();
+        let end = way.map(|way| (way.end.as_path(), self.has_below));
+        let links = way.into_iter().flat_map(|way| &way.links).map(|link| (link.as_path(), false));
+        [(self.path.as_path(), self.has_below)].into_iter().chain(end).chain(links)
+    }
+
+    /// The path of an output as it is written, and where it is where that is not the same.
+    pub fn as_output(&self) -> impl Iterator<Item = &Path> {
+        [self.path.as_path()].into_iter().chain(self.way.as_deref().map(|way| way.end.as_path()))
+    }
+
+    /// The same question with what is below its path: a directory is there once something is in it.
+    pub fn with_below(self) -> Self {
+        Self { has_below: true, ..self }
+    }
+
+    /// Whether this is in that output, and no link that lies in the output leads out of it again.
+    pub fn is_in(&self, output: &Self) -> bool {
+        let is_at_or_above = |link: &PathBuf| output.as_output().any(|output| output.starts_with(link));
+        match &self.way {
+            None => output.as_output().any(|output| self.path.starts_with(output)),
+            Some(way) => {
+                let is_there = [&self.path, &way.end].into_iter().chain(&way.links).any(|path| {
+                    let goes_up = path.components().any(|part| part == Component::ParentDir);
+                    !goes_up && output.as_output().any(|output| path.starts_with(output))
+                });
+                is_there && way.links.iter().all(is_at_or_above)
+            }
+        }
+    }
+}
+
+/// Finds the ways of paths, that of each directory once. So it is for one moment.
+pub struct Ways<'w> {
+    world: &'w World,
+    dirs: HashMap<PathBuf, Option<Rc<Way>>>,
+    /// How many links the path that is followed now may still go through.
+    left: u32,
+}
+
+impl<'w> Ways<'w> {
+    /// By the looks that this world keeps, where it does.
+    pub fn new(world: &'w World) -> Self {
+        Self { world, dirs: HashMap::new(), left: LINKS }
+    }
+
+    /// Where this question asks, if it asks about a path.
+    pub fn of(&mut self, question: &Question) -> Option<At> {
+        let path: PathBuf = self.world.place(path_of(question)?).components().collect();
+        self.left = LINKS;
+        let way = self.follow(&path, !matches!(question, Question::Link(_)));
+        Some(At { path, has_below: !matches!(question, Question::File(_) | Question::Link(_)), way })
+    }
+
+    /// Where the output at this path is. An output that is a link is that link: two of them can lead to one file, which
+    /// neither unit has as its output.
+    pub fn of_output(&mut self, path: &Path) -> At {
+        let path: PathBuf = path.components().collect();
+        self.left = LINKS;
+        let way = self.follow(&path, false);
+        At { path, has_below: true, way }
+    }
+
+    /// The way of a path that is as [`Path::components`] gives it. A link at its end is followed where `to_the_end` says so.
+    fn follow(&mut self, path: &Path, to_the_end: bool) -> Option<Rc<Way>> {
+        let above = self.dir(path.parent()?);
+        let Some(Component::Normal(name)) = path.components().next_back() else {
+            // `..` leads up from where the way is by then, and not from the text before it.
+            let (links, end) = above.map_or_else(
+                || (Vec::new(), path.parent().unwrap_or(path).to_owned()),
+                |above| (above.links.clone(), above.end.clone()),
+            );
+            let end = end.parent().map(Path::to_owned).unwrap_or(end);
+            return Some(Rc::new(Way { links, end }));
+        };
+        let at = above.as_ref().map(|above| above.end.join(name));
+        let there = at.as_deref().unwrap_or(path);
+        let is_link =
+            to_the_end && self.left > 0 && self.world.there(there, false).is_ok_and(|there| there.is_symlink());
+        let to = if is_link { self.world.read_link(there) } else { None };
+        let mut links = above.map(|above| above.links.clone()).unwrap_or_default();
+        let Some(to) = to else { return at.map(|end| Rc::new(Way { links, end })) };
+        self.left -= 1;
+        links.push(there.to_owned());
+        let to: PathBuf = there.parent().unwrap_or(there).join(to).components().collect();
+        let end = match self.follow(&to, true).as_deref() {
+            None => to,
+            Some(rest) => {
+                links.extend(rest.links.iter().cloned());
+                rest.end.clone()
+            }
+        };
+        Some(Rc::new(Way { links, end }))
+    }
+
+    fn dir(&mut self, path: &Path) -> Option<Rc<Way>> {
+        if let Some(way) = self.dirs.get(path) {
+            return way.clone();
+        }
+        let way = self.follow(path, true);
+        // A path that ran out of links says nothing of its directories.
+        if self.left > 0 {
+            self.dirs.insert(path.to_owned(), way.clone());
+        }
+        way
     }
 }
 
@@ -458,7 +592,9 @@ impl World {
         looks.number = self.next();
         for Seen { paths, questions } in by_path.take(at) {
             for path in paths {
-                looks.there.iter_mut().for_each(|there| drop(there.remove(&path)));
+                for there in &mut looks.there {
+                    there.remove(&path);
+                }
                 looks.links.remove(&path);
             }
             for question in questions {

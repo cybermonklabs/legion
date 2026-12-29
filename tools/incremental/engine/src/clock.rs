@@ -248,11 +248,14 @@ mod tests {
         let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
         let output = Output::Path(Below::from("out"));
         let mut seen = BTreeMap::new();
-        for _ in 0..200 {
+        for later in [false, true].repeat(100) {
             fs::write(dir.join("out"), "made").unwrap();
             settle(&[dir.join("out")]);
             let said = clock.take([&output]);
             let waited = said.changed(&dir.join("out"));
+            if later {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             fs::write(dir.join("out"), "edited").unwrap();
             let edited = said.changed(&dir.join("out")).map(|doubt| doubt.why).unwrap_or_default();
             let same = edited == UNWAITED;

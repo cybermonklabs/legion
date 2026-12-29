@@ -8,7 +8,7 @@ use crate::message::{
     Answer, Asked, Asks, Before, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question, Ran,
     Unit, Verdict, Why,
 };
-use crate::place::{Below, Search, lexical};
+use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program};
 use crate::profile;
 use crate::reads::{Places, Reads};
@@ -16,11 +16,11 @@ use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
-use crate::world::{Moment, Since, Stamps, World, path_of};
+use crate::world::{At, Moment, Since, Stamps, Ways, World};
 use crate::{Early, Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -43,6 +43,8 @@ const WAITS_TO_ASK: Duration = Duration::from_secs(60);
 /// Something that the plug-in read before this pass.
 struct Loaded {
     question: Question,
+    /// Where its path led at the start of the pass, with what is below that.
+    at: Option<At>,
     /// How it was then, or `None` where it can have changed between that read and the start of the pass.
     was: Option<Answer>,
     /// How it was at the start of the pass, when no unit had written.
@@ -399,7 +401,7 @@ impl<'a> Engine<'a> {
         let Some((then, at, questions)) = self.plugin.as_deref().and_then(Plugin::loaded) else { return Ok(()) };
         let first = |(question, was): (Question, Option<Answer>)| {
             let first = self.world.answer(&question);
-            Loaded { question, was, first }
+            (question, was, first)
         };
         let loaded = self.as_read(then, at, questions)?.into_iter().map(first).collect();
         self.set_loaded(loaded);
@@ -439,9 +441,9 @@ impl<'a> Engine<'a> {
         }
         self.moved();
         let others = self.loaded.iter().filter(|read| self.is_made_anew(read));
-        let others: Vec<Question> = others.map(|read| read.question.clone()).collect();
-        others.iter().find_map(|question| {
-            let unit = self.maker_of(question)?;
+        let others: Vec<(Question, Option<At>)> = others.map(|read| (read.question.clone(), read.at.clone())).collect();
+        others.iter().find_map(|(question, at)| {
+            let unit = self.maker_of(question, at.as_ref())?;
             let read = match question {
                 Question::File(path) | Question::Link(path) | Question::Dir(path) | Question::Tree(path) => {
                     path.clone()
@@ -469,26 +471,35 @@ impl<'a> Engine<'a> {
     /// above the outputs is another one by a unit only where it is another one than at the start of the pass. A load that
     /// lists a directory and then keeps what it compiled there changes the directory itself, and each output below it would
     /// count as made anew.
-    fn is_made_anew(&self, Loaded { question, was, first }: &Loaded) -> bool {
+    fn is_made_anew(&self, Loaded { question, at, was, first }: &Loaded) -> bool {
         let now = self.world.answer(question);
         let is_as = |then: &Option<Answer>| then.as_ref().zip(now.as_ref()).is_some_and(|(then, now)| holds(then, now));
         let is_in_an_output = || {
-            let place = path_of(question).map(|path| lexical(&self.world.place(path)));
-            place.is_none_or(|place| place.ancestors().any(|place| self.made.contains_key(place)))
+            let is_made = |(place, _): (&Path, bool)| place.ancestors().any(|place| self.made.contains_key(place));
+            at.as_ref().is_none_or(|at| at.places().any(is_made))
         };
         !is_as(was) && (is_in_an_output() || !is_as(first))
     }
 
-    /// Takes what the plug-in read before this pass.
-    fn set_loaded(&mut self, loaded: Vec<Loaded>) {
-        self.loaded_at = Places::of(&self.world, loaded.iter().map(|read| &read.question));
+    /// Takes what the plug-in read before this pass, with the answer then and the one at the start of the pass.
+    fn set_loaded(&mut self, loaded: Vec<(Question, Option<Answer>, Option<Answer>)>) {
+        let mut ways = Ways::new(&self.world);
+        let with_place = |(question, was, first)| {
+            let at = ways.of(&question).map(At::with_below);
+            Loaded { question, at, was, first }
+        };
+        let loaded: Vec<Loaded> = loaded.into_iter().map(with_place).collect();
+        self.loaded_at = Places::of(loaded.iter().map(|read| read.at.as_ref()));
         self.loaded = loaded;
     }
 
-    /// A unit of this run that makes what this question asks about.
-    fn maker_of(&mut self, question: &Question) -> Option<String> {
-        let units = self.settled.keys().map(String::as_str);
-        self.reads.makers_of(&self.store, &self.world, question, units).into_iter().next()
+    /// A unit of this run that makes what this question asks about: where its path leads now, or where it led `then`.
+    fn maker_of(&mut self, question: &Question, then: Option<&At>) -> Option<String> {
+        let now = Ways::new(&self.world).of(question).map(At::with_below);
+        now.iter().chain(then).find_map(|at| {
+            let units = self.settled.keys().map(String::as_str);
+            self.reads.makers_of(&self.store, &self.world, at, units).into_iter().next()
+        })
     }
 
     /// Loads the project anew because of what a unit made, for one pass more. False where that can't be, or was done
@@ -531,9 +542,7 @@ impl<'a> Engine<'a> {
         self.loaded_with = None;
         let loaded = match read {
             Ok(read) => {
-                let loaded =
-                    |(question, answer): Fact| Loaded { question, was: Some(answer.clone()), first: Some(answer) };
-                read.into_iter().map(loaded).collect()
+                read.into_iter().map(|(question, answer)| (question, Some(answer.clone()), Some(answer))).collect()
             }
             Err(why) => {
                 eprintln!("load: nobody can tell what it read, so not whether a unit makes that anew: {why}");
@@ -643,7 +652,7 @@ impl<'a> Engine<'a> {
 
     /// Notes that the project is loaded anew because of the unit that makes what this question asks about, where one does.
     fn note_again(&mut self, question: &Question) -> Option<String> {
-        let unit = self.maker_of(question)?;
+        let unit = self.maker_of(question, None)?;
         if let Some(state) = &mut self.load {
             state.again += 1;
         }
@@ -798,22 +807,23 @@ impl<'a> Engine<'a> {
         }
         let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
         let Some(record) = record else { return true };
-        let is_theirs = |path: &str| {
-            let place = self.world.place(path);
-            let above = place.ancestors().filter_map(|place| self.made.get(place));
-            let below = self.made.range(place.clone()..).take_while(|(one, _)| one.starts_with(&place));
-            above.chain(below.map(|(_, unit)| unit)).any(|unit| others.contains(unit.as_str()))
+        let is_theirs = |at: At| {
+            let mut places = at.places();
+            places.any(|(place, _)| self.makers_at(place).any(|unit| others.contains(unit.as_str())))
         };
-        let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
-        notes.into_iter().any(|note| match self.store.facts.questions.get(note.question) {
-            question @ (Question::File(path)
-            | Question::Link(path)
-            | Question::Dir(path)
-            | Question::DirWithout(path, _)
-            | Question::OthersIn(path, _)
-            | Question::Tree(path)) => is_theirs(path) && self.world.answer(question).as_ref() != Some(&note.answer),
-            _ => false,
+        let mut ways = Ways::new(&self.world);
+        let mut notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
+        notes.any(|note| {
+            let question = self.store.facts.questions.get(note.question);
+            ways.of(question).is_some_and(is_theirs) && self.world.answer(question).as_ref() != Some(&note.answer)
         })
+    }
+
+    /// The units that are settled and have an output at this path, above it or below it.
+    fn makers_at<'e>(&'e self, place: &'e Path) -> impl Iterator<Item = &'e String> {
+        let above = place.ancestors().skip(1).filter_map(move |place| self.made.get(place));
+        let below = self.made.range(place.to_owned()..).take_while(move |(one, _)| one.starts_with(place));
+        above.chain(below.map(|(_, unit)| unit))
     }
 
     /// Says whether units run now that this engine did not start. Nobody hears when one of them ends.
@@ -1475,12 +1485,10 @@ impl<'a> Engine<'a> {
             Kept::Path(path, _) => Some(path),
             Kept::Text(_) => None,
         });
+        let mut ways = Ways::new(&self.world);
         paths.into_iter().find_map(|path| {
-            let place = self.world.places().at(path)?;
-            let above = place.ancestors().filter_map(|place| self.made.get(place));
-            let below =
-                self.made.range(place.clone()..).take_while(|(one, _)| one.starts_with(&place)).map(|(_, one)| one);
-            let other = above.chain(below).find(|other| *other != unit)?;
+            let at = ways.of_output(&self.world.places().at(path)?);
+            let other = at.as_output().find_map(|place| self.makers_at(place).find(|other| *other != unit))?;
             Some(format!("{path} is, wholly or in part, an output of {other} too"))
         })
     }
@@ -1490,11 +1498,12 @@ impl<'a> Engine<'a> {
         if self.settled.contains_key(unit) {
             self.made.retain(|_, other| other != unit);
         }
+        let mut ways = Ways::new(&self.world);
         for kept in outputs.values() {
             if let Kept::Path(path, _) = kept
                 && let Some(at) = self.world.places().at(path)
             {
-                self.made.insert(at, unit.to_owned());
+                self.made.extend(ways.of_output(&at).as_output().map(|at| (at.to_owned(), unit.to_owned())));
             }
         }
         // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
@@ -1582,7 +1591,10 @@ impl<'a> Engine<'a> {
                 // The engine writes here. While something runs, or is about to, no look from before serves a later decision.
                 let at = self.world.places().at(path).filter(|_| self.world.places().is_below(path));
                 match &at {
-                    Some(at) if self.open.is_empty() && !self.runs && !self.is_careful => self.world.puts(at),
+                    Some(at) if self.open.is_empty() && !self.runs && !self.is_careful => {
+                        let at = Ways::new(&self.world).of_output(at);
+                        at.as_output().for_each(|at| self.world.puts(at));
+                    }
                     _ => self.moved(),
                 }
                 match at.map_or(Ok(false), |at| self.store.restore(content, &at)) {

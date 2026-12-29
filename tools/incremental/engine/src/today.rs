@@ -6,7 +6,7 @@ use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Q
 use crate::place::{Below, Search};
 use crate::plugin::Plugin;
 use crate::store::{Maker, Store, output};
-use crate::world::{Moment, Since, World, digest};
+use crate::world::{Moment, Since, Ways, World, digest};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::cell::Cell;
@@ -841,12 +841,15 @@ impl Today {
 impl Sources<'_> {
     /// Whether what is at the path of this question is what a unit that is settled made there.
     fn is_made(&self, question: &Question) -> bool {
-        let (Question::File(path) | Question::Tree(path) | Question::Link(path)) = question else { return false };
-        let path = self.world.place(path);
+        if !matches!(question, Question::File(_) | Question::Tree(_) | Question::Link(_)) {
+            return false;
+        }
+        let mut ways = Ways::new(self.world);
+        let Some(asked) = ways.of(question) else { return false };
         let outputs = self.settled.values().flat_map(|one| one.outputs.values().map(move |kept| (one, kept)));
         outputs.into_iter().any(|(one, kept)| match kept {
             Kept::Path(output, content) => {
-                self.world.places().at(output).is_some_and(|at| path.starts_with(at))
+                self.world.places().at(output).is_some_and(|at| asked.is_in(&ways.of_output(&at)))
                     && self.is_as_made(one, output, content)
             }
             Kept::Text(_) => false,
