@@ -1069,7 +1069,6 @@ function paneCard(ask: Ask, changesRefusal: string | null = null): ReactNode {
         issue: { status: "in_progress", title: "Ledger cluster move" },
         priority: { priority: null, priority_from: null, resolved_priority: null },
       }}
-      holdsFoot
       initialThread={thread(ask)}
     />
   );

@@ -75,7 +75,6 @@ export interface AskCardProps {
   documents?: ReactNode;
   approvalFoot?: (note: () => string) => ReactNode;
   changesRefusal?: string | null;
-  holdsFoot?: boolean;
   questionTestId?: string;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -115,7 +114,6 @@ export const AskCard = memo(function AskCard({
   documents,
   approvalFoot,
   changesRefusal,
-  holdsFoot = false,
   questionTestId,
   getAskThread: getThread = getAskThread,
   initialThread,
@@ -289,7 +287,7 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
-      holdsFoot={holdsFoot || documentPanel !== undefined}
+      holdsFoot={documents !== undefined || documentPanel !== undefined}
       documentLink={documentLink}
       form={form}
       frame={frame}

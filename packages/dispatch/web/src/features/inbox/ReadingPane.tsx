@@ -393,7 +393,6 @@ function ApprovalBody({
           ...head,
           actions: { ...head.actions, onNextChange: marked > 0 ? nextChange : undefined },
         }}
-        holdsFoot
         initialThread={{ ask, ...ask.thread }}
         key={ask.id}
         onAnswered={onAnswered}
