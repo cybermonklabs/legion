@@ -718,10 +718,9 @@ type queryer interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
-// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in the routes
-// package's TestAKeyedWriteNeverRunsUnkeyed one that also keeps the pattern of each, so the test
-// reads every route the router mounts from the mounting itself rather than from a list kept beside
-// it, and finds a write mounted beside the table, which runs outside keyedWrites.
+// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in tests a
+// routing.RecordingMux, which also keeps the pattern of each. A write mounted beside the table runs
+// outside keyedWrites.
 type RouteMux interface {
 	Handle(pattern string, handler http.Handler)
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
@@ -2895,6 +2894,12 @@ func countExceededError(code apicode.Code, field string, count, limit int) *apiE
 // (itemblocks.DecisionBlock) carries DECISION_BLOCK_IN_BODY, since what it is refused for is
 // what it holds rather than how long it is. Every route that checks a body calls this one
 // helper, so a route added later cannot word the same refusal differently.
+//
+// An ask write, a review and a handoff take an ask block unrefused. An ask already reaches a
+// person, so a block inside its wording, its answer or a resolution's reason is ugly rather than
+// silent, and refusing a person's answer text would stop the person answering. A review's reason
+// can answer an open approval request, so it is taken as an answer's text is. A handoff's readers
+// get its fields as JSON, so no card is drawn from it.
 func blockBoundError(err error) *apiError {
 	if err == nil {
 		return nil
@@ -2905,21 +2910,6 @@ func blockBoundError(err error) *apiError {
 	}
 	return errorf(apicode.CapExceeded, "%s", err)
 }
-
-// The reasons a route's DecisionBlockExempt gives for leaving an ask block in its body unrefused.
-// The ask writes are left alone by one decision: the same card is drawn for an ask block written
-// in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
-// those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check (validateAskWording,
-// asks.go) and not by the body bound the rule sits beside; and because refusing a person's answer
-// text would stop the person answering the ask, which the rule exists to keep possible. Each
-// /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
-const (
-	askExemption     = "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is"
-	askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
-	reviewExemption  = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
-	handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
-)
 
 func capExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {
 	err := capExceededError(field, length, limit)
