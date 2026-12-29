@@ -114,6 +114,17 @@ func footnoteHash(key string) uint64 {
 }
 
 func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
+	return keyFootnoteLabels(labels, true)
+}
+
+func keyFootnoteSources(labels []string) FootnoteLabelKeys {
+	return keyFootnoteLabels(labels, false)
+}
+
+func keyFootnoteLabels(labels []string, escape bool) FootnoteLabelKeys {
+	if len(labels) == 0 {
+		return FootnoteLabelKeys{}
+	}
 	keys := FootnoteLabelKeys{
 		labels: labels,
 		keys:   make([]footnoteKey, 0, len(labels)),
@@ -121,7 +132,10 @@ func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 	}
 	var keyer footnoteKeyer
 	for index, label := range labels {
-		key := keyer.key(escapeFootnoteLabel(label))
+		if escape {
+			label = escapeFootnoteLabel(label)
+		}
+		key := keyer.key(label)
 		keys.longest = max(keys.longest, len(key))
 		at := footnoteKeyHash{length: len(key), hash: footnoteHash(key)}
 		last, ok := keys.byHash[at]
