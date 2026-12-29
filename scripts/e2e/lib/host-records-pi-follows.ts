@@ -238,8 +238,7 @@ export async function roleReleased(scenarios: PiScenarios, dir: string): Promise
   await roleEnded(scenarios, host, roles);
 }
 
-const heldStart = (scenarios: PiScenarios): Record<string, string> =>
-  scenarios.rig.confirms ? {} : { ENVOY_HEARTBEAT_MS: "10000" };
+const HELD_START = { ENVOY_HEARTBEAT_MS: "10000" };
 async function startUnheld(
   scenarios: PiScenarios,
   host: PiHost,
@@ -294,7 +293,7 @@ export async function roleWithoutHolder(scenarios: PiScenarios, dir: string): Pr
   );
   const host = await startWithRole(scenarios, dir, roles, {
     listener: gate.url,
-    environment: heldStart(scenarios),
+    environment: HELD_START,
   });
   const owed = await startUnheld(scenarios, host, gate, roles, async () => {
     for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(250)) {
@@ -317,7 +316,7 @@ export async function roleClaimRefused(scenarios: PiScenarios, dir: string): Pro
   );
   const host = await startWithRole(scenarios, dir, roles, {
     listener: gate.url,
-    environment: heldStart(scenarios),
+    environment: HELD_START,
   });
   const other = await rival(scenarios, dir, roles);
   const from = gate.calls.length;

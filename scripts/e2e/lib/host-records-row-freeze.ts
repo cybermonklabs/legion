@@ -6,10 +6,12 @@ if (!path || !from || !words || !target)
 const pid = Number(target);
 const marker = Buffer.from(words);
 const file = openSync(path, "r");
+const end = Date.now() + 150_000;
 let offset = Number(from);
 let pending = Buffer.alloc(0);
 console.log(JSON.stringify({ ready: true }));
 for (;;) {
+  if (Date.now() > end) throw new Error("No complete line of the file held the words");
   const { size } = fstatSync(file);
   if (size === offset) continue;
   const grown = Buffer.allocUnsafe(size - offset);
