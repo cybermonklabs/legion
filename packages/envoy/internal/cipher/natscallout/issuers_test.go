@@ -114,7 +114,7 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	require.NoError(t, err)
 	want, err := natsgrant.Edge("edge-a", []string{"PRIV"})
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Families: natsgrant.FamilyGrantEdge, Expires: now.Add(time.Hour)}, decision)
+	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Families: natsgrant.FamilyGrantEdge, Expires: now.Add(time.Hour), Drawn: true}, decision)
 	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-second"))
 	requireNotListed(t, err, "service not listed: "+edgeAccount)
 }
@@ -132,10 +132,10 @@ func TestTheNatsCalloutRefusesAnUnnamedIssuer(t *testing.T) {
 
 	decision, err := Decide(t.Context(), deps, services, stepDownRequest("of-second"))
 	require.NoError(t, err, "the user stepdown with a token of the issuer its entry names")
-	require.Equal(t, Decision{Name: "stepdown/" + both, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)}, decision)
+	require.Equal(t, Decision{Name: "stepdown/" + both, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour), Drawn: true}, decision)
 	decision, err = Decide(t.Context(), deps, services, serviceRequest("of-first"))
 	require.NoError(t, err, "the user service with a token of the issuer its entry takes")
-	require.Equal(t, Decision{Name: "jsread/" + both, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)}, decision)
+	require.Equal(t, Decision{Name: "jsread/" + both, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour), Drawn: true}, decision)
 
 	_, err = Decide(t.Context(), deps, services, stepDownRequest("of-first"))
 	requireNotListed(t, err, "service not listed: "+both+" as user stepdown")
@@ -193,7 +193,7 @@ func TestCaptureReadAndJSReadGiveOneKubernetesAccountSeparateGrants(t *testing.T
 
 	jsread, err := Decide(t.Context(), deps, services, serviceRequest("listed"))
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "jsread/" + account, Grant: natsgrant.JSRead(), Expires: expiry}, jsread)
+	require.Equal(t, Decision{Name: "jsread/" + account, Grant: natsgrant.JSRead(), Expires: expiry, Drawn: true}, jsread)
 	require.Contains(t, jsread.Grant.Publish, "$JS.API.STREAM.NAMES")
 	require.NotContains(t, jsread.Grant.Publish, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
 }
@@ -227,8 +227,8 @@ func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing
 		req := as(row.user, row.token)
 		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err, "%s as %s", row.token, row.user)
-		require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry}, decision)
-		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, decision, nil)
+		require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry, Drawn: true}, decision)
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, decision, nil, nil)
 		require.Nil(t, refused, "%s", row.name)
 		require.Equal(t, row.grant, natsgrant.Permissions{
 			Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny,

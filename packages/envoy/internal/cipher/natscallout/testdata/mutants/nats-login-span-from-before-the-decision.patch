@@ -12,12 +12,11 @@
  	var decision Decision
  	var refused *Refusal
  	switch {
-@@ -413,7 +414,7 @@
+@@ -414,7 +415,6 @@
  	default:
  		decision, refused = settle(req)
  	}
--	user, refused := admit(a.account, a.protected, a.level, req, a.deps.now(), decision, refused)
-+	user, refused := admit(a.account, a.protected, a.level, req, now, decision, refused)
- 	if refused != nil && a.refusalWork != nil {
- 		a.refusalWork()
- 	}
+-	now := a.deps.now()
+ 	user, refused := admit(a.account, a.protected, a.level, req, now, decision, refused, a.deps.loginDraw())
+ 	if refused == nil && decision.Drawn && decision.Expires.Sub(now) < 2*time.Minute {
+ 		a.shortTokens.add("short_service_tokens", func() string { return decision.Name })

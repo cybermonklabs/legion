@@ -161,11 +161,14 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	option := sessionOption(a.key, func() string { return current.Load().(string) })
 	var nc *nats.Conn
 	var first uint64
+	var dialled, connected time.Time
 	for lives := 2 * time.Second; ; lives *= 2 {
 		life.Store(int64(lives))
 		expiry.Store(0)
+		dialled = time.Now()
 		nc, err = nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(testwait.UntilGiveUp(t)), nats.MaxReconnects(-1),
 			nats.ReconnectWait(200*time.Millisecond))
+		connected = time.Now()
 		if err == nil {
 			defer nc.Close()
 			first, err = nc.GetClientID()
@@ -198,11 +201,14 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 		return status, status == nats.CONNECTED
 	})
 	receive(t, pub, nc, own, a.id, "after the service is back")
+	// The service counts a user's life from the whole second that the hub stamps on the sign-in, so the user
+	// can end before its token, by as long as the sign-in took from that second on.
+	earliest := time.Unix(expiry.Load(), 0).Add(-connected.Sub(dialled.Truncate(time.Second)))
 	var expired []uint64
 	for _, conn := range server.Connections(t) {
 		if conn.Reason == "Authentication Expired" && conn.Cid >= first {
 			expired = append(expired, conn.Cid)
-			require.False(t, conn.Stop.Before(time.Unix(expiry.Load(), 0)), "the server closed ses_a's connection at %s, before its user's expiry at %d", conn.Stop, expiry.Load())
+			require.False(t, conn.Stop.Before(earliest), "the server closed ses_a's connection at %s, before its user can end, %s", conn.Stop, earliest)
 		}
 	}
 	require.Equal(t, []uint64{first}, expired, "the connections the server closed because their user expired; want ses_a's first connection alone")
