@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,6 +56,24 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	}
 	if second.Asks != 0 || second.Comments != 0 || second.Skipped != 0 {
 		t.Fatalf("second backfill = %#v, want idempotent no-op", second)
+	}
+}
+
+func TestAnAnchorBlockBackfillWaitsForABusyIssueWithNoConnection(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n")
+	insertAnchoredComment(t, service, artifactID, "Target passage")
+
+	var report AnchorBlockBackfill
+	storetest.RequireWaitWithoutConnection(t, service.store, store.IssueOwner("DOC-1"), "the backfill", func(ctx context.Context) (err error) {
+		report, err = service.BackfillAnchorBlocks(ctx)
+		return err
+	})
+
+	if want := (AnchorBlockBackfill{Comments: 1}); report != want {
+		t.Errorf("the backfill answered %+v, want %+v", report, want)
 	}
 }
 
@@ -141,7 +160,15 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		report, err := service.BackfillAnchorBlocks(context.Background())
 		backfilled <- backfillResult{report: report, err: err}
 	}()
-	waitForHeldOwnerLock(t, service, store.IssueOwner("DOC-1"), backfilled)
+	testwait.Until(t, "the backfill to wait in memory for the settlement's turn", func() (int, bool) {
+		select {
+		case result := <-backfilled:
+			t.Fatalf("the backfill returned (%+v) while the settlement had its turn", result)
+		default:
+		}
+		waiting := service.store.Pool.WritersInMemoryForTest()
+		return waiting, waiting == 1
+	})
 
 	if err := hold.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the anchor refresh: %v", err)
