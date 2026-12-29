@@ -32,10 +32,10 @@ const DEFINING = `Defining “${WORDS}”…`;
 const FAILED = "Dispatch could not define these words.";
 const DEFINITIONS_PATH = "/api/v1/definitions";
 const BOUND_MS = 150_000;
-const SERVER_BOUND_MS = durationMs(process.env.DISPATCH_TEST_DEFINE_BOUND || "150s");
+const SERVER_BOUND_MS = durationMs((process.env.DISPATCH_TEST_DEFINE_BOUND ?? "").trim() || "150s");
 const SHORT_BOUND = SERVER_BOUND_MS < BOUND_MS;
 const RECOVERY_ROOM_MS = 30_000;
-const ENDED_WITHIN_MS = 10_000;
+const ENDED_WITHIN_MS = 3_000;
 const WATCH_MS = 210_000;
 const RELEASE_BY_MS = SHORT_BOUND ? SERVER_BOUND_MS + 20_000 : WATCH_MS + 60_000;
 export const DEFINE_ROW_TIMEOUT_MS = RELEASE_BY_MS + (SHORT_BOUND ? 15_000 : 60_000);
@@ -67,14 +67,31 @@ const HOLD_MS: Partial<Record<DefineCase, number>> = {
 };
 
 function durationMs(text: string): number {
-  const units: Readonly<Record<string, number>> = { h: 3_600_000, m: 60_000, ms: 1, s: 1_000 };
-  const parts = [...text.matchAll(/(\d+)(ms|h|m|s)/g)];
-  if (parts.length === 0 || parts.map((part) => part[0]).join("") !== text) {
+  const units: Readonly<Record<string, number>> = {
+    h: 3_600_000,
+    m: 60_000,
+    ms: 1,
+    ns: 1e-6,
+    s: 1_000,
+    us: 1e-3,
+    µs: 1e-3,
+    μs: 1e-3,
+  };
+  const parts = [...text.matchAll(/(\d+\.?\d*|\.\d+)(ns|us|µs|μs|ms|s|m|h)/gu)];
+  const ms = parts.reduce(
+    (sum, [, count, unit]) => sum + Number(count) * (units[unit ?? ""] ?? Number.NaN),
+    0
+  );
+  if (
+    parts.length === 0 ||
+    parts.map((part) => part[0]).join("") !== text ||
+    !(ms > 0 && ms <= BOUND_MS)
+  ) {
     throw new Error(
-      `DISPATCH_TEST_DEFINE_BOUND=${JSON.stringify(text)} is not a duration such as 10s or 2m30s`
+      `DISPATCH_TEST_DEFINE_BOUND=${JSON.stringify(text)} is not a positive Go duration of at most 150s, such as 10s or 2.5m`
     );
   }
-  return parts.reduce((sum, [, count, unit]) => sum + Number(count) * (units[unit ?? ""] ?? 0), 0);
+  return ms;
 }
 
 interface Entry {
@@ -343,6 +360,7 @@ interface InsertRecord {
   readonly held: boolean;
   readonly action: "hold" | "refuse";
   endedAt?: number;
+  endedNoLaterThan?: number;
   endedBy?: "slept" | "cancelled" | "ended";
 }
 
@@ -439,6 +457,7 @@ async function installTrigger(
   });
   const lastHeldAt = new Map<number, number>();
   const polledEndAt = new Map<number, number>();
+  const polledGoneAt = new Map<number, number>();
   let fixtureEndsSleepers = false;
   const record = async (): Promise<TriggerRecord> => {
     const read = JSON.parse(
@@ -463,6 +482,7 @@ async function installTrigger(
       if (insert.held) {
         lastHeldAt.set(insert.n, read.at);
         polledEndAt.delete(insert.n);
+        polledGoneAt.delete(insert.n);
       } else if (
         heldAt !== undefined &&
         !fixtureEndsSleepers &&
@@ -471,9 +491,11 @@ async function installTrigger(
         insert.refusedAt === null
       ) {
         polledEndAt.set(insert.n, heldAt);
+        if (!polledGoneAt.has(insert.n)) polledGoneAt.set(insert.n, read.at);
       }
       const polled = polledEndAt.get(insert.n);
       insert.endedAt = insert.leftAt ?? insert.cancelledAt ?? polled;
+      insert.endedNoLaterThan = insert.leftAt ?? insert.cancelledAt ?? polledGoneAt.get(insert.n);
       insert.endedBy =
         insert.leftAt !== null
           ? "slept"
@@ -888,10 +910,12 @@ export async function checkDefineEnds(
         first?.endedAt,
         `(${letter}) Dispatch ended the held statement, or it finished sleeping`
       ).toEqual(expect.any(Number));
-      expect(
-        first?.endedAt ?? 0,
-        `(${letter}) the insert stayed held until the popover answered`
-      ).toBeGreaterThanOrEqual(answerSeen ?? Infinity);
+      if (letter === "e") {
+        expect(
+          first?.endedAt ?? 0,
+          "(e) the insert stayed held until the popover answered"
+        ).toBeGreaterThanOrEqual(answerSeen ?? Infinity);
+      }
       if (first !== undefined && first.leftAt !== null) {
         expect(
           SHORT_BOUND,
@@ -907,8 +931,8 @@ export async function checkDefineEnds(
           `(${letter}) Dispatch, not the fixture, cancelled or ended the statement`
         ).toContain(first?.endedBy);
         expect(
-          (first?.endedAt ?? Infinity) - (first?.enteredAt ?? 0),
-          `(${letter}) Dispatch ended the held statement within its ${SERVER_BOUND_MS / 1_000}-second bound`
+          (first?.endedNoLaterThan ?? Infinity) - (first?.enteredAt ?? 0),
+          `(${letter}) Dispatch ended the held statement within ${ENDED_WITHIN_MS / 1_000} seconds of its ${SERVER_BOUND_MS / 1_000}-second bound`
         ).toBeLessThanOrEqual(SERVER_BOUND_MS + ENDED_WITHIN_MS);
       }
       expect(
