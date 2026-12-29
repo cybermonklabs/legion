@@ -91,7 +91,18 @@ export async function needEngineLedger(): Promise<void> {
   }
 }
 
+// The engine wakes only in a proxy that was started: a ledger with no start or stop entry gets
+// the start the proxy's own `start` writes.
+async function started(): Promise<void> {
+  const ledger = openLedger(current.ledgerPath);
+  if ((await ledger.readDays()).some((e) => e.type === "start" || e.type === "stop")) return;
+  await ledger.append(
+    newEntry({ type: "start", kind: "proxy", session: PARENT, actor: `agent:${PARENT}` })
+  );
+}
+
 export async function wake() {
+  await started();
   const r = await wakeCommand([], current.configPath);
   expect("reports" in r ? r.reports : []).toEqual([]);
   return r;
@@ -125,7 +136,9 @@ export async function engineWake(
   const reports: string[] = [];
   const result = await runWake({
     now: new Date(),
-    records: earlier,
+    records: earlier.some((e) => e.type === "start" || e.type === "stop")
+      ? earlier
+      : [{ type: "start", kind: "proxy", id: "start", at: new Date().toISOString() }, ...earlier],
     sources: [...others, graph],
     append: async (fields) => {
       const entry = { ...fields, id: String(records.length), at: new Date().toISOString() };
