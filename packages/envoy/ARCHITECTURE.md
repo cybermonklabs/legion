@@ -383,7 +383,7 @@ The three share one module, which pins their dependency versions, and one image;
   It reads the role claim first for a simple forward written by a session, and the holder's session only when that claim names the author.
   A comment's copy that waits behind its own mentions and a role no claim can name need full resolution.
   A role bucket that does not answer hides every count while an unsent event needs it, and none otherwise.
-  A claim read that the bus refuses leaves the role forward owed, as it does for the publisher.
+  A claim read that the bus refuses leaves the role forward and a copy waiting on a pending role mention owed, as it does for the publisher.
 
 - The oldest-item sampler uses that same resolver, with the role windows captured from the running product in the rig's existing configuration record.
   It refuses a missing captured value, an invalid duration or a different product commit before opening credentials.

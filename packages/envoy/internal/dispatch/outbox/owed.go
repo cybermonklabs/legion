@@ -330,7 +330,7 @@ func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent,
 		holder := ""
 		if role := intentRole(one.intent); role != "" {
 			resolution, err := r.holders.holder(ctx, role)
-			if err != nil {
+			if err != nil && !errors.Is(err, bus.ErrRefused) {
 				unread = fmt.Errorf("resolve the holder of %s: %w", one.intent.Target, err)
 			}
 			holder = resolution.Holder
