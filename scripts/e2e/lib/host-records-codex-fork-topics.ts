@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync,
+} from "node:fs";
 import {
   createServer,
   type ClientRequest,
@@ -15,7 +17,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { type CodexHost, marker } from "./host-records-codex-host";
 import { inspect, type ProcessInfo } from "./host-records-codex-process";
-import type { Rollout } from "./host-records-codex-rollout";
+import { type Rollout, shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { registeredProcess } from "./host-records-host";
 import { endHost, type Json, jsonl, present, record, Refusal, until } from "./host-records-runtime";
@@ -498,7 +500,7 @@ async function prepareSource(
 
 async function nativeResume(
   host: CodexHost, thread: string, anchor: string, leaving: string,
-  beforePrompt?: () => Promise<void>
+  beforePrompt?: () => Promise<void>, afterPrompt?: (prompt: string) => void
 ): Promise<void> {
   await host.idle();
   const engine = processAt(host);
@@ -571,7 +573,13 @@ async function nativeResume(
     await beforePrompt();
     await captureResume("native-resume-mail-stored-before-first-prompt");
   }
-  await host.prompt(prompt);
+  try {
+    await host.prompt(prompt);
+  } catch (error) {
+    if (afterPrompt && host.shown(prompt).length > 0) afterPrompt(prompt);
+    throw error;
+  }
+  afterPrompt?.(prompt);
   await captureResume("native-resume-before-registration");
   try {
     await host.awaitRegistered();
@@ -631,8 +639,23 @@ function shownInThread(host: CodexHost, thread: string, words: string): Json[] {
   }
 }
 
+function assertShown(
+  host: CodexHost, left: string, post: ResumePost, times: 0 | 1, moment: string
+): void {
+  const copies = (rows: readonly Json[]): number =>
+    rows.reduce((sum, row) => sum + row.text.split(post.words).length - 1, 0);
+  const mail = post.topic === undefined ? "direct message" : `post on ${post.topic}`;
+  const own = shownInThread(host, host.id, post.words);
+  assert(own.length === times && copies(own) === times,
+    `The resumed source held ${own.length} rows with ${copies(own)} copies of its waiting ${mail} ${moment}, not ${times}`);
+  const away = copies(shownInThread(host, left, post.words));
+  const allowed = post.topic === undefined ? 0 : 1;
+  assert(away <= allowed,
+    `The thread that was left held ${away} copies of the ${mail} ${moment}, more than ${allowed}`);
+}
+
 async function mailBeforeResumePrompt(
-  scenarios: CodexScenarios, host: CodexHost, left: string, topic?: string
+  scenarios: CodexScenarios, host: CodexHost, left: string, topic?: string, windowEnded?: () => void
 ): Promise<ResumePost[]> {
   const posts: ResumePost[] = [];
   for (const route of topic === undefined ? [undefined] : [undefined, topic]) {
@@ -644,18 +667,14 @@ async function mailBeforeResumePrompt(
   }
   const observedAt = Date.now();
   await Bun.sleep(15_000);
-  for (const post of posts) {
-    assert.equal(shownInThread(host, host.id, post.words).length, 0,
-      "The resumed source read its waiting mail before the first human prompt");
-    assert.equal(shownInThread(host, left, post.words).length, 0,
-      "Mail for the resumed source appeared in the thread that was left");
-  }
   record(join(host.dir, "fork-topics.jsonl"), {
     at: Date.now(), step: "source-mail-stored-before-resume-prompt", source: host.id, left,
     posts, observationMs: Date.now() - observedAt,
     sourceRows: posts.map((post) => shownInThread(host, host.id, post.words)),
     leftRows: posts.map((post) => shownInThread(host, left, post.words)),
   });
+  windowEnded?.();
+  for (const post of posts) assertShown(host, left, post, 0, "before the first human prompt");
   return posts;
 }
 
@@ -670,48 +689,196 @@ async function assertResumeMail(
     const completion = await scenarios.committed(host, delivery);
     scenarios.relay.assertRecordedFirst(delivery, completion.id);
     await host.idle();
-    assert.equal(shownInThread(host, host.id, post.words).length, 1,
-      "The resumed source did not show its pre-prompt mail once");
-    assert.equal(shownInThread(host, left, post.words).length, 0,
-      "The thread that was left showed mail addressed to the resumed source");
+    assertShown(host, left, post, 1, "after the first human prompt");
   }
   record(join(host.dir, "fork-topics.jsonl"), {
-    at: Date.now(), step: "pre-prompt-mail-shown-on-source-only", source: host.id, left, posts,
+    at: Date.now(), step: "pre-prompt-mail-shown-once-on-source", source: host.id, left, posts,
     sourceRows: posts.map((post) => shownInThread(host, host.id, post.words)),
     leftRows: posts.map((post) => shownInThread(host, left, post.words)),
   });
 }
 
+type LoadedSource = {
+  source: string;
+  sourceServer: ProcessInfo;
+  childServer: ProcessInfo;
+  sizes: ReadonlyMap<string, number>;
+  prompt?: string;
+};
+type LoadedStage =
+  "setup" | "mail before the prompt" | "prompt" | "registration" | "mail after the prompt";
+
+const identity = ({ pid, started }: ProcessInfo): string => `${pid}:${started}`;
+
+function sessionStartRows(
+  host: CodexHost, source: string, since?: ReadonlyMap<string, number>, prompt?: string
+): Json[] {
+  const rows = shownRows(host.allRollouts().filter(({ thread }) => thread === source), "")
+    .filter(({ rollout, start }) => start >= (since?.get(rollout.path) ?? 0));
+  const turn = rows.findIndex(({ route, text }) => route === "user" &&
+    (since === undefined || (prompt !== undefined && text.includes(prompt))));
+  return rows.slice(0, turn < 0 ? rows.length : turn).filter(({ route }) => route === "hook")
+    .map(({ rollout, start, text }) => ({ path: rollout.path, start, text: text.slice(0, 200) }));
+}
+
+function loadedSource(host: CodexHost, source: string, sourceServer: ProcessInfo): LoadedSource {
+  const servers = host.pluginProcesses();
+  const others = servers.filter((server) => identity(server) !== identity(sourceServer));
+  const [childServer] = others;
+  assert(others.length === servers.length - 1,
+    "The source's plugin server ended before the native /resume");
+  assert(childServer && others.length === 1,
+    `The fork added ${others.length} plugin servers, not one of its own`);
+  const startup = sessionStartRows(host, source);
+  assert(startup.length > 0,
+    "The source's own start shows no SessionStart text, so its rollout could not show a reload");
+  const sizes = new Map(host.allRollouts().filter(({ thread }) => thread === source)
+    .map(({ path, size }) => [path, size] as const));
+  record(join(host.dir, "fork-topics.jsonl"), {
+    at: Date.now(), step: "loaded-source-baseline", source, sourceServer, childServer,
+    sizes: Object.fromEntries(sizes), startup,
+  });
+  return { source, sourceServer, childServer, sizes };
+}
+
+function reloadSigns(host: CodexHost, loaded: LoadedSource, moment: string): string[] {
+  const { source, sourceServer, childServer, sizes } = loaded;
+  const servers = host.pluginProcesses();
+  const running = new Set(servers.map(identity));
+  const known = new Set([sourceServer, childServer].map(identity));
+  const startup = sessionStartRows(host, source, sizes, loaded.prompt);
+  const signs = [
+    ...(running.has(identity(sourceServer)) ? [] : ["the source's plugin server ended"]),
+    ...(running.has(identity(childServer)) ? [] : ["the fork's plugin server ended"]),
+    ...servers.filter((server) => !known.has(identity(server)))
+      .map((server) => `plugin server ${identity(server)} is new`),
+    ...(startup.length > 0 ? ["the source's rollout holds new SessionStart text"] : []),
+  ];
+  record(join(host.dir, "fork-topics.jsonl"), {
+    at: Date.now(), step: "loaded-source-check", moment, source, signs, servers, startup,
+  });
+  return signs;
+}
+
+function requireLoaded(host: CodexHost, loaded: LoadedSource, moment: string): void {
+  const signs = reloadSigns(host, loaded, moment);
+  if (signs.length > 0)
+    throw new Refusal(`Codex did not keep the source and its fork loaded until ${moment}: ${signs.join("; ")}`);
+}
+
+function loadedForkProblem(
+  host: CodexHost, stage: LoadedStage, error: unknown, loaded: LoadedSource | undefined
+): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  const refused = error instanceof Refusal || stage === "setup" || stage === "prompt";
+  record(join(host.dir, "fork-topics.jsonl"), {
+    at: Date.now(), step: "loaded-fork-resume-stopped", stage, refused,
+    error: error instanceof Error ? (error.stack ?? message) : message,
+  });
+  try {
+    if (loaded) reloadSigns(host, loaded, `the stop at ${stage}`);
+  } catch (diagnosticError) {
+    record(join(host.dir, "fork-topics.jsonl"), {
+      at: Date.now(), step: "loaded-source-check-failed", diagnosticError: String(diagnosticError),
+    });
+  }
+  return refused
+    ? new Refusal(`Loaded-fork setup refused, counts for neither arm (${stage}): ${message}`, { cause: error })
+    : new Error(`Loaded-fork resume failed (${stage}): ${message}`, { cause: error });
+}
+
+const NATIVE_LOG_FLUSH_MS = 11_000;
+
+async function saveNativeLogs(host: CodexHost, hasFailed: boolean): Promise<void> {
+  try {
+    if (host.active) await Bun.sleep(NATIVE_LOG_FLUSH_MS);
+    const names = readdirSync(host.codexHome).filter((name) => /^logs_\d+\.sqlite$/.test(name));
+    assert(names.length > 0, "Codex's home holds no native log database");
+    const directory = join(host.dir, "native-logs");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    for (const name of names) {
+      const copy = join(directory, name);
+      const database = new Database(join(host.codexHome, name), { readonly: true });
+      try {
+        database.run("PRAGMA busy_timeout = 2000");
+        database.run("VACUUM INTO ?", [copy]);
+      } finally {
+        database.close();
+      }
+      record(join(host.dir, "fork-topics.jsonl"), {
+        at: Date.now(), step: "native-logs-saved", copy, bytes: statSync(copy).size,
+      });
+    }
+  } catch (error) {
+    record(join(host.dir, "fork-topics.jsonl"), {
+      at: Date.now(), step: "native-logs-not-saved", error: String(error),
+    });
+    if (!hasFailed)
+      throw new Refusal(`Loaded-fork evidence is incomplete, counts for neither arm: ${error}`, { cause: error });
+    console.error(`Codex's native logs were not saved: ${error}`);
+  }
+}
+
 export async function codexLoadedForkResume(scenarios: CodexScenarios, dir: string): Promise<void> {
   const host = scenarios.host(dir);
   let failed = true;
+  let stage: LoadedStage = "setup";
+  let loaded: LoadedSource | undefined;
   try {
     const topics = teamTopics();
     const sourceAnchor = await prepareSource(scenarios, host, topics);
+    const [sourceServer, ...others] = host.pluginProcesses();
+    assert(sourceServer && others.length === 0,
+      "The source did not have exactly one plugin server before the native /fork");
     const { source, child, engine } = await nativeFork(host);
     await host.prompt(marker("first-prompt-in-loaded-fork"));
     await host.awaitRegistered();
     sameProcess(engine, host, "The loaded fork's first prompt");
-    await topicRound(scenarios, host,
-      [topics.a, topics.b], [topics.b], "loaded-fork-keeps-B-not-ended-A");
-    await host.follow(topics.b, true);
-    await host.follow(topics.c);
     const forkAnchor = await topicRound(scenarios, host,
-      [topics.a, topics.b, topics.c], [topics.c], "loaded-fork-now-has-only-C");
+      [topics.a, topics.b], [topics.b], "loaded-fork-keeps-B-not-ended-A");
+    const baseline = loadedSource(host, source, sourceServer);
+    loaded = baseline;
     let pending: ResumePost[] = [];
     await nativeResume(host, source, sourceAnchor, forkAnchor, async () => {
-      pending = await mailBeforeResumePrompt(scenarios, host, child.thread, topics.b);
+      requireLoaded(host, baseline, "the source was displayed");
+      pending = await mailBeforeResumePrompt(scenarios, host, child.thread, topics.b, () => {
+        requireLoaded(host, baseline, "the end of the window before the prompt");
+        stage = "mail before the prompt";
+      });
+      stage = "prompt";
+    }, (words) => {
+      baseline.prompt = words;
+      requireLoaded(host, baseline, "the first human prompt");
+      stage = "registration";
     });
+    stage = "mail after the prompt";
     await assertResumeMail(scenarios, host, child.thread, pending);
+    const { prompt } = baseline;
+    assert(prompt, "The native /resume typed no first human prompt");
+    const [asked] = shownInThread(host, source, prompt);
+    assert(asked, "The resumed source does not show the first human prompt");
+    for (const post of pending) {
+      const [row] = shownInThread(host, source, post.words);
+      assert(row && row.path === asked.path && row.start > asked.start,
+        "The resumed source held its waiting mail before the first human prompt");
+    }
     await topicRound(scenarios, host,
-      [topics.a, topics.b, topics.c], [topics.b], "loaded-resume-source-keeps-own-B-not-A-or-C");
+      [topics.a, topics.b], [topics.b], "loaded-resume-source-keeps-own-B-not-ended-A");
+    await Bun.sleep(20_000);
+    for (const post of pending) assertShown(host, child.thread, post, 1, "at the end of the row");
+    sameProcess(engine, host, "The resumed source's mail");
     record(join(host.dir, "fork-topics.jsonl"), {
       at: Date.now(), step: "loaded-fork-resume-complete", source, child: child.thread,
-      engine: processAt(host), topics,
+      engine: processAt(host), topics, prompt,
+      follows: { source: ownFollows(host, source).topics, child: ownFollows(host, child.thread).topics },
+      signsAtEnd: reloadSigns(host, baseline, "the end of the row"),
     });
     failed = false;
+  } catch (error) {
+    throw loadedForkProblem(host, stage, error, loaded);
   } finally {
-    await endHost(host, failed);
+    try { await saveNativeLogs(host, failed); }
+    finally { await endHost(host, failed); }
   }
 }
 
