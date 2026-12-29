@@ -71,8 +71,7 @@ const coverageGrants = `GRANT SELECT, INSERT ON events.git_merge_fact_versions T
 GRANT SELECT, INSERT ON events.git_merge_publications TO events_git;
 GRANT SELECT ON events.git_merge_newest TO events_git;
 GRANT SELECT ON events.git_merge_coverage TO events_git;
-GRANT SELECT ON events.git_merge_registrations TO events_git;
-GRANT SELECT ON events.git_merge_refusals TO events_git`
+GRANT SELECT ON events.git_merge_registrations TO events_git`
 
 var (
 	schemaComment  = regexp.MustCompile(`(?m)^\s*--.*$`)
@@ -304,13 +303,19 @@ func TestMergeCoverageCommitsLive(t *testing.T) {
 		l.exec(1, "SYSTEM START FETCHES events.git_merge_publications")
 		testwait.Until(t, "the pending commit on both replicas", func() (string, bool) {
 			got := strings.Join(l.served(t, w.repo), " and ")
-			return got, got == "2\t1\t and 2\t1\t"
+			return got, got == "2\t0\tpublication_unconfirmed and 2\t0\tpublication_unconfirmed"
 		})
 		w.mustRun(180)
 		w.want("0..165 complete", one)
 		if newest := w.newest(); newest.Seq != 3 || newest.BaseVersion != rival.Version {
 			t.Fatalf("publication %d follows %s, want number 3 after the rival's", newest.Seq, newest.BaseVersion)
 		}
+		confirmed := claimOf(rival)
+		confirmed.Phase = "confirm"
+		if owned, err := store.owned(ctx, confirmed); err != nil || owned != receiptOwned {
+			t.Fatalf("the confirmation of the rival's commit is %s, %v; want it on every replica before the next run follows it", owned, err)
+		}
+		l.wantServed(t, w.repo, "3 1 ")
 	})
 
 	t.Run("AnUnconfirmedClaimSendsNoCommit", func(t *testing.T) {
@@ -323,7 +328,7 @@ func TestMergeCoverageCommitsLive(t *testing.T) {
 		wantRefusal(t, w.run(120), "claim number 2")
 		held := l.live.QueryOn(t, l.live.Servers()[0], telemetrytest.Admin, "SELECT groupArray((seq, phase)) FROM (SELECT seq, phase FROM events.git_merge_publications WHERE repo = "+
 			quote(w.repo)+" ORDER BY seq, phase)")
-		if held != "[(1,'claim'),(1,'commit'),(2,'claim')]" {
+		if held != "[(1,'claim'),(1,'commit'),(1,'confirm'),(2,'claim')]" {
 			t.Fatalf("the first replica holds %s, want the claim of number 2 alone", held)
 		}
 		l.exec(1, "SYSTEM START FETCHES events.git_merge_publications")
@@ -553,8 +558,8 @@ func TestMergeCoverageBasesLive(t *testing.T) {
 			}
 		}
 		base := &basePublication{publicationRow: wrong}
-		if receipts, err := l.store().receipts(ctx, base); err != nil || len(receipts) != 4 || base.follows(receipts) {
-			t.Fatalf("receipts = %v, %v; want the claims and commits of numbers 1 and 2, which do not follow each other", receipts, err)
+		if receipts, err := l.store().receipts(ctx, base); err != nil || len(receipts) != 5 || base.follows(receipts) {
+			t.Fatalf("receipts = %v, %v; want the claims and commits of numbers 1 and 2 and the confirmation of number 1, which do not follow each other", receipts, err)
 		}
 		w.mustRun(120)
 		w.want("0..105 publication_unusable", two)

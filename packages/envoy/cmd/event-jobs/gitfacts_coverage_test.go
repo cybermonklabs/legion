@@ -906,10 +906,10 @@ func TestCoverageWithholdsARepositoryThatAnotherProjectNames(t *testing.T) {
 		w.mustRun(180)
 		w.want(refused, "")
 	})
-	t.Run("TheViewCannotSeeTheOtherProjects", func(t *testing.T) {
+	t.Run("TheViewRefusesTheBaseForAReasonThatTheJobDoesNotKnow", func(t *testing.T) {
 		t.Parallel()
 		w := begin(t)
-		w.store.fault = "other_projects_unread"
+		w.store.fault = "a_later_reason"
 		w.mustRun(180)
 		w.want("0..165 publication_unusable", one+" | "+two)
 	})
@@ -2166,13 +2166,16 @@ func TestCoverageCommitsOfOneNumberShareAToken(t *testing.T) {
 	store := newCoverageStore([]replicaClient{{address: server.URL, client: telemetry.NewClient(server.URL, telemetry.Login{User: "job"})}})
 	store.quorum = 2
 	var want []string
-	for _, attempt := range [][2]string{{"claim", "first"}, {"claim", "second"}, {"commit", "first"}, {"commit", "second"}} {
+	for _, attempt := range [][2]string{{"claim", "first"}, {"claim", "second"}, {"commit", "first"}, {"commit", "second"}, {"confirm", "first"}} {
 		if err := store.send(t.Context(), publicationRow{Project: coverageProject, Repo: "example-org/example-proofs", Seq: 7, Phase: attempt[0], Version: attempt[1]}); err != nil {
 			t.Fatal(err)
 		}
 		token := coverageProject + "/example-org/example-proofs/7"
-		if attempt[0] == "claim" {
+		switch attempt[0] {
+		case "claim":
 			token += "/" + attempt[1]
+		case "confirm":
+			token += "/" + attempt[1] + "/confirm"
 		}
 		want = append(want, "INSERT INTO events.git_merge_publications SETTINGS deduplicate_insert = 'enable', insert_deduplication_token = '"+token+
 			"', select_sequential_consistency = 1, async_insert = 0, insert_quorum = 2, insert_quorum_parallel = 0, insert_quorum_timeout = 120000, "+
@@ -2229,9 +2232,73 @@ func TestCoverageOpensOnlyWithEveryReplica(t *testing.T) {
 	})
 }
 
+type stubReplicas struct {
+	mu     sync.Mutex
+	rows   map[string]string
+	sent   []string
+	answer func(replica int, statement string) (string, bool)
+}
+
+var stubNames = []string{"replica-0", "replica-1"}
+
+func registeredReplicas(replica int, registered []string) string {
+	return fmt.Sprintf(`{"replica_name":%q,"registered":["%s"]}`, stubNames[replica], strings.Join(registered, `","`))
+}
+
+func (s *stubReplicas) store(t *testing.T) *replicatedCoverageStore {
+	t.Helper()
+	store := newCoverageStore(nil)
+	store.quorum, store.settleFor = len(stubNames), 0
+	if s.rows == nil {
+		s.rows = map[string]string{}
+	}
+	for replica := range stubNames {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			statement := string(body)
+			answer, answered := s.answer(replica, statement)
+			switch {
+			case answered:
+			case statement == replicaNames("git_merge_publications"):
+				answer = registeredReplicas(replica, stubNames)
+			case strings.HasPrefix(statement, "INSERT INTO "+publicationRows+" "):
+				_, text, _ := strings.Cut(statement, " FORMAT JSONEachRow\n")
+				var row publicationRow
+				if err := json.Unmarshal([]byte(text), &row); err != nil {
+					t.Error(err)
+				}
+				s.rows[row.Phase], s.sent = text, append(s.sent, row.Phase)
+			default:
+				for phase, text := range s.rows {
+					if strings.Contains(statement, "phase = "+quote(phase)) {
+						answer = text
+					}
+				}
+			}
+			if _, err := io.WriteString(w, answer); err != nil {
+				t.Error(err)
+			}
+		}))
+		t.Cleanup(server.Close)
+		store.replicas = append(store.replicas, replicaClient{address: server.URL, client: telemetry.NewClient(server.URL, telemetry.Login{User: "job"})})
+	}
+	return store
+}
+
+func (s *stubReplicas) wantSent(t *testing.T, want ...string) {
+	t.Helper()
+	if !slices.Equal(s.sent, want) {
+		t.Errorf("sent %q, want %q", s.sent, want)
+	}
+}
+
 func TestCoverageCommitsOnlyToTheReplicaSetItOpenedWith(t *testing.T) {
 	t.Parallel()
-	opened := []string{"replica-0", "replica-1"}
 	for _, c := range []struct {
 		name       string
 		after      string
@@ -2239,54 +2306,18 @@ func TestCoverageCommitsOnlyToTheReplicaSetItOpenedWith(t *testing.T) {
 		want       string
 		sent       []string
 	}{
-		{"Unchanged", "claim", opened, "", []string{"claim", "commit"}},
-		{"OneMoreBeforeTheCommit", "claim", append(slices.Clone(opened), "replica-2"), "no address reaches [replica-2]", []string{"claim"}},
-		{"OneLessBeforeTheCommit", "claim", opened[:1], "Keeper registers no [replica-1]", []string{"claim"}},
-		{"OneMoreAfterTheCommit", "commit", append(slices.Clone(opened), "replica-2"), "no address reaches [replica-2]", []string{"claim", "commit"}},
+		{"Unchanged", "claim", stubNames, "", []string{"claim", "commit", "confirm"}},
+		{"OneMoreBeforeTheCommit", "claim", append(slices.Clone(stubNames), "replica-2"), "no address reaches [replica-2]", []string{"claim"}},
+		{"OneLessBeforeTheCommit", "claim", stubNames[:1], "Keeper registers no [replica-1]", []string{"claim"}},
+		{"OneMoreAfterTheCommit", "commit", append(slices.Clone(stubNames), "replica-2"), "no address reaches [replica-2]", []string{"claim", "commit"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			var mu sync.Mutex
-			var sent []string
-			rows := map[string]string{}
-			store := newCoverageStore(nil)
-			store.quorum, store.settleFor = len(opened), 0
-			for _, name := range opened {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					mu.Lock()
-					defer mu.Unlock()
-					body, err := io.ReadAll(r.Body)
-					if err != nil {
-						t.Error(err)
-					}
-					switch statement := string(body); {
-					case statement == replicaNames("git_merge_publications"):
-						registered := opened
-						if rows[c.after] != "" {
-							registered = c.registered
-						}
-						if err := json.NewEncoder(w).Encode(map[string]any{"replica_name": name, "registered": registered}); err != nil {
-							t.Error(err)
-						}
-					case strings.HasPrefix(statement, "INSERT INTO "+publicationRows+" "):
-						_, text, _ := strings.Cut(statement, " FORMAT JSONEachRow\n")
-						var row publicationRow
-						if err := json.Unmarshal([]byte(text), &row); err != nil {
-							t.Error(err)
-						}
-						rows[row.Phase], sent = text, append(sent, row.Phase)
-					default:
-						for phase, text := range rows {
-							if strings.Contains(statement, "phase = "+quote(phase)) {
-								_, _ = io.WriteString(w, text)
-							}
-						}
-					}
-				}))
-				t.Cleanup(server.Close)
-				store.replicas = append(store.replicas, replicaClient{address: server.URL, client: telemetry.NewClient(server.URL, telemetry.Login{User: "job"})})
+			stub := &stubReplicas{}
+			stub.answer = func(replica int, statement string) (string, bool) {
+				return registeredReplicas(replica, c.registered), statement == replicaNames("git_merge_publications") && stub.rows[c.after] != ""
 			}
-			err := store.publish(t.Context(), publicationRow{Project: coverageProject, Repo: coverageRepo, Seq: 1, Version: "first", Facts: []namedFact{}, Segments: []coverageInterval{}}, nil, nil, nil)
+			err := stub.store(t).publish(t.Context(), publicationRow{Project: coverageProject, Repo: coverageRepo, Seq: 1, Version: "first", Facts: []namedFact{}, Segments: []coverageInterval{}}, nil, nil, nil)
 			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 				t.Errorf("publish = %v, want a refusal that says %q", err, c.want)
 			}
@@ -2294,8 +2325,89 @@ func TestCoverageCommitsOnlyToTheReplicaSetItOpenedWith(t *testing.T) {
 			if errors.As(err, &unconfirmed) != (c.after == "commit") {
 				t.Errorf("publish = %v; want an unconfirmed insert only when the commit was sent", err)
 			}
-			if !slices.Equal(sent, c.sent) {
-				t.Errorf("sent %q, want %q", sent, c.sent)
+			stub.wantSent(t, c.sent...)
+		})
+	}
+}
+
+func TestCoverageConfirmsACommitOnlyWhenEveryReplicaHoldsIt(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, lacks, want string
+		sent              []string
+	}{
+		{"BothHoldEveryRow", "", "", []string{"claim", "commit", "confirm"}},
+		{"OneLacksTheCommit", "commit", "the commit of number 1 is unresolved", []string{"claim", "commit"}},
+		{"OneLacksTheConfirmation", "confirm", "the confirmation of number 1 is unresolved", []string{"claim", "commit", "confirm"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			stub := &stubReplicas{answer: func(replica int, statement string) (string, bool) {
+				return "", replica == 1 && c.lacks != "" && strings.HasPrefix(statement, "SELECT ") && strings.Contains(statement, "phase = "+quote(c.lacks))
+			}}
+			err := stub.store(t).publish(t.Context(), publicationRow{Project: coverageProject, Repo: coverageRepo, Seq: 1, Version: "first", Facts: []namedFact{}, Segments: []coverageInterval{}}, nil, nil, nil)
+			var unconfirmed *unconfirmedInsert
+			if c.want == "" && err != nil || c.want != "" && (!errors.As(err, &unconfirmed) || !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("publish = %v, want an unconfirmed insert that says %q", err, c.want)
+			}
+			stub.wantSent(t, c.sent...)
+		})
+	}
+}
+
+func TestCoverageConfirmsTheCommitOfAStoppedAttempt(t *testing.T) {
+	t.Parallel()
+	const unconfirmed = "publication_unconfirmed"
+	commit := publicationRow{Project: coverageProject, Repo: coverageRepo, Seq: 1, Phase: "commit", Version: "first", Facts: []namedFact{}, Segments: []coverageInterval{}}
+	stored, err := json.Marshal(commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, before, after string
+		lacks               bool
+		sent                []string
+	}{
+		{"Confirmed", unconfirmed, "", false, []string{"confirm"}},
+		{"ConfirmedAndRefused", unconfirmed, "published_elsewhere", false, []string{"confirm"}},
+		{"ConfirmedAndStillUnconfirmed", unconfirmed, unconfirmed, false, []string{"confirm"}},
+		{"OnOneReplicaAlone", unconfirmed, "", true, nil},
+		{"Served", "", "", false, nil},
+		{"AnotherFault", "facts_differ", "facts_differ", false, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			stub := &stubReplicas{rows: map[string]string{"commit": string(stored)}}
+			stub.answer = func(replica int, statement string) (string, bool) {
+				switch {
+				case strings.HasPrefix(statement, "SELECT max(seq)"):
+					return `{"seq":1}`, true
+				case strings.HasPrefix(statement, "SELECT seq, fault FROM events.git_merge_newest"):
+					fault := c.before
+					if stub.rows["confirm"] != "" {
+						fault = c.after
+					}
+					return fmt.Sprintf(`{"seq":1,"fault":%q}`, fault), true
+				case strings.HasPrefix(statement, "SELECT "+columnNames(publicationReceipt{})+" FROM "):
+					return fmt.Sprintf("{\"repo\":%[1]q,\"seq\":1,\"phase\":\"claim\",\"version\":\"first\"}\n{\"repo\":%[1]q,\"seq\":1,\"phase\":\"commit\",\"version\":\"first\"}\n", coverageRepo), true
+				case strings.HasPrefix(statement, "SELECT count() AS unclaimed"):
+					return `{"unclaimed":0}`, true
+				case strings.HasPrefix(statement, "SELECT ") && strings.Contains(statement, " FROM "+factRows):
+					return "", true
+				}
+				return "", c.lacks && replica == 1 && strings.HasPrefix(statement, "SELECT ") && strings.Contains(statement, "phase = 'commit'")
+			}
+			base, err := stub.store(t).base(t.Context(), coverageStream{coverageProject, coverageRepo})
+			stub.wantSent(t, c.sent...)
+			if c.lacks {
+				wantRefusal(t, err, "the unconfirmed commit of number 1")
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if base.fault != c.after || base.usable() != (c.after == "") || !reflect.DeepEqual(base.publicationRow, commit) {
+				t.Errorf("the base is %+v with the fault %q and usable = %t, want the commit with the fault %q", base.publicationRow, base.fault, base.usable(), c.after)
 			}
 		})
 	}
@@ -2317,59 +2429,25 @@ func TestCoverageCommitsARenameOnlyAfterTheNewestOfTheFormerName(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			var mu sync.Mutex
-			var sent []string
-			rows := map[string]string{}
-			store := newCoverageStore(nil)
-			store.quorum, store.settleFor = len(c.answers), 0
-			for n, newest := range c.answers {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					mu.Lock()
-					defer mu.Unlock()
-					body, err := io.ReadAll(r.Body)
-					if err != nil {
-						t.Error(err)
-					}
-					switch statement := string(body); {
-					case statement == replicaNames("git_merge_publications"):
-						if err := json.NewEncoder(w).Encode(map[string]any{"replica_name": strconv.Itoa(n), "registered": []string{"0", "1"}}); err != nil {
-							t.Error(err)
-						}
-					case strings.HasPrefix(statement, "SELECT max(seq)") && strings.Contains(statement, quote(former.Repo)):
-						if rows["claim"] == "" {
-							newest = former.Seq
-						}
-						_, _ = fmt.Fprintf(w, `{"seq":%d}`, newest)
-					case strings.HasPrefix(statement, "INSERT INTO "+publicationRows+" "):
-						_, text, _ := strings.Cut(statement, " FORMAT JSONEachRow\n")
-						var row publicationRow
-						if err := json.Unmarshal([]byte(text), &row); err != nil {
-							t.Error(err)
-						}
-						rows[row.Phase], sent = text, append(sent, row.Phase)
-					default:
-						for phase, text := range rows {
-							if strings.Contains(statement, "phase = "+quote(phase)) {
-								_, _ = io.WriteString(w, text)
-							}
-						}
-					}
-				}))
-				t.Cleanup(server.Close)
-				store.replicas = append(store.replicas, replicaClient{address: server.URL, client: telemetry.NewClient(server.URL, telemetry.Login{User: "job"})})
+			stub := &stubReplicas{}
+			stub.answer = func(replica int, statement string) (string, bool) {
+				newest := c.answers[replica]
+				if stub.rows["claim"] == "" {
+					newest = former.Seq
+				}
+				return fmt.Sprintf(`{"seq":%d}`, newest), strings.HasPrefix(statement, "SELECT max(seq)") && strings.Contains(statement, quote(former.Repo))
 			}
 			row := publicationRow{Project: coverageProject, Repo: coverageRepo, Seq: 1, Version: "first", BaseVersion: former.Version, Facts: []namedFact{}, Segments: []coverageInterval{}}
-			err := store.publish(t.Context(), row, c.former, nil, nil)
-			want := []string{"claim", "commit"}
+			err := stub.store(t).publish(t.Context(), row, c.former, nil, nil)
 			if c.refused {
 				wantRefusal(t, err, "so no commit was sent")
-				want = want[:1]
-			} else if err != nil {
+				stub.wantSent(t, "claim")
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(sent, want) {
-				t.Errorf("sent %q, want %q", sent, want)
-			}
+			stub.wantSent(t, "claim", "commit", "confirm")
 		})
 	}
 }
@@ -2379,7 +2457,8 @@ func TestCoverageReadsTheBasesReceiptsOnEveryReplica(t *testing.T) {
 	base := &basePublication{publicationRow: publicationRow{Project: coverageProject, Repo: "example-org/example-proofs", Seq: 2, Version: "second", BaseVersion: "first"}}
 	answer := func(first string) replicaClient {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			for _, row := range []publicationReceipt{{Seq: 1, Phase: "claim", Version: first}, {Seq: 1, Phase: "commit", Version: first}, {Seq: 2, Phase: "claim", Version: "second"}, {Seq: 2, Phase: "commit", Version: "second", BaseVersion: "first"}} {
+			for _, row := range []publicationReceipt{{Seq: 1, Phase: "claim", Version: first}, {Seq: 1, Phase: "commit", Version: first}, {Seq: 1, Phase: "confirm", Version: first},
+				{Seq: 2, Phase: "claim", Version: "second"}, {Seq: 2, Phase: "commit", Version: "second", BaseVersion: "first"}, {Seq: 2, Phase: "confirm", Version: "second"}} {
 				row.Repo = base.Repo
 				if err := json.NewEncoder(w).Encode(row); err != nil {
 					t.Error(err)
@@ -2395,5 +2474,19 @@ func TestCoverageReadsTheBasesReceiptsOnEveryReplica(t *testing.T) {
 	}
 	if receipts, err := newCoverageStore([]replicaClient{answer("first"), answer("other")}).receipts(t.Context(), base); err == nil {
 		t.Fatalf("receipts = %v while the second replica has another first publication; want a refusal", receipts)
+	}
+}
+
+func TestCoverageTakesNoConfirmationForAClaim(t *testing.T) {
+	t.Parallel()
+	base := &basePublication{publicationRow: publicationRow{Repo: coverageRepo, Seq: 1, Version: "first"}}
+	row := func(phase string) publicationReceipt {
+		return publicationReceipt{Repo: coverageRepo, Seq: 1, Phase: phase, Version: "first"}
+	}
+	if !base.follows([]publicationReceipt{row("claim"), row("commit"), row("confirm")}) {
+		t.Error("control: a claimed and confirmed commit is not taken as one")
+	}
+	if base.follows([]publicationReceipt{row("commit"), row("confirm")}) {
+		t.Error("a commit without its claim is taken as claimed, because it is confirmed")
 	}
 }

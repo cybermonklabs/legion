@@ -378,10 +378,10 @@ func (f *fakeCoverageStore) publish(_ context.Context, row publicationRow, forme
 			return err
 		}
 		f.stored = append(f.stored, storedFact{fact, fmt.Sprintf("%x", sha256.Sum256(text))})
-		row.Facts = append(row.Facts, namedFact{fact.FactID, f.stored[len(f.stored)-1].Content})
+		row.Facts = append(row.Facts, namedFact{fact.FactID, f.stored[len(f.stored)-1].Content, fact.Version})
 	}
 	for _, fact := range kept {
-		row.Facts = append(row.Facts, namedFact{fact.FactID, fact.Content})
+		row.Facts = append(row.Facts, namedFact{fact.FactID, fact.Content, fact.Version})
 	}
 	if f.onCommit != nil {
 		f.onCommit()

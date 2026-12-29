@@ -120,6 +120,13 @@ Where the first is not met, nobody may report that a repository had no proof mer
 - Every merge since a repository's `start_at` needs a row in `events.git_merge_proofs`.
 
 - While a replica is down, the job publishes nothing and the older publication stays the newest, so a reader also checks that replication is complete.
+  A run that stops between its commit and its confirmation leaves the repository unknown (`publication_unconfirmed`) until the next run.
+
+- Apply the event store's `events_20261228200000_git_merge_coverage.sql` before this job runs with a repository named.
+  Its `events.git_merge_publications` must accept the phase `confirm`.
+
+- A reader gets `events.git_merge_served` through a login that is held to one project, and no other object of the coverage.
+  Any answer that is not served is unknown, whatever its fault says.
 
 ## Recovering a session whose registration key is lost
 

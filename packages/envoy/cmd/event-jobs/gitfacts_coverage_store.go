@@ -97,6 +97,7 @@ type storedFact struct {
 type namedFact struct {
 	FactID  string `json:"fact_id"`
 	Content string `json:"content"`
+	Version string `json:"version"`
 }
 
 type coverageInterval struct {
@@ -209,12 +210,11 @@ var (
 	coverageReadOnlyRows = map[string][]string{
 		"git_merge_proofs":        {"repo", "sha", "repository_id", "first_parent", "evidence", "files", "run_at"},
 		"git_merge_newest":        {"project", "repo", "seq", "fault"},
-		"git_merge_refusals":      {"refused", "seen"},
 		"git_merge_registrations": {"version", "project", "repository", "former_names", "start_at"},
 		"github_pull_items":       {"repository_id", "number", "kind", "action", "merged", "merge_commit_sha", "base_ref", "merged_at", "received_at"},
 	}
 	coverageTables = []string{"git_merge_fact_versions", "git_merge_newest", "git_merge_proofs", "git_merge_publications",
-		"git_merge_refusals", "git_merge_registrations", "github_pull_items"}
+		"git_merge_registrations", "github_pull_items"}
 )
 
 func columnNames(row any) string { return strings.Join(jsonColumns(row), ", ") }
@@ -308,22 +308,30 @@ func (s *replicatedCoverageStore) base(ctx context.Context, stream coverageStrea
 		return nil, err
 	}
 	client := s.replicas[0].client
-	newest, err := rowsOf[struct {
-		Seq   uint64 `json:"seq"`
-		Fault string `json:"fault"`
-	}](ctx, client, "SELECT seq, fault FROM events.git_merge_newest"+ofStream(stream)+committedRows)
-	if err != nil {
-		return nil, err
-	}
 	commit := fmt.Sprintf("%s AND seq = %d AND phase = 'commit'", ofStream(stream), seq)
 	rows, err := rowsOf[publicationRow](ctx, client, "SELECT "+columnNames(publicationRow{})+" FROM "+publicationRows+commit+committedRows)
 	if err != nil {
 		return nil, err
 	}
-	if len(newest) != 1 || newest[0].Seq != seq || len(rows) == 0 {
+	fault, err := s.fault(ctx, stream, seq)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
 		return nil, fmt.Errorf("the newest publication of %s/%s changed while it was read", stream.Project, stream.Repo)
 	}
-	base := &basePublication{publicationRow: rows[0], fault: newest[0].Fault}
+	if fault == publicationUnconfirmed {
+		if owned, err := s.owned(ctx, rows[0]); err != nil || owned != receiptOwned {
+			return nil, errors.Join(fmt.Errorf("the unconfirmed commit of number %d of %s/%s is %s", seq, stream.Project, stream.Repo, owned), err)
+		}
+		if err := s.confirm(ctx, rows[0]); err != nil {
+			return nil, err
+		}
+		if fault, err = s.fault(ctx, stream, seq); err != nil {
+			return nil, err
+		}
+	}
+	base := &basePublication{publicationRow: rows[0], fault: fault}
 	receipts, err := s.receipts(ctx, base)
 	if err != nil {
 		return nil, err
@@ -351,6 +359,20 @@ func (s *replicatedCoverageStore) base(ctx context.Context, stream coverageStrea
 	}
 	base.facts = facts
 	return base, nil
+}
+
+func (s *replicatedCoverageStore) fault(ctx context.Context, stream coverageStream, seq uint64) (string, error) {
+	newest, err := rowsOf[struct {
+		Seq   uint64 `json:"seq"`
+		Fault string `json:"fault"`
+	}](ctx, s.replicas[0].client, "SELECT seq, fault FROM events.git_merge_newest"+ofStream(stream)+committedRows)
+	if err != nil {
+		return "", err
+	}
+	if len(newest) != 1 || newest[0].Seq != seq {
+		return "", fmt.Errorf("the newest publication of %s/%s changed while it was read", stream.Project, stream.Repo)
+	}
+	return newest[0].Fault, nil
 }
 
 func (s *replicatedCoverageStore) namedElsewhere(ctx context.Context, project string, repositoryIDs []uint64) (bool, error) {
@@ -383,14 +405,14 @@ func (s *replicatedCoverageStore) namedElsewhere(ctx context.Context, project st
 }
 
 func (b *basePublication) named() string {
-	return fmt.Sprintf(" WHERE project = %s AND (fact_id, content) IN (SELECT fact.1, fact.2 FROM %s ARRAY JOIN facts AS fact%s AND seq = %d AND phase = 'commit')",
+	return fmt.Sprintf(" WHERE project = %s AND (fact_id, content, version) IN (SELECT fact.1, fact.2, fact.3 FROM %s ARRAY JOIN facts AS fact%s AND seq = %d AND phase = 'commit')",
 		quote(b.Project), publicationRows, ofStream(coverageStream{b.Project, b.Repo}), b.Seq)
 }
 
 func (s *replicatedCoverageStore) sourcesClaimed(ctx context.Context, base *basePublication) (bool, error) {
 	project := " WHERE project = " + quote(base.Project)
 	unclaimed := "SELECT count() AS unclaimed FROM " + factRows + base.named() + " AND (version, fact_id, content) NOT IN (SELECT version, fact.1, fact.2 FROM " +
-		publicationRows + " ARRAY JOIN facts AS fact" + project + " AND phase = 'commit' AND version IN (SELECT version FROM " + factRows + base.named() +
+		publicationRows + " ARRAY JOIN facts AS fact" + project + " AND phase = 'commit' AND fact.3 = version AND version IN (SELECT version FROM " + factRows + base.named() +
 		") AND (repo, seq, version) IN (SELECT repo, seq, version FROM " + publicationRows + project + " AND phase = 'claim'))" + committedRows
 	for _, replica := range s.replicas {
 		rows, err := rowsOf[struct {
@@ -434,7 +456,7 @@ func (b *basePublication) follows(receipts []publicationReceipt) bool {
 				return false
 			case row.Phase == "commit":
 				commits++
-			case row.Version == version:
+			case row.Phase == "claim" && row.Version == version:
 				claimed = true
 			}
 		}
@@ -450,6 +472,8 @@ func (b *basePublication) follows(receipts []publicationReceipt) bool {
 		return row.Repo == b.Repo && row.Seq+1 == b.Seq
 	})
 }
+
+const publicationUnconfirmed = "publication_unconfirmed"
 
 func (b *basePublication) usable() bool {
 	return b.fault == "" || b.fault == "newer_receipt_unresolved"
@@ -572,32 +596,48 @@ func (s *replicatedCoverageStore) publish(ctx context.Context, row publicationRo
 	}
 	row.Phase = "commit"
 	sent := s.send(ctx, row)
-	var owned receipt
-	err = s.until(ctx, func() (bool, error) {
-		var err error
-		owned, err = s.owned(ctx, row)
-		return err == nil && owned != receiptUnresolved, err
-	})
+	owned, err := s.settled(ctx, row)
 	switch {
 	case err == nil && owned == receiptOwned:
 		if err := s.sameReplicaSet(ctx); err != nil {
 			return &unconfirmedInsert{table: "git_merge_publications", err: fmt.Errorf("the replicas changed while number %d was committed: %w", row.Seq, err)}
 		}
-		return nil
+		return s.confirm(ctx, row)
 	case err == nil && owned == receiptLost:
 		return fmt.Errorf("another attempt committed number %d first", row.Seq)
 	}
 	return &unconfirmedInsert{table: "git_merge_publications", err: errors.Join(fmt.Errorf("the commit of number %d is unresolved", row.Seq), sent, err)}
 }
 
+func (s *replicatedCoverageStore) confirm(ctx context.Context, row publicationRow) error {
+	row.Phase, row.Facts, row.Segments = "confirm", []namedFact{}, []coverageInterval{}
+	sent := s.send(ctx, row)
+	if owned, err := s.settled(ctx, row); err != nil || owned != receiptOwned {
+		return &unconfirmedInsert{table: "git_merge_publications", err: errors.Join(fmt.Errorf("the confirmation of number %d is %s", row.Seq, owned), sent, err)}
+	}
+	return nil
+}
+
+func (s *replicatedCoverageStore) settled(ctx context.Context, row publicationRow) (receipt, error) {
+	var owned receipt
+	err := s.until(ctx, func() (bool, error) {
+		var err error
+		owned, err = s.owned(ctx, row)
+		return err == nil && owned != receiptUnresolved, err
+	})
+	return owned, err
+}
+
 func (s *replicatedCoverageStore) send(ctx context.Context, row publicationRow) error {
-	stream := coverageStream{row.Project, row.Repo}
-	token := fmt.Sprintf("%s/%s/%d", row.Project, row.Repo, row.Seq)
-	if row.Phase == "claim" {
+	token, guard := fmt.Sprintf("%s/%s/%d", row.Project, row.Repo, row.Seq), "seq = (SELECT max(seq) + 1"
+	switch row.Phase {
+	case "claim":
 		token += "/" + row.Version
+	case "confirm":
+		token, guard = token+"/"+row.Version+"/confirm", "(seq, version) IN (SELECT seq, version"
 	}
 	return s.insert(ctx, publicationRows, "deduplicate_insert = 'enable', insert_deduplication_token = "+quote(token)+", select_sequential_consistency = 1",
-		" SELECT * FROM input() WHERE seq = (SELECT max(seq) + 1 FROM "+publicationRows+ofStream(stream)+" AND phase = 'commit')", rowsBody([]publicationRow{row}))
+		" SELECT * FROM input() WHERE "+guard+" FROM "+publicationRows+ofStream(coverageStream{row.Project, row.Repo})+" AND phase = 'commit')", rowsBody([]publicationRow{row}))
 }
 
 type receipt string
@@ -610,7 +650,7 @@ const (
 
 func (s *replicatedCoverageStore) owned(ctx context.Context, row publicationRow) (receipt, error) {
 	where := fmt.Sprintf("%s AND seq = %d AND phase = %s", ofStream(coverageStream{row.Project, row.Repo}), row.Seq, quote(row.Phase))
-	if row.Phase == "claim" {
+	if row.Phase != "commit" {
 		where += " AND version = " + quote(row.Version)
 	}
 	for _, replica := range s.replicas {
@@ -631,7 +671,7 @@ func (s *replicatedCoverageStore) owned(ctx context.Context, row publicationRow)
 func (s *replicatedCoverageStore) confirmFacts(ctx context.Context, row publicationRow, fresh []coverageFactRow, kept []storedFact) ([]namedFact, error) {
 	named := make([]namedFact, 0, len(fresh)+len(kept))
 	for _, fact := range kept {
-		named = append(named, namedFact{fact.FactID, fact.Content})
+		named = append(named, namedFact{fact.FactID, fact.Content, fact.Version})
 	}
 	if len(fresh)+len(kept) == 0 {
 		return named, nil
@@ -644,20 +684,20 @@ func (s *replicatedCoverageStore) confirmFacts(ctx context.Context, row publicat
 		}
 		if i == 0 {
 			for _, fact := range stored {
-				named = append(named, namedFact{fact.FactID, fact.Content})
+				named = append(named, namedFact{fact.FactID, fact.Content, fact.Version})
 			}
 		}
-		pairs, err := rowsOf[namedFact](ctx, replica.client, "SELECT fact_id, content FROM "+factRows+" WHERE project = "+quote(row.Project)+committedRows)
+		pairs, err := rowsOf[namedFact](ctx, replica.client, "SELECT "+columnNames(namedFact{})+" FROM "+factRows+" WHERE project = "+quote(row.Project)+committedRows)
 		if err != nil {
 			return nil, fmt.Errorf("read the facts to name at %s: %w", replica.address, err)
 		}
-		held := make(map[string][]string, len(pairs))
+		held := make(map[string][]namedFact, len(pairs))
 		for _, pair := range pairs {
-			held[pair.FactID] = append(held[pair.FactID], pair.Content)
+			held[pair.FactID] = append(held[pair.FactID], pair)
 		}
 		for n, fact := range named {
-			if got := held[fact.FactID]; len(got) != 1 || got[0] != fact.Content {
-				return nil, fmt.Errorf("the replica at %s has not one row of fact %s with its published content (carried: %t)", replica.address, fact.FactID, n < carried)
+			if got := held[fact.FactID]; len(got) != 1 || got[0] != fact {
+				return nil, fmt.Errorf("the replica at %s has not one row of fact %s with its published content and version (carried: %t)", replica.address, fact.FactID, n < carried)
 			}
 		}
 	}

@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS events.git_merge_publications (
     registration_version UInt32,
     repository_id Nullable(UInt64),
     ref String,
-    facts Array(Tuple(fact_id UUID, content String)),
+    facts Array(Tuple(fact_id UUID, content String, version String)),
     segments Array(Tuple(
         registration_version UInt32,
         repository_id Nullable(UInt64),
@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS events.git_merge_publications (
     CONSTRAINT identity CHECK project != '' AND repo != '' AND repo = lower(repo) AND seq > 0 AND version != ''
         AND version != base_version AND registration_version > 0
         AND (ref = '') = isNull(repository_id) AND (ref = '' OR startsWith(ref, 'refs/heads/')) AND ifNull(repository_id, 1) > 0,
-    CONSTRAINT phases CHECK (phase = 'claim' AND empty(facts) AND empty(segments)) OR (phase = 'commit' AND notEmpty(segments)),
+    CONSTRAINT phases CHECK (phase IN ('claim', 'confirm') AND empty(facts) AND empty(segments)) OR (phase = 'commit' AND notEmpty(segments)),
     CONSTRAINT facts_named_once CHECK length(arrayDistinct(facts.fact_id)) = length(facts),
     CONSTRAINT intervals CHECK arrayAll((since, until) -> since < until, segments.covered_from, segments.covered_until)
         AND arrayAll((id, next_id, name, next_name, until, next_since) ->
@@ -114,28 +114,53 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT version, project, lower(repository) AS repository, arrayMap(n -> lower(n), former_names) AS former_names, start_at
 FROM events.code_repositories FINAL;
 
-CREATE OR REPLACE VIEW events.git_merge_refusals
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-WITH
-    streams AS (
-        SELECT project, repo, min((_block_number, seq, version)).3 AS first_version, max(_block_number) AS last,
-               groupUniqArrayArray(arrayPushBack(segments.repository_id, repository_id)) AS ids
-        FROM events.git_merge_publications
-        GROUP BY project, repo),
-    shared AS (
-        SELECT id FROM (
-            SELECT project, arrayJoin(ids) AS id FROM streams
-            UNION ALL
-            SELECT project, toNullable(repository_id) AS id FROM events.git_merge_fact_versions)
-        WHERE isNotNull(id)
-        GROUP BY id HAVING uniqExact(project) > 1)
-SELECT groupUniqArrayIf(first_version, id IN shared) AS refused, max(last) AS seen
-FROM streams
-LEFT ARRAY JOIN ids AS id
-SETTINGS select_sequential_consistency = 0;
-
 CREATE OR REPLACE VIEW events.git_merge_newest AS
 WITH
+    (SELECT groupArray((version, toString(project), repository, former_names)) FROM events.git_merge_registrations) AS registry,
+    (SELECT groupArray((stream_project, stream_repo, all_ids, all_named, last_seq, all_receipts, latest_commit))
+     FROM (
+         SELECT p.row_project AS stream_project, p.row_repo AS stream_repo, groupUniqArrayArray(p.row_ids) AS all_ids,
+                groupUniqArrayArray(p.row_named) AS all_named, max(p.row_seq) AS last_seq, groupArray(p.receipt) AS all_receipts,
+                argMaxIf(p.publication, (p.row_seq, -toInt64(p.row_stored)), p.row_phase = 'commit') AS latest_commit
+         FROM (SELECT length(registry) AS read_before) AS r
+         CROSS JOIN (
+             SELECT toString(project) AS row_project, repo AS row_repo, seq AS row_seq, toString(phase) AS row_phase, _block_number AS row_stored,
+                    arrayMap(id -> assumeNotNull(id), arrayFilter(id -> isNotNull(id), arrayPushBack(segments.repository_id, repository_id))) AS row_ids,
+                    facts.fact_id AS row_named,
+                    (seq, toString(phase), version, base_version, registration_version, _block_number, repository_id, ref,
+                        arrayMap(fact -> (fact.1, fact.2), arrayFilter(fact -> fact.3 = version, facts))) AS receipt,
+                    (seq, version, run_at, registration_version, repository_id, ref, facts, segments) AS publication
+             FROM events.git_merge_publications) AS p
+         GROUP BY stream_project, stream_repo)) AS streams,
+    (SELECT groupArray(f.fact_row)
+     FROM (SELECT length(streams) AS read_before) AS s
+     CROSS JOIN (
+         SELECT (toString(project), repository_id, sha, fact_id, content, version, ref, toString(kind), toString(boundary), first_parent, pr,
+                    merged_at, committed_at, source_run_at, toString(evidence), SHA256(toJSONString((first_parent, proof_rule, evidence, files))),
+                    arrayResize(files, if((toString(project), fact_id) IN (
+                        SELECT project, arrayJoin(arrayMap(fact -> fact.1, facts)) FROM newest), length(files), 0))) AS fact_row
+         FROM events.git_merge_fact_versions) AS f) AS stored_facts,
+    registrations AS (
+        SELECT entry.1 AS version, entry.2 AS project, entry.3 AS repository, entry.4 AS former_names
+        FROM (SELECT arrayJoin(registry) AS entry)),
+    stream_rows AS (
+        SELECT stream.1 AS project, stream.2 AS repo, stream.3 AS ids, stream.4 AS named_ids, stream.5 AS last_seq, stream.6 AS all_receipts,
+               stream.7 AS latest
+        FROM (SELECT arrayJoin(streams) AS stream)),
+    fact_rows AS (
+        SELECT entry.1 AS project, entry.2 AS repository_id, entry.3 AS sha, entry.4 AS fact_id, entry.5 AS content, entry.6 AS version,
+               entry.7 AS ref, entry.8 AS kind, entry.9 AS boundary, entry.10 AS first_parent, entry.11 AS pr, entry.12 AS merged_at,
+               entry.13 AS committed_at, entry.14 AS source_run_at, entry.15 AS evidence, entry.16 AS result, entry.17 AS files
+        FROM (SELECT arrayJoin(stored_facts) AS entry)),
+    receipts AS (
+        SELECT project, repo, receipt.1 AS seq, receipt.2 AS phase, receipt.3 AS version, receipt.4 AS base_version,
+               receipt.5 AS registration_version, receipt.6 AS stored, receipt.7 AS repository_id, receipt.8 AS ref, receipt.9 AS own
+        FROM (SELECT project, repo, arrayJoin(all_receipts) AS receipt FROM stream_rows)),
+    newest AS (
+        SELECT project, repo, last_seq, latest.1 AS seq, latest.2 AS version, latest.3 AS run_at, latest.4 AS registration_version,
+               latest.5 AS repository_id, latest.6 AS ref, latest.7 AS facts, latest.8 AS segments
+        FROM stream_rows
+        WHERE latest.1 > 0),
     commits AS (
         SELECT project, repo, seq, version, base_version, registration_version, stored, claimed,
                claimed AND count() OVER (number ORDER BY stored) = 1 AND count() OVER (attempt ORDER BY stored) = 1 AS usable,
@@ -145,18 +170,17 @@ WITH
                ifNull(minOrNull(stored) OVER (
                    PARTITION BY project, repo ORDER BY seq RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING), never) AS superseded
         FROM (
-            SELECT project, repo, seq, version, base_version, registration_version, _block_number AS stored,
-                   (project, repo, seq, version) IN (
-                       SELECT project, repo, seq, version FROM events.git_merge_publications WHERE phase = 'claim') AS claimed,
+            SELECT project, repo, seq, version, base_version, registration_version, stored,
+                   (project, repo, seq, version) IN (SELECT project, repo, seq, version FROM receipts WHERE phase = 'claim') AS claimed,
                    toUInt64(18446744073709551615) AS never
-            FROM events.git_merge_publications
+            FROM receipts
             WHERE phase = 'commit')
-        WINDOW number AS (PARTITION BY project, repo, seq), attempt AS (PARTITION BY version)),
+        WINDOW number AS (PARTITION BY project, repo, seq), attempt AS (PARTITION BY project, version)),
     links AS (
         SELECT c.project AS project, c.repo AS repo, c.seq AS seq, c.version AS version, c.claimed AS claimed, c.ambiguous AS ambiguous,
                c.usable AS usable,
                if(c.usable AND c.seq = 1 AND former.stored < c.stored AND (c.registration_version, c.project, c.repo, former.repo) IN (
-                   SELECT version, project, repository, arrayJoin(former_names) FROM events.git_merge_registrations),
+                   SELECT version, project, repository, arrayJoin(former_names) FROM registrations),
                    former.version, '') AS parent,
                multiIf(parent != '', least(former.reused, former.superseded), c.before.1 = c.base_version, c.before.2, 0) AS replaced,
                multiIf(NOT c.usable, 'unusable', c.base_version = '', 'start', c.stored < replaced, 'proven', 'broken') AS link
@@ -166,7 +190,7 @@ WITH
             FROM commits) AS c
         LEFT JOIN (
             SELECT project, repo, version, stored, reused, superseded FROM commits
-            WHERE usable AND version IN (SELECT base_version FROM events.git_merge_publications WHERE seq = 1)) AS former
+            WHERE usable AND (project, version) IN (SELECT project, base_version FROM receipts WHERE seq = 1)) AS former
             ON former.project = c.project AND former.version = c.base_version),
     steps AS (
         SELECT *, maxIf(seq, link = 'start') OVER earlier AS began, maxIf(seq, link = 'broken') OVER earlier > began AS lost,
@@ -182,59 +206,55 @@ WITH
             SELECT *, mapFromArrays(groupArrayIf(version, renamed) OVER names,
                        groupArrayIf((repo, began, seq, lost, origin), renamed) OVER names) AS bases
             FROM (
-                SELECT *, usable AND version IN (SELECT base_version FROM events.git_merge_publications WHERE seq = 1) AS renamed
+                SELECT *, usable AND (project, version) IN (SELECT project, base_version FROM receipts WHERE seq = 1) AS renamed
                 FROM steps)
             WINDOW names AS (PARTITION BY project))),
-    newest AS (
-        SELECT project, repo, seq, any(p.version) AS version, any(p.run_at) AS run_at,
-               any(p.registration_version) AS registration_version, any(p.repository_id) AS repository_id, any(p.ref) AS ref,
-               any(p.facts) AS facts, any(p.segments) AS segments, max(p._block_number) AS stored,
-               getSetting('select_sequential_consistency') AS sequential
-        FROM events.git_merge_publications AS p
-        WHERE phase = 'commit' AND (project, repo, seq) IN (
-            SELECT project, repo, max(seq) FROM events.git_merge_publications WHERE phase = 'commit' GROUP BY project, repo)
-        GROUP BY project, repo, seq
-        SETTINGS select_sequential_consistency = 1),
-    stored AS (
+    kept AS (
         SELECT n.project AS project, n.repo AS repo, n.identities AS identities, f.fact_id AS fact_id, f.content AS content,
-               f.version AS version, f.repository_id AS repository_id, f.ref AS ref, f.sha AS sha, f.pr AS pr, f.kind AS kind,
-               f.source_run_at AS source_run_at, f.evidence AS evidence
-        FROM (SELECT project, repo, arrayJoin(facts.fact_id) AS fact_id,
-                     arrayZip(arrayMap(id -> ifNull(id, 0), segments.repository_id), segments.ref) AS identities FROM newest) AS n
-        INNER JOIN events.git_merge_fact_versions AS f ON f.project = n.project AND f.fact_id = n.fact_id
-        SETTINGS select_sequential_consistency = 1),
+               f.version AS version, f.repository_id AS repository_id, f.ref AS ref, f.sha AS sha, f.kind AS kind, f.boundary AS boundary,
+               f.first_parent AS first_parent, f.pr AS pr, f.merged_at AS merged_at, f.committed_at AS committed_at,
+               f.source_run_at AS source_run_at, f.evidence AS evidence, f.files AS files
+        FROM (SELECT project, repo, arrayJoin(arrayMap(fact -> fact.1, facts)) AS fact_id,
+                     arrayMap(segment -> (ifNull(segment.2, 0), segment.3), segments) AS identities FROM newest) AS n
+        INNER JOIN fact_rows AS f ON f.project = n.project AND f.fact_id = n.fact_id),
     named AS (
-        SELECT project, repo, seq, version, assumeNotNull(repository_id) AS repository_id, ref, fact.1 AS fact_id, fact.2 AS content
-        FROM events.git_merge_publications
-        ARRAY JOIN facts AS fact
-        WHERE phase = 'commit' AND isNotNull(repository_id) AND version IN (SELECT version FROM stored)
-            AND (version, _block_number) IN (SELECT version, stored FROM commits WHERE usable)),
+        SELECT project, repo, seq, version, assumeNotNull(named_id) AS repository_id, ref, fact.1 AS fact_id, fact.2 AS content
+        FROM (
+            SELECT project, repo, seq, version, repository_id AS named_id, ref, arrayJoin(own) AS fact
+            FROM receipts
+            WHERE phase = 'commit' AND isNotNull(repository_id)
+                AND (project, version, stored) IN (SELECT project, version, stored FROM commits WHERE usable))),
     published AS (
-        SELECT project, repository_id, sha, max(source_run_at) AS latest,
+        SELECT project, repository_id, sha, max(source_run_at) AS latest_run_at,
                uniqExactIf(result, source_run_at = latest_of_commit) AS results
         FROM (
-            SELECT project, repository_id, sha, source_run_at, toJSONString((first_parent, proof_rule, evidence, files)) AS result,
+            SELECT project, repository_id, sha, source_run_at, result,
                    max(source_run_at) OVER (PARTITION BY project, repository_id, sha) AS latest_of_commit
-            FROM events.git_merge_fact_versions
-            WHERE (project, repository_id, sha) IN (SELECT project, repository_id, sha FROM stored)
-                AND fact_id IN (SELECT arrayJoin(facts.fact_id) FROM events.git_merge_publications WHERE phase = 'commit'))
+            FROM fact_rows
+            WHERE (project, repository_id, sha) IN (SELECT project, repository_id, sha FROM kept)
+                AND (project, fact_id) IN (SELECT project, arrayJoin(named_ids) FROM stream_rows))
         GROUP BY project, repository_id, sha),
     held AS (
-        SELECT f.project AS project, f.repo AS repo, groupArray((f.fact_id, f.content)) AS facts,
+        SELECT f.project AS project, f.repo AS repo, groupArray((f.fact_id, f.content, f.version)) AS facts,
                uniqExact(f.repository_id, f.ref, f.sha) AS commits, uniqExact(f.repository_id, f.ref, f.pr) AS pulls,
                countIf(f.kind = 'merge') AS merges,
                countIf(NOT has(f.identities, (f.repository_id, f.ref))) AS elsewhere,
-               countIf(f.version NOT IN (SELECT version FROM events.git_merge_publications WHERE phase = 'commit')) AS uncommitted,
+               countIf((f.project, f.version) NOT IN (SELECT project, version FROM receipts WHERE phase = 'commit')) AS uncommitted,
                groupUniqArray((n.repo, n.seq)) AS origins,
-               countIf(ifNull(f.source_run_at < p.latest, 0) OR (p.results > 1 AND f.evidence != 'declarations_incomplete')) AS outdated
-        FROM stored AS f
+               countIf(ifNull(f.source_run_at < p.latest_run_at, 0) OR (p.results > 1 AND f.evidence != 'declarations_incomplete')) AS outdated,
+               arraySort(change -> (change.1, change.2, change.3), groupArray((f.repository_id, f.ref, f.sha, f.kind, f.boundary, f.first_parent,
+                   f.pr, f.merged_at, f.committed_at, f.evidence, f.files))) AS changes
+        FROM kept AS f
         LEFT JOIN named AS n ON n.project = f.project AND n.version = f.version AND n.repository_id = f.repository_id
             AND n.ref = f.ref AND n.fact_id = f.fact_id AND n.content = f.content
         LEFT JOIN published AS p ON p.project = f.project AND p.repository_id = f.repository_id AND p.sha = f.sha
         GROUP BY project, repo),
-    attempts AS (
-        SELECT project, repo, max(seq) AS last_seq, min((_block_number, seq, version)).3 AS first_version
-        FROM events.git_merge_publications GROUP BY project, repo)
+    shared AS (
+        SELECT id FROM (
+            SELECT project, arrayJoin(ids) AS id FROM stream_rows
+            UNION ALL
+            SELECT project, repository_id AS id FROM fact_rows)
+        GROUP BY id HAVING uniqExact(project) > 1)
 SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest.version AS version, newest.run_at AS run_at,
        newest.registration_version AS registration_version, newest.repository_id AS repository_id, newest.ref AS ref,
        length(newest.facts) AS facts,
@@ -242,31 +262,47 @@ SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest
            getSetting('use_query_cache'), 'query_cache_enabled',
            getSetting('readonly') = 1, 'reader_readonly_1',
            getSetting('select_sequential_consistency'), 'sequential_read_forced',
-           NOT newest.sequential, 'sequential_read_ignored',
            histories.ambiguous, 'publication_ambiguous',
            NOT histories.claimed, 'publication_unclaimed',
            histories.broken, 'base_not_predecessor',
            arraySort(newest.facts) != arraySort(held.facts), 'facts_differ',
-           commits != length(newest.facts) OR pulls != merges, 'facts_conflict',
-           elsewhere > 0, 'facts_elsewhere',
-           uncommitted > 0, 'facts_uncommitted',
+           held.commits != length(newest.facts) OR held.pulls != held.merges, 'facts_conflict',
+           held.elsewhere > 0, 'facts_elsewhere',
+           held.uncommitted > 0, 'facts_uncommitted',
            arrayExists(origin -> NOT arrayExists(
                    (stream, hop) -> stream.1 = origin.1 AND origin.2 BETWEEN stream.2 AND stream.3
                        AND arrayAll(former -> has(registrations.former_names, former.1), arraySlice(lineage, 2, hop - 1)),
                    lineage, arrayEnumerate(lineage)), origins),
                'facts_outside_history',
-           outdated > 0, 'proofs_out_of_order',
-           refusals.seen < newest.stored, 'other_projects_unread',
-           has(refusals.refused, attempts.first_version), 'published_elsewhere',
-           attempts.last_seq > newest.seq, 'newer_receipt_unresolved',
+           held.outdated > 0, 'proofs_out_of_order',
+           (newest.project, newest.repo) IN (
+               SELECT project, repo FROM (SELECT project, repo, arrayJoin(ids) AS id FROM stream_rows) WHERE id IN (SELECT id FROM shared)),
+               'published_elsewhere',
+           (newest.project, newest.repo, newest.seq, newest.version) NOT IN (
+               SELECT project, repo, seq, version FROM receipts WHERE phase = 'confirm'),
+               'publication_unconfirmed',
+           newest.last_seq > newest.seq, 'newer_receipt_unresolved',
            '') AS fault,
-       fault = '' AS served
+       fault = '' AS served, newest.segments AS segments, held.changes AS changes
 FROM newest
-CROSS JOIN events.git_merge_refusals AS refusals
 LEFT ANY JOIN histories ON histories.project = newest.project AND histories.repo = newest.repo
     AND histories.version = newest.version
-LEFT JOIN events.git_merge_registrations AS registrations ON registrations.version = newest.registration_version
+LEFT JOIN registrations ON registrations.version = newest.registration_version
     AND registrations.project = newest.project AND registrations.repository = newest.repo
 LEFT JOIN held ON held.project = newest.project AND held.repo = newest.repo
-LEFT JOIN attempts ON attempts.project = newest.project AND attempts.repo = newest.repo
+SETTINGS select_sequential_consistency = 0;
+
+CREATE OR REPLACE VIEW events.git_merge_served
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT answer.1 AS project, answer.2 AS repo, answer.3 AS fault, answer.4 AS served, answer.5 AS run_at, answer.6 AS intervals,
+       CAST(answer.7, 'Array(Tuple(repository_id UInt64, ref String, sha String, kind String, boundary String, first_parent String,
+           pr Nullable(UInt64), merged_at Nullable(DateTime64(3, \'UTC\')), committed_at Nullable(DateTime64(3, \'UTC\')), evidence String,
+           files Array(Tuple(old_path String, new_path String, status String, before_count Nullable(UInt32), after_count Nullable(UInt32),
+               complete UInt8, declarations Array(Tuple(side String, kind String, name Nullable(String), count UInt32)), reason String))))') AS changes
+FROM (
+    SELECT arrayJoin(groupArrayIf(
+               (project, repo, fault, served, if(served, run_at, NULL), arrayResize(segments, if(served, length(segments), 0)),
+                   arrayResize(changes, if(served, length(changes), 0))),
+               project = getSettingOrDefault('SQL_git_merge_project', ''))) AS answer
+    FROM events.git_merge_newest)
 SETTINGS select_sequential_consistency = 0;
