@@ -443,14 +443,10 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	}
 	moved := false
 	if j.admitted {
-		if !found && job.Complete {
-			seen[j.name] = job
-			return false, nil
-		}
-		if !found {
+		switch {
+		case !found && !job.Complete:
 			return lose("the manager Workload is gone after admission")
-		}
-		if !w.Admitted || !w.AdmittedAt.Equal(j.admittedAt) || w.Cluster != j.worker {
+		case found && (!w.Admitted || !w.AdmittedAt.Equal(j.admittedAt) || w.Cluster != j.worker):
 			return lose("the manager Workload's admission changed")
 		}
 	} else {
@@ -483,17 +479,25 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 		t.unfollow(s, push, j.name, w.Cluster)
 		moved = true
 	}
-	if job.Complete {
-		seen[j.name] = job
+	deadline := j.admittedAt.Add(t.Settings.Deadline)
+	var reason string
+	switch {
+	case job.Complete:
+		afterDeadline := job.CompletedAt.Sub(deadline)
+		if job.CompletedAt.IsZero() || afterDeadline <= t.Settings.EndGrace {
+			seen[j.name] = job
+			return moved, nil
+		}
+		reason = fmt.Sprintf("the Job reached its terminal condition %s after its deadline, past the limit of %s", afterDeadline, t.Settings.EndGrace)
+	case now.Sub(deadline) > t.Settings.EndGrace:
+		reason = fmt.Sprintf("the Job had no terminal condition %s after its deadline", t.Settings.EndGrace)
+	default:
 		return moved, nil
 	}
-	if now.Sub(j.admittedAt) > t.Settings.Deadline+t.Settings.EndGrace {
-		if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
-			return moved, err
-		}
-		return lose(fmt.Sprintf("the Job had no terminal condition %s after its deadline", t.Settings.EndGrace))
+	if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
+		return moved, err
 	}
-	return moved, nil
+	return lose(reason)
 }
 
 func (t *BuildTester) ended(seen map[string]BuildJob, j *buildJobState) bool {
