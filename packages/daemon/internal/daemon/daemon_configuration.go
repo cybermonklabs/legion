@@ -104,6 +104,7 @@ type overrides struct {
 	failOutboxFinish        func(record.OutboxRow) error
 	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	bootSupervisor          func(*supervisor)
+	bootAgentRuns           func(*taskwayRuns)
 	keepOverMachines        bool
 	streamWaitBegan         func(claim.Token)
 	beforeDecision          func(claim.Token, supervise.Event)
@@ -323,6 +324,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,
+	}
+	if len(cfg.ACPRoles) > 0 {
+		p.agentRuns = newTaskwayRuns()
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		p.paneActs = ownActs{}

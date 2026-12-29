@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -30,7 +31,7 @@ func decideRig(t *testing.T) (plan, *supervisor, *workflowRuntime, *store.Store,
 	return plan{agentRuns: runs}, rig.sup, w, st, token
 }
 
-func TestTheDaemonsBootGivesTheAgentRunsWhatTheyDecideWith(t *testing.T) {
+func TestDecideAgentRunsTurnsTheUnwiredAnswerIntoTheChecks(t *testing.T) {
 	t.Parallel()
 	p, sup, w, st, token := decideRig(t)
 	unwired := p.agentRuns.StartTask(t.Context(), token, shimwire.LauncherStartTask{ID: "ask-0", Generation: 1, Session: "ses-1"})
@@ -76,5 +77,35 @@ func TestADaemonThatRunsAgentProgramsRefusesToStartWithoutItsDecisions(t *testin
 	plain := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: plainDispatch{}}
 	if err := decideAgentRuns(p, sup, plain, st); err == nil || !strings.Contains(err.Error(), "current one") {
 		t.Fatalf("a Dispatch client that cannot read a launch = %v, want a refusal that names it", err)
+	}
+}
+
+// TestABootedDaemonAnswersMayIStartWithItsChecks is the one test that fails when nobody calls
+// decideAgentRuns in the daemon's boot: it asks the runs of a daemon that booted for real.
+func TestABootedDaemonAnswersMayIStartWithItsChecks(t *testing.T) {
+	t.Parallel()
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
+	o := fakeRuntime(agentProgramRuntime{Runtime: fake.NewRuntime()}, &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	booted := make(chan *taskwayRuns, 1)
+	o.bootAgentRuns = func(runs *taskwayRuns) { booted <- runs }
+	startDaemon(t, cfg, o)
+	var runs *taskwayRuns
+	select {
+	case runs = <-booted:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the daemon booted and never named its agent runs")
+	}
+	if runs == nil {
+		t.Fatal("the booted daemon holds no agent runs, and acp_roles names the implementer")
+	}
+	token, err := claim.NewToken(cfg.Project, cfg.Project+"-1", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := runs.StartTask(t.Context(), token, shimwire.LauncherStartTask{ID: "ask-boot", Generation: 1, Session: "ses-boot"})
+	if answer.Reason == startTaskUnwired {
+		t.Fatalf("the booted daemon answers %+v, want its checks: nobody gave the runs what they decide with", answer)
 	}
 }
