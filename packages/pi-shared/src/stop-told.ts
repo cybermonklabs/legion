@@ -168,7 +168,7 @@ export interface StoppedUserTurn {
 }
 
 interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
-  readonly frame?: (UserTurnAcceptFrame & Partial<Pick<ConsumerFrame, "late">>) | undefined;
+  readonly frame: (UserTurnAcceptFrame & Pick<ConsumerFrame, "late">) | undefined;
 }
 
 export async function acceptUnlessStopped(
@@ -185,7 +185,12 @@ export async function acceptUnlessStopped(
   });
   if (accepted === "withdrawn") return { stopped: WITHDRAWN_AT_DISPATCH };
   if (refused === undefined) return accepted;
-  const stopped = await readStopOutcome(options.dispatch, options.actorId, refused.delivery);
+  const dispatch: DispatchSource = async (timeoutMs) => {
+    const client = await options.dispatch(timeoutMs);
+    if (client === undefined) throw new Error("the session no longer has Dispatch settings");
+    return client;
+  };
+  const stopped = await readStopOutcome(dispatch, options.actorId, refused.delivery);
   if (stopped !== undefined) return { stopped };
   options.warn(refused);
   return undefined;

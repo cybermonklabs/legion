@@ -217,9 +217,24 @@ the session subscribes before it registers: its own agent subject, the stored co
 messages to a role it holds, and every followed topic, in stream order.
 No session receives from any other NATS subscription.
 The session answers each frame `received` as it decodes.
-It answers `done` after writing the card or turn to the session file (`message_end`).
-It also answers `done` when it deliberately skips the frame.
-It answers `nak` when the host leaves the frame unwritten and unsettled.
+It answers `done` only after the durable effect and its append-only `envoy-host-record` completion
+are confirmed in the original journal (through `sendMessageConfirmed` and `appendEntryConfirmed` on
+confirming hosts, or after writing on older hosts), or when it deliberately skips the frame.
+While the session store does not answer, the frame stays pending with `progress` and is never failed
+or given up; on a confirming host, Oh My Pi holds model requests that would act on an unconfirmed
+message, tells the person which store does not answer, keeps their prompt to send once the store
+answers, and lets an abort end the turn.
+An outage that begins while a message waits for Dispatch, for its accept, its whole text or a
+picture, holds that message too: until the store answers, Oh My Pi shows no message and starts no
+command or side question.
+Once a message has waited more than a minute for the records without such a card, or a start has
+failed to open them for that long, the agent gets one notice, `Envoy inbound unavailable`, with the
+reason, and one more when the records answer again. Neither starts a turn, and an agent at work gets
+them when its turn has ended.
+It answers `nak` when the host leaves the frame unwritten and unsettled outside a store outage.
+When the relay closes, it answers `nak` for each open frame at once, except where a confirming host
+took a card and has not said what became of it: such a frame waits for that, at most 30 seconds or
+until the process ends, so that its message cannot come back and show twice.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.
@@ -236,17 +251,20 @@ the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
 runs nothing. If the relay already received a side question but closed before it could start,
 the original session posts one refusal instead. That question does not return as a card.
-When Dispatch stored no try of a side question's answer or of a command's outcome in a direct post,
-the session gets a notice with its text and the command that sends it again; the notice starts no
-turn. For a message on an issue only the log says so.
+While Dispatch does not answer, the session sends a side question's answer or a command's outcome
+again until it ends, first after 1 s and later once a minute, and other messages still show. If
+Dispatch refuses the answer for good, or may have stored it but gave no copy, the session gets one
+notice with the text and the command that sends it again. If Dispatch has not accepted the session's
+sign-in for ten minutes, one notice says that the answer waits and is sent by itself. No such notice
+starts a turn.
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
-fails to show three times is replaced by one card naming it and saying how to read it. The
-session file keeps what it was shown (the delivery ledger), and a frame the ledger already holds
-is dropped, so a restart at the consumer's ack floor shows nothing again (up to 20,000 messages
-shown in 72 hours); a crash between
-showing a message and recording it can show it twice, never lose it. A registration the listener
+fails to show three times outside a store outage is replaced by one card naming it and saying how to read it. The
+session transcript keeps append-only `envoy-host-record` entries (handled messages, command states,
+keyed gaps, follows, ended role-topic drain state and the relay resume point) for the conversation's
+lifetime with no count eviction, and imports legacy ledger and receipt entries at upgrade and after
+rollbacks. A registration the listener
 can give no consumer is refused by name, and the session says once that Envoy inbound is
 unavailable and asks again at every heartbeat. When a registration is accepted after that, the
 session says once that Envoy inbound is restored and that what the stream stored meanwhile
@@ -292,11 +310,11 @@ If Pi closes the relay before handing an accepted plain Send or Aside to the hos
 from the original session. The message can still appear as a card when that session resumes,
 without a second accept.
 
-If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
-clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
-not returned at the deadline and Pi is still running, the original session replies that the
-command did not run. A later return does not run it. It posts that reply only if Dispatch did not
-store it before, so a reply that waits for the return brings the session no notice.
+If a `!` that Dispatch accepted loses its relay and returns within 60 seconds of the session's
+take on the host clock, Pi runs it once. Waiting for an earlier shell does not block cards or
+turns. If it has not returned at the deadline and Pi is still running, the original session replies
+that the command did not run. A later return does not run it. It posts that reply only if Dispatch
+did not store it before, so a reply that waits for the return brings the session no notice.
 
 When the relay closes before a confirmed `/` reaches the host, the original session replies
 that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
@@ -318,11 +336,11 @@ turn goes untagged when the record misses it: a typed turn the host starts under
 id, and, on a host without `sendUserInput`, where the record finds a turn by its text until the
 run ends, a Send the host runs as a turn of its own after the run's `agent_end` and a prompt
 template or file command, whose stream carries the expanded text. A turn read back from the
-transcript (below) is tagged by the tag the host wrote on it, where the transcript records that
-the session handled that Dispatch message (`handledMessages` in
-`@legion/pi-shared/dispatch-user-turn`); a `!command` report, which the host never writes as a
-turn, is not read back, and the page shows the person's line and the session's reply from
-Dispatch's store instead.
+transcript (below) is tagged by the tag the host wrote on it, where the transcript's `envoy-host-record`
+entries (or legacy `envoy-dispatch-handled-attempt` entries) record that the session showed that
+Dispatch message (`handledMessages` in `@legion/pi-shared/dispatch-user-turn`); a `!command` report,
+which the host never writes as a turn, is not read back, and the page shows the person's line and
+the session's reply from Dispatch's store instead.
 
 ## Stop a turn from Dispatch
 
@@ -334,22 +352,53 @@ that Stop is unavailable.
 On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending Dispatch Sends
 and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
-started.
+started, and each message of a person, a shell command too, that Dispatch has not been asked to
+accept yet, as while the session's records cannot be read.
+A shell command whose start is being saved does not run either: once the store answers, its person
+is told that it was not run. A command that already runs goes on.
 A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is not withdrawn,
 since Stop cannot know yet whether Dispatch accepts it. If Dispatch accepts it, it reaches the
 host after the stop, and the stopped answer does not name it.
 The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
 Cards and inputs the host already wrote or sent to the model stay untouched.
-Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
-so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
-with the turn id, message ids and time. That entry reaches neither the model nor a card.
-If abort throws synchronously, the frames are released for redelivery without either record,
+Once the abort call returns successfully, the plugin records each withdrawn frame as a `withdrawn`
+completion in a private `envoy-host-record` transcript entry before answering Stop, so it does not
+return as a card. Those entries reach neither the model nor a card.
+The stopped answer names only the messages whose record is saved within 1.5 seconds.
+For each other one the plugin tells the person in the message's thread that its outcome is not
+known, also while the session store is down, and its record ends as `stop-not-known`.
+The session does not run that attempt by itself; a new attempt runs.
+If abort throws synchronously, the frames are released for redelivery without a record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:
 the initial five-second deadline plus sixty seconds, so a turn whose abort outlasts the five
 seconds still reports that it stopped. Past that cutoff the reply expires, and its warning names
 each withdrawn message id, since those messages neither run nor show as **Not run**.
 Neither path waits on the promise returned by abort.
+
+The process can end, or change its session, before the records hold what a person was told.
+Dispatch holds it by then: the withdrawal of each message that a stopped answer named, and the
+plugin's notice as the error of each attempt it was sent to. So the plugin reads the message at
+Dispatch, or the comment where a direct post is one (`@legion/pi-shared/stop-told`), in two places:
+
+- before it goes on with an attempt that its records say was begun here and that has no completion;
+- after Dispatch refuses an accept because the attempt failed, because a later attempt took its
+  place, or because an attempt of the message was accepted before.
+
+If Dispatch shows the withdrawal or the notice, the message neither runs nor shows, and the records
+then hold what the person was told. While Dispatch does not answer that read, the message goes back
+to the stream and comes again. If Dispatch refuses the read, nobody knows what the person was told:
+the message neither runs nor shows, and the try counts as a failed delivery, so after the last try
+the agent gets the notice `message not shown`. If Dispatch shows neither, nobody was told, and the
+message goes on as any other. A first delivery that Dispatch accepts makes no such read.
+An accept that Dispatch refuses with `ACCEPT_WITHDRAWN` needs none either: the message neither runs
+nor shows, and the records hold it as withdrawn.
+
+When it opens a session, the plugin makes the same read for each `withdrawn` completion of the last
+72 hours that it did not get from Dispatch itself. If Dispatch shows neither the withdrawal nor an
+answer of the session, the person has heard nothing: the plugin sends the notice that the outcome is
+not known and records `stop-not-known`. It asks again at each heartbeat for a message that Dispatch
+did not answer for.
 
 These hosts reserve at most 100 pending model inputs before accepting them from Dispatch.
 At the bound, a new input gets a delivery error asking the person to resend later, without being
@@ -361,7 +410,8 @@ Direct-message bodies cannot be edited, so that stored classification stays vali
 acceptance; the frame's text alone never exempts model input from the bound.
 You can send a new message immediately after Stop, even while a withdrawn picture load finishes.
 
-On a host without the withdrawal operation, Stop only aborts, as before.
+On a host without the withdrawal operation, Stop only aborts, and keeps such a shell command from
+its start.
 Its queued Send can start another turn, and its queued follow-up waits for the next turn.
 
 ## The live view after a restart
@@ -414,7 +464,7 @@ The host roster or transcript ancestry identifies the parent, including after it
 Worker threads ask the main thread to register the address and pass replies to them.
 The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
 The parent can revive a parked subagent to deliver a reply.
-The parent records each direct message a subagent took in its own session file (`envoy-replay-delivered`), so a redelivered copy of that message is dropped without reviving the subagent.
+The parent records each direct message a subagent took in its own host records (`envoy-host-record`), so a redelivered copy of that message is dropped without reviving the subagent, also after a restart of the parent.
 The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
 Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
 
