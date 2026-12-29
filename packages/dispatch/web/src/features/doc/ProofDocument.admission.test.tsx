@@ -1327,6 +1327,66 @@ test.each([
   }
 );
 
+test.each([
+  ["gains the focus", "focus"],
+  ["is shown again", "visibilitychange"],
+] as const)(
+  "a page blocked on a rebuild whose window %s reads the text once, keeps the prompt while it is refused, and connects once it is not",
+  async (_name, signal) => {
+    const rebuilt: ArtifactText = {
+      markdown: "Rebuilt text",
+      token: "sha256:rebuilt",
+      version: 1,
+      unsettled: false,
+    };
+    const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+    );
+    const { connections, view } = renderProofDocument();
+    const signalWindow = () =>
+      act(async () => {
+        window.dispatchEvent(new Event(signal));
+      });
+    try {
+      const prompt = await screen.findByRole("button", { name: "Rebuild this document" });
+      expect(document.visibilityState).toBe("visible");
+      const blocked = getText.mock.calls.length;
+
+      await signalWindow();
+      await afterFrameAndTasks();
+      expect(getText, "the blocked page read the text again").toHaveBeenCalledTimes(blocked + 1);
+      expect(prompt, "the same prompt through the refused read").toBeInTheDocument();
+      expect(connections).toHaveLength(0);
+
+      const read = Promise.withResolvers<ArtifactText>();
+      getText.mockReturnValue(read.promise);
+      await signalWindow();
+      await signalWindow();
+      expect(getText, "one read for two signals while it is out").toHaveBeenCalledTimes(
+        blocked + 2
+      );
+      expect(prompt, "the same prompt while the read is out").toBeInTheDocument();
+
+      getText.mockResolvedValue(rebuilt);
+      await act(async () => {
+        read.resolve(rebuilt);
+      });
+      await waitFor(() => expect(connections).toHaveLength(1));
+      expect(prompt).not.toBeInTheDocument();
+
+      const admitted = getText.mock.calls.length;
+      await signalWindow();
+      await afterFrameAndTasks();
+      expect(getText, "no read once the page is admitted").toHaveBeenCalledTimes(admitted);
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.destroyed).toBe(false);
+    } finally {
+      view.unmount();
+      getText.mockRestore();
+    }
+  }
+);
+
 for (const inside of [false, true]) {
   describe(inside ? "inside NoTooltips" : "outside NoTooltips", () => {
     test("Rebuild this document hands the focus on once its write lands", async () => {

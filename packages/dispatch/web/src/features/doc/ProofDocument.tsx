@@ -1252,6 +1252,15 @@ export function ProofDocument({
     }
   }, [textReadAt]);
 
+  const { refetch: readTextAgain } = liveTextQuery;
+  useEffect(() => {
+    const readBlockedText = () => {
+      if (readmitRef.current !== undefined) void readTextAgain({ cancelRefetch: false });
+    };
+    window.addEventListener("focus", readBlockedText);
+    return () => window.removeEventListener("focus", readBlockedText);
+  }, [readTextAgain]);
+
   useEffect(() => {
     setQuoteRefusal(undefined);
     constructionRef.current?.setAccess(liveAccess(connectionRef.current, isClosed));

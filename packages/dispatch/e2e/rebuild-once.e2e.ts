@@ -215,9 +215,14 @@ for (const broken of HISTORIES) {
       await rebuild(idle.page, document.id);
       for (const { transport } of old) await transport.release();
       for (const { page } of [reloaded, copied]) {
-        await page.evaluate(() =>
-          window.document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
-        );
+        expect(
+          await page.evaluate(() => {
+            const { visibilityState } = window.document;
+            window.dispatchEvent(new Event("focus"));
+            return visibilityState;
+          }),
+          "the page was already visible when its window gained the focus"
+        ).toBe("visible");
       }
       await textStandsOnce(
         document.id,

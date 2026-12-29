@@ -1762,7 +1762,7 @@ test("a page of a rebuilt document sends nothing of a recovery row of the replac
   });
 });
 
-test("an open page closed as rebuilt keeps its unsent edit stored, and its next connection parks that edit and sends nothing of it", async () => {
+test("an open page closed as rebuilt keeps its unsent edit stored, and a restored row refused as rebuilt is parked before readmission and never sent again", async () => {
   const artifact = artifactId();
   let key = newFormKey(artifact, 0, 1);
   const kept = async () =>
@@ -1783,6 +1783,30 @@ test("an open page closed as rebuilt keeps its unsent edit stored, and its next 
   });
   const rebuilt = serverWith("shared", 200);
   const text = rebuilt.getXmlFragment("prosemirror").toString();
+  const refusedRow = changeOf(browserDoc(8211, new Y.Doc()), (doc) => typeInto(doc, "typed first"));
+  const refusedKey = await storedRow(artifact, 8211, refusedRow);
+  const parked = async () => {
+    const rows = await kept();
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual([refusedKey, true]);
+    expect(rows).toContainEqual([key, true]);
+  };
+  await withProvider(artifact, async ({ connection, outsideSchema, socket, whenOutsideSchema }) => {
+    let keptAtReadmission: ReturnType<typeof kept> | undefined;
+    whenOutsideSchema(() => {
+      keptAtReadmission = kept();
+      connection.destroy();
+    });
+    const reloaded = await socket(0);
+    serveInYgoOrder(reloaded, rebuilt, "read-write", artifact);
+    await waitFor(() => expect(syncPayloads(reloaded, artifact, 2)).toEqual([refusedRow]));
+    reloaded.receive(syncStatusFrame(false, artifact));
+    reloaded.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
+
+    await waitFor(() => expect(outsideSchema()).toBe(1));
+    expect(await keptAtReadmission).toContainEqual([refusedKey, true]);
+    await parked();
+  });
   await withProvider(artifact, async ({ connection, outsideSchema, socket, synced }) => {
     const next = await socket(0);
     serveInYgoOrder(next, rebuilt, "read-write", artifact);
@@ -1790,7 +1814,7 @@ test("an open page closed as rebuilt keeps its unsent edit stored, and its next 
 
     expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
     expect(syncPayloads(next, artifact, 2)).toEqual([]);
-    await waitFor(async () => expect(await kept()).toEqual([[key, true]]));
+    await waitFor(parked);
     expect(outsideSchema()).toBe(0);
   });
 });
