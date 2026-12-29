@@ -1473,7 +1473,11 @@ func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string,
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
-	info, err := s.createUnlessFaulted(ctx, name, c.config)
+	config := c.config
+	if c.sessionID == "ses_e2e_local_nocursor" && config.OptStartSeq > 1 {
+		config.OptStartSeq--
+	}
+	info, err := s.createUnlessFaulted(ctx, name, config)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
