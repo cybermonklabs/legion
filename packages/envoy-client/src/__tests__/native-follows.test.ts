@@ -1232,29 +1232,32 @@ test("rule 13: a known-base whole answered stored compares the service's merged 
   });
 });
 
-test("rule 13: heartbeats cannot restart known-base recovery while its whole is open", () => {
-  let state = forgotten(
-    newFollows({
-      changes: [],
-      isNew: false,
-      savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
-    })
-  );
-  const whole = send(state);
-  state = heartbeat(
-    whole.state,
-    whole.state.listAnswers,
-    knownMail({
-      log_id: "l1",
-      list_seq: 20n,
-      replaces_wanted: true,
-    })
-  );
-  expect(state.open).toBe(whole.call);
-  expect(state.otherList).toBeUndefined();
-  state = saved(takeAnswer(state, whole.call, stored(list(21, ["T"])), 0, () => 0));
-  expect(nextList(state, 0)).toBeUndefined();
-});
+test.each(["l1", "l2"])(
+  "rule 13: no heartbeat restarts a known-base recovery while its whole is open, on %s",
+  (log_id) => {
+    let state = forgotten(
+      newFollows({
+        changes: [],
+        isNew: false,
+        savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+      })
+    );
+    const whole = send(state);
+    state = heartbeat(
+      whole.state,
+      whole.state.listAnswers,
+      knownMail({
+        log_id,
+        list_seq: 20n,
+        replaces_wanted: true,
+      })
+    );
+    expect(state.open).toBe(whole.call);
+    expect(state.otherList).toBeUndefined();
+    state = saved(takeAnswer(state, whole.call, stored(list(21, ["T"], log_id)), 0, () => 0));
+    expect(nextList(state, 0)).toBeUndefined();
+  }
+);
 
 test("rule 13: a known-base whole changed in another log asks the host anew without adopting it", () => {
   let state = forgotten(
