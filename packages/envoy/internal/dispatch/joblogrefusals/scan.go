@@ -271,6 +271,7 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 		if statusLine.Match(body) {
 			s.flush()
 		}
+		e &^= statusOther
 		if e != 0 {
 			if s.pending == nil {
 				s.pending = &print{line: n, at: at, step: s.step, text: string(body), credential: UnknownCredential}
