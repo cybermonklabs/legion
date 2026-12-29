@@ -233,7 +233,6 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     await expect(field, "the field is drawn before any press").toBeVisible();
     await expect(field, "the field takes no focus at load").not.toBeFocused();
   }
-  const before = await topOf(below);
   await page.evaluate((selector) => {
     const row = document.querySelector(selector);
     const tops: number[] = [];
@@ -248,6 +247,13 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     const id = ids[index] ?? "";
     const question = rowOf(page, `ask/${id}`);
     const field = question.locator("[data-ask-answer]");
+    await question.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+    await page.waitForTimeout(100);
+    const before = await topOf(below);
+    await page.evaluate(() => {
+      const seen = (window as unknown as { belowTops: number[] }).belowTops;
+      seen.splice(0, seen.length);
+    });
     if (option !== undefined) {
       const line = question.locator("label:has(> [data-ask-option])").filter({ hasText: option });
       await expect(line, "the option's description stands on its line").toContainText(

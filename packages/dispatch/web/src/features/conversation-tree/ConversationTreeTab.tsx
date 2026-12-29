@@ -891,6 +891,19 @@ export default function ConversationTreeTab({
       hands.leave(editing.row);
       focusRow(editing.row, false);
     },
+    next: () => {
+      const now = editingNow.current;
+      if (now === null || now.draft.trim() === "") return;
+      const item = itemOf.get(now.row);
+      hands.leave(now.row);
+      const allowed = item === undefined || !mayWrite ? [] : kindsAt(item.parent);
+      if (item === undefined || allowed.length === 0) {
+        focusRow(now.row, false);
+        return;
+      }
+      const kind: LineKind = allowed.includes("post") ? "post" : (allowed[0] ?? "post");
+      setSelected(lines.open({ after: now.row, parent: item.parent }, kind));
+    },
     list,
     option: (key: string) => {
       const row = selected === null ? null : document.getElementById(rowDomId(selected));
