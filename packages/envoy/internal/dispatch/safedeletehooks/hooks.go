@@ -74,8 +74,9 @@ func (s *Switches) Set(settings Settings) {
 // whose count of deletes is above 0 (Settings.CapabilityCheckOff).
 func (s *Switches) CapabilityCheckOn() bool { return s == nil || !s.capabilityCheckOff.Load() }
 
-// DeleteCountFenceOn reports whether a document socket behind the document's count of deletes is
-// closed (Settings.DeleteCountFenceOff).
+// DeleteCountFenceOn reports whether the delete-count fence is on: a socket of a page with the
+// document-delete capability that carries a count other than the document's own, or an earlier
+// page's socket that carries a lower count, is closed (Settings.DeleteCountFenceOff).
 func (s *Switches) DeleteCountFenceOn() bool { return s == nil || !s.deleteCountFenceOff.Load() }
 
 func (s *Switches) CountCheckOpenFlagOnly() bool {

@@ -35,9 +35,8 @@ func dialCounted(t *testing.T, serverURL, artifactID, count string) (*gws.Conn, 
 	return documentDialer(t).Dial(countedSocketURL(serverURL, artifactID, count), http.Header{"X-Dispatch-User": []string{"alice"}})
 }
 
-// A page with the document-delete capability is admitted at the document's count of deletes, and
-// at a higher one: a page that read the document after its delete and restore carries the count
-// they raised. A page below the count is closed with the deleted code (TestTheDeleteCheck).
+// TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes holds capable pages to the document's own count of deletes.
+// A count above or below it closes the socket with the deleted code before any sync.
 func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -49,16 +48,19 @@ func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, admitted := range []struct{ name, count string }{
-		{"the document's own count is admitted", "1"},
-		{"a count above the document's is admitted", "2"},
-	} {
-		t.Run(admitted.name, func(t *testing.T) {
-			peer := docstest.Dial(t, countedSocketURL(server.URL, artifactID, admitted.count),
-				http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, crdt.New())
-			requireScopeAndText(t, peer, "alice", "read-write", text)
-		})
-	}
+	t.Run("the document's own count is admitted", func(t *testing.T) {
+		peer := docstest.Dial(t, countedSocketURL(server.URL, artifactID, "1"),
+			http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, crdt.New())
+		requireScopeAndText(t, peer, "alice", "read-write", text)
+	})
+	t.Run("a count above the document's is closed before sync", func(t *testing.T) {
+		connection, _, err := dialCounted(t, server.URL, artifactID, "2")
+		if err != nil {
+			t.Fatalf("dial the document's socket at count 2: %v", err)
+		}
+		defer connection.Close()
+		requireClosedBeforeAnySync(t, connection, 4410)
+	})
 	for _, malformed := range []string{"x", "-1", "1.5", "99999999999999999999"} {
 		t.Run("the count "+malformed+" is refused 400", func(t *testing.T) {
 			connection, response, err := dialCounted(t, server.URL, artifactID, malformed)

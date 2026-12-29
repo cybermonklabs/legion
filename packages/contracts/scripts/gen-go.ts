@@ -1049,16 +1049,15 @@ const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)
 const DocumentRebuiltCloseReason = ${JSON.stringify(DOCUMENT_REBUILT_CLOSE_REASON)}
 
 // DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket of a page with
-// the document-delete capability that is not of the document its page read: the page carries a
-// lower count of deletes than the document's own, or none at a count above 0, so it read the
-// document before a delete that has committed since, or the room it joined is stale, loaded before
-// such a delete or holding an update the gate refused. The server sends them in place of any sync
-// when the socket's admission finds the count lower, before any answer to the socket's token when
-// the count has moved since its admission, and where a delete closes the socket's room; an earlier
-// page is sent DocumentAdmissionRevokedCloseCode there instead. The page stops the provider, drops
-// its copy of the document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
-// DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
-// reading of it cannot drift apart.
+// the document-delete capability when the page carries a count other than the document's own.
+// A lower count means the page read before a delete. A higher count names a count the document never
+// had. A missing count is treated as 0. The server sends the close before any sync when admission
+// finds a different count, before the token answer when the count has changed since admission, and
+// when a delete closes the socket's room or the delete fence refuses a stale room's append. In the
+// latter two cases, an earlier page gets DocumentAdmissionRevokedCloseCode. The capable page stops
+// the provider, drops its copy of the document and reads it again. Generated from
+// DOCUMENT_DELETED_CLOSE_CODE and DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the
+// server's close and the dashboard's reading of it cannot drift apart.
 const DocumentDeletedCloseCode = ${DOCUMENT_DELETED_CLOSE_CODE}
 const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASON)}
 

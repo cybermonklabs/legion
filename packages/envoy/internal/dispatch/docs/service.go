@@ -2014,6 +2014,31 @@ func (s *Service) evictRefusedInstance(ctx context.Context, room string, target 
 	})
 	if err != nil {
 		s.log().Error("dispatch: close the editor room whose append was refused", "room", room, "error", err)
+		return
+	}
+	if s.srv.LookupRoom(room) == target {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
+	var owed bool
+	if err := s.queryFrom(ctx).QueryRow(ctx, `
+		select exists (
+			select from doc_settlements_pending p
+			where p.artifact_id = $1
+				and not exists (
+					select from artifact_deletions d where d.artifact_id = p.artifact_id and d.deleted_at is not null
+				)
+				and not exists (
+					select from artifact_retirements r where r.artifact_id = p.artifact_id
+				)
+		)
+	`, room).Scan(&owed); err != nil {
+		s.log().Error("dispatch: read whether the refused editor room still owes a settlement", "room", room, "error", err)
+		return
+	}
+	if owed {
+		s.scheduleSettle(room)
 	}
 }
 

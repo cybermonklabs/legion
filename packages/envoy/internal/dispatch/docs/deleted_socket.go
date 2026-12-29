@@ -76,8 +76,12 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query
 			return 0, true
 		}
 	}
-	if (carried || !earlier) && count < deletes && s.safeDeleteHooks.DeleteCountFenceOn() {
-		s.refuseDeletedSinceOpened(w, r, room, count, deletes)
+	countMismatch := count != deletes
+	if earlier {
+		countMismatch = carried && count < deletes
+	}
+	if countMismatch && s.safeDeleteHooks.DeleteCountFenceOn() {
+		s.refuseSocketDeleteCount(w, r, room, count, deletes)
 		return 0, true
 	}
 	if _, stale := s.roomOrStale(room, deletes); stale {
@@ -87,8 +91,8 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query
 	return deletes, false
 }
 
-func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Request, room string, carried, deletes int64) {
-	s.log().Info("dispatch: refuse a document socket whose page read the document before a delete; the page reads it again",
+func (s *Service) refuseSocketDeleteCount(w http.ResponseWriter, r *http.Request, room string, carried, deletes int64) {
+	s.log().Info("dispatch: refuse a document socket whose delete count does not match; the page reads it again",
 		"room", room, "carried_deletes", carried, "deletes", deletes)
 	s.closeRefusedSocket(w, r, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason)
 }
