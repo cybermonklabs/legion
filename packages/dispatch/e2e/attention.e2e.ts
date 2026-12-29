@@ -205,7 +205,10 @@ test("loading older Activity rows keeps the reader anchor", async ({ browser }) 
       await loadOlder.click();
 
       await expect(rows, reader).toHaveCount(206);
-      await expect(rows.locator(":focus"), reader).toBeInViewport({ ratio: 1 });
+      const focused = rows.nth(199).or(rows.nth(200)).locator(":focus");
+      await expect(focused, `${reader}: the last row before, or the first added`).toBeInViewport({
+        ratio: 1,
+      });
       expect((await anchor.boundingBox())?.y, reader).toBe(before);
     } finally {
       await readerContext.close();
