@@ -100,14 +100,6 @@ export function Page() {
           <MenuItem>Italic</MenuItem>
         </MenuPopup>
       </Menu>
-      <Popover tabLeavesTo="trigger">
-        <PopoverTrigger>Open filters</PopoverTrigger>
-        <PopoverPopup aria-label="Filters" align="start" className="flex gap-2">
-          <Button>Project</Button>
-          <Button>Status</Button>
-        </PopoverPopup>
-      </Popover>
-      <Button>After the filters</Button>
     </div>
   );
 }

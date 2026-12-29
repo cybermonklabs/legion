@@ -1,4 +1,13 @@
-import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import {
+  Button,
+  Dialog,
+  DialogPopup,
+  DialogTitle,
+  DialogTrigger,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
+} from "@legion/design/ui";
 import { useRef, useState } from "react";
 
 export const title = "Popover place";
@@ -52,6 +61,49 @@ function Usage() {
   );
 }
 
+function Marked() {
+  const mark = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <span>
+      <Button aria-expanded={open} onClick={() => setOpen(!open)}>
+        Marked
+      </Button>
+      <span className="inline-block size-0" ref={mark} />
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverPopup aria-label="Marked panel" align="start" anchor={mark}>
+          <Button>At the mark</Button>
+        </PopoverPopup>
+      </Popover>
+    </span>
+  );
+}
+
+function Filters() {
+  return (
+    <Popover tabLeavesTo="trigger">
+      <PopoverTrigger>Filters</PopoverTrigger>
+      <PopoverPopup aria-label="Filters panel" align="start" className="flex gap-2">
+        <Button>Project</Button>
+        <Popover>
+          <PopoverTrigger>Status</PopoverTrigger>
+          <PopoverPopup aria-label="Status panel" align="start" keepFocus>
+            Two are open.
+          </PopoverPopup>
+        </Popover>
+        <Dialog>
+          <DialogTrigger render={<Button>Rename</Button>} />
+          <DialogPopup>
+            <DialogTitle>Rename the filter</DialogTitle>
+            <Button>Keep</Button>
+            <Button>Save</Button>
+          </DialogPopup>
+        </Dialog>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
 export function Page() {
   return (
     <div className="flex max-w-md flex-col items-start gap-6 text-sm">
@@ -78,6 +130,9 @@ export function Page() {
       </Popover>
       <Usage />
       <Button>After the usage</Button>
+      <Marked />
+      <Filters />
+      <Button>After the filters</Button>
       <section aria-label="Box" className="h-64 w-full overflow-y-auto border border-border">
         <div className="h-40" />
         <Anchored />
