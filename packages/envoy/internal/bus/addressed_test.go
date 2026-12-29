@@ -3,6 +3,7 @@ package bus_test
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,8 +67,9 @@ func TestAnAddressedReaderAnswersNoMessageButTheServersRequests(t *testing.T) {
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
 	const flow = "$JS.FC.example.other.token"
+	owns := []string{"$JS.FC." + bus.Stream + "." + consumer + ".token", "$JS.FC._.accounthash." + bus.Stream + "." + consumer + ".token"}
 	observed := make(chan *nats.Msg, 8)
-	for _, subject := range []string{output, flow} {
+	for _, subject := range []string{output, "$JS.FC.>"} {
 		_, err := admin.ChanSubscribe(subject, observed)
 		require.NoError(t, err)
 	}
@@ -75,6 +77,11 @@ func TestAnAddressedReaderAnswersNoMessageButTheServersRequests(t *testing.T) {
 	for _, row := range []struct{ description, reply, stalled string }{
 		{"Idle Heartbeat", "", output},
 		{"FlowControl Request", output, ""},
+		{"Idle Heartbeat", "", flow},
+		{"", "", owns[0]},
+		{"FlowControl Request", "", owns[0]},
+		{"Idle Heartbeat", "", "$JS.FC." + bus.Stream + "." + consumer + ".two words"},
+		{"Idle Heartbeat", "", "$JS.FC." + strings.Repeat("d", 8<<10) + ".hash." + bus.Stream + "." + consumer + ".token"},
 	} {
 		require.NoError(t, admin.PublishMsg(&nats.Msg{Subject: config.DeliverSubject, Reply: row.reply, Header: nats.Header{"Status": {"100"}, "Description": {row.description}, "Nats-Consumer-Stalled": {row.stalled}}}))
 	}
@@ -98,4 +105,9 @@ func TestAnAddressedReaderAnswersNoMessageButTheServersRequests(t *testing.T) {
 	info, err := client.JS().ConsumerInfo(bus.Stream, another)
 	require.NoError(t, err)
 	require.Equal(t, 1, info.NumAckPending, "the other consumer's message stays unconfirmed")
+
+	for _, own := range owns {
+		require.NoError(t, admin.PublishMsg(&nats.Msg{Subject: config.DeliverSubject, Header: nats.Header{"Status": {"100"}, "Description": {"Idle Heartbeat"}, "Nats-Consumer-Stalled": {own}}}))
+		require.Equal(t, own, testwait.Receive(t, "the answer to a heartbeat that says the consumer waits", observed).Subject)
+	}
 }

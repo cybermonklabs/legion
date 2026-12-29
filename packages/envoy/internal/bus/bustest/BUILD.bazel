@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "bustest",
     srcs = [
-        "addressed.go",
         "bustest.go",
         "client.go",
         "exact_absence.go",
@@ -21,11 +20,9 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/natsgrant",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_stretchr_testify//require",
     ],
 )

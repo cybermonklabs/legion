@@ -13,6 +13,7 @@ import (
 const (
 	acknowledgementPrefix = "$JS.ACK."
 	flowControlPrefix     = "$JS.FC."
+	flowControlSubjectMax = 1024
 )
 
 // PushConsumer names a consumer that delivers to an address of its own. Subscribe asks the server
@@ -48,7 +49,7 @@ func deliveryAddress(consumer PushConsumer, js nats.JetStreamContext) (string, e
 func storedMessages(own *natsconn.OwnDeliveries, conn *nats.Conn, handler nats.MsgHandler) nats.MsgHandler {
 	return func(msg *nats.Msg) {
 		if asked, control := serverControl(msg); control {
-			if strings.HasPrefix(asked, flowControlPrefix) {
+			if stream, consumer := own.Reader(); namesFlowControl(asked, stream, consumer) {
 				_ = conn.Publish(asked, nil)
 			}
 			return
@@ -59,12 +60,27 @@ func storedMessages(own *natsconn.OwnDeliveries, conn *nats.Conn, handler nats.M
 	}
 }
 
+func namesFlowControl(subject, stream, consumer string) bool {
+	rest, control := strings.CutPrefix(subject, flowControlPrefix)
+	if !control || len(subject) > flowControlSubjectMax {
+		return false
+	}
+	tokens := strings.Split(rest, ".")
+	if len(tokens) == 5 {
+		tokens = tokens[2:]
+	}
+	return len(tokens) == 3 && tokens[0] == stream && tokens[1] == consumer
+}
+
 func serverControl(msg *nats.Msg) (asked string, control bool) {
 	if len(msg.Data) > 0 || msg.Header.Get("Status") != "100" || strings.HasPrefix(msg.Reply, acknowledgementPrefix) {
 		return "", false
 	}
-	if msg.Reply != "" {
+	switch description := msg.Header.Get("Description"); {
+	case description == "FlowControl Request" && msg.Reply != "":
 		return msg.Reply, true
+	case description == "Idle Heartbeat" && msg.Reply == "":
+		return msg.Header.Get("Nats-Consumer-Stalled"), true
 	}
-	return msg.Header.Get("Nats-Consumer-Stalled"), true
+	return "", false
 }

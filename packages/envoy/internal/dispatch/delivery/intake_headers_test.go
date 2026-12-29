@@ -6,7 +6,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/bus/addressedtest"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -15,7 +15,7 @@ func TestThePushIntakesHandleStoredHeaders(t *testing.T) {
 	for _, consumer := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
 		t.Run(consumer, func(t *testing.T) {
 			t.Parallel()
-			bustest.AddressedReader(t, natsgrant.Dispatch("example-reader"), consumer, func(client *bus.Client, handler nats.MsgHandler) (*nats.Subscription, error) {
+			addressedtest.Reader(t, natsgrant.Dispatch("example-reader"), consumer, func(client *bus.Client, handler nats.MsgHandler) (*nats.Subscription, error) {
 				config := nats.ConsumerConfig{Durable: consumer, DeliverSubject: client.Connection().NewInbox(), FilterSubject: "notifications.legion.example.state", AckPolicy: nats.AckExplicitPolicy}
 				if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
 					return nil, err

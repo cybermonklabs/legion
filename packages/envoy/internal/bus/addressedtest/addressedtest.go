@@ -1,4 +1,5 @@
-package bustest
+// Package addressedtest proves what a reader with a delivery address of its own does with stored messages.
+package addressedtest
 
 import (
 	"testing"
@@ -7,15 +8,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// AddressedReader stores empty messages with the headers of the server's own requests for the reader
+// Reader stores empty messages with the headers of the server's own requests for the reader
 // that subscribe starts under grant. Each must reach the handler, stay unconfirmed until the handler
 // confirms it, and make the reader publish nothing.
-func AddressedReader(t *testing.T, grant natsgrant.Permissions, consumer string, subscribe func(*bus.Client, nats.MsgHandler) (*nats.Subscription, error)) {
+func Reader(t *testing.T, grant natsgrant.Permissions, consumer string, subscribe func(*bus.Client, nats.MsgHandler) (*nats.Subscription, error)) {
 	t.Helper()
 	const output, flow, fence = "example.addressed.output", "$JS.FC.example.addressed.token", "example.addressed.fence"
 	seed, key := testnats.User(t)
@@ -37,7 +39,7 @@ func AddressedReader(t *testing.T, grant natsgrant.Permissions, consumer string,
 	require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
 	reader, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReplicas(1))
 	require.NoError(t, err)
-	t.Cleanup(func() { Close(t, reader) })
+	t.Cleanup(func() { bustest.Close(t, reader) })
 	handled := make(chan *nats.Msg, 16)
 	sub, err := subscribe(reader, func(msg *nats.Msg) { handled <- msg })
 	require.NoError(t, err)
@@ -70,12 +72,12 @@ func AddressedReader(t *testing.T, grant natsgrant.Permissions, consumer string,
 				t.Errorf("the reader published on %s, which only the stored message names", seen.Subject)
 				testwait.Receive(t, "the fence behind it", published)
 			}
-			info, err := js.ConsumerInfo(bus.Stream, consumer)
-			require.NoError(t, err)
-			require.Zero(t, info.AckFloor.Consumer, "a message was confirmed that no handler confirmed")
 			require.Equal(t, "100", first.Header.Get("Status"), "the handler got the next message, %q, instead of the stored one", first.Data)
 			next := testwait.Receive(t, "the message after it", handled)
 			require.Equal(t, row.name, string(next.Data))
+			info, err := js.ConsumerInfo(bus.Stream, consumer)
+			require.NoError(t, err)
+			require.Equal(t, 3, info.NumAckPending, "no handler has confirmed the waiting message or these two")
 			require.NoError(t, first.AckSync(nats.Context(testnats.Context(t))))
 			require.NoError(t, next.AckSync(nats.Context(testnats.Context(t))))
 			info, err = js.ConsumerInfo(bus.Stream, consumer)
