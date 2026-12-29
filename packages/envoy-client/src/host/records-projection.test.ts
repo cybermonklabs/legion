@@ -27,7 +27,7 @@ import {
   ROW,
   T0,
 } from "./records-test-fixtures";
-import { savedFollows } from "./saved-follows";
+import { followChange, savedFollows } from "./saved-follows";
 
 describe("append only record projection", () => {
   test("retains 20001 completions and identities older than 72 hours without count eviction", () => {
@@ -427,6 +427,45 @@ test("a topic that was left keeps its follow time until a position says when tha
   const drained = record("drained", "relay-position", position({ follows: {} }));
   const later = savedFollows(found(projectRecords(BINDING, [...killedBeforeTheEnd, drained])));
   expect(later.position?.follows).toEqual({});
+});
+
+test("a removal the listener refused stays in the saved follows until the topic is followed or owed again", () => {
+  const record = (id: string, payload: unknown) =>
+    JSON.stringify({
+      format: 1,
+      required: true,
+      ...BINDING,
+      recordedAt: T0,
+      id,
+      kind: "follow-change",
+      payload,
+    });
+  const owed = "notifications.team.owed";
+  const kept = "notifications.team.kept";
+  const saved = { topics: ["X"], unfollowed: [owed], refusedRemovals: [kept] };
+  const replaced = record("replace", { operation: "replace", ...saved });
+  expect(savedFollows(found(projectRecords(BINDING, [replaced]))).state).toEqual(saved);
+
+  const next = { topics: ["X", kept], unfollowed: [owed] };
+  const followed = followChange(saved, next);
+  expect(followed).toEqual({
+    operation: "change",
+    added: { topics: [kept] },
+    removed: { refusedRemovals: [kept] },
+  });
+  expect(
+    savedFollows(found(projectRecords(BINDING, [replaced, record("followed", followed)]))).state
+  ).toEqual(next);
+
+  const owedAgain = record("owed", {
+    operation: "change",
+    added: { unfollowed: [kept] },
+    removed: {},
+  });
+  expect(savedFollows(found(projectRecords(BINDING, [replaced, owedAgain]))).state).toEqual({
+    topics: ["X"],
+    unfollowed: [owed, kept],
+  });
 });
 
 test("a damaged list of owed frames refuses the append instead of forgetting what a topic is owed", () => {

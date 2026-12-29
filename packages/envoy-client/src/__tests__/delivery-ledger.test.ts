@@ -315,6 +315,60 @@ describe("the person's unfollows the ledger persists", () => {
     ledger.restore({ state: { topics: [AGENT] }, ledger: [] });
     expect(ledger.state()).toEqual({ topics: [AGENT] });
   });
+
+  test("keep a removal the listener refused apart from what is owed, until it is owed or followed again", async () => {
+    host.followed = [AGENT];
+    await ledger.followedChanged([ISSUE, TEAM]);
+    await ledger.released([TEAM], [], [TEAM]);
+    const state = LedgerStateSchema.parse(host.writes.at(-1)?.state);
+    expect(state).toEqual({ topics: [AGENT], unfollowed: [ISSUE], refusedRemovals: [TEAM] });
+    expect(releasedOnResume([ISSUE, TEAM], state)).toEqual([ISSUE]);
+
+    ledger.restore({ state, ledger: [] });
+    expect(ledger.state()).toEqual(state);
+    await ledger.followedChanged([TEAM]);
+    expect(ledger.state()).toEqual({ topics: [AGENT], unfollowed: [ISSUE, TEAM] });
+
+    await ledger.released([TEAM], [], [TEAM]);
+    host.followed = [AGENT, TEAM];
+    await ledger.followedChanged();
+    expect(ledger.state()).toEqual({ topics: [AGENT, TEAM], unfollowed: [ISSUE] });
+
+    host.followed = [AGENT];
+    await ledger.followedChanged([], []);
+    await ledger.released([ISSUE], [], [ISSUE]);
+    await ledger.released([ISSUE]);
+    expect(ledger.state()).toEqual({ topics: [AGENT] });
+  });
+
+  test("answer whether a settled removal reached the host's record", async () => {
+    host.followed = [AGENT];
+    await ledger.followedChanged([ISSUE, TEAM]);
+    host.writeWith = () => {
+      throw new Error("the session file is not writable");
+    };
+    const refused = await ledger.released([TEAM], [], [TEAM]);
+    host.writeWith = () => undefined;
+    const written = await ledger.released([TEAM], [], [TEAM]);
+
+    const held = Promise.withResolvers<void>();
+    host.writeWith = () => held.promise;
+    const earlier = ledger.followedChanged([ROLE]);
+    const moved = ledger.released([ISSUE], [], [ISSUE]);
+    host.session = "ses-2";
+    held.resolve();
+    await earlier;
+    const afterMove = await moved;
+    host.session = undefined;
+    const unbound = await ledger.released([ISSUE]);
+
+    expect({ refused, written, afterMove, unbound }).toEqual({
+      refused: false,
+      written: true,
+      afterMove: false,
+      unbound: false,
+    });
+  });
 });
 
 describe("a resume", () => {

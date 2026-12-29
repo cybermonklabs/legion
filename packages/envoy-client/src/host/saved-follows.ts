@@ -5,7 +5,7 @@ import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from 
 
 const UNBOUND_STREAM = "legacy-unbound";
 
-const LISTS = ["topics", "unfollowed", "unreleasedShortKeys"] as const;
+const LISTS = ["topics", "unfollowed", "unreleasedShortKeys", "refusedRemovals"] as const;
 
 type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>>;
 
@@ -19,6 +19,7 @@ function setsOf(lists: FollowLists | undefined): FollowSets {
     topics: new Set(lists?.topics),
     unfollowed: new Set(lists?.unfollowed),
     unreleasedShortKeys: new Set(lists?.unreleasedShortKeys),
+    refusedRemovals: new Set(lists?.refusedRemovals),
   };
 }
 
@@ -32,6 +33,10 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
   }
   for (const topic of change.added.topics ?? []) {
     next.unfollowed.delete(normalizeSubscriptionTopic(topic));
+    next.refusedRemovals.delete(normalizeSubscriptionTopic(topic));
+  }
+  for (const topic of change.added.unfollowed ?? []) {
+    next.refusedRemovals.delete(normalizeSubscriptionTopic(topic));
   }
   return next;
 }
@@ -74,11 +79,17 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   return { state: sets && stateOf(sets), position };
 }
 
-function stateOf({ topics, unfollowed, unreleasedShortKeys }: FollowSets): LedgerState {
+function stateOf({
+  topics,
+  unfollowed,
+  unreleasedShortKeys,
+  refusedRemovals,
+}: FollowSets): LedgerState {
   return {
     topics: [...topics],
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed] }),
     ...(unreleasedShortKeys.size === 0 ? {} : { unreleasedShortKeys: [...unreleasedShortKeys] }),
+    ...(refusedRemovals.size === 0 ? {} : { refusedRemovals: [...refusedRemovals] }),
   };
 }
 

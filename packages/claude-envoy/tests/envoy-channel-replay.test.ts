@@ -969,3 +969,55 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
     await session.shutdown()
   }
 })
+
+test("an unsubscribe queued behind a /clear's handoff sends nothing for the session the handoff adopted, and its own session still owes it", async () => {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const pid = 993
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const topic = "notifications.team.claude-origin-removal"
+  const removals: { readonly sessionID: string; readonly topics: readonly string[] }[] = []
+  let holding = false
+  const entered = Promise.withResolvers<void>()
+  const flushed = Promise.withResolvers<void>()
+  const flush = nats.flush.bind(nats)
+  nats.flush = () => {
+    if (!holding) return flush()
+    holding = false
+    entered.resolve()
+    return flushed.promise
+  }
+  const client = recordingClient([], {
+    unsubscribe: async (input) => {
+      removals.push({ sessionID: input.sessionID, topics: [...input.topics] })
+    },
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, { connection: nats, client, handoffPid: pid }),
+  )
+  try {
+    await session.follow([topic])
+    holding = true
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, pid), "ses_replay_cleared")
+    await entered.promise
+    const removing = session.unfollow([topic])
+    const queued = Promise.withResolvers<void>()
+    setImmediate(queued.resolve)
+    await queued.promise
+    flushed.resolve()
+    const answer = await removing
+    await waitFor(async () => identity.id === "ses_replay_cleared", "the handoff")
+    const origin = JSON.parse(await readFile(replayStateFile(stateDirectory, SESSION), "utf8"))
+    expect({ removals, answer, owed: origin.state?.unfollowed }).toEqual({
+      removals: [],
+      answer: {
+        removed: [topic],
+        registrationError: expect.stringContaining("the session changed"),
+      },
+      owed: [topic],
+    })
+  } finally {
+    flushed.resolve()
+    await session.shutdown()
+  }
+})

@@ -9,6 +9,7 @@ import {
   type LegacyAgentSubject,
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
+  legacyTwin,
   MOVED_ACCEPTED_SEND_REPLY,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
@@ -2837,6 +2838,15 @@ function installRelay(
 
   const followedTopics: ChannelTopics = createChannelTopics(() => vars.connection)
   const unfollowing = new Map<string, symbol>()
+  const keptForRelay = new Map<string, { readonly intent: symbol; readonly sessionID: string }>()
+  const interestOf = (topic: string): string => legacyTwin(topic) ?? topic
+
+  function withKeptFollows(topics: Iterable<string>, sessionID: string): string[] {
+    const kept = [...keptForRelay].flatMap(([subject, removal]) =>
+      removal.sessionID === sessionID ? [subject] : [],
+    )
+    return [...topics, ...kept]
+  }
 
   function unfollowRemovedTopics(topics: readonly string[]): void {
     dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
@@ -2853,7 +2863,10 @@ function installRelay(
   function setRelayFollowed(): void {
     if (vars.relay?.sessionID !== identity.id) return
     vars.relay.delivery.setFollowed(
-      registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
+      withKeptFollows(
+        registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
+        identity.id,
+      ),
     )
   }
 
@@ -2862,35 +2875,50 @@ function installRelay(
     unregistered: readonly string[] = topics,
     exactShortKeys: readonly string[] = [],
   ): Promise<void> {
-    if (topics.length > 0) {
-      followedTopics.unfollow(topics)
-      setRelayFollowed()
-    }
-    if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
     const sessionID = identity.id
+    const sends = unregistered.length > 0 || exactShortKeys.length > 0
     const subjects =
       exactShortKeys.length === 0
         ? topics
         : [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)]
     const intent = Symbol()
-    for (const topic of subjects) unfollowing.set(topic, intent)
+    if (sends && vars.relay?.sessionID === sessionID) {
+      const relayed = vars.relay.delivery.snapshot().follows
+      for (const subject of expandSubscriptionTopics(subjects)) {
+        if (Object.hasOwn(relayed, subject)) keptForRelay.set(subject, { intent, sessionID })
+      }
+    }
+    if (topics.length > 0) {
+      followedTopics.unfollow(topics)
+      setRelayFollowed()
+    }
+    if (!sends) return Promise.resolve()
+    for (const topic of subjects) unfollowing.set(interestOf(topic), intent)
+    const settled = (): void => {
+      for (const [subject, removal] of keptForRelay) {
+        if (removal.intent === intent) keptForRelay.delete(subject)
+      }
+      setRelayFollowed()
+    }
     return serialized(async () => {
       try {
-        if (exactShortKeys.length > 0 && identity.id !== sessionID) {
+        if (identity.id !== sessionID) {
           throw new LoggableError("the session changed before unsubscribing")
         }
         await releaseAtListener(unregistered, exactShortKeys)
       } catch (error) {
-        const restored = subjects.filter((topic) => unfollowing.get(topic) === intent)
-        for (const topic of restored) unfollowing.delete(topic)
+        const restored = subjects.filter((topic) => unfollowing.get(interestOf(topic)) === intent)
+        for (const topic of restored) unfollowing.delete(interestOf(topic))
         if (isInterestOrderSuperseded(error) && identity.id === sessionID) {
           await followAgain(restored, exactShortKeys)
         }
+        settled()
         throw error
       }
       for (const topic of subjects) {
-        if (unfollowing.get(topic) === intent) unfollowing.delete(topic)
+        if (unfollowing.get(interestOf(topic)) === intent) unfollowing.delete(interestOf(topic))
       }
+      settled()
     })
   }
 
@@ -2898,8 +2926,10 @@ function installRelay(
     topics: readonly string[],
     shortKeys: readonly string[] = [],
   ): Promise<void> {
-    const restored = topics.filter((topic) => !unfollowing.has(topic))
-    const settled = shortKeys.filter((key) => !unfollowing.has(normalizeSubscriptionTopic(key)))
+    const restored = topics.filter((topic) => !unfollowing.has(interestOf(topic)))
+    const settled = shortKeys.filter(
+      (key) => !unfollowing.has(interestOf(normalizeSubscriptionTopic(key))),
+    )
     for (const topic of restored) {
       userTopics.add(topic)
       followedTopics.follow(topic)
@@ -3015,7 +3045,15 @@ function installRelay(
     const asking =
       relayMissing === undefined && vars.relay?.sessionID === sessionID ? vars.relay : undefined
     return registerWithRelay({
-      relay: asking?.delivery,
+      relay:
+        asking === undefined
+          ? undefined
+          : {
+              setFollowed: (topics) =>
+                asking.delivery.setFollowed(withKeptFollows(topics, sessionID)),
+              unfollow: (topics) => asking.delivery.unfollow(topics),
+              registration: () => asking.delivery.registration(),
+            },
       ...(relayMissing === undefined ? {} : { relayMissing }),
       ownAgentSubject: vars.directSubject,
       followed: () => followedTopics.topics(),

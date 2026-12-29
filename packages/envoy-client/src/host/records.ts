@@ -154,6 +154,7 @@ export interface FollowLists {
   readonly topics?: readonly string[] | undefined;
   readonly unfollowed?: readonly string[] | undefined;
   readonly unreleasedShortKeys?: readonly string[] | undefined;
+  readonly refusedRemovals?: readonly string[] | undefined;
 }
 export type FollowPayload =
   | (FollowLists & {
@@ -520,6 +521,7 @@ const FollowListsSchema = z
     topics: z.array(text).optional(),
     unfollowed: z.array(text).optional(),
     unreleasedShortKeys: z.array(text).optional(),
+    refusedRemovals: z.array(text).optional(),
   })
   .passthrough();
 export const FollowPayloadSchema = z.discriminatedUnion("operation", [

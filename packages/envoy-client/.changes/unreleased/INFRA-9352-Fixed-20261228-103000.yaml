@@ -27,7 +27,11 @@ body: |-
   `stored_order` the refusal names, so its next call goes above it. A heartbeat restates the topics
   it names, never a removal the listener refused. `EnvoyApiError.storedOrder` names the stored
   number. `registerWithRelay` drops no topic and tells no outage for a registration refused that
-  way.
+  way. The delivery ledger's state keeps a removal the listener refused in an optional
+  `refusedRemovals` list, which `released(topics, shortKeys, refused)` records and a follow or a
+  new owed removal of the topic clears; `released` now answers whether the host wrote the state.
+  `releasedOnResume` never releases such a topic, and the host records' follow lists carry the
+  same list.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

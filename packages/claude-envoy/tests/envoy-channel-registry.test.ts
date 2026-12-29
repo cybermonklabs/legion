@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, setSystemTime, spyOn, test } from "bun:test"
 import {
   BUS_UNANSWERED_PREFIX,
   canonicalTopic,
@@ -31,6 +31,7 @@ import {
   directSubject,
   type FakeClient,
   FakeNats,
+  FakeNotifier,
   noInterest,
   recordingClient,
   sessionOptions,
@@ -1610,6 +1611,163 @@ test("an unsubscribe queued behind a heartbeat whose release of the topic the li
     await session.shutdown()
   }
 })
+
+test("a heartbeat's refused qualified-topic removal does not restore an interest whose legacy twin a newer explicit unsubscribe removed", async () => {
+  const legacy = "notifications.dispatch.issue.INFRA-12"
+  const qualified = "notifications.dispatch.issue.INFRA.INFRA-12"
+  const entry = new Set([directSubject])
+  const removals: (readonly string[])[] = []
+  const registrations: (readonly string[])[] = []
+  const open = Promise.withResolvers<void>()
+  let holding = false
+  let held = false
+  let refused = false
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => {
+      if (holding) {
+        holding = false
+        held = true
+        await open.promise
+      }
+      return { ...noInterest(sessionID), topics: [...entry] }
+    },
+    subscribe: async (input) => {
+      registrations.push([...input.topics])
+      for (const topic of input.topics) entry.add(topic)
+      return { ...noInterest(input.sessionID), topics: [...entry] }
+    },
+    unsubscribe: async (input) => {
+      removals.push([...input.topics])
+      if (!refused) {
+        refused = true
+        throw supersededRemoval()
+      }
+      for (const topic of input.topics) {
+        entry.delete(topic)
+        if (topic === legacy || topic === qualified) {
+          entry.delete(legacy)
+          entry.delete(qualified)
+        }
+      }
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(
+    sessionOptions(identity, scratchState(), { client, heartbeatMs: 20 }),
+  )
+  try {
+    await session.follow([legacy])
+    entry.add(qualified)
+    holding = true
+    await waitFor(async () => held, "the heartbeat's interest read")
+    const removing = executeEnvoyTool(toolRuntime(identity, client, session), "envoy_unsubscribe", {
+      topics: [legacy],
+    })
+    await waitFor(async () => !session.topics().includes(legacy), "the explicit local removal")
+    open.resolve()
+    const answer = await removing
+    const before = registrations.length
+    await waitFor(
+      async () => registrations.length >= before + 2,
+      "two registrations after both removals",
+    )
+    expect({
+      removedQualifiedAtHeartbeat: removals[0]?.includes(qualified),
+      answer,
+      followedLegacy: session.topics().includes(legacy),
+      followedQualified: session.topics().includes(qualified),
+      registeredLegacy: entry.has(legacy),
+      registeredQualified: entry.has(qualified),
+    }).toEqual({
+      removedQualifiedAtHeartbeat: true,
+      answer: { removed: [legacy], kept: [] },
+      followedLegacy: false,
+      followedQualified: false,
+      registeredLegacy: false,
+      registeredQualified: false,
+    })
+  } finally {
+    open.resolve()
+    await session.shutdown()
+  }
+})
+
+test.each(["unsubscribe", "subscription removal", "ordinary failure"] as const)(
+  "a refused removal keeps the relay interval of a message stored during its original follow (%s)",
+  async (kind) => {
+    const topic = "notifications.team.claude-refused-interval"
+    const entry = new Set([directSubject])
+    const answer = Promise.withResolvers<void>()
+    const removals: (readonly string[])[] = []
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier()
+    let reached = false
+    const client = recordingClient([], {
+      getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: [...entry] }),
+      subscribe: async (input) => {
+        for (const followed of input.topics) entry.add(followed)
+        return { ...noInterest(input.sessionID), topics: [...entry] }
+      },
+      unsubscribe: async (input) => {
+        removals.push([...input.topics])
+        reached = true
+        await answer.promise
+        if (kind === "ordinary failure") throw new Error("removal failed before writing")
+        throw supersededRemoval()
+      },
+    })
+    const identity = new SessionIdentity("ses_claude", "/tmp")
+    const session = await startChannelSession(
+      sessionOptions(identity, scratchState(), { client, connection: nats, notifier }),
+    )
+    try {
+      const followedAt = Date.now()
+      await session.follow([topic])
+      setSystemTime(new Date(followedAt + 10 * 60_000))
+      let removing: Promise<unknown> | undefined
+      if (kind === "subscription removal") relayRemoval(nats, "interval-removal", [topic], 1)
+      else removing = session.unfollow([topic])
+      await waitFor(async () => reached, "the held removal")
+      answer.resolve()
+      await removing
+      if (kind === "subscription removal") {
+        await waitFor(async () => session.topics().includes(topic), "the refusal's restoration")
+      }
+      await session.follow(["notifications.team.claude-unrelated-interval"])
+      const label = `claude-original-interval-${kind.replaceAll(" ", "-")}`
+      const reply = `_INBOX.${label}`
+      nats.emitRelay("ses_claude", {
+        subject: topic,
+        seq: 2,
+        reply,
+        storedAt: new Date(followedAt + 60_000).toISOString(),
+        raw: JSON.stringify({
+          event_id: label,
+          source: "agent",
+          source_session: "ses_peer",
+          topic,
+          dedupe_key: `delivery-${label}`,
+          issued_at: 1,
+          payload_summary: label,
+        }),
+      })
+      await waitFor(async () => nats.repliesOn(reply).includes("done"), "the stored frame's answer")
+      expect({
+        wire: removals,
+        shown: notifier.notifications.some(({ content }) => content.includes(label)),
+        followed: session.topics().includes(topic),
+      }).toEqual({
+        wire: [[topic]],
+        shown: kind !== "ordinary failure",
+        followed: kind !== "ordinary failure",
+      })
+    } finally {
+      setSystemTime()
+      answer.resolve()
+      await session.shutdown()
+    }
+  },
+)
 
 test("a topic unfollowed before the first good read of the interests is not adopted back by that read", async () => {
   const stateDirectory = scratchState()

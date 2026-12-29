@@ -32,6 +32,7 @@ export const LedgerStateSchema = z.object({
   topics: z.array(z.string()).default([]),
   unfollowed: z.array(z.string()).optional(),
   unreleasedShortKeys: z.array(z.string()).optional(),
+  refusedRemovals: z.array(z.string()).optional(),
 });
 
 export type LedgerState = z.infer<typeof LedgerStateSchema>;
@@ -109,7 +110,11 @@ export interface DeliveryLedgerOptions {
 
 export interface DeliveryLedger {
   followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<void>;
-  released(topics: readonly string[], shortKeys?: readonly string[]): Promise<void>;
+  released(
+    topics: readonly string[],
+    shortKeys?: readonly string[],
+    refused?: readonly string[]
+  ): Promise<boolean>;
   state(): LedgerState;
   delivered(frame: DedupeIdentity): boolean;
   recordDelivered(frame: DedupeIdentity): Promise<void>;
@@ -138,6 +143,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   let unfollowed = new Set<string>();
   let unreleasedShortKeys = new Set<string>();
   let unwritten: LedgerEntry[] = [];
+  let refusedRemovals = new Set<string>();
   let writtenState: string | undefined;
   let writes: Promise<void> = Promise.resolve();
   let epoch = 0;
@@ -180,6 +186,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     ...(unreleasedShortKeys.size === 0
       ? {}
       : { unreleasedShortKeys: [...unreleasedShortKeys].sort() }),
+    ...(refusedRemovals.size === 0 ? {} : { refusedRemovals: [...refusedRemovals].sort() }),
   });
   const stateJSON = (): string => JSON.stringify(currentState());
 
@@ -216,9 +223,16 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
 
   const syncFollowed = (unfollowedNow: readonly string[]) => {
     topics = [...new Set(host.followedSubjects())];
-    for (const topic of rememberedTopics(unfollowedNow))
-      unfollowed.add(normalizeSubscriptionTopic(topic));
-    for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
+    for (const topic of rememberedTopics(unfollowedNow)) {
+      const owed = normalizeSubscriptionTopic(topic);
+      unfollowed.add(owed);
+      refusedRemovals.delete(owed);
+    }
+    for (const topic of topics) {
+      const followed = normalizeSubscriptionTopic(topic);
+      unfollowed.delete(followed);
+      refusedRemovals.delete(followed);
+    }
   };
 
   const failureNotice = (envelope: FailureNoticeEnvelope, error: string): FailureNotice => ({
@@ -261,12 +275,17 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
         log("delivery ledger: could not take the followed subjects", error);
       }
     },
-    async released(topics, shortKeys = []) {
+    async released(topics, shortKeys = [], refused = []) {
       const alive = bind()?.alive;
-      if (alive === undefined) return;
-      for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
+      if (alive === undefined) return false;
+      for (const topic of topics) {
+        const settled = normalizeSubscriptionTopic(topic);
+        unfollowed.delete(settled);
+        refusedRemovals.delete(settled);
+      }
+      for (const topic of refused) refusedRemovals.add(normalizeSubscriptionTopic(topic));
       for (const key of shortKeys) unreleasedShortKeys.delete(key);
-      await flush(alive);
+      return await flush(alive);
     },
     state: currentState,
     delivered: (frame) => ledger.has(ledgerIdentity(frame)),
@@ -307,6 +326,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
       unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
       unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
+      refusedRemovals = new Set(snapshot.state?.refusedRemovals?.map(normalizeSubscriptionTopic));
       writtenState = snapshot.state === undefined ? undefined : stateJSON();
       unwritten = [];
     },

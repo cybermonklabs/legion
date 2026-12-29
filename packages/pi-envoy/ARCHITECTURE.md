@@ -26,9 +26,12 @@ claude-envoy is the same design for Claude Code.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
 
-- A removal refused as `interest_order_superseded` stays followed, and no heartbeat or resume resends it: only a later explicit removal may do so.
+- A removal refused as `interest_order_superseded` stays registered, and no heartbeat or resume resends it: only a later explicit removal may do so.
   A resume's own refused release restores the topic as followed, so it cannot later remove a newer process's interest.
-  Each restore puts back exactly what the refused call removed, and only in the visit that made the call: the canonical topic of each short registry key it named, the follow time the relay and the parent's delivery held, and a task subagent's topic, without making that topic resume debt.
+  Each restore puts back exactly what the refused call sent, and only in the visit that made the call: the canonical topic of each short registry key it named, the follow time the relay and the parent's delivery held, and a task subagent's topic, without making that topic resume debt.
+  The relay keeps the follow time of each topic it followed when the removal began until the removal is settled, and a heartbeat that waits for a subagent's removal waits for that settlement.
+  The session's ledger records a refused topic that no visit follows again in `refusedRemovals`, so a resume neither follows, releases nor retires it; a later explicit removal records the topic as owed again before it is sent.
+  A refusal answered after the host left its visit restores nothing: it marks the topic in that session's own ledger when that session is open again and the ledger's write succeeds, and otherwise in a record in that session's Dispatch state directory; the next resume applies the record and deletes it only once its ledger has written the marks.
   An ordinary role hand-back stays in the ledger while queued or unanswered, and the stop names every hold not handed back.
   A superseded hand-back stays separate from abandoned holds: settlement does not resend it, and the stop still names it.
 

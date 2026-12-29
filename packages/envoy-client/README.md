@@ -384,9 +384,14 @@ The state holds the topics the session follows, so a host can follow them again 
 listener reaped its interests, and the person's unfollows whose release the listener has not
 confirmed: `followedChanged(unfollowed)` records them, and `released(topics)` or a follow again
 forgets them.
-A resume releases such a topic by `releasedOnResume(entry, state, followedNow)` rather than follow
+A removal the listener refused as `interest_order_superseded` is kept apart, in
+`refusedRemovals`: `released(topics, shortKeys, refused)` settles `topics` and records `refused`
+there, and answers whether the host wrote that state, so a caller keeps its own record of the
+refusal until it is written. The topic leaves that list once it is followed or owed again.
+A resume neither releases nor follows such a topic.
+A resume releases an owed topic by `releasedOnResume(entry, state, followedNow)` rather than follow
 it from the listener's entry.
-An older client ignores the added `unfollowed` field.
+An older client ignores the added `unfollowed` and `refusedRemovals` fields.
 `restore(snapshot)` loads what a host persisted, dropping expired ledger entries and keeping the
 state at any age. A write carries the state only when it changed. A frame the host fails to show is answered `nak` and sent again, and
 on its third delivery the host shows a notice naming it instead (`showFailureNotice`); a host whose
