@@ -1650,6 +1650,18 @@ func (read joinedGateCIReader) Read(ctx context.Context, repo, head string) (cie
 	return read(ctx, repo, head)
 }
 
+func (read joinedGateCIReader) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		head, err := read(ctx, ref.Repo, ref.SHA)
+		if err != nil {
+			return nil, err
+		}
+		heads[i] = head
+	}
+	return heads, nil
+}
+
 type joinedContentGitTransport struct {
 	dir           string
 	env           []string

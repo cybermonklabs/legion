@@ -14,7 +14,7 @@ type checksTestOptions struct {
 	ciRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool
 	ciRecord                     *ciRecordRig
-	ciEvidence                   cievents.Reader
+	ciEvidence                   cievents.HeadsReader
 	dispatchChecks               cievents.DispatchChecks
 	stagedCI                     bool
 }

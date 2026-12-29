@@ -774,7 +774,7 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
 			t.Fatalf("the schema holds no table %s to compare with", pair.priority)
 		}
-		columns := workflow.columns
+		columns := withoutWriterColumns(workflow.columns)
 		if pair.extra != "" {
 			if !slices.Contains(columns, pair.extra) {
 				t.Errorf("%s carries no %q among\n%v", pair.workflow, pair.extra, columns)
@@ -789,6 +789,13 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 			// Reverse lookups of plans with qualified needs or child issues use this index.
 			wantIndexes = append(wantIndexes, "CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes "+
 				"USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
+		}
+		if pair.workflow == "workflow_tuples" {
+			at := slices.IndexFunc(workflow.indexes, func(index string) bool { return strings.Contains(index, " <table>_tuples_block_owner ") })
+			if at < 0 {
+				t.Fatalf("workflow_tuples carries no index of its block owners: %v", workflow.indexes)
+			}
+			workflow.indexes = slices.Delete(workflow.indexes, at, at+1)
 		}
 		if !slices.Equal(workflow.indexes, wantIndexes) {
 			t.Errorf("%s carries the indexes\n%v\nwant\n%v", pair.workflow, workflow.indexes, wantIndexes)
@@ -1072,6 +1079,14 @@ func tableShape(t *testing.T, pool *store.Pool, table string) shape {
 			order by indexname
 		`),
 	}
+}
+
+// withoutWriterColumns leaves out who wrote a workflow node and for whom, which a priority node does not keep.
+func withoutWriterColumns(columns []string) []string {
+	return slices.DeleteFunc(columns, func(column string) bool {
+		name, _, _ := strings.Cut(column, " ")
+		return strings.HasPrefix(name, "writer_") || name == "recipient_project"
+	})
 }
 
 func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {
