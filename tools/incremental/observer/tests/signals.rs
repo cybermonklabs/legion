@@ -38,7 +38,7 @@ const WAITS: [&str; 9] =
 /// What a program says and how it ends, and the gaps of its record that are about signals.
 type Said = (String, i32, Vec<String>);
 
-/// The longest that a run may take. Each takes less than two seconds on a machine with nothing else to do.
+/// The longest that a run may take, far more than any of them needs.
 const WITHIN: Duration = Duration::from_secs(40);
 
 /// What a program says without the recorder, or watched in this way. The calls in `blind` pass unseen. A run that does not end
