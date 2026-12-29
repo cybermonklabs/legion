@@ -1293,40 +1293,32 @@ func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 }
 
 // TestACutListCreditGivesWayToTheWholeHistory: no write from GitHub's 250-commit list leaves #N
-// credited to bystander on either row once a whole read has credited own. A results write that
-// stamped the head row bystander before a merge whose envelope is older (the read-through of a
-// recorded result with the pull request updated at 13:00, then a `closed` envelope of 12:30) has
-// the merge's head write refused as older, and the delivery step writes the head row from the
-// whole history that write read and the pull request GitHub answers, walking the comparison once.
-// A results write in flight across the merge (ReadCommitPulls before it, StoreCommitPulls after it
-// with the same updated_at) takes, under the row's lock, the keys the merge filed. A delivery row
-// with no head row has its backfill make the head row, with the whole history's keys, so a later
-// read-through of the commit credits own.
+// credited to bystander on either row once a whole read has credited own. A results write stamps
+// the head row bystander from the list (the read-through of a recorded result with the pull request
+// updated at 13:00), and then the merge arrives: a `closed` envelope of 12:30 while GitHub answers
+// 13:00, or GitHub's pull request and the envelope both updated at 12:30, 13:00 or 13:30, before,
+// with or after the results write. The whole history the merge's head write reads credits own on
+// both rows whatever the two update times, the head row keeps the later of the two, and the merge
+// walks the comparison once. A results write in flight across the merge (ReadCommitPulls before
+// it, StoreCommitPulls after it with the same updated_at) takes, under the row's lock, the keys the
+// merge filed. A delivery row with no head row has its backfill make the head row, with the whole
+// history's keys, so a later read-through of the commit credits own.
 func TestACutListCreditGivesWayToTheWholeHistory(t *testing.T) {
 	t.Parallel()
-	for _, row := range []string{"a results write stamped before the merge", "a results write in flight across the merge", "a delivery row with no head row"} {
-		t.Run(row, func(t *testing.T) {
+	const resultsUpdated = "2026-11-28T13:00:00Z"
+	for _, row := range []struct{ name, githubUpdated, envelopeUpdated string }{
+		{name: "a results write stamped before the merge", githubUpdated: resultsUpdated, envelopeUpdated: "2026-11-28T12:30:00Z"},
+		{name: "a merge GitHub updated before the results write", githubUpdated: "2026-11-28T12:30:00Z", envelopeUpdated: "2026-11-28T12:30:00Z"},
+		{name: "a merge GitHub updated with the results write", githubUpdated: resultsUpdated, envelopeUpdated: resultsUpdated},
+		{name: "a merge GitHub updated after the results write", githubUpdated: "2026-11-28T13:30:00Z", envelopeUpdated: "2026-11-28T13:30:00Z"},
+		{name: "a results write in flight across the merge"},
+		{name: "a delivery row with no head row"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newWholeHistoryRig(t, 8612, true)
 			broker := events.NewBroker()
-			switch row {
-			case "a results write stamped before the merge":
-				r.h.setUpdated("2026-11-28T13:00:00Z")
-				if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, broker, gadgetsRepo, r.h.headSHA(), time.Now()); err != nil {
-					t.Fatalf("read #%d through its head: %v", r.h.number, err)
-				}
-				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != r.issues.bystander || !head.complete || !head.read {
-					t.Fatalf("the read-through left #%d credited to %q, complete %t, read %t; want %s from the list, complete and read",
-						r.h.number, head.issue, head.complete, head.read, r.issues.bystander)
-				}
-				payload := r.h.envelope(t, "closed")
-				payload["updated_at"] = "2026-11-28T12:30:00Z"
-				if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, payload); err != nil || !wrote {
-					t.Fatalf("handle #%d's merge: stored a delivery row %t, %v; want true, nil", r.h.number, wrote, err)
-				}
-				if got := r.calls.counts(); got != (historyCallCounts{pull: 2, first: 1, list: 6, compare: 2, commitPulls: 1}) {
-					t.Errorf("the read-through and the merge made %s; want the read-through's list and the merge's one walk", r.calls)
-				}
+			switch row.name {
 			case "a results write in flight across the merge":
 				pulls, err := NewAttributor().ReadCommitPulls(r.ctx, r.pool, r.client, nil, gadgetsRepo, r.h.headSHA(), time.Now())
 				if err != nil || len(pulls.Heads) != 1 || creditedTo(pulls.Heads[0].IssueKey) != r.issues.bystander {
@@ -1351,12 +1343,37 @@ func TestACutListCreditGivesWayToTheWholeHistory(t *testing.T) {
 				if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, broker, gadgetsRepo, r.h.headSHA(), time.Now()); err != nil {
 					t.Fatalf("read #%d through its head: %v", r.h.number, err)
 				}
+			default:
+				r.h.setUpdated(resultsUpdated)
+				if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, broker, gadgetsRepo, r.h.headSHA(), time.Now()); err != nil {
+					t.Fatalf("read #%d through its head: %v", r.h.number, err)
+				}
+				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != r.issues.bystander || !head.complete || !head.read {
+					t.Fatalf("the read-through left #%d credited to %q, complete %t, read %t; want %s from the list, complete and read",
+						r.h.number, head.issue, head.complete, head.read, r.issues.bystander)
+				}
+				r.h.setUpdated(row.githubUpdated)
+				payload := r.h.envelope(t, "closed")
+				payload["updated_at"] = row.envelopeUpdated
+				if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, payload); err != nil || !wrote {
+					t.Fatalf("handle #%d's merge: stored a delivery row %t, %v; want true, nil", r.h.number, wrote, err)
+				}
+				if got := r.calls.counts(); got != (historyCallCounts{pull: 2, first: 1, list: 6, compare: 2, commitPulls: 1}) {
+					t.Errorf("the read-through and the merge made %s; want the read-through's list and the merge's one walk", r.calls)
+				}
+				var eventAt time.Time
+				if err := r.pool.QueryRow(r.ctx, `select event_at from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, r.h.number).Scan(&eventAt); err != nil {
+					t.Fatalf("read #%d's event time: %v", r.h.number, err)
+				}
+				if want, _ := time.Parse(time.RFC3339, max(resultsUpdated, row.githubUpdated)); !eventAt.Equal(want) {
+					t.Errorf("after the merge #%d's head row holds the event time %s, want %s: the later of the results write's and the merge's", r.h.number, eventAt, want)
+				}
 			}
-			r.wantBothRows(t, "after "+row, r.issues.own)
+			r.wantBothRows(t, "after "+row.name, r.issues.own)
 			if keys := historyKeysOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); !keys.filedAt(r.h.headSHA(), r.wholeTrailers(true)) {
-				t.Errorf("after %s #%d's stored commit keys are %v; want the whole history's at its head and main", row, r.h.number, keys)
+				t.Errorf("after %s #%d's stored commit keys are %v; want the whole history's at its head and main", row.name, r.h.number, keys)
 			}
-			r.wantResultsAnswers(t, "after "+row)
+			r.wantResultsAnswers(t, "after "+row.name)
 		})
 	}
 }
