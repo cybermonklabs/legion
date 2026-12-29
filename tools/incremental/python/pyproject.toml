@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "incremental-python"
+description = "Records what a piece of work used, keeps the result and decides whether it still holds"
+requires-python = ">=3.13"
+dynamic = ["version"]
+
+[tool.maturin]
+# The module in Rust and, beside it, the package in Python that hears what a piece of work uses.
+module-name = "incremental_python"
+python-packages = ["incremental_watch"]
+strip = true
