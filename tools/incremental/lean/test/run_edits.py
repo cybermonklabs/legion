@@ -56,7 +56,7 @@ ERROR = re.compile(r"(?:\./)?((?:Garden|Losses)\S*\.lean:\d+:\d+: .*)")
 NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean|a library has the module ([\w.«»-]+), and its file is not there")
 # an import that belongs to no library, or that has no file: the engine says one thing of both, Lake and Lean one of each
 NOBODYS = re.compile(r"failed\s+([\w.«»-]+): unknown module prefix or module: ((?:Garden|Losses)[\w.«»-]*)")
-FAILED = re.compile(r"(?:✖ \[\d+/\d+\] \w+|failed) ((?:Garden|Losses)[\w.«»-]*)")
+FAILED = re.compile(r"(?:✖ \[\d+/\d+\] \w+|failed)\s+((?:Garden|Losses)[\w.«»-]*)")
 ENDED = re.compile(r"Lean exited with code \d+")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
 # where a program lies in memory, another place in each run: Lean prints it where it panics and goes on
@@ -220,6 +220,19 @@ TOGETHER = " (together)"
 INDEX = pathlib.Path("usage/v1/tci")
 
 
+def of_now(said):
+    """What the engine or Lake said, without why each module ran: that can hold the errors of an earlier build, in many lines."""
+    older = False
+    for line in said.splitlines():
+        # a message can have a line such as "failed to synthesize"
+        if (unit := UNIT.match(line)) and unit[3].startswith(":"):
+            older = unit[1] not in ("failed", "no run")
+        if not older:
+            line, found, _ = line.partition("; it ran, because ")
+            older = bool(found)
+            yield line
+
+
 def errors(done, tree):
     """None for a build that ended well, else the first line of each error, as Lake and the engine each say it, and each module
     that is not there. A Lean that crashed names no place, so its module and its exit code stand for it. The engine has all
@@ -229,18 +242,19 @@ def errors(done, tree):
         return None
     if done.returncode == 2:
         return ["it stopped: " + done.stderr[-300:]]
-    said = done.stdout + done.stderr
+    said = [*of_now(done.stdout), *of_now(done.stderr)]
     each, crashed, module, placed, ours = [], set(), None, False, False
-    for line in said.splitlines():
+    for line in said:
         # the engine's line of a module goes on wherever a message has lines of its own
         ours = line.startswith("failed ") or (ours and not UNIT.match(line))
         if ours or line.startswith("error: "):
-            each += re.split(r"; (?=(?:\./)?(?:Garden|Losses)\S*\.lean:\d)", line.partition("; it ran, because ")[0])
+            each += re.split(r"; (?=(?:\./)?(?:Garden|Losses)\S*\.lean:\d)", line)
         if found := FAILED.match(line):
             module, placed = found[1], False
         placed |= bool(ERROR.search(line))
         if module and not placed and (found := ENDED.search(line)):
             crashed.add(f"{module.replace('.', '/')}.lean:0:0: {found[0]}")
+    said = "\n".join(said)
     absent = {f"there is no {(found[1] or found[2] or found[3]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
     for module, wanted in NOBODYS.findall(said):
         there = (pathlib.Path(tree) / (wanted.replace(".", "/") + ".lean")).exists()
