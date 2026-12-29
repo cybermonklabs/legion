@@ -30,13 +30,19 @@ var _ = declareRow(func(s *server) routeRow {
 			"restores any node; another writes proposed, its edit of a settled node makes it proposed again, it deletes " +
 			"only a node it wrote itself that was never settled, and it restores only such a node whose delete it wrote: " +
 			"itself is the same author, kind and id acting through one session its credential proved both times, or, " +
-			"with no proved session, through one token, so two sessions of one person are two writers, an act at the browser " +
-			"is no token's, and the shared bearer is nobody; else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. delete and " +
+			"with no proved session, through one token, or, with neither, one person at the browser both times, so two " +
+			"sessions of one person are two writers, an act at the browser is no token's, and the shared bearer is nobody; " +
+			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. An edit of a settled node by a credential that holds " +
+			"approve keeps it settled and names that writer as the one who settled it. delete and " +
 			"restore act on the node alone, and restore brings back the state the node held before its delete. A restore " +
 			"brings a node back only under a source a create could name, or for a check under a requirement it serves, " +
 			"else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone stays gone. Every op but " +
-			"create takes the node's revision, and a revision that is not current is 409 NODE_CHANGED with the node and its " +
-			"current_revision. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
+			"create takes an optional revision of the node, and a revision that is not current is 409 NODE_CHANGED with the " +
+			"node and its current_revision. One exception: a text or set by a credential without approve that names no " +
+			"revision, where no earlier op of the write named that node's, is 409 NODE_CHANGED the same way when it would " +
+			"replace the text, a field or the serves a person last wrote with approve: read the node and send its revision. " +
+			"A move under the node itself, or under any node that stands beneath it, ask and comment included, is 409 " +
+			"NODE_UNDER_ITSELF. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op. A write that changes a node appends one node.changed " +
@@ -70,6 +76,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.NodeCheckFieldInvalid, Code: apicode.InvalidAttributeValue},
 			{Condition: apicode.NodeCheckControlMissing, Code: apicode.NegativeControlRequired},
 			{Condition: apicode.RequirementChecksStranded, Code: apicode.RequirementHasChecks},
+			{Condition: apicode.NodeUnderItsOwnTree, Code: apicode.NodeUnderItself},
 		},
 	}
 })

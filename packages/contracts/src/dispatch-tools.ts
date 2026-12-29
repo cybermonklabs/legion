@@ -14,6 +14,7 @@ import {
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
+import { underAsk, underMessage } from "./dispatch-api-under";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import { askFollowerWrites, issueFieldWrites } from "./dispatch-route-tools/writes-fields";
 import {
@@ -411,9 +412,50 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const commentOwner = documentOwnerValidation(true);
 const COMMENT_OWNER_RULE =
   "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+const COMMENT_UNDER_RULE =
+  "under places the comment in its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const COMMENT_UNDER_EXCLUDES = [
+  "project",
+  "artifact",
+  "quote",
+  "occurrence",
+  "reply_to",
+  "reply_to_ask",
+] as const;
+const askOwner = documentOwnerValidation(true);
+const ASK_UNDER_RULE =
+  "under places the ask in its issue's conversation tree: name no project, artifact or anchor with it.";
+const ASK_UNDER_EXCLUDES = ["project", "artifact", "anchor"] as const;
+
+function standsUnderAlone(
+  input: Readonly<Record<string, unknown>>,
+  excludes: readonly string[]
+): boolean {
+  return input["under"] === undefined || excludes.every((name) => input[name] === undefined);
+}
+
+function askProblem(value: unknown): string | undefined {
+  return brokenParts([
+    [askOwner.check(value), askOwner.message],
+    [
+      standsUnderAlone(value as Readonly<Record<string, unknown>>, ASK_UNDER_EXCLUDES),
+      ASK_UNDER_RULE,
+    ],
+  ]);
+}
+
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE}`;
+
+const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => askProblem(value) === undefined,
+  message: ASK_RULE,
+  refusal: (value) => askProblem(value) ?? ASK_RULE,
+};
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 const COMMENT_TURN_RULE =
-  "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
+  "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn.";
+const COMMENT_UNDER_MESSAGE_RULE =
+  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions: drop mentions, and reach another party with a comment on the issue.";
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -457,16 +499,30 @@ function commentProblem(value: unknown): string | undefined {
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
+    readonly under?: unknown;
   };
   const mention = mentionProblem(input.mentions);
   return brokenParts([
     [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
-    [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
+    [
+      input.turn === undefined ||
+        typeof input.reply_to_ask === "string" ||
+        (typeof input.under === "string" && underAsk(input.under)),
+      COMMENT_TURN_RULE,
+    ],
+    [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES), COMMENT_UNDER_RULE],
+    [
+      typeof input.under !== "string" ||
+        underMessage(input.under) === undefined ||
+        !Array.isArray(input.mentions) ||
+        input.mentions.length === 0,
+      COMMENT_UNDER_MESSAGE_RULE,
+    ],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -477,10 +533,12 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. Dispatch posts it as a message before closing";
+  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
+const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
+  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -502,6 +560,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "priority",
   "assignee",
   "external_links",
+  "folded_into",
   "remove_external_link",
   "route",
   "parent",
@@ -516,7 +575,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 
 const ISSUE_UPDATE_OPTIONS_RULE =
   "Use include_children or unlink_children with status. Give reason for done. For other statuses you can give expected_sequence. Omit all other update fields.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. ${ISSUE_UPDATE_FENCE_RULE}. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold, ${ISSUE_UPDATE_FENCE_RULE}. A fold requires expected_sequence. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
@@ -563,6 +622,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const input = value as {
     readonly status?: unknown;
     readonly reason?: unknown;
+    readonly folded_into?: unknown;
     readonly expected_sequence?: unknown;
     readonly title?: unknown;
     readonly labels?: unknown;
@@ -585,7 +645,16 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
+      input.folded_into === undefined || input.status === "done",
+      "folded_into goes only with status done.",
+    ],
+    [
+      input.folded_into === undefined || input.expected_sequence !== undefined,
+      ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL,
+    ],
+    [
       input.expected_sequence === undefined ||
+        input.folded_into !== undefined ||
         (input.reason === undefined && input.status !== "done"),
       ISSUE_UPDATE_FENCE_REFUSAL,
     ],
@@ -1420,6 +1489,12 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
           "Pass a dispatch:// reference to an issue, document, block, message, or ask. Dispatch appends it unless the question already includes it."
         )
         .optional(),
+      under: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write the ask under that node of the issue's conversation tree; a requirement's or check's address names no issue, so give issue with it."
+        )
+        .optional(),
       question: z
         .string()
         .describe(
@@ -1463,7 +1538,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
     }),
-    validation: documentOwnerValidation(true),
+    validation: askValidation,
   },
   {
     name: "dispatch_edit_ask",
@@ -1640,7 +1715,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "With a session claim, a person's reply skips sessions listed only for document credit. " +
       "The command refuses comments under asks. Read the ask's followers with the API path in the refusal. " +
       "For an issue, each row gives the session ID, state, and title, most recently seen first. " +
-      "The state is live, unresponsive, or - if unknown. A missing title prints as -. " +
+      "The state is live, unresponsive, stopped, or - if unknown. A missing title prints as -. " +
+      "The mark (unsubscribe requested) after the title shows an open request to end that session's subscription. " +
       "Omit both flags in a Legion session to use its issue.",
     arguments: (z) => ({
       comment: threadCommentArgument(z),
@@ -1663,7 +1739,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "When the result lists an audience, Dispatch calculates it at reply time and recalculates it on replay. " +
       "This list is not a delivery receipt. Unknown or missing does not mean nobody. " +
       "Use --issue for an issue, --project with --artifact for a project document, or --ref to name the issue or document. " +
-      "If you omit all three selectors, the command uses LEGION_ISSUE. Explicit selectors must agree. " +
+      "If you omit all three selectors, the command uses the issue --under names, else LEGION_ISSUE. Explicit selectors must agree. " +
       "With none of them, --reply-to <id> with a whole comment ID posts in that comment's conversation instead, including a direct conversation. " +
       "An answer in a direct conversation reaches that conversation alone: its links notify nobody, and it takes no mentions. " +
       WRITE_REFUSAL_RETRY,
@@ -1675,6 +1751,12 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .describe("Document ID, slug, or filename. A quote needs a document named here or in ref.")
         .optional(),
       ref: z.string().describe("Optional dispatch:// issue or document reference.").optional(),
+      under: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply, and a requirement's or check's address names no issue, so give issue with it."
+        )
+        .optional(),
       quote: z
         .string()
         .describe("Optional exact passage. Dispatch marks the quoted text.")

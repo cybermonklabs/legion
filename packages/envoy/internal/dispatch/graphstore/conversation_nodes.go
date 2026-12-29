@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -43,6 +44,13 @@ func IsConversationKind(kind string) bool { return kind == KindRequirement || ki
 // (model.BrowserActor). A writer with no credential, as a stored actor is read back, holds none.
 func MaySettleConversationNode(writer model.Actor) bool {
 	return writer.Credential.Holds(model.ScopeApprove)
+}
+
+// ActedWithApprove reports whether a stored writer, as a tuple records it, wrote as a person whose
+// act held approve: a person (kind user) whose recorded act holds it (model.ActorAct.Holds), so a
+// person at the browser, who records no act, did, and an agent's session never did.
+func ActedWithApprove(who model.Actor) bool {
+	return who.Kind == "user" && who.Act.Holds(model.ScopeApprove)
 }
 
 // ConversationHeld is what the store holds of a requirement or a check: its state, its author, the
@@ -175,8 +183,9 @@ func ReadConversationNode(ctx context.Context, q store.Queryer, kind, id string)
 // writer holds every write to it, and a route that answers before it writes asks it too. A writer
 // without approve deletes only a node it wrote itself that was never settled, and restores only
 // such a node whose delete it wrote. Itself is one author, kind and id acting through one session
-// that its credential proved on both acts, or, with no proved session, through one token: an act at
-// the browser names neither, so a token never undoes what its person did there.
+// that its credential proved on both acts, or, with no proved session, through one token, or, with
+// neither, one person at the browser on both acts: a token never undoes what its person did there,
+// nor the person at the browser what a token or an agent did.
 func ConversationStateRefusal(kind, id string, held *ConversationHeld, to string, writer model.Actor, content bool) error {
 	approve := MaySettleConversationNode(writer)
 	permission := func(from string) error { return &ConversationPermissionError{Kind: kind, ID: id, From: from, To: to} }
@@ -227,8 +236,15 @@ func sameWriter(written, writer model.Actor) bool {
 	if !SameAuthor(written, writer) || written.Kind != writer.Kind || written.ID != writer.ID {
 		return false
 	}
-	acted := actingWriter(written)
-	return acted != "" && acted == actingWriter(writer)
+	acted, acting := actingWriter(written), actingWriter(writer)
+	if acted == "" && acting == "" {
+		return written.Kind == "user" && written.ID != "" && actsForNobody(written) && actsForNobody(writer)
+	}
+	return acted == acting
+}
+
+func actsForNobody(actor model.Actor) bool {
+	return actor.Act == nil || reflect.DeepEqual(*actor.Act, model.ActorAct{})
 }
 
 func actingWriter(actor model.Actor) string {
@@ -295,7 +311,13 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 				return nil, nil, fmt.Errorf("the %s %s names its issue once, by an of_issue to an issue", tuple.FromKind, tuple.FromID)
 			}
 			issues[[2]string{tuple.FromKind, tuple.FromID}] = tuple.ToID
-		case AttributeVisibility, AttributeState, AttributeProject, AttributeParties:
+		case AttributeState:
+			if !restatesSettled(held.node, tuple) {
+				return nil, nil, fmt.Errorf("the %s %s takes no state tuple from its writer but one naming settled beside its own node "+
+					"settled by the same writer, who holds approve: the store states every other state from the node the write holds, "+
+					"so the node and its tuples never disagree", tuple.FromKind, tuple.FromID)
+			}
+		case AttributeVisibility, AttributeProject, AttributeParties:
 			return nil, nil, fmt.Errorf("the %s %s takes no %s tuple from its writer: the store states it from the node the write holds, "+
 				"so the node and its tuples never disagree", tuple.FromKind, tuple.FromID, tuple.Kind)
 		default:
@@ -324,6 +346,12 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 		links = append(links, link)
 	}
 	return changes, links, nil
+}
+
+func restatesSettled(node *Node, tuple *Tuple) bool {
+	return node != nil && !node.Restates && node.State == StateSettled && tuple.Asserted && tuple.ToKind == KindValue &&
+		tuple.ToID == StateSettled && MaySettleConversationNode(node.MadeBy) &&
+		reflect.DeepEqual(tuple.Who.Recorded(), node.MadeBy.Recorded())
 }
 
 func queueConversationRules(b *store.WriteBatch, nodes []Node, tuples []Tuple) ([]conversationChange, bool) {
@@ -684,3 +712,17 @@ var CurrentValuesSQL = `
 	`t.from_kind = $1 and t.from_id = $2 and t.to_kind = '`+KindValue+`'`) + `
 	) newest
 	where asserted`
+
+// NewestWritersSQL reads, for each tuple kind of $3, the writer of the newest tuple of that kind
+// from the node $1/$2, asserted or retracted, through the out-direction index of the tuple log: who
+// last wrote the text, a field or the serves of a requirement or a check.
+const NewestWritersSQL = `
+	select kinds.kind, newest.who
+	from unnest($3::text[]) with ordinality as kinds(kind, position)
+	cross join lateral (
+		select t.who from graph_tuples t
+		where t.from_kind = $1 and t.from_id = $2 and t.kind = kinds.kind
+		order by t.seq desc
+		limit 1
+	) newest
+	order by kinds.position`

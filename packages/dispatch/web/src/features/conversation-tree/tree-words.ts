@@ -33,6 +33,7 @@ export const TREE_WORDS = {
   here: "you are here",
   requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,
   states: {
+    deleted: "deleted",
     gone: "rejected",
     live: "",
     overtaken: "overtaken",

@@ -20,10 +20,6 @@ const (
 	treeUnderKinds  = `'` + KindIssue + `', ` + treePlacedKinds
 )
 
-func treePost(kind, id, of string) string {
-	return `(case when ` + kind + ` = '` + of + `' then ` + id + ` end)::uuid`
-}
-
 // treeReplied is true where the post kind/id stands under a post by its reply columns, which win
 // over its part_of: a comment's answers, reply_to or ask_id, a message's in_reply_to.
 func treeReplied(kind, id string) string {

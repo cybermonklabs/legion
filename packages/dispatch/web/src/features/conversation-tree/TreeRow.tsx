@@ -238,9 +238,15 @@ function ByLine({ row }: { readonly row: Row }): ReactNode {
   return (
     <span className="col-span-full flex min-w-0 py-1 text-xs text-page-muted" data-tree-field="by">
       <span className="min-w-0">
-        {row.by === undefined ? null : <Who actor={row.by} />}
-        {row.by !== undefined && row.at !== null ? " · " : null}
-        {row.at === null ? null : <Timestamp at={row.at} />}
+        {row.state === "deleted" ? (
+          <RemovedLine row={row} />
+        ) : (
+          <>
+            {row.by === undefined ? null : <Who actor={row.by} />}
+            {row.by !== undefined && row.at !== null ? " · " : null}
+            {row.at === null ? null : <Timestamp at={row.at} />}
+          </>
+        )}
         {row.kind === "question" && row.children.every((child) => !child.endsWith("/answer")) ? (
           <span className="text-page-waiting-text"> · {TREE_WORDS.unanswered}</span>
         ) : null}
@@ -293,24 +299,26 @@ function RefusalNote({
   );
 }
 
+function removalOf(row: Row): { readonly by?: Actor; readonly at?: string } {
+  switch (row.state) {
+    case "rejected":
+      return { at: row.node.rejected_at, by: row.node.rejected_by };
+    case "withdrawn":
+      return { at: row.node.withdrawn_at, by: row.node.withdrawn_by };
+    case "deleted":
+      return { at: row.node.deleted_at, by: row.node.deleted_by };
+    default:
+      return {};
+  }
+}
+
 function RemovedLine({ row }: { readonly row: Row }): ReactNode {
   const { state } = row;
-  const by =
-    state === "rejected"
-      ? row.node.rejected_by
-      : state === "withdrawn"
-        ? row.node.withdrawn_by
-        : undefined;
-  const at =
-    state === "rejected"
-      ? row.node.rejected_at
-      : state === "withdrawn"
-        ? row.node.withdrawn_at
-        : undefined;
+  const { by, at } = removalOf(row);
   return (
     <span className="shrink-0 whitespace-nowrap text-xs text-page-quiet" data-tree-state={state}>
       {TREE_WORDS.states[state]}
-      {by === undefined || (state !== "rejected" && state !== "withdrawn") ? null : (
+      {by === undefined ? null : (
         <>
           <span className="group-data-[fit-who]/fit:sr-only">
             {` ${TREE_WORDS.by} `}

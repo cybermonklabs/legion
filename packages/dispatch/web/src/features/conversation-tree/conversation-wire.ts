@@ -30,11 +30,10 @@ export type ConversationNode = Omit<
 
 export type ConversationPage = Omit<
   IssueTreeRead,
-  "nodes" | "view" | "agent_threads" | "may_write" | "may_settle"
+  "nodes" | "view" | "may_write" | "may_settle"
 > & {
   readonly view?: "conversation";
   readonly nodes: readonly ConversationNode[];
-  readonly agent_threads: number;
   readonly may_write: boolean;
   readonly may_settle: boolean;
 };

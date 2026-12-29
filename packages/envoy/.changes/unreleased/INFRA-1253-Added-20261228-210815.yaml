@@ -5,9 +5,11 @@ body: |-
   unsettle, delete, restore) in one transaction. Each node stands under its source on the issue: an
   ask a person answered, a person's comment or message, an agent's one a person replied to, a
   constraint every reader sees, or for a check a requirement it serves. A credential that holds
-  approve writes and keeps nodes settled; another writes proposals, and its edit of a settled node
-  makes it proposed again. A stale revision is 409 NODE_CHANGED, and a write that leaves a check
-  serving no requirement is 409 REQUIREMENT_HAS_CHECKS. The write appends no event.
+  approve writes and keeps nodes settled, and its edit of a settled node names it the node's settler;
+  another writes proposals, and its edit of a settled node makes it proposed again. A revision is
+  optional, and a stale one is 409 NODE_CHANGED. A text or set without approve that names no revision
+  is 409 NODE_CHANGED too when it would replace words a person wrote with approve. A write that leaves
+  a check serving no requirement is 409 REQUIREMENT_HAS_CHECKS. The write appends no event.
 time: 2026-12-28T21:08:15Z
 custom:
   Issue: INFRA-1253

@@ -31,7 +31,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[]",
+    "advances.[] after artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] under",
     "references to other records",
   ],
   [
@@ -117,12 +117,12 @@ const SCOPED_BODY = [
   {
     match: routes([
       ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"],
-      ["PUT", "/api/v2/issues/{key}/runs/{run}/report"],
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/reports"],
     ]),
     fields: exclusions(["binding_id", "the launch binding's nonzero UUID"]),
   },
   {
-    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/report"]]),
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/reports"]]),
     fields: exclusions(
       ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
       ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
@@ -156,10 +156,13 @@ const SCOPED_BODY = [
       ["PUT", "/api/v1/issues/{key}/plans/{id}"],
       ["PUT", "/api/v2/issues/{key}/plans/{id}"],
     ]),
-    fields: exclusions([
-      "tasks.[].attesters.[].task",
-      "the id of a plan task that attests another, a task identifier",
-    ]),
+    fields: exclusions(
+      [
+        under("archives.[]", "commit repository tag task"),
+        "the archived task and the repository, tag and commit that identify its work",
+      ],
+      ["tasks.[].attesters.[].task", "the id of a plan task that attests another, a task identifier"]
+    ),
   },
   {
     match: routes([
@@ -408,6 +411,21 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
+    fields: exclusions(
+      ["ops.[].op ops.[].kind", "state or routing tags (the operation and the node's kind)"],
+      [
+        "ops.[].node ops.[].under ops.[].after ops.[].serves.[]",
+        "references to other records (the node, its source and the requirements a check serves)",
+      ],
+      ["ops.[].revision", "write precondition, not the replacement"],
+      [
+        under("ops.[].fields", "procedure removes subject surface when"),
+        "state or routing tags (a check's enum and true-or-false fields)",
+      ]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
       ["context.block context.path context.project", "unused context inputs on this route"],
@@ -500,6 +518,10 @@ const SCOPED_QUERY = [
       ["as", "test-only stream selector"],
       ["before", "test-only history cursor the hook answers"]
     ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
+    fields: exclusions(["report_write_route", "the fixed durable report route selector"]),
   },
   {
     match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),

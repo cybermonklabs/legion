@@ -66,7 +66,6 @@ export function conversationPage(
   partial: Partial<ConversationPage> = {}
 ): ConversationPage {
   return {
-    agent_threads: 3,
     comments_before: null,
     converted: false,
     cursor: null,

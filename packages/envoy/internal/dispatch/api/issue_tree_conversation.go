@@ -130,7 +130,23 @@ func (s *server) conversationWriteAdmitted(r *http.Request, q queryer) (bool, er
 	if _, required, err := s.signInRequired(r); err != nil || required {
 		return false, err
 	}
+	caller, broker, err := s.brokerCredentialActor(r)
+	if err != nil {
+		return false, err
+	}
+	if !broker || caller.Project == nil || *caller.Project == "" {
+		return true, nil
+	}
+	r = requestWithViewer(r, caller)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		return false, err
+	}
 	resolve, _ := s.resolverOf(route.ProjectOf)
-	_, _, admitted, err := s.projectWriteAdmitted(r, q, route, resolve, nil, false)
-	return admitted, err
+	belongsTo, private, err := resolve(r.Context(), q, r)
+	if err != nil {
+		return false, err
+	}
+	credential := projectWriteCredential(caller, viewer, route)
+	return projectWriteCovers(r, route, readsDocumentByID(route, documentRowOf(route)), credential, viewer, belongsTo, private), nil
 }

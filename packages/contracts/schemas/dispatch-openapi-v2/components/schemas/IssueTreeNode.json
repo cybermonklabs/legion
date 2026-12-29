@@ -136,7 +136,8 @@
         "settled",
         "overtaken",
         "rejected",
-        "withdrawn"
+        "withdrawn",
+        "deleted"
       ],
       "type": "string"
     },

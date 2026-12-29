@@ -6437,7 +6437,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires a nonblank reason\. Dispatch posts it as a message before closing/
+        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold records it on the event/
       );
     }
   });
@@ -6489,6 +6489,7 @@ describe("executeDispatchTool", () => {
           title: "x",
           status: closedAt === null ? "retro" : "done",
           closed_at: closedAt,
+          last_seq: 31,
           labels: [],
           route: null,
           external_links: [],
@@ -6507,10 +6508,20 @@ describe("executeDispatchTool", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-  const closeCall = (fetchImpl: typeof fetch) =>
+  const closeCall = (
+    fetchImpl: typeof fetch,
+    fold?: { readonly target: string; readonly sequence: number }
+  ) =>
     executeDispatchTool({
       tool: "dispatch_issue_update",
-      args: { issue: "ACME-175", status: "done", reason: "Shipped in owner/repo#7." },
+      args: {
+        issue: "ACME-175",
+        status: "done",
+        reason: "Shipped in owner/repo#7.",
+        ...(fold === undefined
+          ? {}
+          : { folded_into: fold.target, expected_sequence: fold.sequence }),
+      },
       cwd: "/workspace",
       host: "omp",
       sessionId: "session-42",
@@ -6520,6 +6531,43 @@ describe("executeDispatchTool", () => {
       fetchImpl,
       writeRetry,
     });
+
+  test("a fold retry sends the original sequence with the target and reason in one PATCH", async () => {
+    const server = closingServer(
+      {
+        message: () => {
+          throw new Error("a fold posted a separate reason message");
+        },
+        patch: () =>
+          response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
+      },
+      "2026-12-26T00:00:00Z"
+    );
+    const result = await closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 });
+    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
+    expect(server.requests[1]?.body).toMatchObject({
+      status: "done",
+      folded_into: "ACME-176",
+      fold_reason: "Shipped in owner/repo#7.",
+      expected_sequence: 17,
+    });
+    expect(result.text).toContain("folded into dispatch://ACME-176");
+  });
+
+  test("a fold with no definitive reply tells the caller to retry with the original sequence", async () => {
+    const server = closingServer({
+      message: () => {
+        throw new Error("a fold posted a separate reason message");
+      },
+      patch: () => {
+        throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
+      },
+    });
+
+    await expect(closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 })).rejects.toThrow(
+      "repeat the same fold with --expected-sequence 17"
+    );
+  });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
     const server = closingServer({
@@ -21342,6 +21390,66 @@ describe("executeDispatchTool", () => {
         `- #3 comment.created dispatch://DSP-42/comment/${commentId} · user alice · 2026-09-09T00:03:00Z · Fix this.`,
         `- #5 message.created dispatch://DSP-42/message/${editedMessageId} · user alice · 2026-09-09T00:05:00Z · Ship it on Monday. · edited 2026-09-10T00:00:00Z`,
         `- #4 ask.opened dispatch://DSP-42/ask/${askId} · session s1 · 2026-09-09T00:04:00Z · Which store?`,
+      ].join("\n")
+    );
+  });
+
+  test("names the node of the conversation tree an ask or a comment was written under on the log", async () => {
+    const commentId = "0f050a24-7f30-47f7-953c-8dd0597615c8";
+    const askId = "f44e6e26-794f-44db-a64f-2d1847da392f";
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          title: "Dispatch issue",
+          status: "open",
+          route: null,
+          open_asks: [],
+          children: [],
+          last_seq: 3,
+        });
+      }
+      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+        return response([
+          {
+            seq: 2,
+            type: "ask.opened",
+            issue_key: "DSP-42",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:02:00Z",
+            payload: { id: askId, question: "Which store?", under: "dispatch://DSP-42" },
+          },
+          {
+            seq: 3,
+            type: "comment.created",
+            issue_key: "DSP-42",
+            actor: { kind: "user", id: "alice" },
+            created_at: "2026-09-09T00:03:00Z",
+            payload: { id: commentId, body: "Postgres.", under: "dispatch://DSP-42" },
+          },
+        ]);
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: "dispatch://DSP-42/log" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(result.text).toBe(
+      [
+        "Key: DSP-42",
+        "Events:",
+        `- #2 ask.opened dispatch://DSP-42/ask/${askId} under dispatch://DSP-42 · session s1 · 2026-09-09T00:02:00Z · Which store?`,
+        `- #3 comment.created dispatch://DSP-42/comment/${commentId} under dispatch://DSP-42 · user alice · 2026-09-09T00:03:00Z · Postgres.`,
       ].join("\n")
     );
   });

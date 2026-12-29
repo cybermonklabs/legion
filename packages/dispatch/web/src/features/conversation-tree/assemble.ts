@@ -21,7 +21,7 @@ export interface TreeRow {
 }
 
 export function isRemoved(state: NodeState): boolean {
-  return state === "gone" || state === "rejected" || state === "withdrawn";
+  return state === "gone" || state === "rejected" || state === "withdrawn" || state === "deleted";
 }
 
 export interface MapEntry {
