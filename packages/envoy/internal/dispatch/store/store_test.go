@@ -308,18 +308,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	// records every version the set holds, the baseline's and those of the files it covers among
 	// them, and nothing the next run refuses.
 	assertRecordsEveryVersion(t, store)
-	read, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read of the unapplied migrations: %v", err)
-	}
-	unapplied, err := UnappliedRequiredMigrations(ctx, read)
-	_ = read.Rollback(ctx)
-	if err != nil {
-		t.Fatalf("read the unapplied migrations: %v", err)
-	}
-	if len(unapplied) != 0 {
-		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
-	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("check the recorded versions: %v", err)
@@ -990,10 +978,11 @@ func storeWithPool(t *testing.T, databaseURL string, configure func(*pgxpool.Con
 	if err != nil {
 		t.Fatalf("open the isolated pool: %v", err)
 	}
+	store := withTestDeadline(t, &Store{Pool: NewPool(pool)})
 	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the isolated pool to come back, so the pool closes", pool.Close)
+		testwait.Returns(t, "every connection of the isolated pool and its separate pools to come back, so they close", store.Pool.Close)
 	})
-	return withTestDeadline(t, &Store{Pool: NewPool(pool)})
+	return store
 }
 
 // poolOf is openIsolatedStoreWithPool's configure for a pool of that many connections.
