@@ -67,6 +67,7 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/going/capability", () =>
     Response.json({
       answer: { configured: false, model: "" },
+      can_answer: false,
       can_change: false,
       model_configured: false,
     } satisfies GoingCapability)

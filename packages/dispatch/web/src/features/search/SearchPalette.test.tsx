@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
+import type { GoingCapability, SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -2699,7 +2699,7 @@ async function askAServerThatSays(
     can_change: true,
     model_configured: true,
     ...capabilityAnswer,
-  });
+  } as GoingCapability);
   const asked = spyOn(api, "createGoingRequest").mockImplementation(
     () => new Promise(() => undefined)
   );
