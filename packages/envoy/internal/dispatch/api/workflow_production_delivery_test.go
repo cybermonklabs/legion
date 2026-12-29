@@ -27,9 +27,10 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 		name                  string
 		joins, joinerMerged   bool
 		subject, refusedMerge string
-		offDefault            bool
+		offDefault, renamed   bool
 	}{
 		{name: "a direct delivery checks its own protected merge", subject: own},
+		{name: "the original repository was renamed", subject: own, renamed: true},
 		{name: "a merged-through input checks the joiner's delivered merge", joins: true, joinerMerged: true, subject: joined},
 		{name: "an intermediate merge is refused", joins: true, joinerMerged: true, subject: joined, refusedMerge: intermediate},
 		{name: "an unproven delivery holds the close", joins: true},
@@ -77,7 +78,15 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 					writeHead(t, f.database, settlementRepo, joiner, intermediate, "open", "")
 				}
 			}
-			verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+			repository := settlementRepo
+			if tc.renamed {
+				repository = "acme/widgets-renamed"
+				seedExec(t, f.database, "record the original pull at the provider's renamed repository", `update pull_request_heads
+					set repo = $3 where repo = $1 and number = $2`, settlementRepo, settlementPull, repository)
+				seedExec(t, f.database, "read the default branch of the renamed original repository", `insert into merge_window_repositories
+					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, repository, strings.Repeat("b", 40))
+			}
+			verifyFixturePullRepository(t, f.database, repository, settlementPull)
 
 			productionSlots := func() []workflowstore.TaskSlot {
 				var slots []workflowstore.TaskSlot
@@ -116,18 +125,24 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 			binding := uuid.NewString()
 			launch := map[string]any{
 				"team_run": f.team, "session": worker.Token, "binding_id": binding,
-				"repository": settlementRepo, "pull_request": settlementPull, "readiness_revision": f.launchRevision(t, check),
+				"repository": repository, "pull_request": settlementPull, "readiness_revision": f.launchRevision(t, check),
 			}
-			path := "/runs/" + check + "/launches/1"
+			path := "/runs/" + check + "/launches/1" + durableReportBind
 			wantStatus(t, "refuse production confirmation on the pull request head",
 				f.call(t, http.MethodPut, path, f.daemon, withFields(launch, map[string]any{"revision": taskWorkflowHead})), http.StatusConflict)
 			if tc.refusedMerge != "" {
 				wantStatus(t, "refuse production confirmation on the intermediate merge",
 					f.call(t, http.MethodPut, path, f.daemon, withFields(launch, map[string]any{"revision": tc.refusedMerge})), http.StatusConflict)
 			}
+			proposal := withFields(launch, map[string]any{"revision": tc.subject})
+			if tc.renamed || tc.joins {
+				delete(proposal, "repository")
+				delete(proposal, "pull_request")
+				delete(proposal, "revision")
+			}
 			confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm on the verified protected delivery",
-				f.call(t, http.MethodPut, path, f.daemon, withFields(launch, map[string]any{"revision": tc.subject})), http.StatusOK))
-			if pin := confirmed.Placement; pin == nil || pin.Repository != settlementRepo || pin.PullRequest != settlementPull || pin.Revision != tc.subject {
+				f.call(t, http.MethodPut, path, f.daemon, proposal), http.StatusOK))
+			if pin := confirmed.Placement; pin == nil || pin.Repository != repository || pin.PullRequest != settlementPull || pin.Revision != tc.subject {
 				t.Fatalf("production launch placement %+v does not pin the verified protected delivery %s", confirmed.Placement, tc.subject)
 			}
 			facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: taskWorkflowHead, Verdict: "pass"}

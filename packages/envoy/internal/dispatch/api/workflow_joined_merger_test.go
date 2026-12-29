@@ -1210,7 +1210,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				worker := f.worker(t, "session-joined-runner-fix")
 				binding := uuid.NewString()
 				wantStatus(t, "confirm the runner fix at its failing head", f.call(t, http.MethodPut,
-					"/runs/"+fix+"/launches/1", f.daemon, report.Binding{
+					"/runs/"+fix+"/launches/1"+durableReportBind, f.daemon, report.Binding{
 						TeamRun: f.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
 						Repository: repo, PullRequest: runnerPull, Revision: runnerHead, ReadinessRevision: f.launchRevision(t, fix),
 					}), http.StatusOK)

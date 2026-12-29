@@ -193,7 +193,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
     data = glob(["testdata/**"]) + ["//:workflows"],  # keep
     embed = [":mergebot"],
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
     tools = [
         "git",
@@ -206,11 +206,13 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",

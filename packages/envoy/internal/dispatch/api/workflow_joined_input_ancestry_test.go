@@ -32,6 +32,7 @@ type joinedInputRig struct {
 func newJoinedInputRig(t *testing.T) joinedInputRig {
 	t.Helper()
 	f := taskSettlementFixture{taskWorkflowRig: newTaskWorkflowRig(t), team: uuid.NewString()}
+	f.serveRepositoryRead(mergewindowtest.Repo)
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), mergewindowtest.Repo)
 	h := mergewindowtest.NewHarness(t, f.database)
 	work := h.Origin.Clone(t)
@@ -69,6 +70,7 @@ func (r joinedInputRig) open(t *testing.T, number int, branch, head string) {
 	t.Helper()
 	r.git(t, "push", "--quiet", "origin", head+":refs/heads/"+branch)
 	r.h.Open(number, r.issue.Key, head, branch, "main")
+	r.serveTaskPullIdentity(mergewindowtest.Repo, number)
 	verifyFixturePullRepository(t, r.database, mergewindowtest.Repo, number)
 }
 
@@ -78,7 +80,7 @@ func (r joinedInputRig) run(t *testing.T, task, session, head string, number int
 	attempt := r.take(t, task, r.team)
 	worker := r.worker(t, session)
 	binding := uuid.NewString()
-	wantStatus(t, "confirm "+task+" at its exact head", r.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", r.daemon, map[string]any{
+	wantStatus(t, "confirm "+task+" at its exact head", r.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, r.daemon, map[string]any{
 		"team_run": r.team, "session": session, "agent_key": session, "binding_id": binding,
 		"repository": mergewindowtest.Repo, "pull_request": number, "revision": head,
 		"readiness_revision": r.launchRevision(t, attempt),
@@ -97,6 +99,7 @@ func (r joinedInputRig) writeFact(t *testing.T, number int, branch, head, state,
 	}
 	fact := delivery.PullRequestHead{
 		Repo: mergewindowtest.Repo, Number: number, HeadSHA: head, HeadRef: branch, BaseRef: "main",
+		PullRepositoryID: mergewindowtest.RepositoryID, PullRequestID: mergewindowtest.PullRequestID(number),
 		IssueKey: &r.issue.Key, AttributionSource: "title", AttributionComplete: true, VerifiedHeadRepository: mergewindowtest.Repo,
 		State: state, EventAt: &at, CheckedAt: &at,
 	}

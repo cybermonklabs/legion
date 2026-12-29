@@ -642,7 +642,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, launch uint64) error {
-	if token == "" || launch == 0 || !recordsSteps(issue) {
+	if token == "" || launch <= 1 || !recordsSteps(issue) {
 		return nil
 	}
 	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})

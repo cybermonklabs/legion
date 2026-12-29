@@ -2468,23 +2468,59 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 	if !snapshot.Open || snapshot.Status == record.DoneStatus || len(snapshot.Tasks) == 0 || len(snapshot.PullRequests) == 0 {
 		return false
 	}
+	backlog := snapshot.Status == "backlog"
+	releasedResults := make(map[string]string)
 	attempts := make(map[string]dispatch.WorkflowAttempt, len(snapshot.Attempts))
 	for _, attempt := range snapshot.Attempts {
 		attempts[attempt.ID] = attempt
+		if backlog && attempt.PassStands && attempt.TaskKey != "" {
+			if _, duplicate := releasedResults[attempt.TaskKey]; duplicate || attempt.Current {
+				releasedResults[attempt.TaskKey] = ""
+			} else {
+				releasedResults[attempt.TaskKey] = attempt.ID
+			}
+		}
 	}
+	type pullKey struct {
+		repository string
+		number     int
+	}
+	joined := make(map[pullKey]bool)
 	delivered := false
 	for _, slot := range snapshot.Tasks {
 		if slot.Cancelled {
 			continue
 		}
-		attempt, held := attempts[slot.Attempt]
-		if !held || !attempt.Delivered && !attempt.PassStands {
+		if backlog && slot.ID == slot.Key && strings.HasPrefix(slot.Key, "generated/retro/") &&
+			slot.Serves != nil && *slot.Serves != "" && slot.MergeOccurrence != nil && *slot.MergeOccurrence != "" {
+			continue
+		}
+		id := slot.Attempt
+		if backlog && id == "" && !slot.Ready && !slot.LaunchReady && slot.ClosedAt == nil && slot.ReleaseID == "" {
+			id = releasedResults[slot.Key]
+		}
+		attempt, held := attempts[id]
+		if id == "" || !held {
 			return false
 		}
-		delivered = delivered || attempt.Delivered
+		proven := false
+		if backlog && slot.DeliveryReady != nil {
+			if !*slot.DeliveryReady {
+				return false
+			}
+			if pull := taskCloseReportedPull(attempt); slot.Key != "" && slot.Key == attempt.TaskKey &&
+				pull != nil && pull.Repository != "" && pull.Number > 0 {
+				joined[pullKey{strings.ToLower(pull.Repository), pull.Number}] = true
+				proven = true
+			}
+		}
+		if !proven && !attempt.Delivered && !attempt.PassStands {
+			return false
+		}
+		delivered = delivered || proven || attempt.Delivered
 	}
 	for _, pull := range snapshot.PullRequests {
-		if pull.State != "merged" || !pull.Protected {
+		if pull.State != "merged" || !pull.Protected && !joined[pullKey{strings.ToLower(pull.Repository), pull.Number}] {
 			return false
 		}
 	}
@@ -2501,19 +2537,36 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 	return delivered
 }
 
+func taskCloseReportedPull(attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
+	if attempt.Report == nil {
+		return nil
+	}
+	if attempt.Report.PullRequest != nil {
+		return attempt.Report.PullRequest
+	}
+	for _, launch := range attempt.Launches {
+		if place := launch.Placement; launch.Number == attempt.Report.Launch && place != nil {
+			return &report.ResultPullRequest{Repository: place.Repository, Number: place.PullRequest}
+		}
+	}
+	return nil
+}
+
 func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	if w.engine == nil || !closesDelivered(snapshot) {
 		return nil
 	}
-	// closesDelivered holds every pull request merged into a protected branch. The run's delivery
-	// is recorded first, since CloseDelivered returns early while a status write still waits.
 	pulls := make([]record.PullRequest, 0, len(snapshot.PullRequests))
 	for _, pull := range snapshot.PullRequests {
-		pulls = append(pulls, record.PullRequest{Repo: pull.Repository, Number: pull.Number})
+		if pull.Protected {
+			pulls = append(pulls, record.PullRequest{Repo: pull.Repository, Number: pull.Number})
+		}
 	}
 	return store.TransactScoped(ctx, w.pool, "ask the close of a delivered issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := w.engine.DeliverRunAtMerge(ctx, tx, snapshot.Issue, pulls); err != nil {
-			return err
+		if len(pulls) != 0 {
+			if err := w.engine.DeliverRunAtMerge(ctx, tx, snapshot.Issue, pulls); err != nil {
+				return err
+			}
 		}
 		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status)
 	})

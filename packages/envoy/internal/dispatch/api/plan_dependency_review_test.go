@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,11 +12,12 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	for _, example := range []struct {
 		name    string
 		changed bool
@@ -29,7 +31,10 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			const repo = "acme/widgets"
 			base := strings.Repeat("b", 40)
 			tour := newRouteTour(t)
+			activateQualifiedNeedFixture(t, tour.database)
 			source := newDependencyPlanIssue(t, tour, "deliver")
+			source.serveTaskPullIdentity(repo, 42)
+			repositoryID, pullID := testPullIDs(repo, 42)
 			waiter := newDependencyPlanIssue(t, tour, "wait")
 			setDefaultRepository(t, tour.handler, legionProjectOf(source.issue.Key), repo)
 			ctx := t.Context()
@@ -49,22 +54,26 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 				actual = strings.Repeat("c", 40)
 			}
 			merge := strings.Repeat("d", 40)
-			writePull := func(head, merged string) {
-				t.Helper()
+			observePull := func(head, merged string) delivery.PullRequestHead {
 				now := time.Now().UTC()
 				pull := delivery.PullRequestHead{
 					Repo: repo, Number: 42, HeadSHA: head, HeadRef: "work/delivery", BaseRef: "main",
+					PullRepositoryID: repositoryID, PullRequestID: pullID,
 					State: "open", IssueKey: &source.issue.Key, AttributionComplete: true, AttributionSource: "title",
 					VerifiedHeadRepository: repo, EventAt: &now, CheckedAt: &now,
 				}
 				if merged != "" {
 					pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merged, &now
 				}
-				if err := delivery.UpsertPullRequestHead(ctx, tour.database.Pool, nil, pull); err != nil {
+				return pull
+			}
+			writePull := func(pull delivery.PullRequestHead, broker *events.Broker) {
+				t.Helper()
+				if err := delivery.UpsertPullRequestHead(ctx, tour.database.Pool, broker, pull); err != nil {
 					t.Fatal(err)
 				}
 			}
-			writePull(wasReported, "")
+			writePull(observePull(wasReported, ""), nil)
 			team := uuid.NewString()
 			key := selectedDependencyTaskPath(t, source, "deliver")
 			grant := decodeBody[taskTakeResult](t, wantStatus(t, "take original deliverable", source.call(t, http.MethodPost,
@@ -76,7 +85,7 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 				PullRequest: &report.ResultPullRequest{Repository: repo, Number: 42},
 			}), http.StatusOK))
 			if example.carried {
-				writePull(actual, "")
+				writePull(observePull(actual, ""), nil)
 				gate := &GateReader{s: tour.served}
 				snapshot, err := gate.s.readIssueWorkflow(ctx, source.issue.Key)
 				if err != nil {
@@ -89,7 +98,8 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 					t.Fatalf("record the original report's checked head at the protected base: %v", err)
 				}
 			}
-			writePull(actual, merge)
+			landed := observePull(actual, merge)
+			writePull(landed, nil)
 			waiting := func() workflowstore.TaskSlot {
 				t.Helper()
 				for _, slot := range readDependencyWorkflow(t, waiter.taskWorkflowRig).Tasks {
@@ -103,27 +113,15 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			if slot := waiting(); slot.Ready {
 				t.Fatalf("a pull head without finalization released the whole-issue wait: %+v", slot)
 			}
-			t.Log("Reader control supplies DEL-4 finalization for the head GitHub merged.")
-			publish := func() {
-				t.Helper()
-				tx, err := tour.database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer tx.Rollback(ctx)
-				_, err = tour.served.deps.Events.Append(ctx, tx, issueOwner(source.issue.Key).event(
-					"pull_request.finalized", model.Actor{Kind: "system", ID: "pull-request-finalized"}, map[string]any{
-						"repository": repo, "number": 42, "head": actual, "merge": merge,
-						"state": "merged", "base": "main", "protected": true,
-					}))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := tx.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
+			writePull(landed, tour.served.deps.Events)
+			finalized := dependencyEventAfter(t, tour, source.issue.Key, delivery.FinalizedEventType, 0)
+			var payload delivery.PullRequestFinalizedEventPayload
+			if err := tour.database.Pool.QueryRow(ctx, `select payload from events where id = $1`, finalized).Scan(&payload); err != nil ||
+				payload != (delivery.PullRequestFinalizedEventPayload{
+					Repository: repo, Number: 42, Head: actual, Merge: merge, Base: "main", State: "merged", Protected: true,
+				}) {
+				t.Fatalf("finalization %d = %+v, want the exact protected merge: %v", finalized, payload, err)
 			}
-			publish()
 			before := waiting()
 			if example.changed && !example.carried {
 				if before.Ready || len(before.DependencyInputs) != 0 {
@@ -132,10 +130,21 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 				return
 			}
 			if !before.Ready || len(before.DependencyInputs) != 1 || before.DependencyInputs[0].Attempt != grant.Attempt ||
-				before.DependencyInputs[0].Revision != merge || before.DependencyInputs[0].Evidence == "" {
+				before.DependencyInputs[0].Revision != merge || before.DependencyInputs[0].Evidence != strconv.FormatInt(finalized, 10) {
 				t.Fatalf("the exact protected delivery did not release the wait on attempt %s: %+v", grant.Attempt, before)
 			}
-			publish()
+			tx, err := tour.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tour.served.deps.Events.Append(ctx, tx, issueOwner(source.issue.Key).event(
+				delivery.FinalizedEventType, delivery.FinalizedEventActor, payload)); err != nil {
+				t.Fatalf("store a replay of the real finalization: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
 			if after := waiting(); !after.Ready || !slices.Equal(before.DependencyInputs, after.DependencyInputs) {
 				t.Fatalf("identical replay changed the observed dependency from %+v to %+v", before.DependencyInputs, after.DependencyInputs)
 			}
@@ -153,7 +162,7 @@ func TestTaskDependencyKeepsAcceptedLegacyPassUntilBlockersChange(t *testing.T) 
 	issue, attempt, binding := rig.issue.Key, uuid.NewString(), uuid.NewString()
 	worker := rig.worker(t, "session-legacy-blocked-work")
 	rig.writeStep(t, rig.issue, attempt, implementerStart(daemonSessionOf(legionProjectOf(issue))))
-	wantStatus(t, "bind the earlier step launch", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon,
+	wantStatus(t, "bind the earlier step launch", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon,
 		report.Binding{Session: worker.Token, Start: 1, BindingID: binding}), http.StatusOK)
 	accepted := decodeBody[report.Receipt](t, wantStatus(t, "accept original work before import", rig.submit(t, attempt, binding, worker,
 		report.Facts{Summary: "Finished under the legacy dependency rule", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK))

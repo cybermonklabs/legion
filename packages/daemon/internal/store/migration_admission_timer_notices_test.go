@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const admissionTimerNoticesDroppedVersion = 20261228084850
+const admissionTimerNoticesDroppedVersion = 20261228153529
 
 func TestMigrationDropsTheAdmissionTimersNoticesAndTheTicksLists(t *testing.T) {
 	t.Parallel()

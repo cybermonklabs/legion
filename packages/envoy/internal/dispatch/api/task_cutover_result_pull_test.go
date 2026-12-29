@@ -154,6 +154,11 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
 			})
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+			if tc.unidentified {
+				f.github.answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				})
+			}
 			seedExec(t, f.database, "record the protected default branch", `insert into merge_window_repositories
 				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, repo)
 			f.setPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
@@ -224,6 +229,8 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				}
 				if tc.unidentified {
 					writeKnownMergeOnBase(t, f.database, repo, number, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("d", 40))
+					seedExec(t, f.database, "an earlier release recorded the merge without GitHub IDs", `update pull_request_heads
+						set pull_repository_id = null, pull_request_id = null where repo = $1 and number = $2`, repo, number)
 					requireRefused(t, f.submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 					if taskAttemptIn(t, f.workflow(t), attempt).Report != nil {
 						t.Fatal("a later attributed row gave an unidentified submission a receipt")
@@ -275,7 +282,8 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
 					Repo: repository, Number: number, PullRepositoryID: id, PullRequestID: testPullID(id, number),
 					HeadSHA: taskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "merged",
-					IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true, URL: url,
+					VerifiedHeadRepository: repository,
+					IssueKey:               &f.issue.Key, AttributionSource: "title", AttributionComplete: true, URL: url,
 					MergedAt: &now, EventAt: &now, CheckedAt: &now, MergeCommitSHA: strings.Repeat("c", 40),
 				}); err != nil {
 					t.Fatal(err)
@@ -415,18 +423,36 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				attempt := f.take(t, "source", f.team)
 				worker := f.worker(t, "session-0123456789abcdef")
 				binding := f.confirm(t, attempt, f.team, worker)
-				record := func(name string, row observation) {
+				record := func(name string, row observation, legacySpelling bool) {
 					t.Helper()
-					// Storage can retain observations under both names and legacy case spellings.
-					seedExec(t, f.database, "record an attributed pull observation", `insert into pull_request_heads
-						(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_rule,
-						 attribution_complete, event_at, checked_at, merge_commit_sha, merged_at, pull_repository_id, pull_request_id)
-						values ($1, $2, $3, 'legion/work', 'main', $4, $5, 'title', $6, true, $7, now(), $8, $9, $10, $11)`,
-						name, number, row.head, row.state, f.issue.Key, delivery.AttributionRuleVersion,
-						row.eventAt, row.merge, row.mergedAt, row.repositoryID, row.pullID)
+					checkedAt := time.Now().UTC()
+					if legacySpelling {
+						seedExec(t, f.database, "restore a separately stored repository spelling", `insert into pull_request_heads
+							(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_rule,
+							 attribution_complete, event_at, checked_at, merge_commit_sha, merged_at, pull_repository_id, pull_request_id,
+							 verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+							values ($1, $2, $3, 'legion/work', 'main', $4, $5, 'title', $6, true, $7, $8, $9, $10, $11, $12, $1, $3, $7)`,
+							name, number, row.head, row.state, f.issue.Key, delivery.AttributionRuleVersion,
+							row.eventAt, checkedAt, row.merge, row.mergedAt, row.repositoryID, row.pullID)
+					} else if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+						Repo: name, Number: number, HeadSHA: row.head, HeadRef: "legion/work", BaseRef: "main", State: row.state,
+						IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true,
+						EventAt: row.eventAt, CheckedAt: &checkedAt, MergeCommitSHA: row.merge, MergedAt: row.mergedAt,
+						PullRepositoryID: row.repositoryID, PullRequestID: row.pullID, VerifiedHeadRepository: name,
+					}); err != nil {
+						t.Fatalf("record the pull observation for %s#%d: %v", name, number, err)
+					}
+					if row.eventAt == nil && row.state == "merged" {
+						seedExec(t, f.database, "restore the undated observation's recorded GitHub head repository", `
+							insert into pull_request_window_facts (repo, number, head_sha, cross_repository)
+							values ($1, $2, $3, false)
+							on conflict (repo, number) do update set cross_repository = excluded.cross_repository
+							where pull_request_window_facts.head_sha = excluded.head_sha and pull_request_window_facts.event_at is null`,
+							strings.ToLower(name), number, row.head)
+					}
 				}
 				if input.attributedFirst {
-					record(repo, observation{state: "open", head: taskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID})
+					record(repo, observation{state: "open", head: taskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID}, false)
 				}
 				receipt := f.reportFor(t, attempt, binding, worker, report.Facts{
 					Summary: "Finished the source task", Commit: taskWorkflowHead, Body: "{}",
@@ -455,11 +481,16 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					names[0], names[1] = names[1], names[0]
 				}
 				for i, row := range tc.rows {
-					record(names[i], row)
+					record(names[i], row, tc.sameName)
 				}
 				workflow := f.workflow(t)
 				if len(workflow.PullRequests) != 2 {
 					t.Fatalf("workflow sees %d attributed observations, want 2", len(workflow.PullRequests))
+				}
+				for _, pull := range workflow.PullRequests {
+					if pull.Protected != (pull.State == "merged") {
+						t.Fatalf("pull %s in state %s has protected=%t before observation agreement is judged", pull.Repository, pull.State, pull.Protected)
+					}
 				}
 				// Case spellings can sort differently under different database collations.
 				var firstName string
@@ -661,6 +692,9 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, settlementRepo, settlementPull, renamedRepo)
 				seedExec(t, f.database, "record the renamed repository's protected default branch", `insert into merge_window_repositories
 					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, renamedRepo)
+				verifyFixturePullRepository(t, f.database, renamedRepo, settlementPull)
+			} else {
+				verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 			}
 			facts := report.Facts{Summary: "Finished the source task", Commit: taskWorkflowHead, Body: "{}"}
 			if tc.legacyNamed {

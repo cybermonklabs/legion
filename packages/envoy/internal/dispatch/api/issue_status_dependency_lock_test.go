@@ -8,12 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // holdDeploymentDependencyLock begins a transaction of the test's own that holds the deployment's
@@ -244,5 +247,92 @@ func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.
 	wantStatus(t, "the reopen after the admission", awaitResponse(t, reopened), http.StatusOK)
 	if got := readTestIssue(t, rig.handler, blocker).Status; got != "in_progress" {
 		t.Fatalf("the reopen left %s in %s, want in_progress", blocker, got)
+	}
+}
+
+func TestAnOpenPullRequestOfAMetBlockerStoredDuringACheckedAdmissionWaitsForTheAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		control bool
+	}{
+		{name: "unlocked head write control", control: true},
+		{name: "delivery head write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, worker := newDeliveryRig(t)
+			blocker := rig.issue.Key
+			rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			reportTaskPull(t, rig, "work", uuid.NewString(), worker, 40)
+			storeDeliveryHead(t, rig, blocker, 40, "main", "merged")
+			seedExec(t, rig.database, "leave the delivered blocker open", `update issues set status = 'in_progress' where key = $1`, blocker)
+			requireDeliveryCounts(t, rig.database, "with the planned merge protected", blocker, 1, 1, 0)
+			waiter := newDeliveryWaiter(t, rig, blocker)
+			requireListedEligibility(t, rig.handler, "before another pull request opens", waiter, true, []string{})
+			sequence := readIssueSequence(t, rig.database, waiter)
+			admitter, admitterPID := oneConnectionHandler(t, rig.served.deps)
+			writer, writerPID := oneConnectionStoreOn(t, rig.database.Pool.Config())
+			head := withTestPullIDs(delivery.PullRequestHead{
+				Repo: protectedDeliveryRepo, Number: 41, HeadSHA: deliveryHeadSHA(41), HeadRef: "legion/more",
+				BaseRef: "main", State: "open", IssueKey: &blocker, AttributionSource: "title", AttributionComplete: true,
+			})
+			stored := make(chan error, 1)
+			var read, sent, early bool
+			var writeErr error
+			hook := func(query pgx.TraceQueryStartData) {
+				switch {
+				case sent:
+				case !read:
+					read = strings.Contains(query.SQL, "select issue_unmet_blockers(") && len(query.Args) == 1 && query.Args[0] == waiter
+				default:
+					sent = true
+					go func() {
+						if tc.control {
+							_, err := writer.Pool.Exec(t.Context(), `
+								insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
+									issue_key, attribution_source, attribution_complete, pull_repository_id, pull_request_id)
+								values ($1, $2, $3, $4, $5, $6, $7, $8, true, $9, $10)`,
+								head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
+								head.IssueKey, head.AttributionSource, head.PullRepositoryID, head.PullRequestID)
+							stored <- err
+							return
+						}
+						stored <- delivery.UpsertPullRequestHead(t.Context(), writer.Pool, nil, head)
+					}()
+					writeErr, early = storetest.WaitForQueuedBehindBackend(t, rig.database, admitterPID, writerPID, stored)
+					if !early {
+						var waitsForDependency bool
+						if err := rig.database.Pool.QueryRow(t.Context(), `
+							select exists (
+								select from pg_locks where pid = $1 and not granted and locktype = 'advisory'
+								  and mode = 'ShareLock' and objsubid = 2 and objid = 0
+								  and classid = hashtext('dispatch-delivery-evidence-deployment')::oid
+								  and $2 = any(pg_blocking_pids(pid))
+							)`, writerPID, admitterPID).Scan(&waitsForDependency); err != nil || !waitsForDependency {
+							t.Fatalf("writer backend %d waits for admission backend %d on the shared dependency lock: %t (%v)",
+								writerPID, admitterPID, waitsForDependency, err)
+						}
+					}
+				}
+			}
+			request := checkedAdmissionRequest(t, rig, waiter, sequence)
+			admitted := httptest.NewRecorder()
+			admitter.ServeHTTP(admitted, request.WithContext(context.WithValue(request.Context(), statementCounterHookKey{}, hook)))
+			if !sent {
+				t.Fatalf("admission answered %d %s before the write was sent; read blockers: %t",
+					admitted.Code, admitted.Body.String(), read)
+			}
+			if early != tc.control {
+				t.Fatalf("write committed before admission: %t (error %v), want %t", early, writeErr, tc.control)
+			}
+			requireAdmitted(t, "the admission that read the open blocker as delivered", admitted, sequence)
+			if !early {
+				writeErr = testwait.Receive(t, "the head write after admission committed", stored)
+			}
+			if writeErr != nil {
+				t.Fatalf("write the open pull request of %s: %v", blocker, writeErr)
+			}
+			requireDeliveryCounts(t, rig.database, "after the open, unbound pull request was stored", blocker, 1, 1, 1)
+			requireListedEligibility(t, rig.handler, "after the new pull request holds the wait", waiter, false, []string{blocker})
+		})
 	}
 }

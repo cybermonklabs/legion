@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -57,11 +58,23 @@ func taskBlock(id, steps string) dispatch.DocumentBlock {
 func planHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, adjust...)
-	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
-	statuses.documents = map[string]string{planDoc: "LEGION-208", childDoc: "LEGION-209"}
+	seedPlanIssue(t, h, statuses, "LEGION-208")
+	return h, facts, statuses
+}
+
+func seedPlanIssue(t *testing.T, h *harness, statuses *statusRecorder, issue string) {
+	t.Helper()
+	seedIssueAt(t, h, issue, phase.Admitted)
+	statuses.documents = map[string]string{planDoc: issue, childDoc: "LEGION-209"}
 	statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}, childDoc: {State: "none", LatestVersion: 3}}
 	statuses.plans = map[string]dispatch.DocumentVersion{}
-	return h, facts, statuses
+}
+
+func planIssue(t *testing.T, h *harness, issue string) (*factRecorder, *statusRecorder) {
+	t.Helper()
+	statuses := &statusRecorder{issues: map[string]dispatch.Issue{issue: {Key: issue, LastSeq: 7}}}
+	seedPlanIssue(t, h, statuses, issue)
+	return &factRecorder{}, statuses
 }
 
 func (r *statusRecorder) givePlan(artifactID string, version int, blocks ...dispatch.DocumentBlock) {
@@ -587,7 +600,8 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting, Model: "deployed-model"}
-	for _, tc := range []struct {
+	h := newHarness(t)
+	for i, tc := range []struct {
 		name                string
 		deployment          plan.Deployment
 		definition          []dispatch.DocumentBlock
@@ -598,15 +612,24 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 		{"unresolved role", plan.Deployment{}, nil, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts, d := authoredPlanHarness(t, func(o *Options) { o.Deployment = tc.deployment })
-			grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+			issue := fmt.Sprintf("LEGION-%d", 300+i)
+			facts, statuses := planIssue(t, h, issue)
+			statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 9, Slug: "plan-md"}
+			d := &authoredPlanDispatch{statusRecorder: statuses, snapshots: make(map[string]*dispatch.WorkflowPlan)}
+			d.TaskPlanClient = dispatch.New("http://dispatch.test", DaemonAPIVersion(), d)
+			h.handler = NewServer("127.0.0.1", 8437, Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
+				OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(),
+				Record: record.NewStore(), Handlers: []intake.Handler{facts}, Dispatch: d, Deployment: tc.deployment,
+			}).Handler
+			grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
 			d.giveAuthoredPlan(planDoc, 1, append(tc.definition, authoredPlanBlock("a", "checker"))...)
-			requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "a")
-			selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+			requireRegisteredPlan(t, registerPlan(h, grant, issue, planDoc, 1), 1, "a")
+			selected := requireSelectedVersion(t, d, issue, planDoc, 1)
 			if len(selected.Tasks) != 1 || selected.Tasks[0].Role != "checker" || selected.Tasks[0].Type != tc.wantType || selected.Tasks[0].Model != tc.wantModel {
 				t.Fatalf("selected tasks = %+v, want checker of type %q and model %q", selected.Tasks, tc.wantType, tc.wantModel)
 			}
-			assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
+			assertNoPositionalRegistration(t, h, facts, issue)
 		})
 	}
 }

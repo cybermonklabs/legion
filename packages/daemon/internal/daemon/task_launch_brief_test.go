@@ -94,7 +94,7 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 			{"id":"review-older","task":"audit","task_key":"LEGION-209/plan-md#audit@1","definition":{"role":"reviewer"},
 			 "report":{"id":"older-receipt","run":"review-older","commit":"2222222222222222222222222222222222222222","summary":"This is the older review."}},
 			{"id":"review-work-new","task":"work","task_key":"default/work",
-			 "report":{"id":"new-work-receipt","run":"review-work-new","commit":"4444444444444444444444444444444444444444","summary":"Implementation ready for another review."}},
+			 "report":{"id":"new-work-receipt","run":"review-work-new","launch":2,"commit":"4444444444444444444444444444444444444444","summary":"Implementation ready for another review."}},
 			{"id":"review-other","task":"other","task_key":"default/other","definition":{"role":"reviewer"},
 			 "report":{"id":"other-receipt","run":"review-other","commit":"3333333333333333333333333333333333333333","summary":"This is a different task's review."}}
 		]
@@ -104,6 +104,7 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 		got := deliverTaskBriefForTest(t, input, claim.RoleReviewer)
 		briefParagraphWith(t, got, reference, "1111111111111111111111111111111111111111")
 		briefParagraphWith(t, got, "acme/widgets", "4444444444444444444444444444444444444444")
+		briefParagraphWith(t, got, "Input report new-work-receipt (attempt review-work-new, launch 2).", "4444444444444444444444444444444444444444")
 		for _, want := range []string{
 			"Review the bound revision.", "docs/review.md", "Explain what the diff breaks.",
 			"Review requested an edge case.",
@@ -123,6 +124,7 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 		first = strings.Replace(first, `"block_id":"LEGION-209/plan-md#audit@1","role":"tester"`,
 			`"block_id":"LEGION-209/plan-md#audit@2","role":"reviewer"`, 1)
 		got := deliverTaskBriefForTest(t, first, claim.RoleReviewer)
+		briefParagraphWith(t, got, "Input report new-work-receipt (attempt review-work-new, launch 2).", "4444444444444444444444444444444444444444")
 		if strings.Contains(got, "review-previous") || strings.Contains(got, "1111111111111111111111111111111111111111") {
 			t.Errorf("the first review received another attempt's report:\n%s", got)
 		}

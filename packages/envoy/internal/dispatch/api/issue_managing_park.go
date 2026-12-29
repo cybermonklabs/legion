@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -19,15 +21,30 @@ const (
 func requireManagingParentPark(ctx context.Context, q queryer, step issueWriteStep, session string, managingIssues []string) error {
 	var role, parent, status, actorKind, actorID string
 	var proven, moved, reparented, sameScope bool
-	err := q.QueryRow(ctx, `select coalesce(payload->>'status_role', ''), coalesce(payload->>'parent', ''),
-		coalesce(payload->>'status', ''), coalesce(actor->>'kind', ''), coalesce(actor->>'id', ''),
-		coalesce(actor->'proven' = 'true'::jsonb, false), coalesce(payload->'changed' ? 'status', false),
-		coalesce(payload->'changed' ? 'parent', false), coalesce(payload->'ancestors' ?| $2::text[], false)
-		from events
-		where issue_key = $1 and type in ('issue.created', 'issue.updated', 'issue.closed')
-		and (type <> 'issue.updated' or payload->'changed' ?| array['status', 'parent']
-			or (payload->>'status' = 'backlog' and payload->'status_rights' is distinct from 'false'::jsonb))
-		order by seq desc limit 1`, step.key, managingIssues).
+	err := q.QueryRow(ctx, `with park as (
+		select seq, actor, payload, type = '`+contracts.DispatchIssueStopped+`' as notice
+		from events event where issue_key = $1 and (
+			(type in ('issue.created', 'issue.updated', 'issue.closed') and
+				(type <> 'issue.updated' or payload->'changed' ?| array['status', 'parent']
+					or (payload->>'status' = 'backlog' and payload->'status_rights' is distinct from 'false'::jsonb)))
+			or `+legion.ManagingParentParkNoticeSQL+`
+		) order by seq desc limit 1
+	)
+	select case when park.notice then '`+managingParentParkRole+`' else coalesce(park.payload->>'status_role', '') end,
+		coalesce(child.payload->>'parent', ''), coalesce(child.payload->>'status', ''),
+		coalesce(park.actor->>'kind', ''), coalesce(park.actor->>'id', ''),
+		coalesce(park.actor->'proven' = 'true'::jsonb, false),
+		park.notice or coalesce(park.payload->'changed' ? 'status', false),
+		coalesce(park.payload->'changed' ? 'parent', false),
+		coalesce(child.payload->'ancestors' ?| $2::text[], false)
+	from park cross join lateral (
+		select case when park.notice then (
+			select prior.payload from events prior
+			where prior.issue_key = $1 and prior.seq < park.seq
+				and prior.type in ('issue.created', 'issue.updated', 'issue.closed')
+			order by prior.seq desc limit 1
+		) else park.payload end as payload
+	) child`, step.key, managingIssues).
 		Scan(&role, &parent, &status, &actorKind, &actorID, &proven, &moved, &reparented, &sameScope)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("read the last park or stop of %s: %w", step.key, err)
@@ -59,7 +76,7 @@ func requireManagingParentPark(ctx context.Context, q queryer, step issueWriteSt
 }
 
 func childResumeRefusal(step issueWriteStep, reason string) error {
-	return statusWriteRefusal(fmt.Sprintf("%s stays in %s. %s A person or the project's controller can resume a paused child.",
+	return statusWriteRefusal(fmt.Sprintf("%s stays in %s. %s Only a person or the project's controller can resume a paused child.",
 		step.key, step.statusBefore, reason))
 }
 

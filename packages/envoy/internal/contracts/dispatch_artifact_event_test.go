@@ -29,7 +29,7 @@ func TestDispatchArtifactEventsProjectVersionAuthors(t *testing.T) {
 				if err := json.Unmarshal([]byte(example.payload), &fields); err != nil {
 					t.Fatal(err)
 				}
-				projected, err := projection.Apply(fields, "PUBLIC", func(project string) bool {
+				projected, err := projection.Apply(json.RawMessage(example.payload), fields, "PUBLIC", func(project string) bool {
 					return seesPrivate && project == "PRIVATE"
 				}, func() bool { return seesPrivate })
 				if err != nil {

@@ -250,6 +250,16 @@ func (h *harness) completeRaw(grant, members string) *httptest.ResponseRecorder 
 	return h.request(http.MethodPost, "/legion/v1/handoff/complete", fmt.Sprintf(`{"grantId":%s,"verdict":""%s}`, encoded, members), nil)
 }
 
+func TestHandoffCompleteRejectsReadyAsAnUnknownField(t *testing.T) {
+	t.Parallel()
+	server := NewServer("127.0.0.1", 0, Options{})
+	request := httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete",
+		strings.NewReader(`{"summary":"complete","ready":false}`))
+	reply := httptest.NewRecorder()
+	server.Handler.ServeHTTP(reply, request)
+	wantRefusal(t, reply, http.StatusBadRequest, `invalid request body: json: unknown field "ready"`)
+}
+
 func refused(t *testing.T, recorder *httptest.ResponseRecorder, status int, code string) string {
 	t.Helper()
 	if recorder.Code != status {
@@ -590,42 +600,6 @@ func seedImportedHandoffClaim(t *testing.T, h *harness, worker liveClaim, role c
 		t.Fatalf("retain the imported %s: %v", role, err)
 	}
 	return generation
-}
-
-func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Merging)
-	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
-
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
-		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": true, "commit": headSHA,
-	}, nil), http.StatusBadRequest, "READY_RETIRED")
-	if message != readyRetired {
-		t.Fatalf("the refusal is %q, want %q", message, readyRetired)
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refused READY = %#v, want none", got)
-	}
-}
-
-func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Merging)
-	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
-
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
-		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": "true", "commit": headSHA,
-	}, nil), http.StatusBadRequest, "")
-	for _, want := range []string{"invalid request body", "HandoffCompleteRequest.ready", "of type bool"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal is %q, want it to say %q", message, want)
-		}
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refused ready of a string = %#v, want none", got)
-	}
 }
 
 func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) {

@@ -165,7 +165,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 	confirm := func(attempt string, worker tourCaller, pull int, head string) string {
 		t.Helper()
 		binding := uuid.NewString()
-		wantStatus(t, "confirm at the task's pull request", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+		wantStatus(t, "confirm at the task's pull request", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 			"team_run": f.team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
 			"repository": settlementRepo, "pull_request": pull, "revision": head, "readiness_revision": f.launchRevision(t, attempt),
 		}), http.StatusOK)
@@ -444,7 +444,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	reviewer := f.worker(t, "session-review-only-delivery")
 	reviewBinding := uuid.NewString()
 	reviewPlacement := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the reviewer on the second pull request",
-		f.call(t, http.MethodPut, "/runs/"+review+"/launches/1", f.daemon, map[string]any{
+		f.call(t, http.MethodPut, "/runs/"+review+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 			"team_run": f.team, "session": reviewer.Token, "binding_id": reviewBinding,
 			"repository": settlementRepo, "pull_request": second.number, "revision": second.head,
 			"readiness_revision": f.launchRevision(t, review),
@@ -498,7 +498,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		worker := f.worker(t, "session-production-follow")
 		binding := uuid.NewString()
 		wantStatus(t, "confirm the dependent on its protected input without a pull assignment",
-			f.call(t, http.MethodPut, "/runs/"+follow+"/launches/1", f.daemon, map[string]any{
+			f.call(t, http.MethodPut, "/runs/"+follow+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 				"team_run": f.team, "session": worker.Token, "binding_id": binding, "repository": settlementRepo,
 				"revision": followMerge, "readiness_revision": f.launchRevision(t, follow),
 			}), http.StatusOK)
@@ -549,7 +549,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		"team_run": f.team, "session": worker.Token, "binding_id": binding,
 		"repository": settlementRepo, "pull_request": first.number, "readiness_revision": f.launchRevision(t, attempt),
 	}
-	path := "/runs/" + attempt + "/launches/1"
+	path := "/runs/" + attempt + "/launches/1" + durableReportBind
 	wantStatus(t, "refuse production confirmation on the unmerged head",
 		f.call(t, http.MethodPut, path, f.daemon, withFields(input, map[string]any{"revision": first.head})), http.StatusConflict)
 	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm on the actual merge",
@@ -647,7 +647,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	secondWorker := f.worker(t, "session-production-second")
 	secondBinding := uuid.NewString()
 	wantStatus(t, "confirm the second production check at its exact merge",
-		f.call(t, http.MethodPut, "/runs/"+secondCheck+"/launches/1", f.daemon, map[string]any{
+		f.call(t, http.MethodPut, "/runs/"+secondCheck+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 			"team_run": f.team, "session": secondWorker.Token, "binding_id": secondBinding,
 			"repository": settlementRepo, "pull_request": second.number, "revision": second.landed,
 			"readiness_revision": f.launchRevision(t, secondCheck),
@@ -957,7 +957,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	confirm := func(attempt string, worker tourCaller, head string) {
 		t.Helper()
 		binding := uuid.NewString()
-		wantStatus(t, "confirm the exact current pull head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+		wantStatus(t, "confirm the exact current pull head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 			"team_run": f.team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
 			"repository": repo, "pull_request": settlementPull, "revision": head, "readiness_revision": f.launchRevision(t, attempt),
 		}), http.StatusOK)
@@ -980,7 +980,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	accept := f.take(t, "accept", f.team)
 	binding := uuid.NewString()
 	wantStatus(t, "confirm the acceptance on the shared revision without a pull assignment", f.call(t, http.MethodPut,
-		"/runs/"+accept+"/launches/1", f.daemon, map[string]any{
+		"/runs/"+accept+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 			"team_run": f.team, "session": owner.Token, "binding_id": binding, "agent_key": owner.Token,
 			"repository": repo, "revision": checked, "readiness_revision": f.launchRevision(t, accept),
 		}), http.StatusOK)
@@ -1035,11 +1035,17 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	}
 	merger := slots[index]
 	attempt := takeGeneratedRolesTask(t, f, merger)
-	h.Exec(`update merge_window_repositories set default_branch = 'trunk' where repo = $1`, repo)
+	recordDefaultBranch := func(branch string) {
+		t.Helper()
+		if changed := h.Exec(`update merge_window_repositories set default_branch = $2, read_at = clock_timestamp() where repo = $1`, repo, branch); changed.RowsAffected() != 1 {
+			t.Fatalf("record %s as the default branch of %s: changed %d rows", branch, repo, changed.RowsAffected())
+		}
+	}
+	recordDefaultBranch("trunk")
 	if after := f.workflow(t); taskSlotIn(t, after, merger.ID).LaunchReady {
 		t.Fatal("the merger kept its proof after the default branch changed at the same revision")
 	}
-	h.Exec(`update merge_window_repositories set default_branch = 'main' where repo = $1`, repo)
+	recordDefaultBranch("main")
 	if after := f.workflow(t); !taskSlotIn(t, after, merger.ID).LaunchReady {
 		t.Fatal("the merger did not regain its proof on the original default branch and revision")
 	}

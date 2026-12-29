@@ -146,7 +146,7 @@ func TestHostReviewUsesItsConfirmedComparisonWithoutInterveningHistory(t *testin
 	}
 	runner.Run(f.working.Clone, git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qam", "Finish review")
 	head := runner.Run(f.working.Clone, git, "rev-parse", "HEAD")
-	want := runner.Out(f.working.Clone, git, "diff", "--no-renames", f.ancestor, head)
+	want := runner.Out(f.working.Clone, git, "diff", "--full-index", "--no-renames", f.ancestor, head)
 	if !strings.Contains(want, "\n-ancestor\n+head\n+finished\n") {
 		t.Fatalf("control: expected a full patch from the actual merge base, got %s", want)
 	}

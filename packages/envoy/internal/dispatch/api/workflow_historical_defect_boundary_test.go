@@ -158,7 +158,7 @@ func TestHistoricalGeneratedProductionFailureUsesItsProtectedMerge(t *testing.T)
 	tester := f.worker(t, "session-historical-production-tester")
 	binding := uuid.NewString()
 	path := "/runs/" + check + "/launches/1"
-	wantStatus(t, "confirm the production launch on the recorded merge", f.call(t, http.MethodPut, path, f.daemon, report.Binding{
+	wantStatus(t, "confirm the production launch on the recorded merge", f.call(t, http.MethodPut, path+durableReportBind, f.daemon, report.Binding{
 		TeamRun: f.team, Session: tester.Token, AgentKey: tester.Token, BindingID: binding,
 		Repository: settlementRepo, PullRequest: settlementPull, Revision: mergeCommit, ReadinessRevision: f.launchRevision(t, check),
 	}), http.StatusOK)

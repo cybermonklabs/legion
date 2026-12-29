@@ -33,7 +33,7 @@ body: |-
   open. The sign-off and the children-first holds count a child in `icebox` closed, as before.
   Daemon API contract entry `20261227223255` (`stopped-issue-refusals`) records `ROOT_STOPPED` and
   `CHILD_STOPPED`.
-  The way back of `20261225183748_issue_stopped_by` refuses, and changes nothing, while a stop holds
+  The way back of `20261228153509_issue_stopped_by` refuses, and changes nothing, while a stop holds
   an issue that Dispatch shows open, while the release before could still launch a stopped claim
   from a start before its stop, or while an outbox row carries `approvalSeq`, which the release
   before cannot read. Each refusal names what it found and ends in the course of the work, with no

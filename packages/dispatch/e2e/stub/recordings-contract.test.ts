@@ -429,9 +429,8 @@ function holdsContent(tree: unknown): boolean {
 const treesAsked = { name: "dispatch-trees", value: "1" };
 
 function asksForTrees({ request }: HarEntry): boolean {
-  return request.headers.some(
-    ({ name, value }) => name.toLowerCase() === treesAsked.name && value === treesAsked.value
-  );
+  const first = request.headers.find(({ name }) => name.toLowerCase() === treesAsked.name);
+  return first?.value === treesAsked.value;
 }
 
 function mayAskForNoTrees({ request }: HarEntry): boolean {
@@ -439,11 +438,8 @@ function mayAskForNoTrees({ request }: HarEntry): boolean {
   if (request.method !== "GET") return false;
   const read = /^\/api\/v1\/issues\/[^/]+\/(coverage|results)$/.exec(pathname)?.[1];
   if (read === "coverage") return true;
-  return (
-    read === "results" &&
-    searchParams.get("results") === "standing" &&
-    searchParams.get("comparisons") === "none"
-  );
+  searchParams.sort();
+  return read === "results" && searchParams.toString() === "comparisons=none&results=standing";
 }
 
 function treeFields(node: unknown): string[] {
@@ -976,10 +972,19 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
         "a read that asks for no display trees is answered with some"
       );
     }
+    const firstSaysNo = [
+      { name: "Dispatch-Trees", value: "0" },
+      { name: "dispatch-trees", value: "1" },
+    ];
+    expect(checkTreeAnswer(directories(), standing, plain, treeChecks, firstSaysNo)).toBe(0);
+    expect(() =>
+      checkTreeAnswer(directories(), standing, plain, treeChecks, [...firstSaysNo].reverse())
+    ).toThrow("a stored text is answered without a display tree");
     for (const [query, headers] of [
       ["results=standing&comparisons=none", [treesAsked]],
       ["results=standing", []],
       ["comparisons=none", []],
+      ["results=standing&comparisons=none&at=0123456789abcdef0123456789abcdef01234567", []],
     ] as const) {
       const path = `/api/v1/issues/CORE-1/results?${query}`;
       expect(() => checkTreeAnswer(directories(), path, plain, treeChecks, [...headers])).toThrow(

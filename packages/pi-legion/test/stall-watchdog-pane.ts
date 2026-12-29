@@ -92,6 +92,7 @@ export interface PaneOptions {
   readonly stepMs?: number;
   readonly config?: readonly string[];
   readonly extensionSource?: string;
+  readonly publishResponse?: (body: Readonly<Record<string, unknown>>) => Response | undefined;
 }
 
 export interface StallPane {
@@ -170,6 +171,8 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
     if (url.pathname === "/v1/messages/publish") {
+      const response = options.publishResponse?.(body);
+      if (response !== undefined) return response;
       const key = String(body.idempotency_key ?? "");
       return Response.json({
         event_id: `evt-${key}`,

@@ -62,12 +62,12 @@ func newRulesRig(t *testing.T) *rulesRig {
 		github: fake, client: newRulesClient(t, fake), envoy: registry(t, ""), now: time.Now().UTC().Truncate(time.Second)}
 }
 
-func newRulesClient(t *testing.T, fake *rulesGitHub) *githubapp.Client {
+func newRulesClient(t *testing.T, fake *rulesGitHub, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
 	key, err := fixtureKey()
 	must(t, err)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: key}, server.URL, githubapp.WithHTTPClient(server.Client()))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: key}, server.URL, append(options, githubapp.WithHTTPClient(server.Client()))...)
 	must(t, err)
 	return client
 }
@@ -342,6 +342,7 @@ type rulesGitHub struct {
 	noWriteGrant       bool
 	noInstallation     bool
 	beforePullRead     func(int) error
+	beforeRequest      func(method, path, body string)
 	commentRefusal     int
 	patchRefusal       int
 	loseCommentAnswer  bool
@@ -420,6 +421,9 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("read fixture request: %v", err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	if f.beforeRequest != nil {
+		f.beforeRequest(r.Method, r.URL.Path, string(body))
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

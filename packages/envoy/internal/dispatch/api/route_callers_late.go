@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -76,8 +77,8 @@ func provesResultsToken(credential *model.Credential) bool {
 
 func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
-	follower, issue := rule.Kind == callerFollower, rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "key")
-	document := rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id")
+	follower, issue := rule.Kind == callerFollower, rule.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "key")
+	document := rule.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "id")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -144,9 +145,7 @@ func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) ht
 	}
 }
 
-// gateIssueCloser admits to the verified close a person, or the proven Legion daemon of the
-// project the issue's key names. closeIssue checks the same of the project the issue is stored in,
-// and judges a person's request itself, so a person passes here before the request's actor is read.
+// gateIssueCloser applies the verified caller rule or the reasoned cancellation's stored authority.
 func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -154,11 +153,8 @@ func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.Han
 		if !ok {
 			return
 		}
-		if caller.Credential.IsPerson() {
-			next(w, r)
-			return
-		}
-		if !credentialProvesSession(caller) {
+		person := caller.Credential.IsPerson()
+		if !person && !credentialProvesSession(caller) {
 			s.refuseCaller(w, r, rule)
 			return
 		}
@@ -167,11 +163,22 @@ func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.Han
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))) {
+		key := r.PathValue(keyPath)
+		project := legionProjectOf(key)
+		input := v2Body[issueCloseInput](r)
+		if !person && !writer.provesProjectDaemon(project) &&
+			(input.Reason == nil || !provesManagingCloseSession(writer, project)) {
 			s.refuseCaller(w, r, rule)
 			return
 		}
-		next(w, r)
+		admission := admittedIssueClose{writer: writer}
+		if input.Reason != nil {
+			admission.request = s.prepareIssueClose(w, r, key, input, writer)
+			if admission.request == nil {
+				return
+			}
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), admittedIssueCloseKey{}, admission)))
 	}
 }
 
@@ -237,6 +244,33 @@ func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.Handl
 	}
 }
 
+func (s *server) gateResultSupersession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	id := route.Caller.Kind.facts().path
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok || !s.requireResultV2(w, r, r.PathValue(id)) {
+			return
+		}
+		if !human && (!credentialProvesSession(caller) || !caller.Proven) {
+			echoSupersessionRefusalKey(w, r)
+			s.refuseCaller(w, r, route.Caller)
+			return
+		}
+		if !human && v2Body[checkResultSupersessionInput](r).AttestLegacyBranches {
+			echoSupersessionRefusalKey(w, r)
+			writeError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
+	if key, present, err := requestKeyHeader(r); present && err == nil {
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+	}
+}
+
 // executesOutsideTask reports whether a caller that is not the path issue's own daemon is
 // the proven daemon of the project that executes the task work the request names. A team of
 // another project takes a task by naming a team issue of its own project, then confirms,
@@ -283,7 +317,7 @@ func (s *server) executesOutsideTask(r *http.Request, route apiRoute, writer iss
 }
 
 func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := patternWildcards(route.Pattern)
+	wildcards := PatternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -363,7 +397,7 @@ func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, limit routeBo
 		return nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	if _, err := readJSONBody(r, &body, limit.Bytes, limit.TooLarge); err != nil {
+	if _, err := readJSONBody(r, &body, limit.Bytes, bodyLimitRefusal(limit)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}

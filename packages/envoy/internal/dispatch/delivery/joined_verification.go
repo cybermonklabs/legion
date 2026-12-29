@@ -1,7 +1,9 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -83,17 +85,31 @@ func JoinedVerificationVersions(ctx context.Context, tx pgx.Tx, issue, artifact 
 			select seq from changes
 			where seq < $4 and seq < coalesce((select min(seq) from changes where created_at >= $5), $4)
 		)
-		select coalesce(approved.version, 0) from cuts
+		select coalesce(approved.version, 0), min(cuts.seq) from cuts
 		join issues i on i.key = $2
-		left join lateral (
-			select seq, parent from parents where seq <= cuts.seq order by seq desc limit 1
-		) held on true
+		left join parents held on held.seq = (select max(seq) from parents where seq <= cuts.seq)
 		left join lateral (`+docs.StandingDesignVersionAtSQL("$1", "cuts.seq", "(case when held.seq is null then i.parent_key else held.parent end)")+`) approved on true
-		group by coalesce(approved.version, 0)
-		order by min(cuts.seq)`,
+		group by coalesce(approved.version, 0)`,
 		artifact, issue, from, final, mergeUpper)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[int])
+	type firstCut struct {
+		version int
+		seq     int64
+	}
+	selected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (firstCut, error) {
+		var cut firstCut
+		err := row.Scan(&cut.version, &cut.seq)
+		return cut, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(selected, func(a, b firstCut) int { return cmp.Compare(a.seq, b.seq) })
+	versions := make([]int, len(selected))
+	for i, cut := range selected {
+		versions[i] = cut.version
+	}
+	return versions, nil
 }

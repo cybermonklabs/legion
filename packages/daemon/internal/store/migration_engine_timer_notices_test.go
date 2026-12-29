@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const engineTimerNoticesDroppedVersion = 20261228080302
+const engineTimerNoticesDroppedVersion = 20261228153526
 
 func TestMigrationDropsTheLookAndRetroBoundsAndTheirWayBackPutsTheBoundsBack(t *testing.T) {
 	t.Parallel()

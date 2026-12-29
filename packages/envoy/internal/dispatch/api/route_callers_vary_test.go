@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -11,7 +13,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -314,6 +315,16 @@ type callerHandlerCheck struct {
 }
 
 var callerHandlerChecks = []callerHandlerCheck{
+	{code: apicode.RunReportForbidden, check: "the import handlers' check for the issue's proven project daemon",
+		why:     "the route's signed-in rule admits other identities and the import handler checks the writer against the stored issue's project",
+		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/import"},
+		admit:   admitAsIssueDaemon},
+	{code: apicode.RunReportForbidden, check: "the prepared-pull handler's check for the issue's proven project daemon",
+		why:     "the route admits any proven session and only the handler checks that it is the issue's daemon",
+		mounts:  []string{"POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
+		admit:   admitAsIssueDaemon},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},
@@ -409,6 +420,17 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 }
 
+func admitAsIssueDaemon(t *testing.T, v callerVary) callerReply {
+	t.Helper()
+	at := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "daemon" })
+	if at < 0 {
+		t.Fatalf("no issue daemon caller for the admission control of %s", v.mount.name())
+	}
+	v.kind = capturedCallers[at]
+	built := v.fresh(t)
+	return v.send(t, built.send, built.target)
+}
+
 func (mount callerMount) handlerCheck(reply callerReply) (string, callerHandlerCheck, bool) {
 	for at, check := range callerHandlerChecks {
 		if reply.code == mount.codeName(check.code) && slices.Contains(check.mounts, mount.name()) {
@@ -439,15 +461,10 @@ type callerSent struct {
 	unsent string
 }
 
-var callerVaryBuilds struct {
-	once     sync.Once
-	requests map[string]callerRequest
-}
-
 func (v callerVary) fresh(t *testing.T) callerBuilt {
 	t.Helper()
-	callerVaryBuilds.once.Do(func() { callerVaryBuilds.requests = callerRequests(t, callerMounts(t)) })
-	return callerVaryBuilds.requests[v.mount.name()](t, v.w, v.mount)(t)
+	_, requests, _ := sharedCallerParts(t)
+	return requests[v.mount.name()](t, v.w, v.mount)(t)
 }
 
 func (v callerVary) send(t *testing.T, send callerSend, target callerTarget) callerReply {

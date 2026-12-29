@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwstest"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
 func readsIn(dir string) func(args ...string) (string, error) {
@@ -78,6 +81,130 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	}
 	if _, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
 		t.Errorf("the virtual workspace's read found work %v (%v), want none, as the checkout's", work, err)
+	}
+}
+
+func TestVirtualProvisionRestoresAgentMaintenanceOnItsExistingClone(t *testing.T) {
+	t.Parallel()
+	rig := newVirtualRig(t)
+	working := rig.provision()
+	checkLocalMaintenance(t, working.Clone, "gc.auto", "")
+	checkLocalMaintenance(t, working.Clone, "maintenance.auto", "")
+	runSetup(t, working.Clone, "git", "config", "--local", "--unset", "legion.agentMaintenanceMigration")
+	runSetup(t, working.Clone, "git", "config", "--local", "gc.auto", "0")
+	runSetup(t, working.Clone, "git", "config", "--local", "maintenance.auto", "false")
+
+	if again := rig.provision(); again.Clone != working.Clone {
+		t.Fatalf("second provision used %s, want the existing clone %s", again.Clone, working.Clone)
+	}
+	checkLocalMaintenance(t, working.Clone, "gc.auto", "")
+	checkLocalMaintenance(t, working.Clone, "maintenance.auto", "")
+}
+
+func TestVirtualFallbackRestoresAgentMaintenanceOnItsExistingClone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		partial        bool
+		defaultOnly    bool
+		unreadable     bool
+		needsRecord    bool
+		decisionExists bool
+		wantGC         string
+		wantAuto       string
+	}{
+		{name: "complete refspec"},
+		{name: "partial refspec", partial: true},
+		{name: "default-only refspec with retained issue clone", defaultOnly: true},
+		{name: "unreadable record during partial fallback", partial: true, unreadable: true, needsRecord: true},
+		{name: "unreadable record with complete refspec", unreadable: true},
+		{name: "unreadable record after decision", partial: true, unreadable: true, decisionExists: true, wantGC: "0\n", wantAuto: "false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newVirtualRig(t)
+			virtual := rig.provision()
+			if !tc.decisionExists {
+				runSetup(t, virtual.Clone, "git", "config", "--local", "--unset", "legion.agentMaintenanceMigration")
+			}
+			runSetup(t, virtual.Clone, "git", "config", "--local", "gc.auto", "0")
+			runSetup(t, virtual.Clone, "git", "config", "--local", "maintenance.auto", "false")
+			if tc.partial {
+				runSetup(t, virtual.Clone, "git", "config", "--local", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+				runSetup(t, virtual.Clone, "git", "config", "--local", "--add", "remote.origin.fetch", "+refs/heads/legion/WIDGETS-42*:refs/remotes/origin/legion/WIDGETS-42*")
+			}
+			if tc.defaultOnly {
+				stop := stopBeforeIssueFetchRule{Runner: rig.run}
+				err := configureIssueOrigin(t.Context(), stop, virtual.Clone, "https://github.com/acme/widgets", issuePodRefspecs("main", virtual.Bookmark))
+				if !errors.Is(err, errStopBeforeIssueFetchRule) {
+					t.Fatalf("the virtual clone did not stop after writing the default refspec: %v", err)
+				}
+			}
+			rig.mu.Lock()
+			rig.status = vwstest.Status(vwsv1.StatusResult_UNAVAILABLE, "fixture lost its mount service")
+			rig.mu.Unlock()
+			if tc.unreadable {
+				allowRead := makeCreationRecordUnreadable(t, virtual.Dir)
+				if tc.needsRecord {
+					_, err := rig.try()
+					if !errors.Is(err, ErrAgentMaintenanceMigration) || !errors.Is(err, os.ErrPermission) {
+						t.Errorf("fallback with an unreadable creation record = %v, want volume-preserving refusal", err)
+					}
+					allowRead()
+				}
+			}
+
+			checkout := rig.provision()
+			if checkout.Dir == virtual.Dir || checkout.Clone != virtual.Clone {
+				t.Fatalf("fallback returned %+v, want a physical workspace using the retained clone %s", checkout, virtual.Clone)
+			}
+			if target, err := os.Readlink(virtual.Dir); err != nil || target != checkout.Dir {
+				t.Fatalf("virtual fallback link = %q, %v, want %s", target, err, checkout.Dir)
+			}
+			checkLocalMaintenance(t, checkout.Clone, "gc.auto", tc.wantGC)
+			checkLocalMaintenance(t, checkout.Clone, "maintenance.auto", tc.wantAuto)
+		})
+	}
+}
+
+func TestVirtualFallbackUsesItsReadablePriorCreationRecord(t *testing.T) {
+	t.Parallel()
+	rig := newVirtualRig(t)
+	virtual := rig.provision()
+	physical, err := Location(rig.request.StateDir, rig.request.Repo, rig.request.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jj := filepath.Join(physical.Dir, ".jj")
+	if err := os.MkdirAll(jj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jj, "repo"), []byte(filepath.Join(virtual.Clone, ".jj", "repo")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guardWorkspace(physical.Dir, virtual.Clone, true); err != nil {
+		t.Fatalf("control: provide a guarded physical checkout: %v", err)
+	}
+	created, ok, err := Created(virtual.Dir)
+	if err != nil || !ok {
+		t.Fatalf("control: prior virtual checkout creation record = %v, %v, %v", created, ok, err)
+	}
+	if err := RecordCreated(physical.Dir, created); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(makeCreationRecordUnreadable(t, physical.Dir))
+	runSetup(t, virtual.Clone, "git", "config", "--local", "--unset", "legion.agentMaintenanceMigration")
+	runSetup(t, virtual.Clone, "git", "config", "--local", "gc.auto", "0")
+	runSetup(t, virtual.Clone, "git", "config", "--local", "maintenance.auto", "false")
+	runSetup(t, virtual.Clone, "git", "config", "--local", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	runSetup(t, virtual.Clone, "git", "config", "--local", "--add", "remote.origin.fetch", "+refs/heads/legion/WIDGETS-42*:refs/remotes/origin/legion/WIDGETS-42*")
+	if err := clearVirtualPath(t.Context(), rig.run, virtual.Dir, virtual.Clone, physical, true); err != nil {
+		t.Fatalf("virtual fallback with a readable alternate ownership record: %v", err)
+	}
+	checkLocalMaintenance(t, virtual.Clone, "gc.auto", "")
+	checkLocalMaintenance(t, virtual.Clone, "maintenance.auto", "")
+	if _, err := os.Lstat(virtual.Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("guarded prior virtual checkout still present: %v", err)
 	}
 }
 

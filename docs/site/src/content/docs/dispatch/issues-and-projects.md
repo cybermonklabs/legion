@@ -89,7 +89,7 @@ approval request, a claim, and resolving, reopening, editing, accepting or rejec
 already there. Its priority, labels and other fields wait for it too, except its place on the
 Board and its components; a linked GitHub issue or pull request can be taken off it, not added.
 
-Legion, when it works an issue, moves that issue's status itself.
+Dispatch records Legion's workflow and verifies its close.
 
 In a project where Dispatch keeps the parent-status rule, a closed issue has no open issue below
 it, at any depth and in any project. The deployment lists those projects
@@ -102,18 +102,18 @@ it, at any depth and in any project. The deployment lists those projects
 - A person or the child's project controller can request new work by reopening a closed child in or below a listed project.
   The controller's broker credential must prove its registered session; it does not need `controller_p0` for this write.
   Reopening it also moves each closed ancestor in a listed project to In progress.
-  If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
 A child runs in Legion if it or a same-project ancestor carries the `legion` label.
 In a listed project, the managing architect can use the broker credential for its current session to move an unstarted, unpaused child from Triage to Todo.
 Only a person or the project's proven controller can move a Legion root to Backlog there.
+The controller does not need permission to set priority P0 for that move.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog in a listed project.
 
 In a listed project or a project with proven sessions enabled, the managing architect can move its child in In progress, Testing, Needs review or Retro to Backlog.
 A child still waiting in Todo holds no admission, so its managing architect cannot park it; a person or the project's proven controller moves that child.
-The same architect can move it back to Todo when its parent is unchanged and its dependencies are done.
+The same proven session can move the child back to Todo when its parent is unchanged and the child can run.
 Repeating the request does not launch the child again.
 A person or the project's proven controller can stop the child while it is already in Backlog.
 Only a person or the controller can resume a child after that stop or when Dispatch cannot verify the managing architect's earlier park.
@@ -121,7 +121,7 @@ Only a person or the controller can resume a child after that stop or when Dispa
 Removing the `legion` label needs a person or the project's proven controller.
 With proven sessions enabled, that authority also applies to moving Legion work to Triage, Icebox, Backlog or Done, or changing its parent, including through **Unlink them**.
 The managing architect can still park its active child and move work under another issue of its own tree.
-The daemon's status writes still follow the rules for listed projects.
+The current managing parent can request cancellation with a recorded reason when close verification finds unfinished work and no child is open.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 
@@ -580,6 +580,13 @@ time; that Retry is offered for three days, after which a fresh comment is the w
 role. Start the comment with `/btw` or `/aside` followed by a space to choose how a mentioned agent
 receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
+
+A failed delivery says to whom it went, why it failed, when Dispatch first tried it, and after how long and when Dispatch gave up, in your own time zone.
+If Dispatch gave up within a minute, it gives one time.
+If Dispatch never tried to send it, the delivery says so, and when Dispatch gave up.
+A comment's mention, a message to an agent and each recipient of a broadcast all read this way.
+A delivery that Dispatch had recorded as sent or kept before it failed shows its reason alone.
+A failed mention offers no **Retry** once a later attempt was sent.
 
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.

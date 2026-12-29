@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/http/httpproxy"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -188,6 +190,58 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 	}
 	if want := []ProviderKey{{Env: "ANTHROPIC_API_KEY", Secret: "anthropic_api_key"}}; !reflect.DeepEqual(cfg.ProviderKeys, want) {
 		t.Errorf("ProviderKeys = %+v, want %+v: under runtime kubernetes each names a key of the providers Secret", cfg.ProviderKeys, want)
+	}
+}
+
+func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
+	const helper = "registry.example.com/workdisk@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const microVM = "    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n"
+	const work = "        block_work: {image: " + helper
+	const issue = ", issues: [LEGSMOKE-9]"
+	const gitCache = ", git_cache: 'https://git-cache.example.test'}\n"
+	for _, tc := range []struct {
+		name, sandbox, want string
+	}{
+		{"missing helper", microVM + "        block_work: {}\n", "block_work.image is required"},
+		{"tagged helper", microVM + "        block_work: {image: registry.example.com/workdisk:latest}\n", "block_work.image must be pinned by digest"},
+		{"tagged worker", microVM + work + ", worker_image: registry.example.com/worker:latest}\n", "block_work.worker_image must be pinned by digest"},
+		{"empty selection", microVM + work + ", issues: []}\n", "block_work.issues must be omitted or name at least one issue"},
+		{"invalid issue", microVM + work + ", issues: [legsmoke-9]}\n", "is not an issue key"},
+		{"duplicate issue", microVM + work + ", issues: [LEGSMOKE-9, LEGSMOKE-9]}\n", "names LEGSMOKE-9 twice"},
+		{"gVisor issue", "    sandbox:\n      type: gvisor\n      microvm:\n" + work + issue + "}\n", "whose pod runs in gVisor"},
+		{"kept volume", microVM + "        keep_volume: true\n" + work + issue + "}\n", "keep_volume"},
+		{"virtual issue", microVM + work + issue + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
+		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
+		{"implicit selection includes virtual repositories", microVM + work + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
+			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.virtual.repositories"},
+		{"not a mapping", microVM + "        block_work: " + helper + "\n", "block_work must be a mapping"},
+		{"unknown key", microVM + work + ", sidecar: true}\n", "sidecar"},
+		{"worker image not a string", microVM + work + ", worker_image: [registry.example.com/worker]}\n", "block_work.worker_image must be a string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.sandbox), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("LoadForValidation = %v, want a refusal containing %q", err, tc.want)
+			}
+		})
+	}
+
+	valid := microVM + work + ", worker_image: " + workerImage + issue + "}\n      virtual: {issues: [LEGSMOKE-8]" + gitCache
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+valid), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &BlockWorkConfig{Image: helper, WorkerImage: workerImage, Issues: []string{"LEGSMOKE-9"}}
+	if got := cfg.Runtime.Kubernetes.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, want) {
+		t.Errorf("block work = %+v, want %+v", got, want)
+	}
+
+	cfg, err = LoadForValidation(writeConfigFile(t, kubernetesFile+microVM+work+"}\n"), noEnv)
+	if err != nil {
+		t.Fatalf("omitting issues in a project without virtual workspaces: %v", err)
+	}
+	if got := cfg.Runtime.Kubernetes.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, &BlockWorkConfig{Image: helper}) {
+		t.Errorf("block work with omitted issues and worker image = %+v, want just image %q", got, helper)
 	}
 }
 
@@ -1978,9 +2032,36 @@ func TestAgentSecretsBlockSettlesWithDefaults(t *testing.T) {
 	got := cfg.Runtime.Kubernetes.AgentSecrets
 	want := &AgentSecretsConfig{
 		URL: "https://secrets.internal.example", TokenFile: "/var/run/legion/agent-secrets-token/token", Audience: "cipher", TokenExpirySeconds: 3600,
+		LauncherService: "legion-daemon",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("agent_secrets = %+v, want %+v", got, want)
+	}
+}
+
+func TestAgentSecretsLauncherServiceNamesTheLoginsService(t *testing.T) {
+	path := writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: https://secrets.internal.example\n"+agentSecretsTokenFile+"      launcher_service: example-daemon\n")
+	cfg, err := LoadForValidation(path, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Runtime.Kubernetes.AgentSecrets.LauncherService; got != "example-daemon" {
+		t.Errorf("a block with launcher_service example-daemon reads the service %q", got)
+	}
+	const key = agentSecretsKey + ".launcher_service"
+	var row *ConfigNestedKey
+	for _, entry := range ConfigReference() {
+		for i, nested := range entry.Nested {
+			if nested.Path+"."+nested.Name == key {
+				row = &entry.Nested[i]
+			}
+		}
+	}
+	switch {
+	case row == nil:
+		t.Errorf("the config reference has no row for %s", key)
+	case row.Default != "`legion-daemon`":
+		t.Errorf("the config reference gives %s the default %q, want `legion-daemon`", key, row.Default)
 	}
 }
 
@@ -2023,17 +2104,24 @@ func TestAgentSecretsBlockIsAbsentByDefault(t *testing.T) {
 func TestAgentSecretsBlockRefusals(t *testing.T) {
 	const tf = agentSecretsTokenFile
 	for name, tc := range map[string]struct{ block, want string }{
-		"no url":                               {"    agent_secrets:\n      audience: agent-secrets\n" + tf, "runtime.kubernetes.agent_secrets.url is required"},
-		"url with a path":                      {"    agent_secrets:\n      url: https://s/v1\n" + tf, "runtime.kubernetes.agent_secrets.url must be an absolute URL with no path"},
-		"plain http remote":                    {"    agent_secrets:\n      url: http://secrets.example.com\n" + tf, "runtime.kubernetes.agent_secrets.url must use https unless the host is a loopback address"},
-		"no token_file":                        {"    agent_secrets:\n      url: https://s\n", "runtime.kubernetes.agent_secrets.token_file is required"},
-		"relative token_file":                  {"    agent_secrets:\n      url: https://s\n      token_file: token\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
-		"a token where token_file's path goes": {"    agent_secrets:\n      url: https://s\n      token_file: madeUpAgentSecretsToken0123\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
-		"expiry too long":                      {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 7200\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
-		"expiry too short":                     {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 60\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
-		"blank audience":                       {"    agent_secrets:\n      url: https://s\n" + tf + "      audience: \"\"\n", "runtime.kubernetes.agent_secrets.audience must not be empty"},
-		"unknown key":                          {"    agent_secrets:\n      url: https://s\n" + tf + "      token: abc\n", "unknown key runtime.kubernetes.agent_secrets.token"},
-		"the removed launcher_token_file key":  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_token_file: x\n", "unknown key runtime.kubernetes.agent_secrets.launcher_token_file"},
+		"no url":                                  {"    agent_secrets:\n      audience: agent-secrets\n" + tf, "runtime.kubernetes.agent_secrets.url is required"},
+		"url with a path":                         {"    agent_secrets:\n      url: https://s/v1\n" + tf, "runtime.kubernetes.agent_secrets.url must be an absolute URL with no path"},
+		"plain http remote":                       {"    agent_secrets:\n      url: http://secrets.example.com\n" + tf, "runtime.kubernetes.agent_secrets.url must use https unless the host is a loopback address"},
+		"no token_file":                           {"    agent_secrets:\n      url: https://s\n", "runtime.kubernetes.agent_secrets.token_file is required"},
+		"relative token_file":                     {"    agent_secrets:\n      url: https://s\n      token_file: token\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
+		"a token where token_file's path goes":    {"    agent_secrets:\n      url: https://s\n      token_file: madeUpAgentSecretsToken0123\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
+		"expiry too long":                         {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 7200\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
+		"expiry too short":                        {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 60\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
+		"blank audience":                          {"    agent_secrets:\n      url: https://s\n" + tf + "      audience: \"\"\n", "runtime.kubernetes.agent_secrets.audience must not be empty"},
+		"unknown key":                             {"    agent_secrets:\n      url: https://s\n" + tf + "      token: abc\n", "unknown key runtime.kubernetes.agent_secrets.token"},
+		"the removed launcher_token_file key":     {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_token_file: x\n", "unknown key runtime.kubernetes.agent_secrets.launcher_token_file"},
+		"blank launcher_service":                  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: \"\"\n", "runtime.kubernetes.agent_secrets.launcher_service must not be empty"},
+		"launcher_service of capitals":            {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: Legion-Daemon\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens"},
+		"launcher_service with an underscore":     {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: legion_daemon\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens"},
+		"launcher_service of 65 characters":       {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: " + strings.Repeat("a", 65) + "\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens"},
+		"launcher_service with a leading hyphen":  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: -daemon\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit"},
+		"launcher_service with a trailing hyphen": {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: daemon-\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit"},
+		"a token where launcher_service goes":     {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: madeUpAgentSecretsToken0123\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name"},
 		"the removed operator key": {"    agent_secrets:\n      url: https://s\n" + tf + "      operator: sjawhar\n",
 			"runtime.kubernetes.agent_secrets.operator was removed (LEGION-664): the daemon logs in with its own ServiceAccount token (token_file), which no person approves, so it names no approver; delete the key"},
 		"not a mapping": {"    agent_secrets: yes\n", "runtime.kubernetes.agent_secrets must be a mapping"},
@@ -2155,12 +2243,27 @@ func TestAgentSecretsURLRefusalNamesNoCredential(t *testing.T) {
 	}
 }
 
-func TestLoopbackBrokerMayBePlainHTTP(t *testing.T) {
-	for _, url := range []string{"http://127.0.0.1:13380", "http://LOCALHOST:13380"} {
+func TestBrokerMayBePlainHTTPOnlyWhereNoProxyTakesTheRequest(t *testing.T) {
+	t.Parallel()
+	for url, direct := range map[string]bool{
+		"http://127.0.0.1:13380": true, "http://[::1]:13380": true, "http://localhost:13380": true,
+		"http://LOCALHOST:13380": false, "http://localhost.:13380": false,
+	} {
 		t.Run(url, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: "+url+"\n"+agentSecretsTokenFile), noEnv)
+			request, err := http.NewRequest(http.MethodGet, url, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			proxy, err := (&httpproxy.Config{HTTPProxy: "http://proxy.example:3128"}).ProxyFunc()(request.URL)
+			if err != nil || (proxy == nil) != direct {
+				t.Fatalf("HTTP_PROXY takes %s: %v, %v; want %t", url, proxy, err, !direct)
+			}
+			_, err = LoadForValidation(writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: \""+url+"\"\n"+agentSecretsTokenFile), noEnv)
+			switch {
+			case direct && err != nil:
+				t.Fatal(err)
+			case !direct && (err == nil || !strings.Contains(err.Error(), "agent_secrets.url must use https")):
+				t.Fatalf("LoadForValidation = %v, want the url refused", err)
 			}
 		})
 	}

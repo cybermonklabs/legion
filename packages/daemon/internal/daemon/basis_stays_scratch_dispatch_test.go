@@ -829,7 +829,8 @@ func newPendingBasisRig(t *testing.T, tune func(*overrides)) *personHandoverRig 
 	return r
 }
 
-func testPendingBasisWaitResolution(t *testing.T) {
+func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
+	t.Parallel()
 	r := newPendingBasisRig(t, nil)
 
 	approved := r.pendingWorld([]string{"Canal lock sequencer", "Inland waterway modernisation"},
@@ -847,6 +848,16 @@ func testPendingBasisWaitResolution(t *testing.T) {
 	r.basisGateOpened(approved.sibling.root, approved.parent, 1, approved.basisVersion)
 	t.Logf("the person's approval of version %d of %s opened %s and %s; the comment on %s:\n%s", approved.basisVersion, approved.parent.Key,
 		approved.root.Key, approved.sibling.root.Key, approved.root.Key, message)
+}
+
+func TestPendingBasisWaitEndsOnRequestActions(t *testing.T) {
+	t.Parallel()
+	testPendingBasisWaitEndings(t, true)
+}
+
+func TestPendingBasisWaitEndsOnIssueActions(t *testing.T) {
+	t.Parallel()
+	testPendingBasisWaitEndings(t, false)
 }
 
 func testPendingBasisWaitEndings(t *testing.T, requestActions bool) {
@@ -935,7 +946,8 @@ func testPendingBasisWaitEndings(t *testing.T, requestActions bool) {
 	}
 }
 
-func testPendingBasisExistingTrees(t *testing.T) {
+func TestPendingBasisOnTreesThatRun(t *testing.T) {
+	t.Parallel()
 	r := newPendingBasisRig(t, nil)
 
 	own := r.pendingWorld([]string{"Chimney sweep roster", "Historic district upkeep"}, pendingOptions{place: ancestorLive})
@@ -973,6 +985,11 @@ func testPendingBasisExistingTrees(t *testing.T) {
 		t.Fatalf("reopening the basis gate changed %s's child task from %s to %s", member.member.Key, member.childTask, binding)
 	}
 	r.basisOpenChild(member.root.Key, member.member.Key)
+}
+
+func TestPendingBasisUnderANestedAndABackloggedAncestor(t *testing.T) {
+	t.Parallel()
+	r := newPendingBasisRig(t, nil)
 
 	nested := r.pendingWorld([]string{"Weather balloon tracker", "Atmospheric sampling", "National forecasting overhaul"}, pendingOptions{place: ancestorMember})
 	r.registerOn(nested.basisRun)
@@ -992,7 +1009,8 @@ func testPendingBasisExistingTrees(t *testing.T) {
 		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
 }
 
-func testPendingBasisRecoveryAndRegistration(t *testing.T) {
+func TestPendingBasisSurvivesARestartAndAHeldRegistration(t *testing.T) {
+	t.Parallel()
 	pause, held, drop := &callHold{}, &outboxHold{}, &consumerDrop{}
 	r := newPendingBasisRig(t, func(o *overrides) {
 		o.gateRegistrationRead = pause.hook
@@ -1040,6 +1058,12 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	held.release(window.root.Key)
 	r.basisGateOpened(window.root, window.parent, 1, window.basisVersion)
 	t.Logf("the approval inside the registration's window reached %s only through its pending seed", window.root.Key)
+}
+
+func TestPendingBasisChangesRequestsReachTheRoot(t *testing.T) {
+	t.Parallel()
+	pause := &callHold{}
+	r := newPendingBasisRig(t, func(o *overrides) { o.gateRegistrationRead = pause.hook })
 
 	for _, tc := range []struct {
 		names []string
@@ -1060,8 +1084,8 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	}
 
 	inside := r.pendingWorld([]string{"Glasshouse vent opener", "Botanical garden renewal"}, pendingOptions{place: ancestorLive, noV4: true})
-	reached, release = pause.arm(t, inside.root.Key)
-	answered = sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(inside.grant(), inside.root, inside.rootVersion, inside.parent.PrimaryArtifactID, inside.basisVersion, basisReason))
+	reached, release := pause.arm(t, inside.root.Key)
+	answered := sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(inside.grant(), inside.root, inside.rootVersion, inside.parent.PrimaryArtifactID, inside.basisVersion, basisReason))
 	heldAfterReads(t, reached, answered)
 	asked := r.requestChanges(inside.parent.PrimaryArtifactID, "Name p2's owner.")
 	r.applied(r.newestEvent(inside.parent.Key, "artifact.changes_requested", nil))
@@ -1093,7 +1117,8 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	r.basisChangesTold(later.basisRun, reviews[0], true)
 }
 
-func testPendingBasisInvalidRequests(t *testing.T) {
+func TestPendingBasisRefusesInvalidRequests(t *testing.T) {
+	t.Parallel()
 	r := newPendingBasisRig(t, nil)
 
 	reviewed := r.pendingWorld([]string{"Orchestra pit lift", "Opera house refurbishment"}, pendingOptions{place: ancestorUnrecorded})

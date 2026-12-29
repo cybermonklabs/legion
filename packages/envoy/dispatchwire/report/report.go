@@ -65,6 +65,10 @@ type ResultPullRequest struct {
 	MergeCommit  string `json:"merge_commit,omitempty"`
 }
 
+func (p ResultPullRequest) MatchesIdentity(repositoryID, pullID int64) bool {
+	return (p.RepositoryID == 0 || p.RepositoryID == repositoryID) && (p.PullID == 0 || p.PullID == pullID)
+}
+
 func (f Facts) SameAs(other Facts) bool {
 	return f.Summary == other.Summary && f.Verdict == other.Verdict && f.Commit == other.Commit &&
 		f.Body == other.Body && slices.Equal(f.FailedTasks, other.FailedTasks) &&

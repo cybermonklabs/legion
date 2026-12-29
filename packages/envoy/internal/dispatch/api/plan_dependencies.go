@@ -138,8 +138,8 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 			}
 			if !shares {
 				return workflowstore.TaskNeed{}, errorf(apicode.PlanInput,
-					"task %s names %q; %s, so Dispatch adds no need into another issue until every process runs block schema %d or later",
-					task.ID, reference, earlierBlockSchemaServes(), qualifiedNeedReaderFloor)
+					"task %s names %q; %s, so Dispatch adds no need into another issue",
+					task.ID, reference, qualifiedNeedActivationMissing())
 			}
 		}
 		return need, nil

@@ -20,6 +20,13 @@ The attribution fixture updates the fake GitHub head and timestamp before publis
 If merged-envelope delivery fails, the proof prints that first error and snapshots its stored effects, pull-request state, the fake GitHub's recorded requests and the intake consumer before ending the case.
 Dependent delivery-row checks run only after that prerequisite succeeds.
 
+Dispatch's delivery reconcile runs every 250 ms here, so no check may count on a quiet stretch between two passes.
+The driver holds the reconcile's lease where it reads what an envelope alone wrote, since a pass would repair a wrong owner before the read.
+It takes the same lease to rewrite a delivery row, since a pass already under way stamps the row as judged without judging the rewrite.
+
+Once the cases are over and Dispatch still runs, the clean-up ends it with KILL.
+A TERM would wait 5 s for a reader of its GitHub rate messages, and this proof runs none.
+
 For a direct run, install the repository's Bun dependencies and use a fresh loopback PostgreSQL database with pgvector.
 The script resets this database, so do not point it at a database with data you need.
 Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`.

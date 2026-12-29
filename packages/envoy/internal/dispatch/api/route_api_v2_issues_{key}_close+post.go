@@ -18,8 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: callerRule{Kind: callerIssueCloser}, Versions: onlyV2,
 		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
-			"is the issue's last_seq. A person, the issue's proven project daemon or the current managing parent's proven architect " +
-			"may request verified close. Only that architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
+			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
+			"Only the current managing parent's proven architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
 			"gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, missing or negative revision, or blank reason gives 400 CLOSE_INPUT. " +
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record. Changing the actor, revision, or reason " +
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
@@ -67,39 +67,40 @@ var _ = declareRow(func(s *server) routeRow {
 	}
 })
 
-func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
-	writer, err := s.requestWriter(r, nil)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	ctx, key := r.Context(), r.PathValue("key")
+type admittedIssueCloseKey struct{}
+
+type admittedIssueClose struct {
+	writer  issueWriter
+	request *issueCloseRequest
+}
+
+func (s *server) prepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input issueCloseInput, writer issueWriter) *issueCloseRequest {
+	ctx := r.Context()
 	if hidesIssue(ctx, key) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
-		return
+		return nil
 	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return nil
 	}
 	var project string
 	var parent *string
 	if err := pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
-		return
+		return nil
 	} else if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return nil
 	}
-	input := v2Body[issueCloseInput](r)
 	if !isWriteID(input.RequestID) {
 		writeError(w, r, apicode.CloseInput, "request_id must be a UUID: 36 characters, of version 1 to 8 and the RFC 9562 variant")
-		return
+		return nil
 	}
 	if input.ExpectedRevision == nil || *input.ExpectedRevision < 0 {
 		writeError(w, r, apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
-		return
+		return nil
 	}
 	request := &issueCloseRequest{requestID: strings.ToLower(input.RequestID), expected: *input.ExpectedRevision,
 		actor: closeActorOf(writer.actor), sees: closeSight(ctx)}
@@ -107,35 +108,52 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		request.reason = *input.Reason
 		if strings.TrimSpace(request.reason) == "" || strings.ContainsRune(request.reason, 0) {
 			writeError(w, r, apicode.CloseInput, "reason must contain text without a NUL character")
-			return
+			return nil
 		}
 	}
 	request.parentOnly = request.reason != "" || (!writer.provesProjectDaemon(project) && !writer.credential.IsPerson())
 	held, found, err := readCloseRecord(ctx, pool, key, request.requestID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return nil
 	}
 	if err := request.authorize(ctx, pool, writer, key, project, parent, held, found); err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return nil
 	}
 	if found {
 		if err := request.refuseChangedRequest(held); err != nil {
 			s.writeHandlerError(w, r, err)
+			return nil
+		}
+		request.record = &held
+	}
+	return request
+}
+
+func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
+	admission := r.Context().Value(admittedIssueCloseKey{}).(admittedIssueClose)
+	ctx, key := r.Context(), r.PathValue("key")
+	request := admission.request
+	if request == nil {
+		request = s.prepareIssueClose(w, r, key, v2Body[issueCloseInput](r), admission.writer)
+		if request == nil {
 			return
 		}
-		s.writeCloseRecord(w, held)
+	}
+	if request.record != nil {
+		s.writeCloseRecord(w, *request.record)
 		return
 	}
-	request.inclusions, err = s.readCloseMergeInclusions(ctx, key, request.expected)
+	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.expected)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	request.inclusions = inclusions
 	done := "done"
 	if _, err := s.writeIssue(ctx, issueWriteCall{
-		writer: writer, key: key, fields: updateIssueInput{Status: &done},
+		writer: admission.writer, key: key, fields: updateIssueInput{Status: &done},
 		outliving: outlivingTheClient(r), adviceRoute: routeName(ctx), close: request,
 	}); err != nil {
 		s.writeHandlerError(w, r, err)

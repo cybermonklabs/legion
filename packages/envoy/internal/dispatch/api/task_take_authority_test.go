@@ -499,7 +499,7 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 			worker := taker.worker(t, "session-outside-repair-joiner")
 			binding := uuid.NewString()
 			launchPath := "/runs/" + grant.Attempt + "/launches/1"
-			wantStatus(t, "confirm the original outside join", source.call(t, http.MethodPut, launchPath, taker.daemon, map[string]any{
+			wantStatus(t, "confirm the original outside join", source.call(t, http.MethodPut, launchPath+durableReportBind, taker.daemon, map[string]any{
 				"team_run": team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
 				"repository": settlementRepo, "pull_request": settlementPull, "revision": taskWorkflowHead,
 				"readiness_revision": source.launchRevision(t, grant.Attempt),
@@ -590,7 +590,7 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testin
 	confirm := func(attempt string, worker tourCaller) string {
 		t.Helper()
 		binding := uuid.NewString()
-		wantStatus(t, "confirm the outside attempt", source.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", taker.daemon, map[string]any{
+		wantStatus(t, "confirm the outside attempt", source.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, taker.daemon, map[string]any{
 			"team_run": team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
 			"readiness_revision": source.launchRevision(t, attempt),
 		}), http.StatusOK)

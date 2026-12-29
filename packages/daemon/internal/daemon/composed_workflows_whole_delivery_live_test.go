@@ -47,6 +47,7 @@ func enableComposedPlannedBlockerDelivery(t *testing.T, board *scratchDispatch) 
 
 func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool) {
 	f := newComposedOutside(t, name)
+	f.withholdControllerTicks()
 	enableComposedPlannedBlockerDelivery(t, f.board)
 	producer := f.issue(f.home, "Original issue with two planned merges", "backlog", "")
 	qualified := f.issue(f.other, "Only the declared task waits for whole delivery", "backlog", "")
@@ -195,6 +196,9 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 	}
 	if current := f.home.issue(producer.Key); current.Status == "done" {
 		t.Fatal("whole-issue delivery must release work while the producer remains open")
+	}
+	if ticks := controllerTicks(t, f.home.pool) + controllerTicks(t, f.other.pool); ticks != 0 {
+		t.Fatalf("the dependent started after %d controller ticks, want a Dispatch event without a tick", ticks)
 	}
 	starts := []composedWorkerStart{a.start, b.start, independent.start, siblingWorker.start, qualifiedWorker.start, blockedWorker.start}
 	if !changePlan {

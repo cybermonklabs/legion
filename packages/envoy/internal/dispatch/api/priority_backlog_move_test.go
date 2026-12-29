@@ -275,6 +275,10 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
+	var listed []string
+	if err := corpus.database.Pool.QueryRow(ctx, `select array_agg(key) from issues where project_key = $1`, backlogMoveProject).Scan(&listed); err != nil {
+		t.Fatalf("read the keys of %s: %v", backlogMoveProject, err)
+	}
 
 	statements := []struct {
 		name, sql, part string
@@ -282,7 +286,7 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		reads           int
 	}{
 		{"the second fault", priorityReadQuery, priorityBacklogListCTE, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
-		{"the listing with ?moved=true", listingTextsV1.walk.unpaged, "", projectListingArguments(backlogMoveProject, true), corpus.standingInBacklog()},
+		{"a block with ?moved=true", issueRowsQuery, "", []any{listed, true}, corpus.standingInBacklog()},
 	}
 	for statementNumber, statement := range statements {
 		parameters, literals := benchtime.PreparedArguments(t, statement.name, statement.arguments...)
@@ -348,11 +352,11 @@ type backlogMoveRead struct {
 	under string
 }
 
-// backlogMoveAlias is the alias of each read of events that backlogMoveLateral makes, as EXPLAIN
-// names it: e, or e_<n> where the statement holds the lateral more than once. The listing also
-// reads events for the close evidence of each listed issue's blockers (store.IssueBlockerDeliveryJoin,
-// R51 and spec.md:729), on purpose and by other aliases; those reads are no read of the move.
-var backlogMoveAlias = regexp.MustCompile(`^e(_[0-9]+)?$`)
+var backlogMoveAlias = regexp.MustCompile(`^backlog_move_event(_[0-9]+)?$`)
+
+func (node analyzedNode) isBacklogMoveRead() bool {
+	return node.RelationName == "events" && backlogMoveAlias.MatchString(node.Alias)
+}
 
 func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	t.Helper()
@@ -363,7 +367,7 @@ func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	var reads []backlogMoveRead
 	var visit func(node analyzedNode, under string)
 	visit = func(node analyzedNode, under string) {
-		if node.RelationName == "events" && backlogMoveAlias.MatchString(node.Alias) {
+		if node.isBacklogMoveRead() {
 			reads = append(reads, backlogMoveRead{node: node, under: under})
 		}
 		if node.NodeType != "Result" {
@@ -437,24 +441,12 @@ func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup [
 		t.Fatalf("run the priorities read's statement: %v", err)
 	}
 	answer.Count, answer.ByPriority, answer.Backlog = read.parked.resolve(true)
-	listed, err := tx.Query(ctx, listingTextsV1.walk.unpaged, projectListingArguments(backlogMoveProject, true)...)
+	keys, err := readIssueKeys(ctx, tx, listingTextsV1.now.every.keys, projectListingArguments(backlogMoveProject, true)...)
 	if err != nil {
-		t.Fatalf("run the listing: %v", err)
+		t.Fatalf("read the listing's keys: %v", err)
 	}
-	defer listed.Close()
-	for listed.Next() {
-		var row issueSummaryRow
-		if err := listed.Scan(row.targets()...); err != nil {
-			t.Fatalf("read a row of the listing: %v", err)
-		}
-		issue, err := row.resolveWith(nil)
-		if err != nil {
-			t.Fatalf("resolve a row of the listing: %v", err)
-		}
-		answer.Listing = append(answer.Listing, issue)
-	}
-	if err := listed.Err(); err != nil {
-		t.Fatalf("read the listing: %v", err)
+	if answer.Listing, err = readIssuesByKey(ctx, tx, keys, true); err != nil {
+		t.Fatalf("read the listing's issues: %v", err)
 	}
 	return answer
 }

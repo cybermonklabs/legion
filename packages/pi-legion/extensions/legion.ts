@@ -89,12 +89,22 @@ import { createClaimSession } from "../src/claim-session";
 import { classifySession, requiredEnvironment } from "../src/classify";
 import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
+import { firstReflection, hasMemoryArm, reflectionContext } from "../src/first-reflection";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
+import {
+  createStallNoticeObserver,
+  createStallTeller,
+  readStallProcesses,
+  STALL_NOTICE_SWEEP_MS,
+  stallCallLimits,
+  type StallNoticeObserver,
+  stallProcessTree,
+} from "../src/stall-evidence";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
@@ -400,8 +410,17 @@ export default function legionExtension(pi: PiApi): void {
   };
 
   const subagentEvent = (context: SessionContext): boolean => context.agent?.kind === "sub";
+  let stallNotice: StallNoticeObserver | undefined;
+  const stallNoticeFor = (context: SessionContext) => {
+    if (subagentEvent(context) || !reminderSession(context)) return undefined;
+    if (context.sessionManager.getSessionId() !== paneContext?.sessionManager.getSessionId()) {
+      return undefined;
+    }
+    return stallNotice;
+  };
   let controllerDeadlineMs: number | undefined;
-  pi.on("tool_call", async (_event, context) => {
+  pi.on("tool_call", async (event, context) => {
+    stallNoticeFor(context)?.callRequested(event);
     if (
       subagentEvent(context) ||
       !controllerSession.isClaimedSession(context.sessionManager.getSessionId())
@@ -417,9 +436,22 @@ export default function legionExtension(pi: PiApi): void {
     );
     if (controllerDeadlineMs > 0) return { deadlineMs: controllerDeadlineMs };
   });
+  pi.on("tool_execution_start", async (event, context) => {
+    stallNoticeFor(context)?.executionStarted(event);
+  });
+  pi.on("tool_execution_end", async (event, context) => {
+    stallNoticeFor(context)?.executionEnded(event);
+  });
+  pi.on("tool_result", async (event, context) => {
+    stallNoticeFor(context)?.executionEnded(event);
+  });
+  pi.on("turn_end", async (_event, context) => {
+    stallNoticeFor(context)?.turnEnded();
+  });
 
   const pendingAtEnd = new WeakSet<AgentEndEvent>();
   pi.on("agent_end", async (event, context) => {
+    stallNoticeFor(context)?.turnEnded();
     if (context.hasPendingMessages?.() === true) pendingAtEnd.add(event);
   });
 
@@ -470,6 +502,32 @@ export default function legionExtension(pi: PiApi): void {
     }
     registerLegionTool();
     await activateLegionTool();
+    if (session.kind === "phase-worker") {
+      const callLimits = stallCallLimits(process.env, logger, process.env.LEGION_ROLE);
+      if (callLimits.callBoundMs !== 0) {
+        const observer = createStallNoticeObserver({
+          now: Date.now,
+          limits: callLimits,
+          isIdle: () => paneClaim() === undefined || paneContext?.isIdle?.() === true,
+          tree: async () => stallProcessTree(await readStallProcesses()),
+          teller: createStallTeller({
+            now: Date.now,
+            session: () => session,
+            claim: paneClaim,
+            project: process.env.LEGION_PROJECT,
+            readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
+            publisher,
+            appendEntry: (customType, data) => pi.appendEntry(customType, data),
+            log: logger,
+          }),
+          log: logger,
+        });
+        stallNotice = observer;
+        context.setInterval(() => {
+          void observer.sweep();
+        }, STALL_NOTICE_SWEEP_MS);
+      }
+    }
     if (session.kind === "controller") {
       await controllerSession.handleSessionStart(context);
     } else {
@@ -641,6 +699,10 @@ export default function legionExtension(pi: PiApi): void {
       issueKey = await lineage?.issueOf(sessionID);
     }
     const current = context.models?.current();
+    let tools: readonly string[] | undefined;
+    try {
+      tools = pi.getActiveTools();
+    } catch {}
     return {
       subagent,
       issueKey,
@@ -648,7 +710,9 @@ export default function legionExtension(pi: PiApi): void {
         provider: current.provider,
         id: current.id,
         ...(current.api ? { api: current.api } : {}),
+        ...(typeof current.maxTokens === "number" ? { maxTokens: current.maxTokens } : {}),
       },
+      ...(tools ? { tools } : {}),
     };
   };
   const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
@@ -672,6 +736,17 @@ export default function legionExtension(pi: PiApi): void {
     return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
   });
 
+  const memoryArm = hasMemoryArm(process.env.OTEL_RESOURCE_ATTRIBUTES);
+  if (memoryArm) {
+    const reflect = firstReflection();
+    pi.on("before_agent_start", async (event, context) => {
+      if (event.reason !== "prompt" || subagentEvent(context) || !reminderSession(context)) {
+        return undefined;
+      }
+      return reflect(event.prompt, context);
+    });
+  }
+
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;
@@ -686,6 +761,7 @@ export default function legionExtension(pi: PiApi): void {
     turnOutcomes.runStarted(context.sessionManager.getSessionId());
     controllerSession.handleAgentStart(context);
     if (!subagentEvent(context)) {
+      stallNoticeFor(context)?.turnEnded();
       if (reminderSession(context)) phaseReminder.turnStarted();
       claimSession.firstTurnStarted();
       sessionRuns.set(context.sessionManager.getSessionId(), {});
@@ -693,6 +769,7 @@ export default function legionExtension(pi: PiApi): void {
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
+    if (!subagentEvent(context)) stallNotice?.turnEnded();
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
     claimSession.stop();
@@ -700,9 +777,13 @@ export default function legionExtension(pi: PiApi): void {
     clearStartupTurn(context.sessionManager.getSessionId());
   });
   pi.on("context", async (event) => {
-    if (resentNoticeId === undefined) return;
-    const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    return messages === undefined ? undefined : { messages };
+    const reflection = reflectionContext(event.messages, memoryArm);
+    if (resentNoticeId === undefined) return reflection;
+    const messages = withoutRepeatedWorkspaceRecreatedNotice(
+      reflection?.messages ?? event.messages,
+      resentNoticeId
+    );
+    return messages === undefined ? reflection : { messages };
   });
 
   pi.on("assistant_message", async (event, context) => {
@@ -717,6 +798,7 @@ export default function legionExtension(pi: PiApi): void {
 
   const afterSessionChange = async (context: SessionContext): Promise<void> => {
     if (await checkSubagentSession(context)) return;
+    stallNotice?.turnEnded();
     if (trialRootID !== undefined && trialRootID !== context.sessionManager.getSessionId()) {
       trialRootID = undefined;
     }
@@ -760,6 +842,17 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   pi.on("message_end", async (event, context) => {
+    const message = event.message;
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "role" in message &&
+      message.role === "assistant" &&
+      "stopReason" in message &&
+      message.stopReason === "aborted"
+    ) {
+      stallNoticeFor(context)?.turnEnded();
+    }
     if (!reminderSession(context)) return;
     if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });

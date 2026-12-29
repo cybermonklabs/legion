@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -77,4 +79,18 @@ func taskWorkflowTourSteps() []tourStep {
 			}})
 	}
 	return steps
+}
+
+func init() { addTourSteps("prepared-pull-check", preparedPullTourSteps) }
+
+func preparedPullTourSteps() []tourStep {
+	return []tourStep{{
+		Method: http.MethodPost, Pattern: "/issues/{key}" + preparedPullRoute, Status: http.StatusOK,
+		Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			issue := tour.issue(t)
+			request := outageByItsDaemon(t, tour, legionProjectOf(issue.Key), preparedPullBody(issue.Key))
+			request.Path["key"] = issue.Key
+			return request
+		},
+	}}
 }

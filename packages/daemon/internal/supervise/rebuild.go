@@ -115,10 +115,14 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 	}
 	m.refusal = nil
 	m.giveBackHeld()
-	m.reread(ctx, refusal.store)
+	hold := m.deps.Timeouts.Probe
+	if supersededBy(refusal.err) != nil {
+		hold = 0
+	}
+	m.reread(ctx, refusal.store, hold)
 }
 
-func (m *Machine) reread(ctx context.Context, store string) {
+func (m *Machine) reread(ctx context.Context, store string, hold time.Duration) {
 	reading, cancel := m.bounded(ctx)
 	row, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
 	cancel()
@@ -133,7 +137,9 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	m.rereadOwed, m.rereadDropped = "", nil
 	advance := m.rereadWork(&row)
 	m.rebuild(ctx, row)
-	m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
+	if hold > 0 {
+		m.writesWaitUntil = m.deps.Clock.Now().Add(hold)
+	}
 	m.workAdvance = advance
 	if len(advance.IDs) > 0 {
 		m.oweWrite("WorkRevision", errWorkRevisionPending)
@@ -155,7 +161,7 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		if pass, err := m.fence(ctx, ev); !pass {
 			return err
 		}
-		m.reread(ctx, m.rereadOwed)
+		m.reread(ctx, m.rereadOwed, m.deps.Timeouts.Probe)
 		return nil
 	}
 	_, request := requestName(ev)

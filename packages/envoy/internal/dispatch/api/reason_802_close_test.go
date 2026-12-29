@@ -167,20 +167,45 @@ func (rig reason802Rig) endPlanner(t *testing.T) {
 // TestTheEarlierProvenResultStandsOnlyWhenTheNoWorkPlannerEnds is the paired protected close of
 // INFRA-9633's shape, three ways.
 func TestTheEarlierProvenResultStandsOnlyWhenTheNoWorkPlannerEnds(t *testing.T) {
+	newAnchoredRig := func(t *testing.T, variant string) reason802Rig {
+		t.Helper()
+		return newReason802Rig(t, "reason802", variant, false, func(loaded *reason802Import) {
+			for _, entry := range loaded.body["attempts"].([]any) {
+				attempt := entry.(map[string]any)
+				if attempt["id"] != reason802Delivered {
+					continue
+				}
+				receipt := attempt["report"].(map[string]any)
+				for _, entry := range attempt["launches"].([]any) {
+					launch := entry.(map[string]any)
+					if launch["number"] != receipt["launch"] {
+						continue
+					}
+					placement := launch["placement"].(map[string]any)
+					if placement["repository"] != reason802Repository || placement["pull_request"] != float64(reason802Pull) {
+						t.Fatalf("the delivered launch names a different pull: %+v", placement)
+					}
+					placement["repository_id"], placement["pull_id"] = testPullIDs(reason802Repository, reason802Pull)
+					return
+				}
+			}
+			t.Fatal("the captured receipt names no launch of the delivered attempt")
+		})
+	}
 	t.Run("the current head closes once the planner has ended", func(t *testing.T) {
-		rig := newReason802Rig(t, "reason802", "current-head", false)
+		rig := newAnchoredRig(t, "current-head")
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
 		wantClosed(t, rig.close(t), closeOutcomeClosed)
 	})
 	t.Run("a truly unmerged earlier head stays refused", func(t *testing.T) {
-		rig := newReason802Rig(t, "reason802", "unmerged", false)
+		rig := newAnchoredRig(t, "unmerged")
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 	})
 	t.Run("the genuinely later attempt displaces the result until it ends", func(t *testing.T) {
-		rig := newReason802Rig(t, "reason802", "current-head", false)
+		rig := newAnchoredRig(t, "current-head")
 		// Generation 4's planner is a real later attempt of the same task, and it holds the slot. The
 		// reader takes the slot's current attempt first, so the earlier proven result does not stand
 		// and the close is refused, even though the import selected it.

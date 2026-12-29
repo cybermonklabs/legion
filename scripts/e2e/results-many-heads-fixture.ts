@@ -439,6 +439,10 @@ export function ciRunsOf(pulls: readonly Pull[]): CIRun[] {
   );
 }
 
+export function checkRunLink(run: CIRun): string {
+  return `https://github.com/${run.repo}/runs/${run.id}`;
+}
+
 export function ciDeliveriesOf(
   run: CIRun
 ): readonly { readonly event: string; readonly body: Record<string, unknown> }[] {
@@ -471,7 +475,7 @@ export function ciDeliveriesOf(
           completed_at: run.completed_at,
           conclusion: "success",
           head_sha: run.head,
-          html_url: `https://github.com/${run.repo}/runs/${run.id}`,
+          html_url: checkRunLink(run),
           id: run.id,
           name: ciRun,
           output: { summary: null, title: null },

@@ -5,14 +5,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 	for _, project := range []string{"INFRA", "LEGION"} {
 		t.Run(project, func(t *testing.T) {
-			token, err := listenerwire.LegionProjectToken(project)
+			consumers, err := natsgrant.DaemonConsumers(project)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -21,11 +20,9 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 				t.Fatal(err)
 			}
 			names := consumernames.DaemonDurables(project)
-			// The GitHub durable of earlier releases: the daemon opens it no more, its start deletes it
-			// (previousConsumerNames), and no listener may.
-			earlierGitHub := "legion-go-" + project + "-github"
 			grant := pc.Deny(natsgrant.Listener("m"), natsgrant.SessionListenerOwner("m"))
-			for _, name := range []string{dispatchConsumerName(project), earlierGitHub, WakeConsumerName(project), handoffConsumerName(token)} {
+			for _, consumer := range consumers {
+				name := consumer.Name
 				if !slices.Contains(names, name) {
 					t.Errorf("daemon durable %s absent from its family: %v", name, names)
 				}

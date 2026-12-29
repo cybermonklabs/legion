@@ -98,7 +98,7 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 	run.Run(ws.Clone, git, "checkout", "--quiet", "--detach", ancestor)
 	middle := commit("middle\n")
 	head := commit("reviewed\n")
-	want := run.Out(ws.Clone, git, "diff", "--no-renames", ancestor, head)
+	want := run.Out(ws.Clone, git, "diff", "--full-index", "--no-renames", ancestor, head)
 	if !strings.Contains(want, "\n-root\n+reviewed\n") {
 		t.Fatalf("stock Git did not read the full comparison: %s", want)
 	}
@@ -341,7 +341,8 @@ func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*r
 	}
 	s := &reviewStage{
 		self: self, state: state, origin: filepath.Join(plan.Mount, "origin"), review: review, gitPath: gitPath,
-		cover:   RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot},
+		cover: RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot, TempDir: filepath.Join(plan.Mount, "role-tmp"),
+			HomeLayers: filepath.Join(plan.Mount, "role-homes", "pod")},
 		located: located, runner: fixturegit.Runner{TB: t, Env: env},
 	}
 	if err := os.MkdirAll(s.origin, 0o755); err != nil {

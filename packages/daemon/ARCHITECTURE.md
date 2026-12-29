@@ -29,6 +29,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A Codex implementation turn ends without completing its assignment. Only the applicable handoff completes it.
   The bridge waits for the lifecycle's acknowledgment of each event.
   A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
+  The bridge's error output carries the lifecycle's, whose last line names the cause of an exit.
   Queued turns report numbered provider outcomes through the claim API.
   The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
   Wait news names an exact wait.
@@ -58,6 +59,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   `internal/issuelock` locks only within one process, so it does not hold two daemons apart.
   After the hold and the migrations, each boot takes its project's next leader epoch (`pg.Pool.TakeEpoch`), and each write's opening batch reads it under the gate's shared key: a write of an older epoch commits nothing, and its daemon exits with status 1.
   Only the migrations, the epoch take and the claim index build write without that gate.
+  A write on any other connection that skips the gate still commits, with no error, after a newer boot has taken the epoch, so a change that opens such a connection gives its reason in its pull request (`internal/platform/pg/gatewalk` holds the list).
 
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
@@ -91,6 +93,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The current `legion` states its own contract on every request to an operator route, so it is answered the claim word and `inTurn`, the form the mirror declares.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
+
+- Durable notice and status-reason rows keep raw intent, their original row marker and their existing HTTP key.
+  One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
+  Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
+  The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.
+  A receiver that does not serve the notice route leaves the row pending, and a pending status reason holds only that issue's later status rows.
+  The fixed intake fence and generic comment callers keep the ordinary comment route.
 
 - The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
@@ -208,7 +217,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The packages under `internal/core` import no other package of this repository, so tests can exercise each step as a function of its state and event.
   Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
 
-- `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event under its subject's lock, commits the next state with the effects in one transaction and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
+- `internal/corerun` applies each core event under its subject's lock, commits the next state with the effects in one transaction and delivers declared wait points through the `corerun.Core` interface.
+  The cores define the decisions.
 
 - Task reconciliation reads a coherent Dispatch workflow snapshot for its issue.
   The worker scheduler orders reads for that issue while letting other issues proceed.
@@ -217,9 +227,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - `internal/corerun/workflowcore` is the workflow core's adapter: it loads an issue's state from the daemon's tables, writes back what a step changes, and reaches the engine through an interface of its own (`Engine`), the port.
   Imports run one way: the adapter imports neither `internal/workflow` nor `internal/daemon`, and `internal/workflow` imports no adapter but takes its door to the core as an argument of `workflow.New` (`workflow.CoreDoor`), which the daemon builds over its runner and a test over `internal/workflow/workflowtest`.
 
-- The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: a core stores no deadline or point, and the table alone times an obligation's work point, its owner's and the controller's notices and its outage.
+- The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: the table keeps each obligation's identity, owner and creation time, and a declared wait's deadline.
+  An obligation has no work point, alert or outage, and time alone tells no one of it (INFRA-6532 spec R7).
 
-- An obligation's points are outbox rows of kind `core_point` on a lane of their own (`record.LaneCorePoint`), each due at its point's runner time on the core's clock: a point must apply within the runner's allowance of its time, so it waits behind no start or notice, and a project's pause holds none, since its event starts no turn.
+- The one point the table asks is the deadline an agent gives its own declared wait (`core.Open`'s `Until`): an outbox row of kind `core_point` on a lane of its own (`record.LaneCorePoint`), due at that runner time on the core's clock, whose event the composed step gives as a wake to the core that holds the wait and to no one else.
 
 - A root's goal check is a timed outbox row of its own (`goal_check_due`), not an obligation of the composed step, because a wake owes no work and has no deadline, alert or outage.
 
@@ -295,7 +306,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/pod.md`).
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
-  A pod's home and `/tmp` go with the pod.
+  A pod's home goes with the pod; each role's `/tmp` and `/var/tmp` are on the pod's volume.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
@@ -306,7 +317,24 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
-- An admitted issue keeps its pod between turns: no pod is released for idle time.
+- First admission fixes whether an issue uses the exact-issue Codex opt-in.
+  Later selection changes cannot switch an admitted issue's implementer backend.
+  A selection conflict holds restart and ends the round over a confirmed live pod while keeping that pod.
+  If the original pod is gone, terminal or terminating, the owning daemon queues the report of its work before ending the round.
+  A terminal or terminating pod can still have a bound scratch disk.
+  An unread pod status or a failed report write keeps the round open.
+  The first scoped role launch fixes ownership of the retained volume.
+  An incompatible storage class or size blocks recovery while that disk remains retained.
+  If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
+  Automatic updates wait for compatible storage before opening another round.
+  Cleanup of an old tree preserves the scoped disk when the issue has another live home.
+  Task text follows the receiving pod's recorded checkout.
+  For a scoped issue, the daemon waits for the ready owner's verified checkout before saving the first acceptance notice.
+  Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache.
+  This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
+  A role that needs a different checkout waits for that pod's update round before it starts.
+
+- No pod is released for idle time.
   How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
   While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
@@ -339,6 +367,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Never give a test or a migration the database `OMP_SESSION_SQL_DSN_FILE` names: it is the live sessions database every pod shares.
 
+- Each Go write of a session's row also writes the row of its id and the references of its blobs, by the rules of Oh My Pi's store and in the same transaction, where the database holds those tables (`keys` in `internal/ompsessions/ompsessions.go`).
+  Oh My Pi and Legion find a session by the first, and Oh My Pi keeps a blob by the second.
+
 ### Credentials, the controller and prompts
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.
@@ -357,6 +388,32 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
   A failed forward or receipt timeout queues the notice again at most three times.
+
+- Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
+  The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
+  A sender asks it one thing about that side, `WaitsForAnswer`: whether a send without an answer can still reach its role.
+  The controller's check (`internal/controller/liveness.go`) asks the listener with a request of its own.
+  `internal/notify/role_answer.go` reads the answers of Envoy's role service, the other side that can serve roles, and nothing builds the daemon on that side.
+  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener.
+
+- A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
+  A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
+
+- An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
+  On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
+  Only the hour of a message for an agent's phase is apart from this: with the listener it ends the message whatever was answered, and with the role service only together with a refusal of the message or with a hold of the daemon's own.
+  Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.
+  A refusal of the role service for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
+  An answer that decides nothing never takes the place of a setup fault that the message already waits for (`SettleSendFault` in `internal/record/send_fault.go`).
+
+- An answer about an earlier holder of a role changes nothing.
+  The daemon keeps the highest epoch that it has seen for each role in `role_epochs`.
+  It raises that number at each answer that names one, before the caller sees the answer (`epochKeeper` in `internal/daemon/role_epoch.go`), so no path from an answer to an effect has to carry it.
+  Each effect that says who holds a role still compares and raises in its own transaction, since a newer holder can be seen between the answer and the effect: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).
+  Where the raise at the answer fails, the caller still gets the answer, since a send that was taken must not go out again for it.
+  The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
+  The daemon takes no epoch from the listener's own answers, so while the listener serves the roles the table stays empty and this check refuses nothing.
+  The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
 
 - Each attempt of a role send has one key: a send takes a new key after a refusal of the Envoy listener, and once after a take by another session; every other retry keeps the key.
   The role service the listener hands the daemon's sends to answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
@@ -390,8 +447,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The daemon joins whole files without reading headings.
   Issue roles get their own parts plus `pod.md` and `common.md`.
+  A role defined in a plan or repository file also gets the built-in instructions for its type of work, where those instructions exist.
+  The role's claim and recorded step set the scope of its workflow operations.
   The controller gets its own part plus `common.md` and its headless or terminal launch part.
-  A repository's `.legion/roles/<role>.md` overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
+  A repository's `.legion/roles/<role>.md` for a built-in role overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
   Both architects keep the root goal-check instructions in `architect-operations.md`, even under `mode: replace`.
   The task brief or the daemon's refusal supplies the submission or report requirements that the runtime enforces. Repository role files cannot remove that text.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.

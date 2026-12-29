@@ -47,6 +47,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "WorkRevisionOp", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "WorkAdvance", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "CompletionWrite", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "ClearedAtEpoch", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "SessionAgent", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ServingGeneration", Column: ColumnAgents, Keys: []string{"servingGeneration"},
 		Reason: "says whether the work the claim serves is of this generation, which a re-admission and a worker told to wait both turn on"},

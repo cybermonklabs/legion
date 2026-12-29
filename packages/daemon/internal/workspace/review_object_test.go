@@ -69,7 +69,7 @@ func (f *reviewFixture) checkout(head string) {
 
 func (f *reviewFixture) ordinaryDiff(from, to string) string {
 	f.t.Helper()
-	return f.fixture.Out(f.ws.Clone, f.git, "diff", "--no-renames", from, to)
+	return f.fixture.Out(f.ws.Clone, f.git, "diff", "--full-index", "--no-renames", from, to)
 }
 
 func (f *reviewFixture) loose(oid string) string {

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -423,7 +424,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 
 func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, reasons []string) {
 	if !workflow.Plan.TaskForm() {
-		return workflow.UndeliveredPositionalMerges(), nil
+		missing = workflow.UndeliveredPositionalMerges()
+		if len(missing) > 0 {
+			reasons = []string{fmt.Sprintf("Its planned steps %s have no verified delivery.", strings.Join(missing, ", "))}
+		}
+		return missing, reasons
 	}
 	var absent []string
 	for _, task := range workflow.Plan.Tasks {
@@ -432,10 +437,14 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 		}
 		slot := workflow.Slot(task.TaskKey())
 		attempt := workflow.TaskResultAttempt(slot)
-		if slot != nil && slot.Cancelled || attempt != nil && attempt.Delivered {
+		if slot != nil && slot.Cancelled || workflow.TaskCloseMerge(slot) != "" {
 			continue
 		}
 		missing = append(missing, task.ID)
+		if pull := workflow.DeliveryPull(attempt); pull != nil && attempt.Delivered && !pull.Protected && workflow.DeliveryMerge(pull) != "" {
+			reasons = append(reasons, fmt.Sprintf("For task %s, Dispatch has no matching protected finalization of its joined merge.", task.ID))
+			continue
+		}
 		inclusion, _, known := workflow.ReportMergeInclusion(attempt)
 		switch {
 		case inclusion.Merge == "":
@@ -485,11 +494,12 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 			continue
 		}
 		merge := workflow.TaskResultAttempt(source)
-		if merge == nil || !merge.Delivered {
+		revision := workflow.TaskCloseMerge(source)
+		if merge == nil || revision == "" {
 			continue
 		}
-		pull, attempt := workflow.DeliveryPull(merge), workflow.TaskResultAttempt(check)
-		checksMerge := pull != nil && attempt != nil && attempt.Report != nil && attempt.Report.Commit == workflow.DeliveryMerge(pull) &&
+		attempt := workflow.TaskResultAttempt(check)
+		checksMerge := attempt != nil && attempt.Report != nil && attempt.Report.Commit == revision &&
 			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
 		switch {
 		case checksMerge && attempt.PassStands:
@@ -629,7 +639,7 @@ func closeDefectRule(workflow *workflowstore.TaskWorkflow, resultReceipts []stri
 			if slot.Cancelled && slot.CancelReason != nil && strings.TrimSpace(*slot.CancelReason) != "" {
 				continue
 			}
-			if attempt := workflow.TaskResultAttempt(slot); attempt == nil || !attempt.Delivered {
+			if workflow.TaskCloseMerge(slot) == "" {
 				return false
 			}
 		}
@@ -957,6 +967,6 @@ func closeCheckVerdicts(checks []displaymodel.CheckBlock) (failed, pending close
 func closeSight(ctx context.Context) func(string) bool {
 	viewer, held := viewerFrom(ctx)
 	return func(project string) bool {
-		return !held || viewerSeesEveryRow(viewer) || viewerReads(viewer, project)
+		return !held || access.SeesEveryRow(viewer) || viewerReads(viewer, project)
 	}
 }

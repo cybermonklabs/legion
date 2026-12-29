@@ -7,13 +7,18 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -191,6 +196,284 @@ func requireNoConsumers(t *testing.T, read func() (context.Context, context.Canc
 	if len(held) != 0 {
 		t.Fatalf("the stream holds %d consumers before the row's publishes, want none: %s", len(held), strings.Join(held, "; "))
 	}
+}
+
+func TestAMissingWakeConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
+	t.Parallel()
+	for _, scoped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoped=%t", scoped), func(t *testing.T) {
+			pool := migratedPool(t)
+			createWrites(t, pool)
+			js := testnats.JetStream(t)
+			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{
+				Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"},
+			})
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			spec.Scoped = scoped
+			wake := WakeConsumerName(spec.Project)
+
+			stop := startConsume(t, js, spec, pool, factMarks())
+			first := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
+			assertAcknowledgedThrough(t, stream, wake, first)
+			testwait.Eventually(t, "the first event applied", func() bool { return slices.Equal(writeHandlers(t, pool), []string{"wake-1"}) })
+			stop()
+
+			if err := stream.DeleteConsumer(testwait.Context(t), wake); err != nil {
+				t.Fatalf("delete the wake consumer: %v", err)
+			}
+			var last *jetstream.PubAck
+			for number := 2; number <= 4; number++ {
+				last = publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, fmt.Sprintf("wake-%d", number)))
+			}
+			defer startConsume(t, js, spec, pool, factMarks())()
+			assertAcknowledgedThrough(t, stream, wake, last)
+			want := []string{"wake-1", "wake-2", "wake-3", "wake-4"}
+			testwait.Eventually(t, "the events published while the consumer was missing applied", func() bool {
+				return len(writeHandlers(t, pool)) >= len(want)
+			})
+			if got := writeHandlers(t, pool); !slices.Equal(got, want) {
+				t.Fatalf("applied %q, want each event applied once, %q", got, want)
+			}
+			if line := logLine(logs.String(), "level=INFO", "created at the last message it applied", "consumer="+wake); line == "" {
+				t.Errorf("no INFO line names the consumer created at its position; logs:\n%s", logs)
+			}
+			if line := logLine(logs.String(), "level=ERROR", "consumer="+wake); line != "" {
+				t.Errorf("a consumer whose position the stream still holds logged an error: %s", line)
+			}
+			info, err := stream.Info(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("stream info: %v", err)
+			}
+			if seq := storedStreamSeq(t, pool, wake); seq != int64(info.State.LastSeq) {
+				t.Errorf("stored stream_seq = %d, want the last applied message's, %d", seq, info.State.LastSeq)
+			}
+		})
+	}
+}
+
+func TestChangingRankProjectsDoesNotRecheckAnExistingConsumerForAStartupGap(t *testing.T) {
+	for _, name := range []string{"fixed", "generated"} {
+		t.Run(name, func(t *testing.T) {
+			pool := migratedPool(t)
+			js, stream, _ := freshJetStream(t)
+			spec := consumerSpec(&lockedBuffer{})
+			if name == "generated" {
+				cutover(t, pool, consumernames.CutoverDone)
+				spec = freshSpec(t, &lockedBuffer{}, js)
+			}
+			ctx := testwait.Context(t)
+			var recoveries atomic.Int64
+			spec.DispatchGap = func() {
+				recoveries.Add(1)
+			}
+			consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(consumers.Close)
+			before := laneNamed(t, consumers, dispatchConsumerName(spec.Project)).consumer.CachedInfo().Created
+			stop := runConsumers(t, consumers, factMarks())
+			defer stop()
+
+			publish(t, js, "notifications.test.retained", []byte("retained"))
+			info, err := stream.Info(ctx)
+			if err != nil || info.State.FirstTime.IsZero() {
+				t.Fatalf("the fixture must retain a message: %v", err)
+			}
+			logical := dispatchConsumerName(spec.Project)
+			old := info.State.FirstTime.Add(-100 * time.Hour)
+			if _, err := pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 1, $2)`, logical, old); err != nil {
+				t.Fatal(err)
+			}
+
+			initial := recoveries.Load()
+			if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := laneNamed(t, consumers, dispatchConsumerName(spec.Project)).consumer.CachedInfo().Created; !got.Equal(before) {
+				t.Fatal("SetRankProjects replaced the durable; this test must update it in place")
+			}
+			if got := recoveries.Load() - initial; got != 0 {
+				t.Fatalf("updating a live durable marked startup reads %d times, want 0", got)
+			}
+		})
+	}
+}
+
+func laneNamed(t *testing.T, consumers *Consumers, name string) intakeLane {
+	t.Helper()
+	consumers.mu.Lock()
+	defer consumers.mu.Unlock()
+	for _, lane := range consumers.lanes {
+		if lane.progress.name == name {
+			return lane
+		}
+	}
+	t.Fatalf("no intake lane named %s", name)
+	return intakeLane{}
+}
+
+func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.Clock = clocktest.New(time.Now())
+	dispatch, wake := dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)
+	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+		Durable: wake, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pushed := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-concurrent"))
+	if _, err := pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, $2, $3)`,
+		dispatch, int64(pushed.Sequence), time.Now()); err != nil {
+		t.Fatalf("store the Dispatch consumer's position: %v", err)
+	}
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	last := publish(t, js, "notifications.test.tail", []byte("stream tail"))
+	waiting, err := stream.GetMsg(ctx, pushed.Sequence)
+	if err != nil {
+		t.Fatalf("read the waiting listener wake back: %v", err)
+	}
+	awaitWaiting(t, stream, wake, 1)
+
+	const reads, creations = 50, 10
+	recreated := make(chan struct{})
+	lags := 0
+	var group errgroup.Group
+	for range 2 {
+		group.Go(func() error {
+			for range reads {
+				fresh, err := readNotificationStream(ctx, js)
+				if err != nil {
+					return fmt.Errorf("read notification stream: %w", err)
+				}
+				if seq := fresh.CachedInfo().State.LastSeq; seq != last.Sequence {
+					return fmt.Errorf("the stream's last sequence = %d, want %d", seq, last.Sequence)
+				}
+			}
+			return nil
+		})
+	}
+	group.Go(func() error {
+		defer close(recreated)
+		for range creations {
+			if err := stream.DeleteConsumer(ctx, dispatch); err != nil {
+				return fmt.Errorf("delete the Dispatch consumer: %w", err)
+			}
+			if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+				return fmt.Errorf("SetRankProjects: %w", err)
+			}
+		}
+		return nil
+	})
+	group.Go(func() error {
+		for {
+			if got := consumers.Lag(ctx)[1]; got.Name != wake || got.Waiting != 1 || !got.OldestAt.Equal(waiting.Time) || got.Unavailable != "" {
+				return fmt.Errorf("Lag's second consumer = %+v, want %s with the one event waiting, the oldest stored at %s, and nothing unavailable",
+					got, wake, waiting.Time)
+			}
+			lags++
+			select {
+			case <-recreated:
+				return nil
+			default:
+			}
+		}
+	})
+	if err := group.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if created := strings.Count(logs.String(), "created at the last message it applied"); created != creations+1 {
+		t.Fatalf("the Dispatch consumer was created at its stored position %d times, want %d: once by OpenConsumers and once by each SetRankProjects; logs:\n%s",
+			created, creations+1, logs)
+	}
+	t.Logf("Lag read the waiting event's time %d times while the Dispatch consumer was created %d times", lags, creations)
+}
+
+func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	js, stream := testJetStream(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	wake := WakeConsumerName(spec.Project)
+
+	stop := startConsume(t, js, spec, pool, factMarks())
+	ignored := publish(t, js, legionWakeSubject, envelopeJSON(t, "ignored-wake", "envoy", `{"kind":"unrecognized-wake","at":1}`))
+	assertAcknowledgedThrough(t, stream, wake, ignored)
+	stop()
+	var positions int
+	if err := pool.QueryRow(context.Background(), `select count(*) from consumer_positions`).Scan(&positions); err != nil {
+		t.Fatalf("count consumer positions: %v", err)
+	}
+	if positions != 0 {
+		t.Fatalf("%d positions stored for a message acknowledged without a transaction, want none", positions)
+	}
+
+	if err := stream.DeleteConsumer(testwait.Context(t), wake); err != nil {
+		t.Fatalf("delete the wake consumer: %v", err)
+	}
+	publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
+	defer startConsume(t, js, spec, pool, factMarks())()
+	if pending := consumerInfo(t, stream, wake).NumPending; pending != 0 {
+		t.Fatalf("the recreated consumer has %d messages pending, want none of what was published before it", pending)
+	}
+	second := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-2"))
+	testwait.Eventually(t, "the next event applied", func() bool { return len(writeHandlers(t, pool)) >= 1 })
+	assertAcknowledgedThrough(t, stream, wake, second)
+	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"wake-2"}) {
+		t.Fatalf("applied %q, want only the event published after the consumer was created", got)
+	}
+	if line := logLine(logs.String(), "created at the last message it applied"); line != "" {
+		t.Errorf("a consumer with no position logged a start at one: %s", line)
+	}
+}
+
+func TestAStoredPositionOlderThanTheStreamWarnsOfEventsThatMayHaveBeenMissed(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	js, stream := testJetStream(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	wake := WakeConsumerName(spec.Project)
+	if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 9000, $2)`,
+		wake, time.Now().Add(-100*time.Hour)); err != nil {
+		t.Fatalf("store the old position: %v", err)
+	}
+	first := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
+
+	defer startConsume(t, js, spec, pool, factMarks())()
+	assertAcknowledgedThrough(t, stream, wake, first)
+	testwait.Eventually(t, "the stream's first event applied", func() bool { return slices.Equal(writeHandlers(t, pool), []string{"wake-1"}) })
+	if line := logLine(logs.String(), "level=WARN", "consumer="+wake, "older than the stream's first message", "may have been missed"); line == "" {
+		t.Fatalf("no WARN line names the events that may have been missed before the stream's first message; logs:\n%s", logs)
+	}
+}
+
+func factMarks() Handler {
+	return handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+		wake, ok := fact.(ListenerWake)
+		if !ok {
+			return Result{}, fmt.Errorf("unexpected fact %T", fact)
+		}
+		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, wake.Session)
+		return Result{}, err
+	})
+}
+
+func nativeWakeEnvelope(t *testing.T, id string) []byte {
+	t.Helper()
+	return envelopeJSON(t, id, "envoy", fmt.Sprintf(`{"kind":%q,"session":%q,"at":%d}`, ListenerWakeAgent, id, time.Now().UnixMilli()))
 }
 
 func pullRequestOpenedEnvelope(t *testing.T, number int) []byte {

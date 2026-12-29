@@ -33,9 +33,14 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.readReferenceDisclosure(w, r, who, latestOnly) {
+	var shape readShape
+	if latestOnly {
+		shape.members = append(shape.members, readShapeMember{"versions", "latest"})
+	}
+	if s.readReferenceDisclosure(w, r, who, latestOnly, shape) {
 		return
 	}
+	noteReadShape(r.Context(), shape)
 	members, read, err := s.issueReferenceMembers(r.Context(), who, r.PathValue("key"), latestOnly)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -100,6 +105,10 @@ func (s *server) issueReferenceMembers(
 }
 
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
+	who, err := s.graphReader(ctx, who)
+	if err != nil {
+		return refs.References{}, err
+	}
 	closure, err := s.inClosureRead(ctx, who, issueKey)
 	if err != nil && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
@@ -108,5 +117,5 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 	if err != nil {
 		return closure, err
 	}
-	return seenReferences(ctx, s.deps.Store.Pool, closure)
+	return seenReferences(ctx, closure), nil
 }

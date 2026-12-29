@@ -264,11 +264,11 @@ func TestATurnEndTheShimSendsAgainIsTakenOnceAndAcknowledgedEachTime(t *testing.
 
 func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCaused(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract-2)
+	h := updateHarness(t, podUpdateContract-2)
 	h.reach(StateIdle)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch waits for the turn's end")
@@ -283,7 +283,7 @@ func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCause
 	}
 	h.connect()
 	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract})
+		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract})
 	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
@@ -295,18 +295,18 @@ func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCause
 
 func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierRun(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract-2)
+	h := updateHarness(t, podUpdateContract-2)
 	h.reach(StateIdle)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	ran := h.generation()
 	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
 	fresh := h.generation()
 	h.connect()
 	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract})
+		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract})
 	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
 
 	if took := h.m.turnEndTaken; took.generation != ran {
@@ -325,18 +325,18 @@ func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierR
 }
 func TestAnUnseenTurnEndOfARunTheClaimHasLeftEndsNoTurnOfTheRunItRunsNow(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, PodUpdateContract-2)
+	h := updateHarness(t, podUpdateContract-2)
 	h.reach(StateIdle)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	ran := h.generation()
 	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
 	fresh := h.generation()
 	h.connect()
 	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract})
+		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract})
 	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)

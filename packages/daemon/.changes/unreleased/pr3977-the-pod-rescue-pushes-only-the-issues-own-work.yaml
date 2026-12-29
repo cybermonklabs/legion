@@ -1,9 +1,0 @@
-kind: Fixed
-custom:
-  Issue: pr3977
-body: |-
-  Legion's git wrapper passes every command that is neither a push nor a commit through
-  unchanged, the shared clone sets `core.warnAmbiguousRefs` false, and the leak guard's own rules
-  skip the commits it reads the destination as already holding, so its reads no longer cost extra
-  for each argument they carry. A leak check that its bound stops now names its time and its
-  bound.

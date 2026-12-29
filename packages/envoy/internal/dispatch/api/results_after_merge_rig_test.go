@@ -179,18 +179,21 @@ func (g *afterMergeGitHub) pull(w http.ResponseWriter, r *http.Request) {
 }
 
 func afterMergePull(issue string, number int, head, headRef, base, merge, mergedAt string) map[string]any {
+	const repo = "acme/widgets"
+	repositoryID, pullID := testPullIDs(repo, number)
+	repository := map[string]any{"id": repositoryID, "full_name": repo}
 	var mergeCommit any
 	if merge != "" {
 		mergeCommit = merge
 	}
 	return map[string]any{
-		"number": number, "title": issue + ": the work", "body": "",
-		"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		"id": pullID, "number": number, "title": issue + ": the work", "body": "",
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
 		"user":     map[string]any{"login": "alice"}, "labels": []any{},
 		"state": "closed", "merged": true, "merged_at": mergedAt, "merge_commit_sha": mergeCommit,
 		"created_at": "2026-11-20T09:00:00Z",
-		"head":       map[string]any{"ref": headRef, "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base":       map[string]any{"ref": base},
+		"head":       map[string]any{"ref": headRef, "sha": head, "repo": repository},
+		"base":       map[string]any{"ref": base, "repo": repository},
 	}
 }
 

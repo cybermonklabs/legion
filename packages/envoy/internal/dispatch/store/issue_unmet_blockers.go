@@ -89,7 +89,7 @@ func issueBlockerDeliveryJoin(target, enabled string) string {
 			    select delivery_planned.merges and not delivery_planned.cancelled as merging,
 			           delivery_planned.merges is null and not delivery_planned.cancelled
 			             and delivery_planned.task_id <> delivery_planned.task_key as unstamped,
-			           delivery_planned.merges and not delivery_planned.cancelled and exists (
+			           delivery_planned.merges and not delivery_planned.cancelled and (exists (
 			             select from (
 			               select lower(delivery_binding.repo) as repo, delivery_binding.number
 			                 from workflow_task_pull_requests delivery_binding
@@ -107,12 +107,39 @@ func issueBlockerDeliveryJoin(target, enabled string) string {
 			                where delivery_final.issue_key = ` + target + `.key and delivery_final.type = 'pull_request.finalized'
 			                  and lower(delivery_final.payload->>'repository') = lower(delivery_head.repo)
 			                  and delivery_final.payload @> jsonb_build_object('number', delivery_head.number, 'state', 'merged')
-			                order by delivery_final.seq desc limit 1)) as delivered
+			                order by delivery_final.seq desc limit 1)) or ` + joinedTaskDeliveryOf("delivery_planned") + `) as delivered
 			      from workflow_task_slots delivery_planned
 			     where delivery_planned.issue_key = ` + target + `.key
 			  ) delivery_slot
 			  having ` + enabled + `
 		) ` + target + `_delivery on true`
+}
+
+func joinedTaskDeliveryOf(slot string) string {
+	return `exists (
+		select from (` + taskAcceptedReportOf(slot) + `) accepted
+		join pull_request_heads h on h.issue_key = ` + slot + `.issue_key
+		  and h.pull_repository_id = accepted.pull_repository_id and h.pull_request_id = accepted.pull_request_id
+		` + AttributedPullRequestMergeTargetJoin + `
+		where accepted.commit_id <> '' and (
+		  h.head_sha = accepted.commit_id or exists (
+		    select from workflow_merge_inclusions proof
+		    where proof.repo = lower(accepted.result_pull_request->>'repository') and proof.reported_sha = accepted.commit_id
+		      and proof.head_sha = h.head_sha and proof.merge_sha = landed.merge_commit_sha
+		      and proof.accepted_attempt = accepted.run_id and proof.accepted_report = accepted.id
+		      and proof.repository_id = h.pull_repository_id and proof.pull_number = h.number
+		      and proof.pull_request_id = h.pull_request_id and proof.included)
+		  or exists (select from workflow_task_carried_heads carried
+		    where carried.issue_key = h.issue_key and carried.receipt_id = accepted.id
+		      and carried.repository = lower(h.repo) and carried.pull_request = h.number
+		      and carried.base_ref = h.base_ref and carried.head_sha = h.head_sha
+		      and (not carried.joined_withdrawn or carried.landed_sha = h.merge_commit_sha)))
+		and (select event.payload @> jsonb_build_object('head', landed.head_sha, 'merge', landed.merge_commit_sha,
+		               'base', landed.base_ref, 'protected', true)
+		     from events event where event.issue_key = landed.issue_key and event.type = 'pull_request.finalized'
+		       and lower(event.payload->>'repository') = lower(landed.repo)
+		       and event.payload @> jsonb_build_object('number', landed.number, 'state', 'merged')
+		     order by event.seq desc limit 1))`
 }
 
 // taskBoundPullOf is the SQL of the pull request the slot alias slot's selected result reports,
@@ -124,15 +151,21 @@ func taskBoundPullOf(slot string) string {
 	return `select lower(coalesce(bound_report.result_pull_request->>'repository', bound_launch.placement->>'repository')) as repo,
 			       coalesce((bound_report.result_pull_request->>'number')::int,
 			                nullif((bound_launch.placement->>'pull_request')::int, 0)) as number
-			  from (select bound_run.result_pull_request from workflow_run_reports bound_run
-			         where bound_run.issue_key = ` + slot + `.issue_key
-			           and bound_run.run_id = coalesce(` + slot + `.attempt, ` + slot + `.result_attempt)
-			           and bound_run.state in ('accepted', 'applied')
-			         order by bound_run.seq desc limit 1) bound_report
+			  from (` + taskAcceptedReportOf(slot) + `) bound_report
 			  left join lateral (select bound_placed.placement from workflow_run_launches bound_placed
 			         where bound_placed.issue_key = ` + slot + `.issue_key
 			           and bound_placed.run_id = coalesce(` + slot + `.attempt, ` + slot + `.result_attempt)
 			         order by bound_placed.launch desc limit 1) bound_launch on true`
+}
+
+func taskAcceptedReportOf(slot string) string {
+	return `select bound_run.id, bound_run.run_id, bound_run.result_pull_request, bound_run.commit_id,
+			       bound_run.pull_repository_id, bound_run.pull_request_id
+			  from workflow_run_reports bound_run
+			 where bound_run.issue_key = ` + slot + `.issue_key
+			   and bound_run.run_id = coalesce(` + slot + `.attempt, ` + slot + `.result_attempt)
+			   and bound_run.state in ('accepted', 'applied')
+			 order by bound_run.seq desc limit 1`
 }
 
 // IssueUnmetBlockersOf is the SQL text[] of the unmet blockers of the issue keyed by key: the

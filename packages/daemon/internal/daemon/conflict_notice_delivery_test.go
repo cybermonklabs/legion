@@ -87,7 +87,7 @@ func putConflictPull(t *testing.T, runner *outbox, pr record.PullRequest) {
 	}
 }
 
-func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
+func queueConflictNoticeOn(t *testing.T, publisher notify.Roles) (*outbox, int64, string) {
 	t.Helper()
 	const issue = "LEGION-208"
 	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)

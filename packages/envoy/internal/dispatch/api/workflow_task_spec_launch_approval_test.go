@@ -63,7 +63,7 @@ func TestFrozenApprovedVersionSelectedPlanEditHoldsUnconfirmedLaunch(t *testing.
 	liveBinding := uuid.NewString()
 	liveConfirmation := map[string]any{"team_run": team, "session": liveWorker.Token, "binding_id": liveBinding,
 		"readiness_revision": rig.launchRevision(t, live)}
-	liveLaunchPath := "/runs/" + live + "/launches/1"
+	liveLaunchPath := "/runs/" + live + "/launches/1" + durableReportBind
 	wantStatus(t, "commit the v2 binding whose response the daemon loses before delivery",
 		rig.call(t, http.MethodPut, liveLaunchPath, rig.daemon, liveConfirmation), http.StatusOK)
 	if got := rig.snapshot(t); len(got.Attempts) != 1 || got.Attempts[0].ID != live || len(got.Attempts[0].Launches) != 1 ||

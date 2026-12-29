@@ -26,6 +26,7 @@ import (
 func TestCompletedTaskReleaseKeepsItsStandingResult(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	producer := newDependencyPlanIssue(t, tour, "work", "check")
 	consumer := newDependencyPlanIssue(t, tour, "waiting")
 	checkTask := graphTask("check")
@@ -146,7 +147,9 @@ func TestRetiredTaskFailureStaysHistorical(t *testing.T) {
 func TestTaskFirstDeliveryRefusesStaleInputsButBoundNoticeRemainsEligible(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	producer := newDependencyPlanIssue(t, tour, "work", "spare")
+	producer.serveRepositoryRead(dispositionRepo)
 	setDefaultRepository(t, producer.handler, legionProjectOf(producer.issue.Key), dispositionRepo)
 	consumer := newDependencyPlanIssue(t, tour, "waiting")
 	wantStatus(t, "select the consumer with a foreign prerequisite", tour.serve(consumer.selection(t, uuid.NewString(), 2,
@@ -159,7 +162,7 @@ func TestTaskFirstDeliveryRefusesStaleInputsButBoundNoticeRemainsEligible(t *tes
 	producerWorker := producer.worker(t, "session-delivery-prerequisite")
 	binding := uuid.NewString()
 	wantStatus(t, "confirm the prerequisite in the repository that will hold its archive", producer.call(t, http.MethodPut,
-		"/runs/"+grant.Attempt+"/launches/1", producer.daemon, report.Binding{
+		"/runs/"+grant.Attempt+"/launches/1"+durableReportBind, producer.daemon, report.Binding{
 			BindingID: binding, TeamRun: team, Session: producerWorker.Token, Repository: dispositionRepo,
 			Revision: taskWorkflowHead, ReadinessRevision: producer.launchRevision(t, grant.Attempt),
 		}), http.StatusOK)
@@ -245,8 +248,9 @@ func TestPublicTaskSnapshotConcealsPrivateTaker(t *testing.T) {
 }
 
 func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {
-	t.Parallel()
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	private := defaultDependencyIssue(t, tour)
 	other := defaultDependencyIssue(t, tour)
 	waiter := defaultDependencyIssue(t, tour)
@@ -326,7 +330,7 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 		"/tasks/work/take", taker.daemon, take), http.StatusOK))
 	worker := taker.worker(t, "session-private-team-recorded-work")
 	binding := uuid.NewString()
-	wantStatus(t, "confirm the private team's bound launch", source.call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1", taker.daemon,
+	wantStatus(t, "confirm the private team's bound launch", source.call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+durableReportBind, taker.daemon,
 		map[string]any{"team_run": team, "session": worker.Token, "binding_id": binding, "readiness_revision": source.launchRevision(t, grant.Attempt)}), http.StatusOK)
 	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the bound worker's standing result", source.submit(t, grant.Attempt, binding, worker,
 		report.Facts{Summary: "Produced the public task result", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK))
@@ -437,8 +441,9 @@ func makeSightProjectPrivate(t *testing.T, tour *routeTour, project string) {
 }
 
 func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testing.T) {
-	t.Parallel()
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	input, public, waiter := defaultDependencyIssue(t, tour), defaultDependencyIssue(t, tour), defaultDependencyIssue(t, tour)
 	const privateTask = "late-private-plan-input"
 	input.setPlan(t, graphTask(privateTask))
@@ -695,9 +700,10 @@ func TestWorkflowSnapshotConcealsOnlyThePrivateChildBinding(t *testing.T) {
 }
 
 func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
-	t.Parallel()
+	useQualifiedPlanWriter(t)
 	source := newTaskWorkflowRig(t)
 	tour := source.routeTour
+	activateQualifiedNeedFixture(t, tour.database)
 	const repository = "acme/source"
 	setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), repository)
 	source.setPlan(t, graphTask("work"))
@@ -1445,6 +1451,7 @@ func (f outsideGrantRecoveryFixture) requireRefusal(t *testing.T, body map[strin
 func TestOutsideRetakeRespectsLiveCustodyAndUsesTheNewDependencyResult(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	prerequisite := newDependencyPlanIssue(t, tour, "seed")
 	producer := newDependencyPlanIssue(t, tour, "work")
 	source := newDependencyPlanIssue(t, tour, "live", "reported", "retired")
@@ -1497,7 +1504,7 @@ func TestOutsideRetakeRespectsLiveCustodyAndUsesTheNewDependencyResult(t *testin
 			http.MethodPost, "/tasks/"+key+"/take", taker.daemon, body), http.StatusOK))
 		worker := taker.worker(t, "session-original-"+task)
 		binding := uuid.NewString()
-		wantStatus(t, "confirm the outside launch", source.call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1", taker.daemon,
+		wantStatus(t, "confirm the outside launch", source.call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+durableReportBind, taker.daemon,
 			map[string]any{"team_run": team, "session": worker.Token, "binding_id": binding, "readiness_revision": source.launchRevision(t, grant.Attempt)}), http.StatusOK)
 		if task == "reported" {
 			wantStatus(t, "consume the original launch's result", source.submit(t, grant.Attempt, binding, worker,
@@ -1586,7 +1593,7 @@ func TestOutsideRetakeRespectsLiveCustodyAndUsesTheNewDependencyResult(t *testin
 		confirmation := map[string]any{"team_run": team, "session": worker.Token, "binding_id": binding,
 			"readiness_revision": source.launchRevision(t, next.Attempt)}
 		for range 2 {
-			wantStatus(t, "confirm the same replacement launch", source.call(t, http.MethodPut, launch, taker.daemon, confirmation), http.StatusOK)
+			wantStatus(t, "confirm the same replacement launch", source.call(t, http.MethodPut, launch+durableReportBind, taker.daemon, confirmation), http.StatusOK)
 		}
 		work := source.requestFor(t, http.MethodGet, launch+"?task="+old.key, taker.daemon, nil)
 		work.Header.Set("X-Dispatch-Task-Session", worker.Token)

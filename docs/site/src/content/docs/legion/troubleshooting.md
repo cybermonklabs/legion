@@ -422,10 +422,7 @@ An answered root in the admission line reads `waiting`.
 An issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
-`triage`). The daemon serves
-`why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and
-the rest of the line's own members; from an older daemon, or an older pod, read the list that
-follows.
+`triage`). For a daemon release older than contract 85, use the fallback list below.
 
 If `why` names a blocker, check its status in Dispatch.
 The issue waits for the blocker to reach `done`.
@@ -1676,8 +1673,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   credentials in reach (`docs/kubernetes/a-shell-on-an-issues-disk.md` in the repository, "A shell on an issue's disk").
 
   On a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`), a failure of an init
-  container can come from the volume itself. So the issue's next launch gives the issue a new,
-  empty volume, except in these cases, which keep the volume:
+  container can come from the volume itself. So the issue's next launch that can reset the
+  volume gives the issue a new, empty one, except in these cases, which keep the volume:
 
   - The container exited with code 2 or 3.
   - The container ended as `OOMKilled`, or as `ContainerStatusUnknown`, which the kubelet writes
@@ -1686,19 +1683,26 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   - The kubelet ended the pod itself, for example in an eviction for node pressure or for a
     storage limit, or in a graceful node shutdown.
 
+  On an ordinary kept volume, a Codex launch that needs its saved session home there fails
+  instead of resetting the volume, and a later launch can reset it; the reset deletes that session
+  home with the rest of the volume. An issue admitted under `codex_issues` is never reset this way:
+  it keeps its volume after any failed init container.
   The full rule is in `docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository ("A kept volume on a microVM pod",
   "The reset").
 - **An issue's work is gone after its pod was replaced.** That is the shape of the runtime, not a
   failure: an issue's disk is its pod's own and is deleted with the pod, so a stop, a close, a
   node loss or a launch that replaces the pod takes the workspace with it. What survives is what
-  was pushed to `legion/<issue>` and each role's conversation, which lives in the session
-  database; the next pod provisions the workspace from that branch, and the agent is told its
-  workspace is newer than its conversation before its next turn.
+  was pushed to `legion/<issue>` and each Oh My Pi or Claude Code role's conversation, which the
+  session database holds; the next pod provisions the workspace from that branch, and the agent
+  is told its workspace is newer than its conversation before its next turn. A Codex role's
+  session home is on the issue's volume, so it survives only where that volume does.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume` is the exception: its
   volume stays through a node loss and a replacement of the pod, and the next pod finds the
-  workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
-  disk's shape changes, or when the daemon resets it after a failed init container
-  (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  workspace as the last pod left it. That volume goes when the issue leaves the workflow, or when a
+  launch replaces its Sandbox after its disk's shape changes or resets it after a failed init
+  container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  An issue admitted under `codex_issues` keeps its volume whether or not `keep_volume` is enabled.
+  No launch deletes that volume. A changed storage class or size stops the launch.
 - **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
   working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
   Nothing to do.
@@ -2308,9 +2312,11 @@ Every role in the pod is asked to push its work and to answer the update round, 
 pod replacement.
 The issue's branch and its pull request are on the repository the issue left, and the
 replacement makes no rescue: work a role has not pushed by the round's bound goes with the pod,
-except on a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`), where it stays in the
-old repository's workspace on the volume, beside the workspace the next pod makes of the new
-repository, until a reset or the issue's close deletes the volume.
+except on a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`, or the volume of an issue
+admitted under `codex_issues`), where it stays in the old repository's workspace on the volume,
+beside the workspace the next pod makes of the new repository.
+Closing the issue or resetting it by hand deletes the volume.
+The daemon can also delete a volume kept solely by `keep_volume` during a reset or replacement.
 A deployment on `runtime: tmux` reaches none of that: a pane is in no pod, so nothing is replaced
 and no update round is opened, and each pane works the repository the issue left until its next
 launch, which provisions it a workspace of the new repository on the daemon's host.
@@ -2325,19 +2331,9 @@ person's `in_progress` or `needs_review` on an issue in `verifying`. A change
 to `done`, `backlog`, `icebox` or `triage` takes the issue out of the workflow. The controller can
 pause an issue in `verifying` with `backlog` or `icebox` and keep its checks. To resume
 verification, move the issue to `todo` or another status in the workflow.
-The daemon requests
-`in_progress` when it starts a `todo` issue and asks Dispatch for verified close when the work is ready to close;
-it writes no `testing`, `needs_review` or `retro` and sets no status back.
+Dispatch moves an admitted `todo` issue to `in_progress` before its first turn.
+The daemon asks Dispatch for verified close when the work is ready to close.
 Read the issue's task records for work in progress.
-
-When the daemon's own status writes to Dispatch are failing, `legion state` says so on its
-`pending Dispatch status writes` line:
-
-```text
-pending Dispatch status writes: 2; the oldest, for WIDGETS-12, has failed 4 attempts, next at 2026-10-03T10:41:07Z: …
-```
-
-The writes are retried in order; the error at the end of the line is Dispatch's answer.
 
 ## An issue's stop or start waits behind its own launch
 
@@ -2345,7 +2341,7 @@ An issue's lifecycle rows, such as a launch, stop or workspace removal, run one 
 due first. A stop or later start waits while
 the row it names runs. Most often that row is a start whose pod is still launching
 ([A pod does not come up](/legion/legion/troubleshooting/#a-pod-does-not-come-up)). Other issues
-are not held, and the issue's own status writes, messages and notices run meanwhile.
+are not held, and the issue's messages and notices run meanwhile.
 `legion state` says so on its `held lifecycle rows` line, naming the row that has waited longest:
 
 ```text
@@ -2380,7 +2376,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   behind its stream; …` ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)). They can
   also be one event that keeps failing: a retried event keeps the time it was first stored, and the
   consumer hands on every event stored after it while it waits out its retry, so only that event
-  waits.
+  waits. The daemon gives this age from the messages it holds, and gives none rather than an
+  estimate: `oldest unknown`, with the reason under `unavailable`.
 - **`STALLED`** (`stalled`) is messages waiting and none of that consumer's handled for 60
   seconds, since the last one (`lastHandledAt`) or, before the first, since the daemon started.
   The daemon is handling none of them: each delivery fails and is put back to retry (the database
@@ -2400,26 +2397,37 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)), whose entry
   says the limit this deployment runs with and where the daemon prints it. A consumer that
   stops is not a stall: it stops the daemon (`workflow intake stopped: …`).
-- **`unavailable`** names what NATS did not answer in time, or refused; the rest of the state is
+- **`unavailable`** names what NATS did not answer in time, or refused, or says that the oldest
+  waiting message is not known; the rest of the state is
   served all the same. Every consumer is read at the same time, each within two seconds,
   so one consumer's read that does not answer leaves the others' as they are. `read the consumer's
   info: …` leaves `waiting` 0 and `stalled` false, since neither is known: check that the daemon
   reaches NATS and that the consumer exists (`nats consumer info ENVOY_NOTIFICATIONS <name>`).
+  `the age of the oldest waiting message is not known: …` is no failure of NATS: `waiting` and
+  `stalled` are right, and the daemon is still to receive the oldest of those messages. After a
+  restart it ends once JetStream delivers again what the daemon before had put back: within five
+  minutes, or once a longer wait that GitHub's rate limit named is over. While the daemon works
+  through a backlog, a reading taken between two messages can show it too: read again. When it
+  stays, the daemon takes no messages from that consumer: read its `STALLED` entry and the daemon's
+  log.
   `read the oldest waiting message: …` leaves `waiting` and `stalled` standing and the oldest
-  unknown (`oldest unknown` on the text line); that read has one second of its own. NATS refuses a
+  unknown (`oldest unknown` on the text line); that read has one second of its own, and the daemon
+  makes it only when it does not hold the oldest message itself, and never with
+  `scoped_nats_intake`. NATS refuses a
   request the daemon's user has no grant for without answering it, so a missing grant shows as
   `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
   its NATS user lacks that grant` naming the subject. With subject
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)). A deployment gets that
-  grant with the envoy-infra plugin release that carries it: until that release is applied, the
-  oldest message is `unavailable` on each consumer while messages wait on it. The same get
+  grant with the envoy-infra plugin release that carries it: until that release is applied, a
+  consumer whose oldest message the daemon does not hold is `unavailable`. The same get
   confirms the Dispatch consumer idle; when it does not answer within its bound, from a missing
   grant or a loaded NATS server, a reconcile reads the consumer as not idle and holds the roots its
   listing shows behind their log, and the hold poller releases them on the consumer's own count
   (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
   both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early.
+  root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
+  held until a read answers.
 
 ## A message the intake gave up
 
@@ -3071,14 +3079,21 @@ A person can end the repeated line with an edit or move that writes the issue's 
   each reconnect of its NATS connection, so one that only reconnected across the cutover stops at
   that reconnect. Set `consumer_names: fresh` in `legion.yaml` and start it again. A database whose
   cutover was rolled back (the sentinel reads `rolled_back`) runs the fixed names.
-- **`agent-secrets: the token login failed; retrying`** (an error line with the cause, the class
-  it was sorted into and the retry schedule that class takes).
+
+- **`agent-secrets: the token login failed; retrying`** (an error line with the `service` the login
+  asked for, the cause, the class it was sorted into and the retry schedule that class takes).
   With `runtime.kubernetes.agent_secrets` set, the daemon logs in to the
   [Secrets Broker](/legion/broker/) with its own ServiceAccount token, read from `token_file`, at
   every start and again before each credential expires; pods wait to be enrolled until a login
-  succeeds. The answer says why: `ACCOUNT_NOT_LISTED` (the broker's `BROKER_SERVICE_LOGINS` does not
-  name the daemon's ServiceAccount for `legion-daemon`, or its entry does not name the issuer of the
-  daemon's own cluster: add it and redeploy the broker), `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
+  succeeds.
+  For `403 ACCOUNT_NOT_LISTED`, check the account, issuer and service in `BROKER_SERVICE_LOGINS`.
+  The service shown in the log is `launcher_service`, which defaults to `legion-daemon`.
+  If the account is absent, add it for the service shown in the log.
+  If the token's issuer is outside the entry's allowed issuers, update that entry to include it and keep any issuers still in use.
+  Redeploy the broker after changing `BROKER_SERVICE_LOGINS`.
+  If the account is listed under a different service, set `launcher_service` to that service and restart the daemon, which reads the setting at startup.
+  The broker accepts only one entry per ServiceAccount.
+  Other causes include `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
   token file is stale, or not a token of an issuer the broker's `BROKER_K8S_OIDC_ISSUER` names for
   its audience: check the daemon's projected-token volume), `ISSUER_UNAVAILABLE` (a `503` with
   `Retry-After`: the broker has not read the issuer of the daemon's cluster yet, which its boot line
@@ -3088,10 +3103,10 @@ A person can end the repeated line with an edit or move that writes the issue's 
   token lives longer than an hour from its issue: set the projected token's `expirationSeconds`,
   or `kubectl create token`'s `--duration`, to at most an hour), `TOKEN_LOGIN_OFF` (the broker
   trusts no Kubernetes token issuer), `read the ServiceAccount token` (the file is missing), a
-  `404` from a broker too old to have the token route, or a network fault. `.agentSecretsLogin`
-  reads `"state": "failed"` until a login succeeds. Nothing needs restarting, and no person is ever
-  asked. The line names the class the failure was sorted into (`class`), the retry schedule that
-  class takes (`schedule`), the wait before the next login (`retry_in`) and the cause (`error`).
+  `404` from a broker too old to have the token route, or a network fault.
+  After a failed attempt, `.agentSecretsLogin` reads `"state": "failed"` if the daemon holds no unexpired credential.
+  The daemon retries automatically and token login has no approval step.
+  The line names the failure class (`class`), retry schedule (`schedule`), wait before the next login (`retry_in`) and cause (`error`).
   When a login got no HTTP answer, or a 408, a 429 or a 5xx answer from the broker or its front
   door (the broker is down, out of reach, cannot reach its database, cannot read the discovery
   document or the key set of the token's issuer, or will not take a login yet), the daemon retries
@@ -3100,8 +3115,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   after a 503 at least as long as its `Retry-After` asks, at most a minute: the broker answers
   `503 ISSUER_UNAVAILABLE` with `Retry-After` while it cannot read that discovery document or key
   set, and the daemon sends nothing to the route that answered so (its login, a pod's enrollment, a
-  session's registration or a release) before the wait has passed. After any other failure it
-  retries 30 s later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a
+  session's registration or a release) before the wait has passed.
+  After any other failure it retries 30 s later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a
   token file it could not read, and a fault on the daemon's own side — a TLS handshake that failed,
   or a host name that does not resolve — which no wait of seconds fixes.
 

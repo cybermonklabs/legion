@@ -118,7 +118,9 @@ type runReportWrite struct {
 	events                    []model.Event
 	defaultHead               taskLaunchHead
 	pullRead                  *runReportPullRead
+	reviewPullProof           *report.Placement
 	reviewComparison          *report.ReviewComparison
+	reviewComparisonPullID    int64
 	reviewComparisonSupported bool
 }
 
@@ -149,19 +151,20 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	answer, events, err := s.commitRunReport(prepared, daemonOnly, run, nil)
+	answer, events, err := s.commitRunReport(prepared, daemonOnly, run)
 	var missing *runReportPullRead
 	if errors.As(err, &missing) {
 		// The provider call must run after the first transaction releases the issue lock.
 		s.readRunReportPull(r.Context(), missing)
-		answer, events, err = s.commitRunReport(prepared, daemonOnly, run, missing)
+		prepared.pullRead = missing
+		answer, events, err = s.commitRunReport(prepared, daemonOnly, run)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if refused, ok := answer.(runReportRefusal); ok {
-		WriteJSON(w, refused.status, refused.body)
+		writeError(w, r, refused.code, refused.message)
 		return
 	}
 	if len(events) != 0 {
@@ -170,23 +173,30 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) commitRunReport(write runReportWrite, daemonOnly bool,
-	run func(*runReportWrite) (any, error), pullRead *runReportPullRead,
-) (any, []model.Event, error) {
-	ctx := write.request.Context()
+func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func(*runReportWrite) (any, error)) (any, []model.Event, error) {
+	r, writer, target := write.request, write.writer, write.runReportTarget
+	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
-	write.tx, write.pullRead = tx, pullRead
-	target, writer := write.runReportTarget, write.writer
+	if err := refuseMissingIssue(ctx, tx, target.issue); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = errorf(apicode.IssueNotFound, "issue not found")
+		}
+		return nil, nil, err
+	}
+	write.tx = tx
 	teamProject, teamIssue, err := taskRunAuthority(ctx, tx, target.issue, target.run)
 	if err != nil {
 		return nil, nil, err
 	}
 	if daemonOnly && teamProject != "" && !writer.provesProjectDaemon(teamProject) {
 		return nil, nil, errReportDaemon
+	}
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return nil, nil, err
 	}
 	err = store.LockOwnersAndRead(ctx, tx, taskTakeOwners(target.issue, teamIssue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{target.issue}, &write.project, &write.open)
@@ -209,7 +219,7 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool,
 	if daemonOnly && !writer.provesProjectDaemon(write.executingProject()) {
 		return nil, nil, errReportDaemon
 	}
-	if pullRead != nil {
+	if write.pullRead != nil {
 		if err := s.recheckBrokerWriter(write.request, tx, writer.caller); err != nil {
 			return nil, nil, err
 		}
@@ -848,8 +858,8 @@ func readReportSubmissionLaunch(ctx context.Context, q store.Queryer, target run
 }
 
 type runReportRefusal struct {
-	status int
-	body   errorBody
+	code    apicode.Code
+	message string
 }
 
 func isReportRefusalKey(err error) bool {
@@ -874,15 +884,23 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
 		refusal.code != apicode.DecisionBlockInBody && refusal.code != apicode.CapExceeded {
 		return nil, decision
 	}
+	held, err := store.ExecLockWaitTag(ctx, write.tx, `
+		select request_digest from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+		for update
+	`, claim.login, claim.key, claim.attempt, claim.createdAt)
+	if err != nil {
+		return nil, fmt.Errorf("lock the refused report's request key: %w", err)
+	}
+	if held.RowsAffected() != 1 {
+		return nil, errRequestKeyTakenOver
+	}
 	tag, err := write.tx.Exec(ctx, `
-		with held as (
-			select request_digest from request_keys
-			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $11 and status is null
-			for update
-		)
 		insert into workflow_run_report_refusals
 			(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason)
-		select $1, $2, request_digest, $4, $5, $6, $7, $8, $9, $10 from held
+		select login, idempotency_key, request_digest, $4, $5, $6, $7, $8, $9, $10
+		from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $11 and status is null
 	`, claim.login, claim.key, claim.attempt, write.issue, write.run, launch, write.writer.caller.ID, status, code, refusal.message, claim.createdAt)
 	if err != nil {
 		return nil, fmt.Errorf("keep the refused report answer: %w", err)
@@ -890,7 +908,7 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
 	if tag.RowsAffected() != 1 {
 		return nil, errRequestKeyTakenOver
 	}
-	return runReportRefusal{status: status, body: errorBody{Code: code, Error: refusal.message}}, nil
+	return runReportRefusal{code: refusal.code, message: refusal.message}, nil
 }
 
 func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
@@ -932,7 +950,8 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 	var launch uint64
 	var submitter, keptDigest, receipt string
 	var originalReply []byte
-	var refusal runReportRefusal
+	var refusalStatus int
+	var refusalBody errorBody
 	err = pool.QueryRow(r.Context(), `
 		select issue_key, run_id::text, launch, submitter_session, request_digest, status, code, reason, '', null::bytea
 		from workflow_run_report_refusals where key_owner = $1 and request_key = $2
@@ -943,7 +962,7 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		join workflow_run_reports receipt on receipt.id = accepted.receipt_id
 		where accepted.key_owner = $1 and accepted.request_key = $2
 	`, owner, key).Scan(&target.issue, &target.run, &launch, &submitter, &keptDigest,
-		&refusal.status, &refusal.body.Code, &refusal.body.Error, &receipt, &originalReply)
+		&refusalStatus, &refusalBody.Code, &refusalBody.Error, &receipt, &originalReply)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -975,7 +994,7 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		s.replayRunReport(w, r, runReportRecovery{Receipt: receipt}, originalReply)
 		return true
 	}
-	WriteJSON(w, refusal.status, refusal.body)
+	WriteJSON(w, refusalStatus, refusalBody)
 	return true
 }
 

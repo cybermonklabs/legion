@@ -12,6 +12,9 @@ type GitHubReadiness struct {
 	Base                string                 `json:"base"`
 	Review              string                 `json:"review"`
 	Conflict            string                 `json:"conflict"`
+	RepositoryID        int64                  `json:"repository_id,omitempty"`
+	PullID              int64                  `json:"pull_id,omitempty"`
+	MergeabilityPending bool                   `json:"mergeability_pending,omitempty"`
 	NonCandidate        bool                   `json:"non_candidate,omitempty"`
 	Rules               *GitHubReadinessRules  `json:"rules"`
 	HeadApprovals       int                    `json:"head_approvals,omitempty"`

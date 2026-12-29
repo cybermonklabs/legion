@@ -26,7 +26,7 @@ func TestAMergedThroughDeliveryIsHeldWhileItsDefaultBranchRowIsMissing(t *testin
 	intermediate, joined := strings.Repeat("c", 40), strings.Repeat("d", 40)
 	rig := newTaskWorkflowRig(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
-	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	rig.holdSettlementRepository(t)
 	decodeBody[model.PlanRecord](t, wantStatus(t, "register the plan with production verification",
 		f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, map[string]any{
 			"source": "default", "generation": 1, "production_check_role": projectRole,
@@ -59,6 +59,8 @@ func TestAMergedThroughDeliveryIsHeldWhileItsDefaultBranchRowIsMissing(t *testin
 	if _, err := f.database.Pool.Exec(t.Context(), `delete from merge_window_repositories where repo = $1`, settlementRepo); err != nil {
 		t.Fatal(err)
 	}
+	seedExec(t, f.database, "forget the default branch read at repository setup",
+		`delete from repository_default_branches where repo = $1`, settlementRepo)
 
 	stored := func() *workflowstore.TaskWorkflow {
 		t.Helper()

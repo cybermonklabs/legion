@@ -29,6 +29,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
   listProjectArtifacts: (client) => client.listProjectArtifacts("DSP", false, AT),
+  listProjectDocuments: (client) => client.listProjectDocuments("DSP", { reference: "notes.md" }),
   listIssueArtifacts: (client) => client.listIssueArtifacts("DSP-1", AT),
   markdownRoundTrip: (client) => client.markdownRoundTrip("# Notes\n", false),
   fileRoundTrip: (client) => client.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),
@@ -161,6 +162,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   message: (client) => client.message("DSP-1", { body: "Shipped.", actor }),
   agentMessage: (client) =>
     client.agentMessage("session-1", { body: "DSP-1: please take this.", delivery: "aside" }),
+  directReply: (client) =>
+    client.directReply("comment-1", { body: "Done.", attempt: 1, actor }, { followUp: true }),
   messageReply: (client) => client.messageReply("message-1", { body: "Done.", actor } as never),
   deliveryReply: (client) => client.deliveryReply("message", "message-1", { body: "Done." }),
   getMessage: (client) => client.getMessage("DSP-1", "message-1", AT),

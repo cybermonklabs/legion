@@ -36,6 +36,11 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
 
+- A claimed role in the memory arm looks up Oh My Pi's enabled `reflect` tool before the first task reaches the model.
+  The daemon carries the arm in the launch attributes, and the tool uses the session's configured memory bank.
+  Oh My Pi records the attempt's outcome with the task.
+  The plugin sends recalled text as conversation data while the session has the memory arm.
+
 ## Decisions
 
 - The manifest declares no `omp.skills`, since Oh My Pi would then give every session every skill shipped here: `resources_discover` returns a private directory holding the row instead.
@@ -50,9 +55,12 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 ## Build and deploy
 
-`scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.
+`scripts/pi-plugin-prepack.sh`, shared with the other Oh My Pi plugins, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.
 The release workflow (`.github/workflows/release.yaml`) publishes it to npm and tags `pi-legion-v<version>`, on a version line of its own, and a `legion` release goes out only once both plugins it links are on npm.
 The daemon's profile and the operator's controller machine install both plugins, and the worker image carries both (`README.md`, "Installing both into the daemon's profile").
+
+The scenario parsers build against each selected checkout's Go metadata, not the module layout of the checkout that supplies their templates.
+The shared Go import materializer under `scripts/e2e/lib` changes only parsed import literals in scratch copies, so old served builds keep their dependency pins and API-specific glue while canonical templates stay unchanged.
 
 ## Where to start
 

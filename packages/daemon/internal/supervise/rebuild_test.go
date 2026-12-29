@@ -395,6 +395,7 @@ var rebuildFields = map[string]string{
 	"rowState":              built,
 	"awaitingRecord":        built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
 	"sessionFrom":           built,
+	"leaving":               built,
 	"lostCause":             built,
 	"launchProfiles":        "kept: a launch this machine started may still send its final totals, whose row names the profile it ran",
 	"committing":            "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
@@ -1341,7 +1342,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 	t.Parallel()
 	inRound := func(t *testing.T) (*harness, *refusingStore) {
 		t.Helper()
-		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = PodUpdateContract })
+		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = podUpdateContract })
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		return h, s

@@ -143,12 +143,7 @@ type Run struct {
 	Wait          *RunWait
 }
 
-func (r Run) ClaimOf(project string) (claim.Token, bool) {
-	if of, ok := r.Claim.Project(); ok && of == project {
-		return r.Claim, true
-	}
-	return "", false
-}
+func (r Run) ClaimOf(project string) (claim.Token, bool) { return r.projected().ClaimOf(project) }
 
 func RunWorker(project, issue string, role claim.Role, run Run, found bool) (claim.Token, error) {
 	if found {
@@ -543,7 +538,7 @@ func (s *Postgres) TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, ge
 	return tasks, nil
 }
 
-func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
+func (r Run) Phase() (phase.Phase, bool) { return r.projected().Phase() }
 
 func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	var stands bool

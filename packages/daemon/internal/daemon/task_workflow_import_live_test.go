@@ -136,7 +136,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		switch {
 		case isImport(reply.Request) && holdImportReply.Load():
 			held = afterCommit
-		case reply.Request.URL.Path == "/api/v2/issues/"+r.key+"/runs/"+run+"/report" && holdReportReply.Load():
+		case reply.Request.URL.Path == "/api/v2/issues/"+r.key+"/runs/"+run+"/reports" && holdReportReply.Load():
 			held = afterReport
 		default:
 			return nil

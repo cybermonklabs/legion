@@ -60,7 +60,7 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	reviewer.worksTask(t, supervise.RequestDeliver{ID: "outbox:review-1", Task: "Review the assigned pull.", Generation: 1,
 		Phase: phase.Reviewing, Entry: 1, Role: claim.RoleReviewer, PlanTask: "default"})
 	ctx, pool := t.Context(), h.store.Pool()
-	const cut = 20261225235820
+	const cut = 20261228153512
 	wayBack, err := migrations.WaysBackAbove(cut - 1)
 	if err != nil {
 		t.Fatal(err)

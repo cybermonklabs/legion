@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -20,6 +21,9 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+	}
 	judged, err := a.judgeStoredPullRequests(ctx, tx, limit)
 	if err != nil {
 		return 0, err
@@ -459,7 +463,7 @@ const writeStoredRows = `
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
 func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
 	}

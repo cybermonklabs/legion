@@ -105,7 +105,7 @@ func (s *server) gateIssuePlan(route apiRoute, next http.HandlerFunc) http.Handl
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(data))
-			body, err := readJSONBody(r, &input, route.BodyLimit.Bytes, route.BodyLimit.TooLarge)
+			body, err := readJSONBody(r, &input, route.BodyLimit.Bytes, bodyLimitRefusal(route.BodyLimit))
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -329,6 +329,11 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			_ = current.TransferTaskSlotKeys(tasks, input.Transfers)
 			waiting, err = planRemovalWaiters(ctx, tx, current, tasks)
 			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		} else if taskForm {
+			if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}

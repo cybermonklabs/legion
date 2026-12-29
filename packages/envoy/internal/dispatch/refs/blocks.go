@@ -2125,7 +2125,7 @@ func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, i
 
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block
 // block of document artifact (SQL expressions of the outer row): F, the lowest version
-// document_block_texts records a text of the block in, as alias.version, and F's authors and
+// document_block_history records a text of the block in, as alias.version, and F's authors and
 // time as alias.authors and alias.created_at. alias.known is whether Dispatch knows the block was
 // made in F (madeThereSQL). A block first seen when its document was first indexed, or after a
 // version no block-aware build indexed, may be older than F. A block with no recorded text leaves
@@ -2134,9 +2134,9 @@ func blockFirstVersion(alias, artifact, block string) string {
 	return `left join lateral (
 		select t.version, ` + madeThereSQL("t.artifact_id", "t.version") + ` as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
+		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.present
 		order by t.version limit 1
 	) ` + alias + ` on true`
 }
@@ -2241,7 +2241,8 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 // OwedBlock is a block of a document whose block index is owed, as OwedBlockNode reads it for a
 // reader.
 type OwedBlock struct {
-	// Seen is whether the reader may see the document, by its kind's predicate (VisibleKind).
+	// Seen is whether the reader may see the document, by its kind's predicate (VisibleKind) and,
+	// where the reader's viewer does not see every row, its access rule (nodeKind.access).
 	// Nothing else is read of a document the reader may not see, and every other field is then
 	// empty.
 	Seen bool
@@ -2284,6 +2285,11 @@ type OwedBlock struct {
 // that document, as Node answers a node reserved for another author (visibility.go).
 func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
+	args := []any{nodeID, refKey, VisibilityArg(who), blockID}
+	readable, err := heldAccess(&args, who, graphstore.KindArtifact, "a.ref_key", true)
+	if err != nil {
+		return OwedBlock{}, false, err
+	}
 	if !addressed {
 		return OwedBlock{}, false, nil
 	}
@@ -2301,7 +2307,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	// built here, at the read, since VisibleKind reads the registry this package's init builds.
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
-		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+`,
+		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+readable+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
 		       `+blockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
@@ -2314,7 +2320,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`
 		) stated on true
 		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"),
-		nodeID, refKey, VisibilityArg(who), blockID).Scan(targets...)
+		args...).Scan(targets...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwedBlock{}, false, nil
 	}

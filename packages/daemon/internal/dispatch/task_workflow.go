@@ -316,6 +316,8 @@ type WorkflowCheck struct {
 type WorkflowPull struct {
 	Repository      string                  `json:"repository"`
 	Number          int                     `json:"number"`
+	RepositoryID    int64                   `json:"repository_id,omitempty"`
+	PullID          int64                   `json:"pull_id,omitempty"`
 	Head            string                  `json:"head"`
 	Merge           string                  `json:"merge,omitempty"`
 	State           string                  `json:"state"`

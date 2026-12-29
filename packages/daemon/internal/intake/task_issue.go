@@ -1,7 +1,6 @@
 package intake
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -959,7 +959,8 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 }
 
 func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {
-	key, _, named := subjectforms.IssueEventKey(message.Subject())
+	subject := intakeSubject(project, message.Subject())
+	key, _, named := subjectforms.IssueEventKey(subject)
 	if !named || !projectIssueKey(key, project) && (outsideIssue == nil || !outsideIssue(key)) {
 		return IssueHint{}, false, nil
 	}
@@ -979,7 +980,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an event for %s", key)
 	}
 	hint := IssueHint{Issue: key, Revision: event.Seq, Event: id, Kind: event.Type}
-	dependencySubject := strings.HasSuffix(message.Subject(), "."+report.TaskDependencyChangedEvent)
+	dependencySubject := strings.HasSuffix(subject, "."+report.TaskDependencyChangedEvent)
 	if dependencySubject || event.Type == report.TaskDependencyChangedEvent {
 		var dependency report.TaskDependencyWake
 		if err := json.Unmarshal([]byte(envelope.Payload), &dependency); err != nil {
@@ -987,7 +988,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		}
 		expected := "notifications.dispatch.issue." + dependency.Project + "." + dependency.IssueKey + "." + report.TaskDependencyChangedEvent
 		if !projectIssueKey(key, dependency.Project) || dependency.Type != report.TaskDependencyChangedEvent ||
-			event.Seq != 0 || message.Subject() != expected || envelope.Topic != expected {
+			event.Seq != 0 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
 			return IssueHint{}, true, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
 		}
 		hint.Reload = true
@@ -1011,9 +1012,9 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 	return hint, true, nil
 }
 
-func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, progress *consumerProgress) bool {
+func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, progress *consumerProgress) bool {
 	handoff := c.spec.HandoffIssue
-	if handoff == nil || progress != c.progress.dispatch {
+	if handoff == nil {
 		return false
 	}
 	hint, ours, err := taskIssueHint(c.spec.Project, message, c.spec.OutsideIssue)
@@ -1025,8 +1026,8 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, pro
 		if c.spec.DispatchGap != nil {
 			c.spec.DispatchGap()
 		}
-		if ackMessage(c.spec.Logger, message) {
-			progress.handle(c.spec.Clock.Now())
+		if ackMessage(c.spec.Logger, message, metadata) {
+			progress.settle(metadata, c.spec.Clock.Now())
 		}
 		return true
 	}
@@ -1037,23 +1038,25 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, pro
 		if err != nil {
 			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
-			c.returnDispatchMessage(message)
+			c.returnDispatchMessage(message, metadata)
 			return
 		}
-		if ackMessage(c.spec.Logger, message) {
-			progress.handle(c.spec.Clock.Now())
+		if ackMessage(c.spec.Logger, message, metadata) {
+			progress.settle(metadata, c.spec.Clock.Now())
 		}
 	}
 	if !handoff(ctx, hint, complete) {
-		c.returnDispatchMessage(message)
+		c.returnDispatchMessage(message, metadata)
 	}
 	return true
 }
 
-func (c *Consumers) returnDispatchMessage(message jetstream.Msg) {
+func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 	if err := message.NakWithDelay(c.spec.NakDelay); err != nil {
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
+		return
 	}
+	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
 type taskStreamGaps struct {
@@ -1105,7 +1108,7 @@ func (c *Consumers) watchTaskStreamGaps(ctx context.Context, closed <-chan struc
 }
 
 func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last uint64) (bool, error) {
-	stream, err := c.js.Stream(ctx, notificationStream)
+	stream, err := readNotificationStream(ctx, c.js)
 	if err != nil {
 		return false, err
 	}
@@ -1130,48 +1133,67 @@ func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
 	if c.spec.HandoffIssue == nil || c.spec.DispatchGap == nil {
 		return
 	}
-	c.mu.Lock()
-	consumer := c.dispatch
-	c.mu.Unlock()
-	tail, streamErr := c.DispatchTarget(ctx)
-	info, consumerErr := consumer.Info(ctx)
-	if err := cmp.Or(streamErr, consumerErr); err != nil {
+	stream, err := readNotificationStream(ctx, c.js)
+	if err != nil {
 		if ctx.Err() == nil {
-			c.spec.Logger.Warn("intake: could not compare the Dispatch consumer with the stream", "error", err)
+			c.spec.Logger.Warn("intake: could not read the stream for the Dispatch consumers", "error", err)
 		}
-	} else if info.Delivered.Stream > uint64(tail) {
-		c.spec.Logger.Warn("intake: the Dispatch consumer position is beyond the stream", "delivered", info.Delivered.Stream, "last", tail)
+	} else {
+		tail := stream.CachedInfo().State.LastSeq
+		for _, lane := range c.lanes {
+			if !lane.dispatch {
+				continue
+			}
+			name := lane.progress.name
+			info, err := c.consumerInfo(ctx, name)
+			if err != nil && ctx.Err() == nil {
+				c.spec.Logger.Warn("intake: could not compare the Dispatch consumer with the stream", "consumer", name, "error", err)
+			} else if err == nil && info.Delivered.Stream > tail {
+				c.spec.Logger.Warn("intake: the Dispatch consumer position is beyond the stream", "consumer", name, "delivered", info.Delivered.Stream, "last", tail)
+			}
+		}
 	}
 	c.spec.DispatchGap()
 }
 
 func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
-	conn := c.js.Conn()
+	connections := map[*nats.Conn]bool{c.js.Conn(): true}
 	if names, ok := c.names.(*durableNames); ok {
 		c.mu.Lock()
-		physical := c.dispatch.CachedInfo().Name
+		lanes := slices.Clone(c.lanes)
 		c.mu.Unlock()
-		js, err := names.on(ctx, physical)
-		if err != nil {
-			c.spec.Logger.Warn("intake: could not observe the Dispatch consumer's connection", "error", err)
-		} else {
-			conn = js.Conn()
-		}
-	}
-	states := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
-	defer conn.RemoveStatusListener(states)
-	c.checkTaskDispatchPosition(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case state, open := <-states:
-			if !open || state == nats.CLOSED {
-				return
+		for _, lane := range lanes {
+			if !lane.dispatch {
+				continue
 			}
-			c.checkTaskDispatchPosition(ctx)
+			js, err := names.on(ctx, lane.consumer.CachedInfo().Name)
+			if err != nil {
+				c.spec.Logger.Warn("intake: could not observe the Dispatch consumer's connection", "consumer", lane.progress.name, "error", err)
+				continue
+			}
+			connections[js.Conn()] = true
 		}
 	}
+	var watchers sync.WaitGroup
+	for conn := range connections {
+		states := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+		watchers.Go(func() {
+			defer conn.RemoveStatusListener(states)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case state, open := <-states:
+					if !open || state == nats.CLOSED {
+						return
+					}
+					c.checkTaskDispatchPosition(ctx)
+				}
+			}
+		})
+	}
+	c.checkTaskDispatchPosition(ctx)
+	watchers.Wait()
 }
 
 func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
@@ -1187,12 +1209,12 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 			return
 		}
 		if err != nil {
-			r.returnTaskSource(message, err)
+			r.returnTaskSource(message, metadata, err)
 			return
 		}
 		acknowledged(ctx, message, metadata, r, failed, true)
 	}) {
-		r.returnTaskSource(message, nil)
+		r.returnTaskSource(message, metadata, nil)
 	}
 	return false
 }
@@ -1208,11 +1230,13 @@ func (r consumerRun) sourceIssueHint(fact Fact) IssueHint {
 	return IssueHint{}
 }
 
-func (r consumerRun) returnTaskSource(message jetstream.Msg, cause error) {
+func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream.MsgMetadata, cause error) {
 	if cause != nil {
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not reconcile the issue affected by a retained event", message, "error", cause)
 	}
 	if err := message.NakWithDelay(r.spec.NakDelay); err != nil {
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)
+		return
 	}
+	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }

@@ -39,7 +39,6 @@ const parentDepthCap = refs.IssueDepthCap
 
 var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
 
-// that refuseParentTooDeep would have refused.
 var legionManagedStatusSQL = legionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
 
 var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
@@ -213,6 +212,18 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 
 func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
+}
+
+func readPatchIssues(ctx context.Context, q queryer, key, parent string) (bool, error) {
+	var issueFound, parentFound bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1), $2 = '' or exists (select 1 from issues where key = $2)`,
+		key, parent).Scan(&issueFound, &parentFound); err != nil {
+		return false, fmt.Errorf("read whether %s and its named parent exist: %w", key, err)
+	}
+	if !issueFound {
+		return false, pgx.ErrNoRows
+	}
+	return !parentFound, nil
 }
 
 func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {

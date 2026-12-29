@@ -118,6 +118,7 @@ func graphViewMap(t *testing.T, handler http.Handler, root, login string) ([]gra
 //nolint:paralleltest // Each phase installs a process-wide document writer schema.
 func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	root := tour.issue(t)
 	target := newDependencyPlanIssue(t, tour, "work")
 	waiter := newDependencyPlanIssue(t, tour, "work")

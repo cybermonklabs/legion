@@ -38,6 +38,7 @@ func TestTaskPlanEarlierRunWorkNeedsDisposition(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
+			rig.serveRepositoryRead(dispositionRepo)
 			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), dispositionRepo)
 			const both = ":::plan_task{#obsolete}\nImplement the original work.\n:::\n\n:::plan_task{#gate}\nReview the gate.\n:::\n"
 			const remaining = ":::plan_task{#gate}\nReview the gate.\n:::\n"
@@ -66,7 +67,7 @@ func TestTaskPlanEarlierRunWorkNeedsDisposition(t *testing.T) {
 				team, binding := uuid.NewString(), uuid.NewString()
 				attempt = takeDispositionTask(t, rig, original, team)
 				worker := rig.worker(t, "session-archived-implementer")
-				wantStatus(t, "confirm the earlier implementation", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, map[string]any{
+				wantStatus(t, "confirm the earlier implementation", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 					"team_run": team, "session": worker.Token, "binding_id": binding,
 					"repository": dispositionRepo, "revision": taskWorkflowHead, "readiness_revision": rig.launchRevision(t, attempt),
 				}), http.StatusOK)
@@ -138,6 +139,7 @@ func TestTaskPlanTransferPreservesTheOriginalAttempt(t *testing.T) {
 	for _, state := range []string{"running", "reported"} {
 		t.Run(state, func(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
+			rig.serveRepositoryRead(dispositionRepo)
 			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), dispositionRepo)
 			const prior = ":::plan_task{#obsolete}\nImplement the original work.\n:::\n\n:::plan_task{#consumer}\nReview that work.\n:::\n"
 			const next = ":::plan_task{#continued}\nContinue the original work.\n:::\n\n:::plan_task{#consumer}\nReview that work.\n:::\n"
@@ -158,7 +160,7 @@ func TestTaskPlanTransferPreservesTheOriginalAttempt(t *testing.T) {
 			team, binding := uuid.NewString(), uuid.NewString()
 			attempt := takeDispositionTask(t, rig, slot, team)
 			worker := rig.worker(t, "session-transferred-implementer")
-			wantStatus(t, "confirm the original launch", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, map[string]any{
+			wantStatus(t, "confirm the original launch", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 				"team_run": team, "session": worker.Token, "binding_id": binding,
 				"repository": dispositionRepo, "revision": taskWorkflowHead, "readiness_revision": rig.launchRevision(t, attempt),
 			}), http.StatusOK)
@@ -424,16 +426,17 @@ func takeDispositionTask(t *testing.T, rig taskWorkflowRig, slot workflowstore.T
 func serveDispositionArchive(t *testing.T, rig taskWorkflowRig, tag, tip string) {
 	t.Helper()
 	const archiveFixtureCredential = "example-disposition-archive-fixture"
+	repositoryID := testRepositoryIDOf(dispositionRepo)
 	rig.github.answer(http.MethodGet, "/repos/"+dispositionRepo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-tour","permissions":{"contents":"read"}}`)
 	})
 	rig.github.answer(http.MethodGet, "/repos/"+dispositionRepo, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"id":170,"full_name":%q}`, dispositionRepo)
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q}`, repositoryID, dispositionRepo)
 	})
 	rig.github.answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"permissions":{"contents":"read"},"repository_selection":"selected","repositories":[{"id":170,"full_name":%q}]}`,
-			archiveFixtureCredential, time.Now().Add(time.Hour).Format(time.RFC3339), dispositionRepo)
+		fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"permissions":{"contents":"read"},"repository_selection":"selected","repositories":[{"id":%d,"full_name":%q}]}`,
+			archiveFixtureCredential, time.Now().Add(time.Hour).Format(time.RFC3339), repositoryID, dispositionRepo)
 	})
 	rig.github.answer(http.MethodGet, "/repos/"+dispositionRepo+"/git/ref/tags/"+tag, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+archiveFixtureCredential {
@@ -454,6 +457,7 @@ func TestTaskPlanTransferPreservesVerifiedPullBinding(t *testing.T) {
 	const prior = ":::plan_task{#original}\nContinue the original pull request.\n:::\n"
 	const next = ":::plan_task{#continued}\nFinish the original pull request.\n:::\n"
 	document := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", prior, next, next+"\nEdited plan text.\n")
+	awaitSettledDocuments(t, rig.database)
 	path := "/plans/" + uuid.NewString()
 	selectVersion := func(version int, name string, transfer bool) *httptest.ResponseRecorder {
 		t.Helper()
@@ -516,7 +520,7 @@ func TestTaskPlanTransferPreservesVerifiedPullBinding(t *testing.T) {
 		"team_run": team, "session": worker.Token, "binding_id": binding,
 		"readiness_revision": rig.launchRevision(t, attempt), "repository": dispositionRepo, "pull_request": 73,
 	}
-	launchPath := "/runs/" + attempt + "/launches/1"
+	launchPath := "/runs/" + attempt + "/launches/1" + durableReportBind
 	wantStatus(t, "refuse a reused binding at a different pull head",
 		rig.call(t, http.MethodPut, launchPath, rig.daemon, withFields(confirmation, map[string]any{"revision": lifecycleNextHead})), http.StatusConflict)
 	if got := workflow(); !reflect.DeepEqual(after, got) {

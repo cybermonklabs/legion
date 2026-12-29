@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,35 +96,76 @@ func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bo
 
 // FilterTaskDependencyEvidence removes issue references the workflow snapshot's reader cannot see.
 func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store.Queryer) error {
-	r := dependencyResultsReader{q: q}
-	seen := map[string]bool{w.Issue: true}
-	project := func(task *PlanTask) error {
-		for _, issue := range task.AppendReferenceIssues(nil) {
-			if _, read := seen[issue]; read {
-				continue
-			}
-			allowed, err := r.visible(ctx, issue)
-			if err != nil {
-				return err
-			}
-			seen[issue] = allowed
-		}
-		task.FilterReferenceIssues(func(issue string) bool { return seen[issue] })
-		return nil
-	}
+	var tasks []*PlanTask
 	if w.Plan != nil {
 		for i := range w.Plan.Tasks {
-			if err := project(&w.Plan.Tasks[i]); err != nil {
-				return err
-			}
+			tasks = append(tasks, &w.Plan.Tasks[i])
 		}
 	}
 	for i := range w.Attempts {
-		if err := project((*PlanTask)(&w.Attempts[i].Definition)); err != nil {
+		tasks = append(tasks, (*PlanTask)(&w.Attempts[i].Definition))
+	}
+	var issues []string
+	for _, task := range tasks {
+		issues = task.AppendReferenceIssues(issues)
+	}
+	owners, err := dependencyEvidenceIssues(ctx, q, tasks)
+	if err != nil {
+		return err
+	}
+	for _, issue := range owners {
+		issues = append(issues, issue)
+	}
+	r := dependencyResultsReader{q: q}
+	seen := map[string]bool{w.Issue: true}
+	for _, issue := range issues {
+		if _, read := seen[issue]; read {
+			continue
+		}
+		allowed, err := r.visible(ctx, issue)
+		if err != nil {
 			return err
 		}
+		seen[issue] = allowed
+	}
+	for _, task := range tasks {
+		task.FilterReferenceIssues(func(issue string) bool { return seen[issue] })
+		task.DependencyInputs = slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
+			owner := owners[input.Evidence]
+			return owner != "" && !seen[owner]
+		})
 	}
 	return nil
+}
+
+func dependencyEvidenceIssues(ctx context.Context, q store.Queryer, tasks []*PlanTask) (map[string]string, error) {
+	var ids []int64
+	for _, task := range tasks {
+		for _, input := range task.DependencyInputs {
+			if id, err := strconv.ParseInt(input.Evidence, 10, 64); err == nil && id > 0 {
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		select id::text, issue_key from events
+		where id = any($1) and type = 'pull_request.finalized' and issue_key is not null`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	owners := make(map[string]string)
+	for rows.Next() {
+		var id, issue string
+		if err := rows.Scan(&id, &issue); err != nil {
+			return nil, err
+		}
+		owners[id] = issue
+	}
+	return owners, rows.Err()
 }
 
 // AppendReferenceIssues appends the issue keys held by a task's resolved references.
@@ -325,6 +367,9 @@ func (r *dependencyResultsReader) workflow(ctx context.Context, issue string) (*
 		return nil, err
 	}
 	if workflow.Plan.TaskForm() {
+		if err := workflow.readMergeInclusions(ctx, r.q); err != nil {
+			return nil, err
+		}
 		workflow.deriveAttempts()
 	}
 	r.workflows[issue] = workflow
@@ -429,7 +474,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 			if err != nil || result == nil {
 				return nil, err
 			}
-			delivered = append(delivered, *result)
+			delivered = append(delivered, result.result)
 		}
 	}
 	if len(delivered) != 0 {
@@ -475,14 +520,39 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 	return nil
 }
 
-func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (*TaskDependencyResult, error) {
-	stands, err := r.taskDeliveryStands(ctx, workflow, attempt)
-	if err != nil || !stands {
+type protectedTaskDelivery struct {
+	result TaskDependencyResult
+	pull   int
+	head   string
+}
+
+func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (*protectedTaskDelivery, error) {
+	pull, err := r.taskDeliveryPull(ctx, workflow, attempt)
+	if err != nil || pull == nil {
 		return nil, err
 	}
-	pull := workflow.ReportedPull(attempt)
-	if pull == nil || pull.State != "merged" || pull.Merge == "" {
-		return nil, nil
+	merge := workflow.DeliveryMerge(pull)
+	owner, repository, number, head, base := workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Base
+	if !pull.Protected {
+		facts := workflow.pullFacts(pull)
+		err := r.q.QueryRow(ctx, `
+			select landed.issue_key, landed.repo, landed.number, landed.head_sha, landed.base_ref
+			from pull_request_heads h
+			`+store.AttributedPullRequestMergeTargetJoin+`
+			where h.issue_key = $1 and h.repo = $2 and h.number = $3 and h.head_sha = $4
+			  and h.pull_repository_id = $5 and h.pull_request_id = $6 and landed.merge_commit_sha = $7`,
+			owner, repository, number, head, facts.repositoryID, facts.pullRequestID, merge).
+			Scan(&owner, &repository, &number, &head, &base)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		visible, err := r.visible(ctx, owner)
+		if err != nil || !visible {
+			return nil, err
+		}
 	}
 	// The newest pull_request.finalized outcome of the merge decides it, as for whole-issue
 	// admission (store.IssueBlockerDeliveryJoin): the issue's latest outcome of the pull request's
@@ -505,7 +575,7 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 					and later.payload @> jsonb_build_object('number', $3::int, 'state', 'merged')
 					and not later.payload @> jsonb_build_object(
 						'head', $4::text, 'merge', $5::text, 'base', $6::text, 'protected', true))
-		order by credit.seq limit 1`, workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).
+		order by credit.seq limit 1`, owner, repository, number, head, merge, base).
 		Scan(&evidence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -513,24 +583,34 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	return &TaskDependencyResult{
-		Issue: workflow.Issue, TaskKey: attempt.TaskKey, Attempt: attempt.ID,
-		Repository: strings.ToLower(pull.Repository), Revision: pull.Merge, Evidence: evidence,
+	return &protectedTaskDelivery{
+		result: TaskDependencyResult{
+			Issue: workflow.Issue, TaskKey: attempt.TaskKey, Attempt: attempt.ID,
+			Repository: strings.ToLower(repository), Revision: merge, Evidence: evidence,
+		},
+		pull: number,
+		head: head,
 	}, nil
 }
 
-func (r *dependencyResultsReader) taskDeliveryStands(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (bool, error) {
-	if attempt.Delivered {
-		return true, nil
+func (r *dependencyResultsReader) taskDeliveryPull(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (*TaskPull, error) {
+	pull := workflow.DeliveryPull(attempt)
+	if pull == nil || pull.State != "merged" || workflow.DeliveryMerge(pull) == "" {
+		return nil, nil
 	}
-	basis := workflow.checkedPullDeliveryBasis(attempt)
-	for _, check := range basis {
-		stands, err := r.attemptInputsStand(ctx, workflow, check)
-		if err != nil || !stands {
-			return false, err
+	if !attempt.Delivered {
+		basis := workflow.checkedPullDeliveryBasis(attempt)
+		if len(basis) == 0 {
+			return nil, nil
+		}
+		for _, check := range basis {
+			stands, err := r.attemptInputsStand(ctx, workflow, check)
+			if err != nil || !stands {
+				return nil, err
+			}
 		}
 	}
-	return len(basis) != 0, nil
+	return pull, nil
 }
 
 func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key string, needsDelivery bool) (*TaskDependencyResult, error) {
@@ -554,15 +634,18 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}
 	if needsDelivery && workflow.Plan.SeparatelyMerges(*task) {
-		stands, err := r.taskDeliveryStands(ctx, workflow, attempt)
-		if err != nil || !stands {
+		pull, err := r.taskDeliveryPull(ctx, workflow, attempt)
+		if err != nil || pull == nil {
 			return nil, err
 		}
-		pull := workflow.ReportedPull(attempt)
-		if pull == nil {
-			return nil, nil
+		if !pull.Protected {
+			proof, err := r.protectedTaskFinalization(ctx, workflow, attempt)
+			if err != nil || proof == nil {
+				return nil, err
+			}
+			return &proof.result, nil
 		}
-		result.Repository, result.Revision = strings.ToLower(pull.Repository), pull.Merge
+		result.Repository, result.Revision = strings.ToLower(pull.Repository), workflow.DeliveryMerge(pull)
 		return result, nil
 	}
 	if !attempt.PassStands && !attempt.Delivered || !workflow.reviewReadyForSuccessor(attempt) {
@@ -665,7 +748,7 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 	var candidates []ContainingMerge
 	for i := range owner.Attempts {
 		attempt := &owner.Attempts[i]
-		pull := owner.ReportedPull(attempt)
+		pull := owner.DeliveryPull(attempt)
 		if pull == nil || pull.State != "merged" || !strings.EqualFold(pull.Repository, repository) {
 			continue
 		}
@@ -679,7 +762,7 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 			return nil, err
 		}
 		if finalized != nil {
-			candidates = append(candidates, ContainingMerge{Pull: pull.Number, Head: pull.Head, Finalized: *finalized, Inputs: inputs})
+			candidates = append(candidates, ContainingMerge{Pull: finalized.pull, Head: finalized.head, Finalized: finalized.result, Inputs: inputs})
 		}
 	}
 	return candidates, nil

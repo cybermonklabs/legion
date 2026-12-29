@@ -44,7 +44,9 @@ func TestTaskCutoverKeepsAnOwnerPlanSelectedBeforeAStaleDefaultWrite(t *testing.
 }
 
 func TestStaleDefaultPlanReplayProjectsTheCurrentOwnerPlan(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	rig := newTaskWorkflowRig(t)
+	activateQualifiedNeedFixture(t, rig.database)
 	foreign := defaultDependencyIssue(t, rig.routeTour)
 	if legionProjectOf(foreign.issue.Key) == legionProjectOf(rig.issue.Key) {
 		t.Fatal("fixture did not create a foreign dependency")

@@ -103,8 +103,11 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 }
 
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
-	tree treeSnapshot, architect claim.Token, sentKey string, published error,
+	tree treeSnapshot, architect claim.Token, sentKey string, taken notify.Published, published error,
 ) error {
+	if outcome, over := unreadEnd(taken, published); over {
+		return r.noticeUnread(ctx, row, payload, tree, architect, outcome)
+	}
 	notice, key := payload.Published(row.ID)
 	if first := row.FirstPublish; first != nil {
 		var sent record.Notice
@@ -142,7 +145,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message)
 		return nil
 	case errors.Is(published, notify.ErrHolderUnresponsive):
-		return wait.Errorf("the notice for %s waits for its architect %s, whose session the listener reports %s: %w",
+		return wait.Errorf("the notice for %s waits for its architect %s, whose session is %s: %w",
 			row.Issue, architect, notify.StateUnresponsive, published)
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
@@ -176,6 +179,18 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
+}
+
+func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token, outcome string) error {
+	r.log.Info("outbox notice finished with no session told: the decisions it names stay owed",
+		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "outcome", outcome)
+	if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
+		return r.writeSettlement(ctx, tree.root.Key, row.ID, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID)
+			return err
+		})
+	}
+	return nil
 }
 
 func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token) error {

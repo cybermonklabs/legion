@@ -11,6 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func newFoldParentAtTesting(t *testing.T, rig *legionStatusRig, session string) string {
+	t.Helper()
+	parent := rig.issue(t, []string{"legion"}, "", "triage")
+	rig.publishRoles(t, parent, architectOf(session))
+	architect := rig.provenSession(t, session)
+	requireTaken(t, "the parent issue's architect sets Testing", architect.send(t, http.MethodPatch,
+		"/api/v1/issues/"+parent, map[string]any{"status": "testing"}), http.StatusOK)
+	return parent
+}
+
 func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -23,14 +33,12 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 				return http.StatusOK, "diverged"
 			}))
 			setDefaultRepository(t, rig.handler, brokerTestProject, closeRepo)
-			previous := rig.issue(t, []string{"legion"}, "", "testing")
-			parent := rig.issue(t, []string{"legion"}, "", "testing")
+			const formerArchitect = "ses-former-parent-architect"
+			previous := newFoldParentAtTesting(t, rig, formerArchitect)
+			parent := newFoldParentAtTesting(t, rig, childStatusArchitect)
 			child := rig.issue(t, nil, previous, "testing")
 			carrier := rig.issue(t, nil, "", "in_progress")
-			const formerArchitect = "ses-former-parent-architect"
 			const childArchitect = "ses-owns-the-child-not-its-parent"
-			rig.publishRoles(t, previous, architectOf(formerArchitect))
-			rig.publishRoles(t, parent, architectOf(childStatusArchitect))
 			path := "/api/" + version + "/issues/" + child
 			requireTaken(t, "a person moves the child from its former parent",
 				rig.asPerson(t, http.MethodPatch, path, map[string]any{"parent": parent}), http.StatusOK)
@@ -183,9 +191,8 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
-	parent := rig.issue(t, []string{"legion"}, "", "testing")
+	parent := newFoldParentAtTesting(t, rig, childStatusArchitect)
 	child := rig.issue(t, nil, parent, "testing")
-	rig.publishRoles(t, parent, architectOf(childStatusArchitect))
 	owner := rig.provenSession(t, childStatusArchitect)
 	daemon := rig.credential(t, legionDaemonToken)
 	path := "/api/v2/issues/" + child
@@ -272,9 +279,8 @@ func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
-	parent := rig.issue(t, []string{"legion"}, "", "testing")
+	parent := newFoldParentAtTesting(t, rig, childStatusArchitect)
 	child := rig.issue(t, nil, parent, "testing")
-	rig.publishRoles(t, parent, architectOf(childStatusArchitect))
 	owner := rig.provenSession(t, childStatusArchitect)
 	const project = "FOLD"
 	requireTaken(t, "create a visible receiving project", rig.asPerson(t, http.MethodPost, "/api/v1/projects",

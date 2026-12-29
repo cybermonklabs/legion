@@ -74,8 +74,43 @@ func readFinalizedEvents(ctx context.Context, tx pgx.Tx, query string, args ...a
 	})
 }
 
-func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]model.Event, error) {
-	var blockers []string
+func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]string, error) {
+	type finalizedOccurrence struct {
+		Issue string `json:"issue"`
+		PullRequestFinalizedEventPayload
+	}
+	var merges []finalizedOccurrence
+	for _, event := range finalized {
+		pull := event.Payload.(PullRequestFinalizedEventPayload)
+		if pull.State == "merged" && pull.Merge != "" {
+			merges = append(merges, finalizedOccurrence{Issue: *event.IssueKey, PullRequestFinalizedEventPayload: pull})
+		}
+	}
+	if len(merges) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `
+		select distinct h.issue_key
+		from jsonb_to_recordset($1::jsonb) as changed(issue text, repository text, number int, head text, merge text, base text)
+		join pull_request_heads h on lower(h.repo) = lower(changed.repository) and h.base_ref = changed.base
+		`+store.AttributedPullRequestMergeTargetJoin+`
+		where landed.issue_key = changed.issue and landed.repo = changed.repository and landed.number = changed.number
+		  and h.issue_key <> landed.issue_key
+		  and landed.head_sha = changed.head and landed.merge_commit_sha = changed.merge
+		  and exists (select from issue_links l where l.kind = 'blocked_by' and l.target_key = h.issue_key)
+		order by h.issue_key`, merges)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]model.Event, []string, error) {
+	joined, err := joinedFinalizationBlockers(ctx, tx, finalized)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read blockers delivered by the finalized pull requests: %w", err)
+	}
+	blockers := append([]string(nil), joined...)
 	for _, event := range finalized {
 		if event.Payload.(PullRequestFinalizedEventPayload).Protected {
 			blockers = append(blockers, *event.IssueKey)
@@ -83,9 +118,18 @@ func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized [
 	}
 	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, FinalizedEventActor)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return append(finalized, notices...), nil
+	return append(finalized, notices...), joined, nil
+}
+
+func queueJoinedDeliveryRankWakes(batch *store.WriteBatch, joined []string) {
+	if len(joined) != 0 {
+		batch.Queue("stage the joined delivery rank wakes", `
+			insert into delivery_rank_order_wakes (project_key)
+			select delivery_rank_order_projects($1::text[]) where issue_planned_blocker_delivery_enabled()
+			on conflict do nothing`, joined)
+	}
 }
 
 func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement) ([]model.Event, error) {
@@ -110,7 +154,7 @@ func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if err != nil || len(finalized) == 0 {
 		return nil, err
 	}
-	finalized, err = finalizedWithEligibilityNotices(ctx, tx, finalized)
+	finalized, joined, err := finalizedWithEligibilityNotices(ctx, tx, finalized)
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +167,7 @@ func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker
 				return fmt.Errorf("record a finalized pull request: %w", err)
 			}
 		}
+		queueJoinedDeliveryRankWakes(batch, joined)
 		return nil
 	}); err != nil {
 		return nil, err

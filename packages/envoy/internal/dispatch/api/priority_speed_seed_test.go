@@ -20,13 +20,12 @@ import (
 )
 
 const (
-	speedCorpusProjects   = 18
-	speedCorpusIssues     = 2500
-	speedCorpusPriorities = 20
-	speedCorpusSpread     = 16
-	speedCorpusRelations  = 400
-	speedCorpusEvents     = 2 * speedCorpusIssues
-	// (refuseParentTooDeep) and the deepest the inheritance walk climbs.
+	speedCorpusProjects      = 18
+	speedCorpusIssues        = 2500
+	speedCorpusPriorities    = 20
+	speedCorpusSpread        = 16
+	speedCorpusRelations     = 400
+	speedCorpusEvents        = 2 * speedCorpusIssues
 	speedCorpusChain         = refs.IssueDepthCap + 1
 	speedCorpusFanout        = 4
 	speedCorpusPage          = 250
@@ -195,7 +194,8 @@ var speedCountedTables = []string{
 	"issue_component_members", "issue_components", "issue_links", "issue_resolved", "issues",
 	"merge_window_repositories", "people", "priority_members", "priority_nodes", "priority_tuples",
 	"project_access", "projects", "pull_request_heads",
-	"workflow_run_launches", "workflow_run_reports", "workflow_task_pull_requests", "workflow_task_slots",
+	"workflow_merge_inclusions", "workflow_run_launches", "workflow_run_reports",
+	"workflow_task_carried_heads", "workflow_task_pull_requests", "workflow_task_slots",
 }
 
 func holdSpeedCorpusStill(t *testing.T, database *store.Store) {

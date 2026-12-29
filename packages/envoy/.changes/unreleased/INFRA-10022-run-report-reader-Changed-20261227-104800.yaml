@@ -1,0 +1,5 @@
+kind: Changed
+body: The read role `dispatch_reader` reads the workflow run launches, seals and reports, the built-in ranking record and `pull_request_heads.ci_read_whole_sha`. The binding id that a report presents for its launch stays unreadable to it.
+time: 2026-12-27T10:48:00Z
+custom:
+  Issue: INFRA-10022

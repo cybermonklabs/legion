@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -256,10 +258,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
-	input.Observed = pmdoc.LineFeeds(input.Observed)
-	input.Surface = pmdoc.LineFeeds(input.Surface)
-	input.Run = pmdoc.LineFeeds(input.Run)
-	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	input.Observed = lineending.ToLF(input.Observed)
+	input.Surface = lineending.ToLF(input.Surface)
+	input.Run = lineending.ToLF(input.Run)
+	input.NegativeControl = lineending.ToLF(input.NegativeControl)
 	branch, err := resultRunBranch(input.Run, input.RunBranch)
 	if err != nil {
 		return refused(err)
@@ -740,9 +742,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 		reader.headCI = headCI
 	}
-	if atCut {
-		checksAtTheCut(ctx, checks)
-	} else {
+	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, reader, err
@@ -759,8 +759,14 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	for index := range checks {
 		check := &checks[index]
-		if view.standing {
+		ciAtCut := atCut && validCICheck(*check, hasOrdinaryResult(check.Results))
+		if view.standing && atCut {
+			keepResultsThatMayStand(check)
+		} else if view.standing {
 			keepStandingResults(check)
+		}
+		if atCut {
+			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.noComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
@@ -941,25 +947,29 @@ func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey
 }
 
 func (s *server) requireIssueExists(ctx context.Context, key string) error {
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errorf(apicode.DatabaseUnavailable, "database unavailable")
+	err := s.refuseMissingIssueOnPool(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.NotFound, "issue not found")
 	}
-	var exists bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select true from issues where key = $1`, key).Scan(&exists); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errorf(apicode.NotFound, "issue not found")
-		}
-		return fmt.Errorf("read issue %s: %w", key, err)
-	}
-	return nil
+	return err
 }
 
-func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
-	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
-		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
+var verificationDocumentQuery = `select ` + docs.ArtifactColumns +
+	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
+		and ($2 = '' or slug = $2)` + roleHolderFirst
+
+var verificationDocumentQueryAtCut = `
+		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `
+		where issue_key = $1 and ` + inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification) + ` and ($2 = '' or slug = $2)
 		limit 1
-	`, issueKey, slug))
+	`
+
+func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
+	query := verificationDocumentQuery
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		query = verificationDocumentQueryAtCut
+	}
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, query, issueKey, slug))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil
 	}
@@ -971,13 +981,11 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 
 var verificationDocumentOfReadQuery = `
 	with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
-	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)
-	from artifacts` + docs.ArtifactDeletionJoin + `
+	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)` +
+	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin+`
 	left join (
-		select ` + refs.IssueRepoColumns + ` from issues i ` + refs.IssueRepoJoin + ` where i.key = $1
-	) issue_repo (own, resolved, too_deep) on true
-	where issue_key = $1 and ` + verificationRolePredicate + `
-	limit 1`
+		select `+refs.IssueRepoColumns+` from issues i `+refs.IssueRepoJoin+` where i.key = $1
+	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + roleHolderFirst
 
 func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
 	var repo repoScan

@@ -4,12 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -43,13 +43,12 @@ func newFoldRig(t *testing.T) foldRig {
 	setDefaultRepository(t, rig.handler, brokerTestProject, closeRepo)
 	seedProject(t, rig.brokerTokenRig, legionOtherProject, "Other")
 	f := foldRig{rig: rig}
-	f.parent = rig.issue(t, []string{"legion"}, "", "testing")
+	f.parent = newFoldParentAtTesting(t, rig, childStatusArchitect)
 	f.child = rig.issue(t, nil, f.parent, "testing")
 	f.carrier = rig.issue(t, nil, "", "in_progress")
 	f.grandchild = rig.issueIn(t, legionOtherProject, f.child, "in_progress", "legion")
 	f.closedGrand = rig.issueIn(t, legionOtherProject, f.child, "done")
 	f.outsider = rig.issueIn(t, legionOtherProject, "", "in_progress", "legion")
-	rig.publishRoles(t, f.parent, architectOf(childStatusArchitect))
 	proof := closeRig{routeTour: &routeTour{handler: rig.handler, database: rig.database, served: rig.served}, issue: f.child}
 	proof.approveVerification(t, checkStatesBlock("remaining-check", ciCheckOrdinary, "The command exits successfully."))
 	proof.protectedMerge(t, 71)
@@ -197,10 +196,9 @@ func (f foldRig) reasonedClose(t *testing.T) *httptest.ResponseRecorder {
 func TestARefusedReasonedCloseNotifiesNobody(t *testing.T) {
 	t.Parallel()
 	f := newFoldRig(t)
-	refused := f.reasonedClose(t)
-	if refused.Code == http.StatusOK || !strings.Contains(refused.Body.String(), "CLOSE_CHILD_OPEN") {
-		t.Fatalf("the reasoned close of %s with %s open beneath it answered %d %s; want 409 CLOSE_CHILD_OPEN",
-			f.child, f.grandchild, refused.Code, refused.Body.String())
+	wantCloseRefused(t, f.reasonedClose(t), apicode.CloseChildOpen, f.grandchild)
+	if status := f.rig.issueStatus(t, f.child); status == "done" {
+		t.Fatalf("the refused close left %s done, want it open with %s beneath it", f.child, f.grandchild)
 	}
 	if notices := stopNotices(t, f.rig); len(notices) != 0 {
 		t.Fatalf("a refused reasoned close notified %+v, want nobody", notices)
@@ -221,9 +219,7 @@ func TestAReasonedCancelledCloseReachesTheOpenGrandchildBeneathAClosedChild(t *t
 		f.rig.moveAsPerson(t, key, "done")
 	}
 	cancelled := f.reasonedClose(t)
-	if cancelled.Code != http.StatusOK {
-		t.Fatalf("with every child closed, the reasoned close of %s answered %d %s; want 200", f.child, cancelled.Code, cancelled.Body.String())
-	}
+	record := wantClosed(t, cancelled, closeOutcomeClosed)
 	payload := newestEventPayload[map[string]any](t, f.rig.database, "issue.closed", f.child)
 	if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] != "cancelled" {
 		t.Fatalf("premise: the reasoned close of %s recorded close %v, want disposition cancelled", f.child, payload["close"])
@@ -238,6 +234,13 @@ func TestAReasonedCancelledCloseReachesTheOpenGrandchildBeneathAClosedChild(t *t
 		t.Fatalf("the notification on %s = by %q, cause %q, by_seq %d at its own sequence %d; want %s, %s, %d, and two different sequences",
 			got.issue, got.by, got.cause, got.bySeq, got.seq, f.child, contracts.DispatchStopCauseCancelled, source)
 	}
+	replay := f.owner.send(t, http.MethodPost, "/api/v2/issues/"+f.child+"/close", map[string]any{
+		"request_id": record.RequestID, "expected_revision": record.ExpectedRevision, "reason": record.Reason,
+	})
+	if replay.Code != http.StatusOK || !sameCloseRecord(replay, cancelled) {
+		t.Fatalf("the repeated reasoned close answered %d %s, want the first answer %s", replay.Code, replay.Body.String(), cancelled.Body.String())
+	}
+	f.requireCancelledNotices(t, "the repeated reasoned cancellation", []string{openUnderClosed})
 }
 
 // TestAVerifiedCloseIsNotACancellation is the verified-close negative, on the tree the pass-through

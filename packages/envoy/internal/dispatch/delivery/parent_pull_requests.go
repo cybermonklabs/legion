@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -308,13 +309,16 @@ func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate,
 }
 
 func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	failed := func(err error) error {
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
+	}
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return false, failed(err)
 	}
 	for _, key := range []string{row.repo, row.urlRepo} {
 		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {

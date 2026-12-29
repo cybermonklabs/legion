@@ -47,6 +47,7 @@ func newDeliveryRig(t *testing.T) (taskWorkflowRig, tourCaller) {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
 	enablePlannedBlockerDelivery(t, rig.database)
+	rig.serveRepositoryRead(protectedDeliveryRepo)
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), protectedDeliveryRepo)
 	writeMergeWindowRepository(t, rig.database, "main")
 	return rig, rig.worker(t, "session-delivery")
@@ -63,6 +64,7 @@ func enablePlannedBlockerDelivery(t *testing.T, database *store.Store) {
 // the task's result, which binds that pull request to the task's slot.
 func reportTaskPull(t *testing.T, rig taskWorkflowRig, task, team string, worker tourCaller, number int) string {
 	t.Helper()
+	rig.serveTaskPullIdentity(protectedDeliveryRepo, number)
 	attempt := rig.take(t, task, team)
 	binding := rig.confirm(t, attempt, team, worker)
 	wantStatus(t, "report "+task+"'s pull request", rig.submit(t, attempt, binding, worker, report.Facts{
@@ -86,7 +88,7 @@ func storeDeliveryHead(t *testing.T, rig taskWorkflowRig, issue string, number i
 	if state == "merged" {
 		head.MergeCommitSHA, head.MergedAt = fmt.Sprintf("%040d", 900000+number), &now
 	}
-	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, head); err != nil {
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, withTestPullIDs(head)); err != nil {
 		t.Fatalf("store %s#%d %s into %s: %v", protectedDeliveryRepo, number, state, base, err)
 	}
 }

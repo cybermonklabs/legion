@@ -24,7 +24,7 @@ var sliceRoundTripVersions = []int{
 
 const deliveryShimRecordVersion = 20261215202014
 
-const admissionSlotReservationsVersion = 20261226171259
+const admissionSlotReservationsVersion = 20261228153518
 
 const (
 	suspensionRemovedVersion    = 20261225235259
@@ -179,6 +179,26 @@ func brokenWayBack(t *testing.T, version int, what, take string) (extra, missing
 	return shapeDiff(databaseState(t, store), before)
 }
 
+// These ways back forget their migration versions but keep data the old
+// release can ignore. Require those catalog entries to survive the rollback.
+func keptAfterSliceRollback(line string) bool {
+	if cancelledCloseSeqKept(line) {
+		return true
+	}
+	switch line {
+	case "column claims.start_kind text NO ''::text",
+		"column claims.stopped_start_row bigint NO 0",
+		"column issues.stopped_by text NO ''::text",
+		"constraint claims.claims_start_kind_not_null NOT NULL start_kind",
+		"constraint claims.claims_stopped_start_row_not_null NOT NULL stopped_start_row",
+		"constraint issues.issues_stopped_by_not_null NOT NULL stopped_by",
+		"constraint dispatch_issues.dispatch_issues_cancelled_close_seq_not_null NOT NULL cancelled_close_seq":
+		return true
+	default:
+		return false
+	}
+}
+
 func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -197,8 +217,22 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 	}) {
 		t.Fatalf("this release's database differs from the release before's in its versions alone (%q, %q): the comparison cannot see the slice's schema", extra, missing)
 	}
+	for _, line := range head {
+		if keptAfterSliceRollback(line) && !slices.Contains(want, line) {
+			want = append(want, line)
+		}
+	}
+	// The retro way back restores the original nullability, constraints and index.
+	retroSchema := emptyStore(t)
+	migrateThrough(t, retroSchema, migrations.TaskRetros)
+	for _, line := range schemaShape(t, retroSchema) {
+		if severalMergesRollbackResidue(line) && !slices.Contains(want, line) {
+			want = append(want, line)
+		}
+	}
+	slices.Sort(want)
 	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
-	if extra, missing := shapeDiff(slices.DeleteFunc(databaseState(t, store), cancelledCloseSeqKept), want); len(extra)+len(missing) != 0 {
+	if extra, missing := shapeDiff(databaseState(t, store), want); len(extra)+len(missing) != 0 {
 		t.Fatalf("after the slice's ways back the database holds %q the release before's does not, and lacks %q", extra, missing)
 	}
 	execAll(t, store, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'LEGION-1',

@@ -68,6 +68,31 @@ func (g *GitRepo) repository() map[string]any {
 	return repo
 }
 
+// PullCommits returns the commits introduced by the pull's observed head.
+func (g *GitRepo) PullCommits(base, head string) ([]map[string]any, error) {
+	if !commitPattern.MatchString(base) || !commitPattern.MatchString(head) {
+		return nil, fmt.Errorf("pull commit range requires two full revisions, got %q and %q", base, head)
+	}
+	log, err := g.git("log", "--reverse", "-z", "--format=%H%x00%B", "--end-of-options", base+".."+head)
+	if err != nil {
+		return nil, err
+	}
+	commits := []map[string]any{}
+	if log == "" {
+		return commits, nil
+	}
+	fields := strings.Split(strings.TrimSuffix(log, "\x00"), "\x00")
+	if len(fields)%2 != 0 {
+		return nil, fmt.Errorf("pull commit range %s..%s returned incomplete commit fields", base, head)
+	}
+	for i := 0; i < len(fields); i += 2 {
+		commits = append(commits, map[string]any{
+			"sha": fields[i], "commit": map[string]string{"message": strings.TrimSpace(fields[i+1])},
+		})
+	}
+	return commits, nil
+}
+
 func (g *GitRepo) Commit(t *testing.T, branch string, files map[string]string, message string) string {
 	t.Helper()
 	commit, err := g.TryCommit(branch, files, message)

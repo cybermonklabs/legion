@@ -5,9 +5,11 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,9 +36,8 @@ const (
 	qrefsReaderSchema = 25
 	// Words of the reader floor's refusal (store migration 20261228110421_qualified_need_reader_floor).
 	qrefsFloorWords = "below the qualified-need floor 25"
-	// Words of the plan writer's refusal of a new need into another issue while a process below block
-	// schema 25 is live (the capability gate's fleet check).
-	qrefsFleetWords = "a Dispatch process below block schema 25 has served this database within"
+	// Words the plan writer uses before the deployment has certified the serving processes.
+	qrefsFleetWords = "the deployment has not confirmed that every Dispatch process"
 	// Words of the plan writer's refusal of a new need into another issue while its creation policy is
 	// off (api/plan_dependencies.go).
 	qrefsCreationWords = "cannot introduce needs into other issues"
@@ -65,17 +66,32 @@ func TestQualifiedReferencesAcrossTwoDispatchBuilds(t *testing.T) {
 	if oldBinary == "" || oldRoot == "" {
 		t.Fatalf("UNKNOWN: %s and %s must name the deployed Dispatch build and its tree", qrefsOldDispatchEnv, qrefsOldRootEnv)
 	}
-	q := newQrefsRun(t, oldBinary, oldRoot)
-	q.step("3a-old-live-need-refused", q.oldLiveNeedRefused)
-	q.step("4iii-old-stopped-need-commits", q.oldStoppedNeedCommits)
-	q.step("3b-both-replicas-locked", q.bothReplicasLocked)
-	q.step("3c-creation-off", q.creationOffThroughDaemon)
-	q.step("4i-commit-through-daemon", q.commitThroughDaemon)
-	q.step("4ii-creation-off", q.creationOff)
-	q.sub("4iii-old-build-refused", q.oldBuildRefused)
-	q.sub("4iii-custody-restart-keeps-edges", q.custodyRestart)
-	q.sub("4iii-third-start-refused", func() { q.oldStartRefused(3) })
-	q.fallbackChecks()
+	t.Run("rolling-replacement", func(t *testing.T) {
+		q := newQrefsRun(t, oldBinary, oldRoot)
+		q.step("3a-old-live-need-refused", q.oldLiveNeedRefused)
+		q.step("4iii-old-stopped-need-commits", q.oldStoppedNeedCommits)
+		q.step("3b-both-replicas-locked", q.bothReplicasLocked)
+		q.step("3c-creation-off", q.creationOffThroughDaemon)
+		q.step("4i-commit-through-daemon", q.commitThroughDaemon)
+		q.step("4ii-creation-off", q.creationOff)
+		q.sub("4iii-old-build-refused", q.oldBuildRefused)
+		q.sub("4iii-custody-restart-keeps-edges", q.custodyRestart)
+		q.sub("4iii-third-start-refused", func() { q.oldStartRefused(3) })
+		q.fallbackChecks()
+	})
+	for _, comparison := range []struct {
+		name string
+		run  func(*qrefsRun)
+	}{
+		{"expired-heartbeat", (*qrefsRun).expiredHeartbeat},
+		{"floor-after-withdrawal", (*qrefsRun).floorAfterWithdrawal},
+	} {
+		t.Run(comparison.name, func(t *testing.T) {
+			t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", filepath.Join(composedEvidence(t), comparison.name))
+			q := newQrefsRun(t, oldBinary, oldRoot)
+			q.mark(comparison.name, func() { comparison.run(q) })
+		})
+	}
 }
 
 type qrefsRun struct {
@@ -115,7 +131,7 @@ func newQrefsRun(t *testing.T, oldBinary, oldRoot string) *qrefsRun {
 			t.Fatalf("UNKNOWN: %s is not an absolute path", path)
 		}
 	}
-	f := newComposedOutside(t, "qrefs")
+	f := newComposedOutsideOn(t, "qrefs", nil, false)
 	key, err := os.ReadFile(filepath.Join(f.board.home, ".local", "share", "dispatch", "signing-key"))
 	if err != nil || strings.TrimSpace(string(key)) == "" {
 		t.Fatalf("UNKNOWN: read the custody Dispatch's signing key: %v", err)
@@ -265,6 +281,69 @@ func (q *qrefsRun) stop(label string, d *scratchDispatch) {
 	q.process(label, "stop", d, map[string]any{"clean_exit": clean})
 	if !clean {
 		q.t.Fatalf("%s did not stop cleanly", label)
+	}
+}
+
+func (q *qrefsRun) fenceOldProcess() (token, instance string) {
+	t := q.t
+	t.Helper()
+	rows, _ := q.registry()
+	for _, row := range rows {
+		if row.SchemaVersion < qrefsReaderSchema {
+			if instance != "" || !strings.Contains(q.old.output.String(), "instance="+row.Instance) {
+				t.Fatalf("the launcher cannot account for every earlier registration: %+v", rows)
+			}
+			instance = row.Instance
+		}
+	}
+	if instance == "" || q.old.command == nil {
+		t.Fatalf("the launcher owns no serving earlier process: %+v", rows)
+	}
+	token = uuid.NewString()
+	var known []string
+	if err := q.pool.QueryRow(t.Context(), `select public.begin_qualified_need_activation($1)::text[]`, token).Scan(&known); err != nil {
+		t.Fatalf("fence older starts: %v", err)
+	}
+	if !slices.Equal(known, []string{instance}) {
+		t.Fatalf("deployment fence names earlier instances %v, want only the launched instance %s", known, instance)
+	}
+	q.capture("activation-fence", map[string]any{"pid": q.old.command.Process.Pid, "instance": instance, "known": known})
+	return token, instance
+}
+
+func (q *qrefsRun) finishActivation(token string, departed []string) bool {
+	q.t.Helper()
+	var activated bool
+	if err := q.pool.QueryRow(q.t.Context(), `select public.finish_qualified_need_activation($1, $2::text[]::uuid[])`,
+		token, departed).Scan(&activated); err != nil {
+		q.t.Fatalf("finish the qualified-need activation: %v", err)
+	}
+	return activated
+}
+
+func (q *qrefsRun) stopOldAndActivate(token, instance string) {
+	t := q.t
+	t.Helper()
+	command := q.old.command
+	q.stop("d8e9c87e", q.old)
+	if command.ProcessState == nil || !command.ProcessState.Exited() || command.ProcessState.ExitCode() != 0 {
+		t.Fatalf("the launcher has no clean process exit of earlier PID %d", command.Process.Pid)
+	}
+	address := fmt.Sprintf("127.0.0.1:%d", q.old.port)
+	conn, err := net.DialTimeout("tcp", address, time.Second)
+	if err == nil {
+		_ = conn.Close()
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("the earlier listener %s must be closed after exit: %v", address, err)
+	}
+	q.capture("activation-exit", map[string]any{"instance": instance, "pid": command.Process.Pid, "exit": command.ProcessState.ExitCode(), "listener": address, "connection_refused": true})
+	if !q.finishActivation(token, []string{instance}) {
+		t.Fatal("the trusted isolated launcher verified full departure, but the activation refused")
+	}
+	var cancelled bool
+	if err := q.pool.QueryRow(t.Context(), `select public.cancel_qualified_need_activation($1)`, token).Scan(&cancelled); err != nil || cancelled {
+		t.Fatalf("the completed compatibility floor could be released: %t, %v", cancelled, err)
 	}
 }
 
@@ -533,13 +612,103 @@ func (q *qrefsRun) oldLiveNeedRefused() {
 	q.snapshot("3a-after")
 }
 
+func (q *qrefsRun) expiredHeartbeat() {
+	t := q.t
+	t.Helper()
+	q.restart("custody-1", q.f.board, append(slices.Clone(q.f.board.env), "DISPATCH_TEST_LEASE_INTERVAL=1s"))
+	a := q.issue("expired-heartbeat issue A", "backlog")
+	b := q.issue("expired-heartbeat issue B", "backlog")
+	q.old = q.oldProcess()
+	t.Cleanup(func() { q.old.stop() })
+	q.old.start()
+	q.process("d8e9c87e", "start", q.old, nil)
+	if !q.oldLive() || len(q.needs()) != 0 {
+		t.Fatal("UNKNOWN: expected the earlier build's live registration and no stored qualified edges")
+	}
+	q.snapshot("expired-heartbeat-before")
+	token, instance := q.fenceOldProcess()
+	if q.finishActivation(token, []string{instance}) {
+		t.Fatal("the deployment activated even though the earlier process is still registered and answers")
+	}
+
+	ctx := t.Context()
+	barrier, err := q.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer barrier.Rollback(ctx)
+	const registryLock int64 = 0x4450524F43524547
+	if _, err := barrier.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := q.pool.Exec(ctx, `update server_processes
+		set heartbeat_at = now() - interval '11 minutes' where schema_version < $1`, qrefsReaderSchema)
+	if err != nil || tag.RowsAffected() != 1 || q.oldInFleet() {
+		t.Fatalf("UNKNOWN: expected one earlier registration to age beyond the fleet window, updated %d: %v", tag.RowsAffected(), err)
+	}
+	q.snapshot("expired-heartbeat-aged")
+	testwait.Eventually(t, "the compatible Dispatch to prune the earlier registry row", func() bool {
+		rows, _ := q.registry()
+		return !slices.ContainsFunc(rows, func(row qrefsProcessRow) bool { return row.Instance == instance })
+	})
+	if err := barrier.Rollback(ctx); err != nil {
+		t.Fatalf("release the registration lock after the real prune: %v", err)
+	}
+	if q.finishActivation(token, []string{}) {
+		t.Fatal("the deployment activated from an empty registry census after pruning a still-serving process")
+	}
+	testwait.Eventually(t, "the earlier process to log that its renewal hit the fence", func() bool {
+		return strings.Contains(q.old.output.String(), qrefsFloorWords)
+	})
+	q.snapshot("expired-heartbeat-pruned")
+
+	path := "/api/v2/issues/" + b.Key
+	const title = "earlier Dispatch committed a write after its heartbeat expired"
+	status, body := q.personWrite("expired-heartbeat-old-patch", q.old.base, http.MethodPatch, path, map[string]string{"title": title})
+	if status != http.StatusOK {
+		t.Fatalf("UNKNOWN: the earlier build could not write after its heartbeat expired: HTTP %d %s", status, body)
+	}
+	status, body = q.personWrite("expired-heartbeat-old-read", q.old.base, http.MethodGet, path, nil)
+	var issue struct {
+		Key   string `json:"key"`
+		Title string `json:"title"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &issue) != nil || issue.Key != b.Key || issue.Title != title {
+		t.Fatalf("UNKNOWN: the earlier build did not read back its write: HTTP %d %s", status, body)
+	}
+	if q.oldInFleet() {
+		t.Fatal("UNKNOWN: the earlier build renewed its heartbeat before the plan write")
+	}
+	before := q.planCount(a.Key)
+	got := q.sendPlan("expired-heartbeat-plan-A-needs-B", a, "dispatch://"+b.Key)
+	if got.status == http.StatusOK {
+		status, body := q.personWrite("expired-heartbeat-old-cycle-write", q.old.base, http.MethodPatch, path,
+			map[string]any{"blocked_by": []string{a.Key}})
+		q.snapshot("expired-heartbeat-after-cycle-write")
+		if status == http.StatusOK && q.holdsNeed(a.Key, b.Key) && q.blockedBy(b.Key, a.Key) {
+			t.Fatalf("%s: after its heartbeat expired, the earlier build still read and wrote and committed %s blocked_by %s after the plan committed %s needs %s",
+				qrefsFleetBypassed, b.Key, a.Key, a.Key, b.Key)
+		}
+		t.Fatalf("the newer build accepted a qualified edge while the earlier build still served; reciprocal PATCH answered HTTP %d %s", status, body)
+	}
+	q.snapshot("expired-heartbeat-after-refusal")
+	if got.status != http.StatusBadRequest || qrefsCode(got.body) != "PLAN_INPUT" || q.holdsNeed(a.Key, b.Key) || q.planCount(a.Key) != before {
+		t.Fatalf("the new plan answered HTTP %d %s, want PLAN_INPUT while the earlier build can still serve, with no new plan or edge", got.status, got.body)
+	}
+	q.stopOldAndActivate(token, instance)
+	got = q.sendPlan("expired-heartbeat-plan-after-positive-exit", a, "dispatch://"+b.Key)
+	if got.status != http.StatusOK || !q.holdsNeed(a.Key, b.Key) {
+		t.Fatalf("after the earlier process exited, plan answer = %d %s, want the protected edge", got.status, got.body)
+	}
+}
+
 // 4(iii)'s second case: the old build stops the way a deployment stops it (an interrupt, after
 // which it removes its own registry row), and the same custody writer then commits a need into
 // another issue.
 func (q *qrefsRun) oldStoppedNeedCommits() {
 	t := q.t
-	q.stop("d8e9c87e", q.old)
-	testwait.Eventually(t, "the stopped old build to leave the fleet the writers read", func() bool { return !q.oldInFleet() })
+	token, instance := q.fenceOldProcess()
+	q.stopOldAndActivate(token, instance)
 	q.snapshot("4iii-after-old-stopped")
 	c, d := q.issue("4(iii) issue C whose task needs D", "backlog"), q.issue("4(iii) issue D", "backlog")
 	got := q.sendPlan("4iii-plan-C-needs-D-after-old-stopped", c, "dispatch://"+d.Key)
@@ -985,6 +1154,52 @@ func (q *qrefsRun) custodyRestart() {
 	q.snapshot("4iii-after-custody-restart")
 }
 
+func (q *qrefsRun) floorAfterWithdrawal() {
+	t := q.t
+	t.Helper()
+	q.old = q.oldProcess()
+	t.Cleanup(func() { q.old.stop() })
+	q.old.start()
+	q.process("d8e9c87e", "start", q.old, nil)
+	if !q.oldLive() || len(q.needs()) != 0 {
+		t.Fatal("UNKNOWN: expected the earlier build to start before the first qualified edge")
+	}
+	token, instance := q.fenceOldProcess()
+	q.stopOldAndActivate(token, instance)
+
+	waiter := q.issue("floor withdrawal waiter", "backlog")
+	target := q.issue("floor withdrawal target", "backlog")
+	doc := q.f.document(waiter.Key, "work")
+	planID := uuid.NewString()
+	team := composedTeam{rig: q.f.home}
+	reference := "dispatch://" + target.Key
+	q.f.selectAs("floor-withdrawal-select", team, waiter.Key, planID,
+		composedPlanBody("owner", doc, 1, composedOutsideTask("work", reference)), http.StatusOK)
+	if needs := q.needs(); len(needs) != 1 || !q.holdsNeed(waiter.Key, target.Key) {
+		t.Fatalf("UNKNOWN: expected pre-withdrawal edge %s -> %s, got %+v", waiter.Key, target.Key, needs)
+	}
+
+	q.restart("custody-1", q.f.board, qrefsWithout(q.f.board.env, qrefsCreateStaged))
+	candidate := q.issue("floor withdrawal fresh candidate", "backlog")
+	refusal := q.ownerPlan("floor-withdrawal-creation-disabled", candidate, reference, http.StatusBadRequest)
+	if qrefsCode(refusal) != "PLAN_INPUT" || !strings.Contains(string(refusal), qrefsCreationWords) {
+		t.Fatalf("UNKNOWN: the fresh edge was refused for another reason: %s", refusal)
+	}
+	q.read(qrefsRead{"floor-withdrawal-before", "/api/v2/issues/" + waiter.Key + "?exclude=artifacts&include=plan_needs", func(answer any) bool {
+		return qrefsNames(qrefsAt(answer, "plan_needs", "*", "issue"), target.Key)
+	}})
+	q.oldStartRefused(1)
+
+	version := q.f.home.revise(doc, "Perform work.", "Perform the work without waiting.")
+	q.f.selectAs("floor-withdrawal-reselect", team, waiter.Key, planID,
+		composedPlanBody("owner", doc, version, composedOutsideTask("work")), http.StatusOK)
+	q.snapshot("floor-withdrawal-after-reselect")
+	if needs := q.needs(); len(needs) != 0 || q.planCount(waiter.Key) != 1 {
+		t.Fatalf("UNKNOWN: the same plan must remain selected with no stored qualified edge, got %+v", needs)
+	}
+	q.oldStartRefused(2)
+}
+
 // qrefsAt walks a decoded JSON value: a key selects that member of an object, "*" every element of
 // an array, and "-1" an array's last element.
 func qrefsAt(value any, path ...string) []any {
@@ -1220,9 +1435,6 @@ func (q *qrefsRun) fallbackChecks() {
 		})
 	}
 	q.sub("4iv-read-events", q.readEvents)
-	q.sub("4iv-read-project-plans", func() {
-		q.t.Skipf("GET /api/v{1,2}/projects/%s/plans lists done issues alone, and %s is open", q.f.home.cfg.Project, x)
-	})
 	base := q.f.board.base
 	q.sub("4iv-refuse-parent-X-under-Z", func() {
 		q.requireCycle("4iv-parent-"+x+"-under-"+z, base, x, map[string]any{"parent": z})
@@ -1254,5 +1466,26 @@ func (q *qrefsRun) fallbackChecks() {
 			q.t.Fatal("the committed edges did not survive the fallback restart")
 		}
 		q.snapshot("4iv-after")
+	})
+	q.sub("4iv-read-project-plans", func() {
+		for _, version := range []struct{ path, rows string }{{"v1", "issues"}, {"v2", "items"}} {
+			path := "/api/" + version.path + "/projects/" + q.f.home.cfg.Project + "/plans"
+			q.read(qrefsRead{version.path + "-project-plans-open", path, func(answer any) bool {
+				return !qrefsNames(qrefsAt(answer, version.rows, "*", "issue"), x)
+			}})
+		}
+		status, body := q.personWrite("4iv-finish-project-plan", base, http.MethodPatch, "/api/v2/issues/"+x,
+			map[string]any{"status": "done"})
+		if status != http.StatusOK {
+			q.t.Fatalf("finish the issue whose plan these project routes read: HTTP %d %s", status, body)
+		}
+		for _, version := range []struct{ path, rows string }{{"v1", "issues"}, {"v2", "items"}} {
+			path := "/api/" + version.path + "/projects/" + q.f.home.cfg.Project + "/plans"
+			q.read(qrefsRead{version.path + "-project-plans", path, func(answer any) bool {
+				return slices.ContainsFunc(qrefsAt(answer, version.rows, "*"), func(row any) bool {
+					return qrefsNames(qrefsAt(row, "issue"), x) && qrefsNames(qrefsAt(row, "plan", "tasks", "*", "needs", "*"), ref)
+				})
+			}})
+		}
 	})
 }

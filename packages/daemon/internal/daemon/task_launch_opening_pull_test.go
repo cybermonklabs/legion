@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -126,4 +129,81 @@ func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {
 	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("after reading the opening pull request's head, the runtime started %d processes, want one", len(calls))
 	}
+}
+
+func TestDefaultCheckDoesNotStartOnAReplacementPullAtTheSameHead(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const head = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
+	const repositoryID, pullID = 102, 785
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.Specs = custodyPlacementSpecs{}
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "review", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := &openingPullConfirmationClient{
+		taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
+		repositoryID:               repositoryID, pullID: pullID + 1,
+	}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	check := dispatch.WorkflowTask{ID: "review", Role: "reviewer", Type: "review"}
+	var snapshot dispatch.WorkflowSnapshot
+	if err := json.Unmarshal([]byte(`{
+		"opening_pull_request":{"repository":"acme/widgets","number":41,"repository_id":102,"pull_id":785},
+		"pull_requests":[{"repository":"acme/widgets","number":41,"head":"afc27ea4919b09d87d4eded8c9fd40ff2636f666","state":"open","repository_id":102,"pull_id":786}]
+	}`), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Issue, snapshot.Project, snapshot.Open = custodyTestIssue, "LEGION", true
+	snapshot.Plan = &dispatch.WorkflowPlan{ID: "selected", Source: "default", Tasks: []dispatch.WorkflowTask{check}}
+	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", PlanID: "selected",
+		TeamRun: take.TeamRun, Definition: check, Current: true}}
+	slot := dispatch.WorkflowTaskSlot{Key: "review", Role: "reviewer", TeamRun: take.TeamRun,
+		Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 0 || client.confirmations != 0 {
+		t.Fatalf("a replacement pull at the same repository, number and head caused %d confirmations and %d spawns, want neither",
+			client.confirmations, len(calls))
+	}
+	if err := json.Unmarshal([]byte(`[
+		{"repository":"acme/widgets","number":41,"head":"afc27ea4919b09d87d4eded8c9fd40ff2636f666","state":"open","repository_id":102,"pull_id":785}
+	]`), &snapshot.PullRequests); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); !errors.Is(err, store.ErrTaskCustodyChanged) {
+		t.Fatalf("Dispatch replaced the pull during confirmation: error %v, want changed custody", err)
+	}
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 0 || client.confirmations != 1 {
+		t.Fatalf("the substituted first confirmation caused %d confirmations and %d spawns, want one confirmation and no spawn",
+			client.confirmations, len(calls))
+	}
+	client.pullID = pullID
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != head {
+		t.Fatalf("restoring %s#41 with the original pull id produced %+v, want one launch at %s", repo, calls, head)
+	}
+}
+
+type openingPullConfirmationClient struct {
+	taskConfirmationTestClient
+	repositoryID, pullID int64
+}
+
+func (c *openingPullConfirmationClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	confirmed, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err == nil {
+		confirmed.Placement.RepositoryID, confirmed.Placement.PullID = c.repositoryID, c.pullID
+	}
+	return confirmed, err
 }

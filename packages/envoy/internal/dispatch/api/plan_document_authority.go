@@ -80,9 +80,9 @@ func (s *server) requirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 	if err != nil || !protected {
 		return err
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		return err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return errNoAdmittedCaller
 	}
 	project, _, err := s.callerProject(r)
 	if err != nil {

@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +12,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -88,7 +91,7 @@ func applyObsoleteHoldsByHand(t *testing.T, st *store.Store) {
 		t.Fatal(err)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
-		return !strings.HasSuffix(m.Name, "_obsolete_holds.up.sql")
+		return !strings.HasSuffix(m.Name, "_obsolete_holds.up.sql") && !strings.HasSuffix(m.Name, "_obligation_timers_removed.up.sql")
 	}))
 }
 
@@ -110,12 +113,24 @@ func assertHeldUpgradeEpisode(t *testing.T, pool *store.Pool, key string, genera
 	}
 }
 
+func putHeldPredecessorIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, tree_generation, status,
+		rank, handed_over, last_dispatch_seq, repo, default_branch, github_repo, issue_state)
+		values ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		issue.Key, issue.Tree, issue.Project, issue.Title, string(issue.Phase), int64(issue.Generation), issue.Status,
+		issue.Rank, issue.HandedOver, issue.LastDispatchSeq, issue.Repo, issue.DefaultBranch, issue.GitHubRepo, string(issue.OwnState))
+	if err != nil {
+		return fmt.Errorf("write issue %s on the predecessor schema: %w", issue.Key, err)
+	}
+	return nil
+}
+
 func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 	t.Helper()
 	const key, task, role = "LEGION-208", "verify", claim.RoleTester
 	const generation, entry, place = 2, 7, 2
 	const work = "Test the revised behavior."
-	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
+	ctx, pool := t.Context(), st.Pool()
 	token, err := claim.AgentToken("legion", key, "checks")
 	if err != nil {
 		t.Fatal(err)
@@ -147,8 +162,8 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: task,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Testing}); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Testing}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
@@ -190,7 +205,7 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 	return held
 }
 
-func bootAndDeliverPointsDueBy(t *testing.T, pool *store.Pool, key string, later time.Time) int {
+func bootAndHandOnAgents(t *testing.T, pool *store.Pool, key string, later time.Time) {
 	t.Helper()
 	ctx := t.Context()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
@@ -199,33 +214,14 @@ func bootAndDeliverPointsDueBy(t *testing.T, pool *store.Pool, key string, later
 	if err := w.booted(ctx, 1); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
-	rows, err := pool.Query(ctx, `select payload from outbox where kind='core_point' and issue=$1
-		and (payload->>'due')::bigint <= $2 order by id`, key, later.UnixMilli())
-	if err != nil {
-		t.Fatalf("read the points of %s due by %v: %v", key, later, err)
+	var generation int64
+	if err := pool.QueryRow(ctx, `select generation from issues where key = $1`, key).Scan(&generation); err != nil {
+		t.Fatalf("read the generation of %s: %v", key, err)
 	}
-	var due []record.CorePoint
-	for rows.Next() {
-		var payload []byte
-		var p record.CorePoint
-		if err := rows.Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(payload, &p); err != nil {
-			t.Fatalf("decode a point of %s: %v", key, err)
-		}
-		due = append(due, p)
+	if _, err := w.runner.Apply(ctx, key, "agent_available:"+key,
+		workflowcore.Event(key, coreworkflow.NewAgentAvailable(core.Time(later.UnixMilli()), generation))); err != nil {
+		t.Fatalf("hand on the free agents of %s: %v", key, err)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range due {
-		if err := w.deliverCorePoint(ctx, key, p); err != nil {
-			t.Fatalf("deliver the %s point %d of %s: %v", p.Point, p.ID, key, err)
-		}
-	}
-	return len(due)
 }
 
 type failedClaimAsMain struct {

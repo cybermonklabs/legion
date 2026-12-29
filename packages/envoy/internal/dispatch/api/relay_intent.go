@@ -117,9 +117,28 @@ func (s *server) tryIntent(
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
+	stampFirstTry := func(ctx context.Context) error {
+		if intent.FirstTriedAt != nil {
+			return nil
+		}
+		if _, err := s.deps.Store.Pool.Exec(ctx, stampFirstTrySQL, intent.ID); err != nil {
+			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+				return undoErr
+			}
+			return err
+		}
+		return nil
+	}
 	message, taskFinding := attempt.(*messageRelay)
 	if taskFinding && strings.HasPrefix(intent.DedupeID, taskFixFindingIntentPrefix) {
-		send.beforeSend = message.validateFixFinding
+		send.beforeSend = func(ctx context.Context, target ResolvedMention) error {
+			if err := message.validateFixFinding(ctx, target); err != nil {
+				return err
+			}
+			return stampFirstTry(ctx)
+		}
+	} else if err := stampFirstTry(ctx); err != nil {
+		return model.IntentOutcome{}, err
 	}
 	outcome := s.sendResolvedDelivery(ctx, send)
 	if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
@@ -131,6 +150,7 @@ func (s *server) tryIntent(
 	if outcome.beforeSendErr != nil {
 		return model.IntentOutcome{}, outcome.beforeSendErr
 	}
+	outcome.observeDelivered(fence)
 	fence.Answered()
 
 	if intentMayRetry(outcome) {
@@ -146,6 +166,9 @@ func (s *server) tryIntent(
 	answer, err := attempt.answer(ctx, outcome)
 	if err != nil {
 		return model.IntentOutcome{}, err
+	}
+	if answer.secondarySend {
+		answer.outcome.observeDelivered(fence)
 	}
 	if answer.cutoff != nil {
 		settled, err := settle(relaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
@@ -203,11 +226,12 @@ type relayAttemptState struct {
 }
 
 type relayAnswer struct {
-	outcome  sendOutcome
-	claim    attemptClaim
-	answered listenerAnswered
-	handOn   bool
-	cutoff   error
+	outcome       sendOutcome
+	claim         attemptClaim
+	answered      listenerAnswered
+	handOn        bool
+	cutoff        error
+	secondarySend bool
 }
 
 type relaySettle struct {
@@ -305,7 +329,7 @@ func (s *server) settleRelayIntent(
 	if receipt != nil {
 		receiptID = &event.ID
 	}
-	if err := commitSettledIntent(ctx, tx, intent.ID, intentState, lastError, receiptID, fence); err != nil {
+	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if receipt != nil {
@@ -332,19 +356,26 @@ func (s *server) endUnreadableIntent(
 		return model.IntentOutcome{}, nil
 	}
 	intentState := attemptStateToIntentState(state)
-	if err := commitSettledIntent(ctx, tx, intent.ID, intentState, lastError, nil, fence); err != nil {
+	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, nil, true, fence); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
 
+// commitSettledIntent ends an intent and commits. An attempt that failed before its intent did shows
+// its times from this moment, so attemptEnded asks for the mark that the attempt's own write gives
+// the comment list.
 func commitSettledIntent(
-	ctx context.Context, tx pgx.Tx, intentID, state string, lastError *string, receiptID *int64, fence model.Fence,
+	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, state string, lastError *string, receiptID *int64,
+	attemptEnded bool, fence model.Fence,
 ) error {
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("settle delivery intent", settleIntentSQL, intentID, state, lastError, receiptID)
+		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, state, lastError, receiptID)
 		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
-			model.DeliverySettledChannel, intentID)
+			model.DeliverySettledChannel, intent.ID)
+		if attemptEnded && intent.PostKind == model.IntentPostComment && state == model.IntentFailed {
+			b.Queue("mark the comment whose attempt failed before its intent ended", markCommentListSQL, intent.PostID)
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -382,6 +413,13 @@ const settleIntentSQL = `
 		    next_attempt_at = null,
 		    receipt_event_id = $4
 		where id = $1 and state = 'pending'`
+
+const stampFirstTrySQL = `
+		update delivery_intents set first_tried_at = now()
+		where id = $1 and state = 'pending' and first_tried_at is null`
+
+const markCommentListSQL = `
+		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`
 
 func attemptStateToIntentState(state string) string {
 	switch state {
@@ -529,8 +567,7 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 		),
 		upd as (
 			update delivery_intents
-			set claimed_at = (select claimed_at from att),
-			    first_tried_at = coalesce(first_tried_at, (select claimed_at from att))
+			set claimed_at = (select claimed_at from att)
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
 		)
 		select ` + columns + ` from att`

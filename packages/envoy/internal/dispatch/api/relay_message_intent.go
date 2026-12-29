@@ -116,7 +116,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := supersededByModeChangeText
+		failure := replacedInAnotherModeText(m.intent.FirstTriedAt == nil)
 		return resolvedDelivery{}, &relaySettle{
 			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
@@ -216,6 +216,7 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 			} else if outcome.beforeSendErr != nil {
 				return relayAnswer{}, outcome.beforeSendErr
 			}
+			answer.secondarySend = true
 		}
 		answer.handOn = held
 	}

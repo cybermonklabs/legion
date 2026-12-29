@@ -110,7 +110,7 @@ func storeBeforeTheStopMark(t *testing.T) (*store.Store, []migrations.Migration)
 
 // firstStopMarkMigration is the earliest migration that adds issues.stopped_by; the release before
 // the stop mark predates it.
-const firstStopMarkMigration = 20261225041905
+const firstStopMarkMigration = 20261228153503
 
 func parkUpgradeEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(),

@@ -48,6 +48,7 @@ type envoyEnvelope struct {
 }
 
 func decodeMessage(subject, project string, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+	subject = intakeSubject(project, subject)
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
 		if rankWatch == nil {

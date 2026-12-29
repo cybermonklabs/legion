@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const positionalTaskStorageVersion = 20261225051501
+const positionalTaskStorageVersion = 20261228153504
 
 func TestTaskCutoverRemovesPositionalStorageAndRestoresEarlierRows(t *testing.T) {
 	t.Parallel()
@@ -225,7 +225,7 @@ func TestTaskCutoverRecapturesOtherProjectBeforeRepack(t *testing.T) {
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('LEGION-1', 'LEGION-1', 'LEGION', 'First project', 'admitted', 1, 'todo', 'A', 1),
 		('OTHER-1', 'OTHER-1', 'OTHER', 'Before', 'testing', 1, 'in_progress', 'B', 1)`)
-	migrateThrough(t, st, 20261224031757)
+	migrateThrough(t, st, 20261228153458)
 	const title = `select legacy->'issue'->>'title' from task_workflow_imports where issue = 'OTHER-1'`
 	if got := rowsAsText(t, st, title); !slices.Equal(got, []string{"Before"}) {
 		t.Fatalf("missing initial capture: %v", got)

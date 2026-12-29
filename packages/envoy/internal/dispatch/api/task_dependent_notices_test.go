@@ -260,7 +260,7 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cause := graphstore.LatestEvent
-			steps := objectNodeSteps("the notice", "messages", "insert into messages (")
+			steps := rig.objectNodeSteps("the notice", "messages", "insert into messages (")
 			if tc.issue != nil {
 				steps = append([]storeStep{ownerLockStep(store.IssueOwner(*tc.issue))}, steps...)
 			} else if err := rig.database.Pool.QueryRow(ctx, `

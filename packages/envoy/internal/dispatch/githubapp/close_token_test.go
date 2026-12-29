@@ -93,7 +93,7 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
 				t.Error("the review pull read did not use the installation read token")
 			}
-			fmt.Fprint(w, `{"number":1,"base":{"sha":"base","repo":{"id":11,"full_name":"acme/web"}},"head":{"sha":"head","repo":{"id":11,"full_name":"acme/web"}}}`)
+			fmt.Fprint(w, `{"id":101,"number":1,"base":{"sha":"base","repo":{"id":11,"full_name":"acme/web"}},"head":{"sha":"head","repo":{"id":11,"full_name":"acme/web"}}}`)
 		case "POST /repos/acme/web/actions/runs/5/force-cancel":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the force-cancel did not use the token the scoped mint answered")
@@ -260,8 +260,12 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			}
 			return err
 		}},
-		{"ProveReviewPull", "", "", func(ctx context.Context, c *Client) error {
-			return c.ProveReviewPull(ctx, "acme", "web", closeTestRepository, 1, "base", "head")
+		{"ReadReviewPullBase", "", "", func(ctx context.Context, c *Client) error {
+			base, err := c.ReadReviewPullBase(ctx, "acme", "web", closeTestRepository, 101, 1, "head")
+			if err == nil && base != "base" {
+				err = fmt.Errorf("review pull base = %q, want base", base)
+			}
+			return err
 		}},
 		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.CheckSource(ctx, "acme", "web")
@@ -276,7 +280,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return err
 		}},
 		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
-			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, nil, noActionsItems)
+			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, 0, -1, nil, nil, noActionsItems)
 			return err
 		}},
 		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {

@@ -34,6 +34,8 @@ type childResultJoin struct {
 func newChildResultJoin(t *testing.T) childResultJoin {
 	t.Helper()
 	tour := newRouteTour(t)
+	useQualifiedPlanWriter(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	r := childResultJoin{tour: tour, team: uuid.NewString(), repo: mergewindowtest.Repo, head: taskWorkflowHead}
 	r.child = newDependencyPlanIssue(t, tour, "work")
 	r.parent = newDependencyPlanIssue(t, tour, "join", "review")
@@ -45,7 +47,10 @@ func newChildResultJoin(t *testing.T) childResultJoin {
 	h := mergewindowtest.NewHarness(t, tour.database)
 	r.base = h.Origin.SHA("main")
 	f := r.settlement()
-	writeHead(t, tour.database, settlementRepo, settlementPull, taskWorkflowHead, "open", r.parent.issue.Key)
+	f.serveTaskPullIdentity(r.repo, settlementPull)
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), r.repo)
+	h.Open(settlementPull, f.issue.Key, lifecycleNextHead, "joined", "main")
+	verifyFixturePullRepository(t, f.database, r.repo, settlementPull)
 	r.childAttempt = r.take(t, r.child, "work")
 	childWorker := r.child.worker(t, "session-child-work")
 	r.childReceipt = decodeBody[report.Receipt](t, wantStatus(t, "the child's task reports its ready result",
@@ -53,15 +58,23 @@ func newChildResultJoin(t *testing.T) childResultJoin {
 			report.Facts{Summary: "Finished the child's work", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK)).ID
 	joined := r.take(t, r.parent, "join")
 	joiner := r.parent.worker(t, "session-joiner")
-	r.joinReceipt = decodeBody[report.Receipt](t, wantStatus(t, "the parent's join reports its delivery",
-		r.parent.submit(t, joined, r.parent.confirmAuthor(t, joined, r.team, joiner), joiner, report.Facts{
-			Summary: "Joined the child's result", Commit: lifecycleNextHead,
-			PullRequest: &report.ResultPullRequest{Repository: r.repo, Number: settlementPull},
-		}), http.StatusOK)).ID
+	r.joinReceipt = f.reportFor(t, joined, f.confirmAuthor(t, joined, r.team, joiner), joiner, report.Facts{
+		Summary: "Joined the child's result", Commit: lifecycleNextHead,
+		PullRequest: &report.ResultPullRequest{Repository: r.repo, Number: settlementPull},
+	}).ID
+	h.Push(settlementPull, r.head)
+	verifyFixturePullRepository(t, f.database, r.repo, settlementPull)
 	review := r.take(t, r.parent, "review")
 	reviewer := r.parent.worker(t, "session-reviewer")
-	f.reportReview(t, review, f.confirmAt(t, review, reviewer, r.head), reviewer, "pass")
-	writeTaskCarryHead(t, f, r.repo, r.head, "")
+	binding := uuid.NewString()
+	wantStatus(t, "confirm the review at the carried head", f.call(t, http.MethodPut,
+		"/runs/"+review+"/launches/1"+durableReportBind, f.daemon, report.Binding{
+			TeamRun: r.team, Session: reviewer.Token, AgentKey: reviewer.Token, BindingID: binding,
+			Repository: r.repo, Revision: r.head, ReadinessRevision: f.launchRevision(t, review),
+		}), http.StatusOK)
+	passed := f.reportReview(t, review, binding, reviewer, "pass")
+	wantStatus(t, "apply the review's pass", f.call(t, http.MethodPut,
+		"/runs/"+review+"/report-applications/"+passed.ID, f.daemon, nil), http.StatusOK)
 	return r
 }
 

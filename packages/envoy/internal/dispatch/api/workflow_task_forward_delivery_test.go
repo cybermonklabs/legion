@@ -146,6 +146,9 @@ func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
 	const repo = mergewindowtest.Repo
 	const firstHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const secondHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	f.serveTaskPullIdentity(repo, settlementPull)
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+	writeTaskCarryHead(t, f, repo, taskWorkflowHead, "")
 	input := f.take(t, "work", f.team)
 	implementer := f.worker(t, "session-implementer")
 	f.reportFor(t, input, f.confirm(t, input, f.team, implementer), implementer,
@@ -290,15 +293,13 @@ func TestLateFailedTaskReportAfterCloseKeepsOnlyTheReceipt(t *testing.T) {
 
 func checkLateTaskDefect(t *testing.T, closeFirst bool) {
 	t.Helper()
-	f := newTaskSettlementFixture(t)
+	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
 	h := mergewindowtest.NewHarness(t, f.database)
 	const repo = mergewindowtest.Repo
 	head := h.Origin.SHA("p11")
 	f.serveTaskPullIdentity(repo, settlementPull)
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
-	f.setPlan(t, joinedTask(), reviewOfJoin("review"))
-	writeHead(t, f.database, repo, settlementPull, head, "open", f.issue.Key)
-	verifyFixturePullRepository(t, f.database, repo, settlementPull)
+	writeTaskCarryHead(t, f, repo, head, "")
 	joined := f.take(t, "join", f.team)
 	worker := f.worker(t, "session-joiner")
 	original := f.reportFor(t, joined, f.confirm(t, joined, f.team, worker), worker,
@@ -318,7 +319,6 @@ func checkLateTaskDefect(t *testing.T, closeFirst bool) {
 		closeReportedTask(t, f, "review", review)
 	}
 	unmerged := f.workflow(t)
-	repositoryID, pullID := testPullIDs(repo, settlementPull)
 	if !slices.ContainsFunc(unmerged.PullRequests, func(p workflowstore.TaskPull) bool {
 		return p.Repository == repo && p.Number == settlementPull && p.Head == head &&
 			p.State == "open" && p.Merge == "" && !p.Protected
@@ -333,15 +333,7 @@ func checkLateTaskDefect(t *testing.T, closeFirst bool) {
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", head)
 	merge := h.Origin.Git(t, work, "rev-parse", "HEAD")
 	h.Origin.Push(t, work, merge)
-	when := time.Now()
-	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
-		Repo: repo, Number: settlementPull, HeadSHA: head, HeadRef: "legion/" + f.issue.Key, BaseRef: "main",
-		PullRepositoryID: repositoryID, PullRequestID: pullID,
-		IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true, State: "merged", MergeCommitSHA: merge,
-		MergedAt: &when, EventAt: &when, CheckedAt: &when, VerifiedHeadRepository: repo,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	writeTaskCarryHead(t, f, repo, head, merge)
 	merged := f.workflow(t)
 	if !slices.ContainsFunc(merged.PullRequests, func(p workflowstore.TaskPull) bool {
 		return p.Repository == repo && p.Number == settlementPull && p.Head == head && p.Merge == merge && p.State == "merged" && p.Protected
@@ -400,7 +392,7 @@ func writeTaskCarryHead(t *testing.T, f taskSettlementFixture, repo, head, merge
 	if merge != "" {
 		pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &now
 	}
-	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, pull); err != nil {
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, withTestPullIDs(pull)); err != nil {
 		t.Fatal(err)
 	}
 }

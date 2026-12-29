@@ -692,25 +692,6 @@ func (v PlanTaskView) ClearDocs() bool {
 	return present
 }
 
-func (v PlanTaskView) FixesDefect() (string, bool) {
-	value, ok := (*v.values)["fixes_defect"].(string)
-	return value, ok
-}
-
-func (v PlanTaskView) SetFixesDefect(value string) {
-	if *v.values == nil {
-		*v.values = make(BlockValues)
-	}
-	(*v.values)["fixes_defect"] = value
-}
-
-// ClearFixesDefect removes the attribute and reports whether it was present.
-func (v PlanTaskView) ClearFixesDefect() bool {
-	_, present := (*v.values)["fixes_defect"]
-	delete(*v.values, "fixes_defect")
-	return present
-}
-
 func (v PlanTaskView) Issue() (string, bool) {
 	value, ok := (*v.values)["issue"].(string)
 	return value, ok

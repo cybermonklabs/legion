@@ -76,7 +76,7 @@ func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertake
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			tc.close(t, pool, records, engine, issue, baseURL)
 
-			client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
+			client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)), act: func() {
 				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
 			closes := scratchCloses(t, baseURL)
@@ -125,7 +125,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 	reopenTheIssue(t, pool, records, issue)
 	setDispatchStatus(t, baseURL, issue, "in_progress")
 
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	closes := scratchCloses(t, baseURL)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client,
 		requestClose: closes.request, handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -181,7 +181,7 @@ func TestACloseWhoseAttemptFailedAsksNothingOverAReopen(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	architectClosesTheRoot(t, pool, records, engine, issue, baseURL)
 
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	failing := &closeAsks{ask: func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
 	}}

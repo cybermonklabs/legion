@@ -13,8 +13,10 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -36,8 +38,9 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }
 
-func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers))
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
+	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+		store.WithIdleSessionEnded(idleSessionEnded))
 	if err != nil {
 		return nil, err
 	}
@@ -63,9 +66,10 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
+	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
 	var database *store.Store
 	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot, startup.leaseCallers)
+		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -80,7 +84,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, err = openServerStore(ctx, boot, startup.leaseCallers)
+		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
@@ -89,6 +93,10 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
+	}
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		slog.Error("dispatch: raise event ids", "error", err)
+		startup.exitBoot()
 	}
 	if err := settleSearchRanking(ctx, database); err != nil {
 		slog.Error("dispatch: settle how keyword search ranks", "error", err)
@@ -130,7 +138,7 @@ func (startup *startupState) openDatabase() {
 	}
 
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
-	if appCfg == nil || appCfg.PEM == "" {
+	if (appCfg == nil || appCfg.PEM == "") && boot.ResultsGitHubTokenSource == nil {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
 	}
 	if err := delivery.ConfigureTaskReadinessRepositories(ctx, database.Pool, mergeWindow); err != nil {
@@ -263,11 +271,20 @@ func explainMigrateError(err error) error {
 		return nil
 	}
 	s := store.ReadSQLState(err)
-	if s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`) {
+	switch {
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
+			err,
+		)
+	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
+		return fmt.Errorf(
+			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
+				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
+				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
+				"release; not something retrying the migration fixes)",
 			err,
 		)
 	}

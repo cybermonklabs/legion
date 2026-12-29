@@ -1536,6 +1536,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
+
+		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
+			return err
+		} else if stale != nil {
+			result = Result{Refusal: stale}
+			return nil
+		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err

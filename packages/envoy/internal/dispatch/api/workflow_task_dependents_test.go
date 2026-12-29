@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -39,16 +40,45 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	patchRankOrderIssue(t, handler, middle, map[string]any{"needs_add": []string{owner[1]}})
 	patchRankOrderIssue(t, handler, lender, map[string]any{"needs_add": []string{middle}})
 	requirePublishedOrder(t, handler, database, "the transitive dependency", "CORE", 1, owner[1], owner[0])
-	seedExec(t, database, "the default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now())`, closeRepo)
-	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, tour.served.deps.Events, delivery.PullRequestHead{
+	enablePlannedBlockerDelivery(t, database)
+	rig := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: middle}, daemon: outageByItsDaemon(t, tour, "MID", nil).As}
+	rig.serveTaskPullIdentity(closeRepo, 71)
+	setDefaultRepository(t, handler, "MID", closeRepo)
+	one := map[string]any{"id": "one", "role": "implementer", "merges": true}
+	rig.setPlan(t, one)
+	revision := func() int64 {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
+		return decodeBody[projectRankOrderAnswer](t, wantStatus(t, "the upstream order", response, http.StatusOK)).Revision
+	}
+	before := revision()
+	seedExec(t, database, "bind the selected first task without editing its slot", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		select $1, 71, issue_key, task_key from workflow_task_slots
+		where issue_key = $2 and task_key = 'default/one' and merges and not cancelled`, closeRepo, middle)
+	if after := revision(); after <= before {
+		t.Fatalf("the binding changed the upstream revision from %d to %d, want it advanced", before, after)
+	}
+	now := time.Now().UTC()
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, tour.served.deps.Events, withTestPullIDs(delivery.PullRequestHead{
 		Repo: closeRepo, Number: 71, HeadSHA: headCommit, HeadRef: "legion/work", BaseRef: "main", State: "merged",
 		IssueKey: &middle, AttributionSource: "title", AttributionComplete: true, Title: "A protected change",
-		URL: "https://github.com/acme/widgets/pull/71", MergeCommitSHA: baseMergeCommit,
-	}); err != nil {
+		URL: "https://github.com/acme/widgets/pull/71", MergeCommitSHA: baseMergeCommit, MergedAt: &now,
+		VerifiedHeadRepository: closeRepo, EventAt: &now, CheckedAt: &now,
+	})); err != nil {
 		t.Fatal(err)
 	}
-	dependencyEventAfter(t, tour, middle, delivery.FinalizedEventType, 0)
+	checkFinalization := func(after int64, wantProtected bool) int64 {
+		t.Helper()
+		id := dependencyEventAfter(t, tour, middle, delivery.FinalizedEventType, after)
+		var fact delivery.PullRequestFinalizedEventPayload
+		if err := database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, id).Scan(&fact); err != nil ||
+			fact.Repository != closeRepo || fact.Number != 71 || fact.Head != headCommit || fact.Merge != baseMergeCommit ||
+			fact.State != "merged" || fact.Base != "main" || fact.Protected != wantProtected {
+			t.Fatalf("finalization %d = %+v, want the exact merge with protected=%t: %v", id, fact, wantProtected, err)
+		}
+		return id
+	}
+	finalized := checkFinalization(0, true)
 	runTaskDependencyOutbox(t, tour)
 	wait := func(count int, what string, expected ...string) {
 		t.Helper()
@@ -63,28 +93,69 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 		requirePublishedOrder(t, handler, database, what, "CORE", count, expected...)
 	}
 	wait(2, "the protected merge", owner[0], owner[1])
-	rig := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: middle}, daemon: outageByItsDaemon(t, tour, "MID", nil).As}
-	rig.setPlan(t, map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "implementer"})
-	// No issue owns a plan's plan.recorded: the record is found by the issue its payload names.
-	if recorded := planEventsOf(t, database, middle); len(recorded) != 1 {
-		t.Fatalf("found %d committed plan.recorded events for %s, want one (%+v)", len(recorded), middle, recorded)
+	two := map[string]any{"id": "two", "role": "implementer", "merges": true}
+	wantStatus(t, "select the plan with a second planned merge", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon,
+		map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{one, two}}), http.StatusOK)
+	if recorded := planEventsOf(t, database, middle); len(recorded) != 2 {
+		t.Fatalf("found %d committed plan.recorded events for %s, want two (%+v)", len(recorded), middle, recorded)
 	}
 	wait(3, "the second planned merge", owner[1], owner[0])
-	revision := func() int64 {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
-		return decodeBody[projectRankOrderAnswer](t, wantStatus(t, "the upstream order", response, http.StatusOK)).Revision
-	}
-	before := revision()
-	seedExec(t, database, "bind the first task without editing its slot", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-		values ($1, 71, $2, 'default/one')`, closeRepo, middle)
-	if after := revision(); after <= before {
-		t.Fatalf("the binding changed the upstream revision from %d to %d", before, after)
-	}
 	seedExec(t, database, "the second integration was cancelled", `update workflow_task_slots set cancelled = true where issue_key = $1 and task_id = 'two'`, middle)
 	wait(4, "the cancellation", owner[0], owner[1])
-	seedExec(t, database, "the protected base changed", `update merge_window_repositories set default_branch = 'other' where repo = $1`, closeRepo)
+	rig.github.answer(http.MethodGet, "/repos/"+closeRepo, func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"id": testRepositoryIDOf(closeRepo), "full_name": closeRepo, "default_branch": "other"})
+	})
+	seedExec(t, database, "age the stored default branch past the refresh interval",
+		`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`, closeRepo)
+	if err := delivery.RefreshRepositoryBranches(t.Context(), database.Pool, tour.served.deps.Events, tour.served.deps.GitHub); err != nil {
+		t.Fatalf("refresh the changed default branch: %v", err)
+	}
+	checkFinalization(finalized, false)
 	wait(5, "the protected base change", owner[1], owner[0])
+}
+
+func TestJoinedTerminalFinalizationWakesTheOriginalIssue(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	original, containing, other := tour.issue(t).Key, tour.issue(t).Key, tour.issue(t).Key
+	makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(containing))
+	wantStatus(t, "the original project does not read the containing issue",
+		dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/issues/"+containing, nil, "bob"), http.StatusNotFound)
+	seedExec(t, tour.database, "the protected default branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, closeRepo, headCommit)
+	seedJoinedPulls(t, tour.database, original, &containing, true)
+	finishJoinedPull(t, tour.database)
+	client := runTaskDependencyOutbox(t, tour)
+
+	terminal := delivery.PullRequestFinalizedEventPayload{
+		Repository: closeRepo, Number: 1360, Head: integrationCommit, Merge: mergeCommit,
+		State: "merged", Base: "main", Protected: true,
+	}
+	var wrong model.Event
+	if err := pgx.BeginFunc(t.Context(), tour.database.Pool, func(tx pgx.Tx) error {
+		var err error
+		wrong, err = tour.served.deps.Events.Append(t.Context(), tx, issueOwner(other).event(
+			delivery.FinalizedEventType, delivery.FinalizedEventActor, terminal))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertTaskDependencyReceipts(t, tour, client.JS(), wrong.ID, nil)
+
+	after := eventHead(t, tour.database)
+	at := time.Now().UTC()
+	pull := withTestPullIDs(delivery.PullRequestHead{
+		Repo: terminal.Repository, Number: terminal.Number, HeadSHA: terminal.Head, HeadRef: "legion/join",
+		BaseRef: terminal.Base, State: terminal.State, MergeCommitSHA: terminal.Merge,
+		IssueKey: &containing, AttributionComplete: true, AttributionSource: "title",
+		VerifiedHeadRepository: closeRepo, MergedAt: &at, EventAt: &at, CheckedAt: &at,
+	})
+	if err := delivery.UpsertPullRequestHead(t.Context(), tour.database.Pool, tour.served.deps.Events, pull); err != nil {
+		t.Fatal(err)
+	}
+	id := dependencyEventAfter(t, tour, containing, delivery.FinalizedEventType, after)
+	assertTaskDependencyReceipts(t, tour, client.JS(), id, map[string]string{original: legionProjectOf(original)})
 }
 
 func TestTaskMutationWakesDependentIssues(t *testing.T) {
@@ -229,6 +300,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	source := newDependencyPlanIssue(t, tour, "work")
 	qualified := newDependencyPlanIssue(t, tour, "wait")
 	historical := newDependencyPlanIssue(t, tour, "wait")
@@ -309,6 +381,7 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	producer := newDependencyPlanIssue(t, tour, "target", "retained")
 	waiting := newDependencyPlanIssue(t, tour, "wait")
 	setDefaultRepository(t, tour.handler, legionProjectOf(waiting.issue.Key), "acme/source")

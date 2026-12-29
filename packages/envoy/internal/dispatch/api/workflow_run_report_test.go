@@ -43,7 +43,7 @@ func signedRunReport(t *testing.T, caller *brokerCaller, token, path string, bod
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
-	request.Header.Set("Prefer", recipientPreference)
+	request.Header.Set("Prefer", RecipientPreference)
 	return request
 }
 

@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A pod role repeats no CI or pull request read in a loop or after a `sleep` and runs no `gh run watch` or `gh pr checks --watch`: a settled check or its wait's deadline wakes it.
+  It reads runs, attempts, jobs and conclusions from the event store, with an example `tq sql` query, and from GitHub only where the GitHub App budget allows.
+  It reads each completed job's log and each artifact from GitHub at most once per pod, into `${TMPDIR:-/tmp}/gh/<owner>/<repo>/` as `job-<job id>.log` or `artifact-<artifact id>.zip`, and reads that copy if it exists.
+  One reader claims a missing copy with `mkdir <copy>.claim` and downloads it to a temporary name in the same directory, then renames it to the copy; if any step fails, it writes the reason to `<copy>.claim/error`.
+  A reader that finds the claim waits up to 5 minutes until the copy or that error exists and reads the copy if it exists.
+  A reader left without the copy, also after a `mkdir` error other than an existing claim, reports the file UNKNOWN with the reason and does not download it.
+  The copy, the claim and its error stay in place.
+  Before a batch of more than 200 GitHub calls, pages and subagents' calls counted together, it writes the count and reason in the task's Dispatch thread and runs at most 3 of the calls in parallel.
+  The CI block every subagent brief carries repeats no CI read in a loop or after a `sleep` and carries the same log and artifact lines.
+time: 2026-12-27T18:41:27Z
+custom:
+    Issue: INFRA-3663

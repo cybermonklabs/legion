@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -32,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -41,6 +41,7 @@ const readHeaderTimeout = 10 * time.Second
 const stateReadBound = 60 * time.Second
 
 type Options struct {
+	WorkerStream         http.Handler
 	State                StateSource
 	StateTransactions    store.TxPool
 	StateReadBound       time.Duration
@@ -67,7 +68,6 @@ type Options struct {
 	PluginRelaunchable   bool
 	NoPluginInstall      func(c supervise.Claim) bool
 	Backend              func(role claim.Role) runtime.Backend
-	CallerPod            func(addr netip.Addr) (runtime.CallerPod, bool)
 	Ready                func() bool
 	Stopping             context.Context
 	ProjectReleaseHolds  func() bool
@@ -106,6 +106,7 @@ type Options struct {
 	GateRegistrationRead func(ctx context.Context, issue string)
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
+	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
 	Completions          workflowcore.CompletionRunner
 	IssueLocks           *issuelock.Locks
 	Pause                PauseService
@@ -134,7 +135,6 @@ type server struct {
 	stateBound               time.Duration
 	consumerLag              func(ctx context.Context) []intake.ConsumerLag
 	giveUps                  GiveUps
-	callerPod                func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor               Supervisor
 	awaitStream              func(ctx context.Context, token claim.Token)
 	podUpdateRounds          func() PodUpdateRounds
@@ -190,6 +190,7 @@ type server struct {
 	gateRead                 func(ctx context.Context, issue string)
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
+	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
 	completions              workflowcore.CompletionRunner
 	reportCompletion         completionWork
 	issueLocks               *issuelock.Locks
@@ -211,6 +212,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	mux := http.NewServeMux()
 	for _, route := range s.routes() {
 		mux.HandleFunc(route.pattern, route.handler)
+	}
+	if opts.WorkerStream != nil {
+		mux.Handle("GET "+transport.Path, opts.WorkerStream)
 	}
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{
@@ -235,7 +239,6 @@ func newServer(opts Options) *server {
 		stateBound:               opts.StateReadBound,
 		consumerLag:              opts.ConsumerLag,
 		giveUps:                  opts.Intake,
-		callerPod:                opts.CallerPod,
 		supervisor:               opts.Supervisor,
 		awaitStream:              opts.AwaitStream,
 		podUpdateRounds:          opts.PodUpdateRounds,
@@ -286,6 +289,7 @@ func newServer(opts Options) *server {
 		gateRead:                 opts.GateRegistrationRead,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
+		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
@@ -524,11 +528,7 @@ func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return
 	}
-	var caller *runtime.CallerPod
-	if pod, inPod := s.podOfUnstatedCaller(r); inPod {
-		caller = &pod
-	}
-	issue, recorded, claims, ok := s.recordState(w, r, key, caller, claim.Token(r.URL.Query().Get("claim")))
+	issue, recorded, ok := s.recordState(w, r, key, claim.Token(r.URL.Query().Get("claim")))
 	if !ok {
 		return
 	}
@@ -536,7 +536,7 @@ func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return
 	}
-	s.writeAnswerFrom(w, r, AnswerIssueRecord, http.StatusOK, issue, claims)
+	s.writeAnswer(w, r, AnswerIssueRecord, http.StatusOK, issue)
 }
 
 func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue, key string, named claim.Token) error {

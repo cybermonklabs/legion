@@ -35,7 +35,7 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 	return definition
 }
 
-func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation) string {
+func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, commentReviews bool) string {
 	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
 	var text strings.Builder
@@ -50,6 +50,16 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		fmt.Fprintf(&text, "\n\nAssigned pull request: %s#%d.", p.Repository, p.PullRequest)
 		if taskUsesReviewRange(definition) {
 			text.WriteString("\n\n`legion review-read diff` reads the recorded pull request range. If it fails, record its diagnostic and the evidence you could read. Do not substitute another comparison.")
+			if p.RepositoryID > 0 && p.PullID > 0 && commitid.Valid(p.Revision) && !commitid.Zero(p.Revision) {
+				fmt.Fprintf(&text, "\n\nPost your own GitHub review with `gh api repos/%s/pulls/%d/reviews`. Set `commit_id` to `%s` and supply the review `body` and inline `comments`.", p.Repository, p.PullRequest, p.Revision)
+				if commentReviews {
+					text.WriteString(" Set `event` to `COMMENT`.")
+				} else {
+					text.WriteString(" Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review.")
+				}
+				fmt.Fprintf(&text, " Check that GitHub's `base.repo.id` is `%d` and pull request `id` is `%d`.", p.RepositoryID, p.PullID)
+				text.WriteString(" Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.")
+			}
 		}
 	}
 	if definition.RolePrompt != nil {
@@ -60,7 +70,12 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	writeTaskBriefSection(&text, "Docs", definition.Guidance.Docs)
 	for _, input := range attempt.Inputs {
 		if source, found := taskAttemptOf(snapshot, input.Attempt); found && source.Report != nil {
-			fmt.Fprintf(&text, "\n\nInput %s at %s: %s\n%s", source.TaskKey, source.Report.Commit, source.Report.Summary, source.Report.Body)
+			r := source.Report
+			fmt.Fprintf(&text, "\n\nInput %s at %s: %s\n", source.TaskKey, r.Commit, r.Summary)
+			if input.Attests && r.ID != "" && r.Run == source.ID && r.Launch != 0 {
+				fmt.Fprintf(&text, "Input report %s (attempt %s, launch %d).\n", r.ID, r.Run, r.Launch)
+			}
+			text.WriteString(r.Body)
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)

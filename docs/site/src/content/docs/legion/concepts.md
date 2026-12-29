@@ -11,9 +11,9 @@ section can use the words without stopping to explain them.
 ## The pieces
 
 - **The Legion daemon** is one process an operator runs with `legion start`. It reads Dispatch's
-  issue events and GitHub's pull request, review and CI events, decides which phase each issue is
-  in, and starts and stops the agents that do the work. It keeps its own record in Postgres, so a
-  restart picks up where it left off. Workers prepare and push branches for tasks with implementation steps.
+  issue events and GitHub's pull request, review and CI events. It reconciles Dispatch's task decisions
+  and starts and stops the agents that do the work. It keeps its own launch records in Postgres, so a
+  restart can recover running work. Workers prepare and push branches for implementation and join tasks.
   The merger merges the pull request assigned to its task under the repository's rules. The architect decides whether to close obsolete pull requests. The daemon opens no pull request.
 - **Agents** are [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) sessions. Under the Kubernetes
   runtime each issue runs in one pod of its own, from one published worker image: every agent of
@@ -203,8 +203,14 @@ An issue reference such as `dispatch://WIDGETS-43` waits until every planned mer
 Dispatch refuses missing references and dependencies that would form a cycle.
 `agent` identifies an agent to reuse across tasks. Omit it for a fresh agent on a new task.
 An available agent normally keeps a retry of its own task. An implementation author assigned to check that work gets an independent replacement.
-Use `model` only to select a model available in the deployment.
-Plan roles may also come from a `plan_role` block or the repository's `.legion/roles/<role>.md`.
+Use `model` to select a model the deployment lists in `legion.yaml`. A task's model overrides its role's model.
+A custom task role can come from a `plan_role` block or the repository's `.legion/roles/<role>.md`.
+A role block comes from the selected plan version. When that version gives no block for a
+custom role, the daemon resolves its repository file from the default branch at launch.
+The daemon puts the pod instructions first and the common instructions last. For `planning`,
+`implementation`, `testing` and `review`, it puts Legion's instructions for the type just before
+the role's own text. For `design` and other custom types, the role's own text follows the pod instructions.
+See [Guides for your repository](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) for the file format.
 
 `merges="true"` gives a task its own merge. `merges="false"` keeps its output available for another task to deliver.
 Without a mark, a top-level task with changes merges separately when no other producer needs its output.
@@ -509,7 +515,7 @@ A first review uses its assigned base and head.
 A repeat review receives its previous report and the exact revision from that report.
 Review the changes between those revisions and use the earlier findings to check which ones were fixed.
 
-A review can advance on its own pass and matching readiness or delivery.
+An independent review named by the plan supplies a task verdict. Its applicable evidence must stand at merge.
 A missing check result remains unknown.
 For a phase-based review held by GitHub, a CI settlement of the head supplies the check evidence.
 If no settlement reached the daemon, the read that supplies the merge state can also supply it.
@@ -518,7 +524,7 @@ An applicable CI failure reaches the producer immediately, and an already-runnin
 An ordinary new commit needs new test and review evidence. A forward merge of `main` preserves valid passes, including when that merge required conflict resolution.
 The repository still decides whether it requires a new GitHub approval after a push.
 
-The task's own pull request takes a review after it has merged too, posted at the merged head; one closed without merging takes none.
+In a retained phase run, the task's own pull request takes a review after it has merged too, posted at the merged head; one closed without merging takes none.
 An approval of the merged head ends the round.
 A request for changes on merged work sends nothing back: the reviewer completes its step, and Legion records a defect of the issue, which its next change carries.
 For a phase-based review, a GitHub submission that reached the daemon before the reviewer's entry of the round was first raised decides nothing in that round, even if the daemon posts it after.
@@ -530,16 +536,18 @@ For work limited to an external record, see [The next change without a pull requ
 
 - **Review threads** close one by one when their opener accepts the reply. For a bot thread, the reviewer or responsible producer can accept the reply.
 - After three failed rounds, the assigned workers plan the next fix together.
-  Each returned task keeps its branch and its available agent. Checkers continue reporting their actual verdicts at the revision checked.
+  Each returned task keeps its branch and its available agent. In the joint repair pass, the checkers send findings directly to the fix agent and give their verdicts at the revision that ends the pass.
   See [Task workers](#task-workers) for how findings are grouped.
-- Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
+- A retained phase run counts each move back by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to, such as `testing-implementing` or `reviewing-implementing`.
   A step of a role the issue's plan defines moves back from `step`, the phase it
   runs as: its fail back to the implementer is `step-implementing`, and a move from one such step
   back to another is `step-step`.
   A failed step with no implementation step before it can run again at its own place.
   The daemon counts that return under the pair of the phase with itself, such as `testing-testing`, `reviewing-reviewing` or `step-step`.
-  It also counts `implementing-implementing` when a failed attestation sends an implementation step back to itself.
+  A stored plan can hold a task whose only step is a reviewer, and its failure can send an input back to its implementation step.
+  An input whose last step is that implementation counts `reviewing-implementing` where the GitHub review's event ends the round, and `implementing-implementing` where the reviewer's own report ends it.
+  A passed task whose last step is its implementation counts `implementing-implementing` too, when it returns to that step because its head lacks an input.
   When a failed attestation sends an input back to its implementer, the dependent task waits for that input before it runs the step again.
   The `work_back` hook counts these returns as it counts every other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
@@ -587,7 +595,7 @@ holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the qu
 other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
 waits; the window's success reaches it as a CI settlement. A pull request already in the merge
 queue stays there. On
-an issue whose plan has no reviewer step and a base that requires an approving review, the merger
+an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
 The merger's own merge of the base, below, is no exception: its new head needs no new review, and

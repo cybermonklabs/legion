@@ -203,6 +203,9 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 }
 
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+	if err := clearAtEpoch(ctx, tx, c); err != nil {
+		return false, err
+	}
 	if c.Issue != "" {
 		var taskClaim bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, c.Token).Scan(&taskClaim)

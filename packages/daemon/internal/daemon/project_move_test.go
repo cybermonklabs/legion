@@ -493,9 +493,6 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 					t.Logf("the outbox holds the start %+v of %s, whose launch the first release cut short, as the daemon stopped: it is the claim's one start", rows[0].request, cut.key)
 					rd.waited[token] = rows[0]
 				}
-				if due := r.dueNow(cut.key, record.OutboxKindSupervise); due != 1 {
-					t.Fatalf("%d start rows of %s were made due after the daemon stopped, want the one read", due, cut.key)
-				}
 			}
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})

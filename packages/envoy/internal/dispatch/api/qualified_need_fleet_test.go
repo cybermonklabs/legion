@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,48 +11,72 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// earlierProcess is a server_processes row of a Dispatch build below block schema 25, whose
-// relationship writer walks issue links without plan needs.
-type earlierProcess struct {
-	tour     *routeTour
-	instance string
-}
-
-// serveBelowTheReaderFloor registers a process with the columns processestest registers, then makes
-// its row read block schema version. The reader floor (migration 20261228110421) refuses to insert a
-// row below 25 while a stored plan needs another issue, so the row registers at this build's schema
-// first, as a process that registered before such a need was stored. Its heartbeat is a minute old:
-// past processes.LiveWindow and inside processes.PruneAge, the window the writers read.
-func serveBelowTheReaderFloor(t *testing.T, tour *routeTour, version int) earlierProcess {
+func registerQualifiedNeedFixtureProcess(t *testing.T, database *store.Store, schema int) string {
 	t.Helper()
-	process := earlierProcess{tour: tour}
-	if err := tour.database.Pool.QueryRow(t.Context(), `
+	var instance string
+	if err := database.Pool.QueryRow(t.Context(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake)
-		values (gen_random_uuid(), 'a-build-below-the-reader-floor', '', '{fingerprint}', $1, $2, '', false, $3, 1)
-		returning instance::text`, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&process.instance); err != nil {
-		t.Fatalf("register a process: %v", err)
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake, heartbeat_at)
+		values (gen_random_uuid(), 'qualified-need-fixture', '', '{fingerprint}', $1, $1, '', false, $2, 1, clock_timestamp())
+		returning instance::text`, schema, store.OwnerLockProtocol).Scan(&instance); err != nil {
+		t.Fatalf("register fixture process at block schema %d: %v", schema, err)
 	}
-	process.reads(t, version)
-	return process
+	return instance
 }
 
-func (p earlierProcess) reads(t *testing.T, version int) {
+func beginQualifiedNeedFixtureActivation(t *testing.T, database *store.Store, want []string) string {
 	t.Helper()
-	tag, err := p.tour.database.Pool.Exec(t.Context(), `update server_processes
-		set schema_version = $2, heartbeat_at = now() - interval '1 minute' where instance = $1::uuid`, p.instance, version)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("make process %s read block schema %d: %v, %d rows", p.instance, version, err, tag.RowsAffected())
+	registerQualifiedNeedFixtureProcess(t, database, 25)
+	fence := uuid.NewString()
+	var captured []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select public.begin_qualified_need_activation($1::uuid)::text[]`, fence).Scan(&captured); err != nil || captured == nil || !slices.Equal(captured, want) {
+		t.Fatalf("begin fixture activation %s captured %v, want exactly %v (non-null): %v", fence, captured, want, err)
+	}
+	return fence
+}
+
+func finishQualifiedNeedFixtureActivation(t *testing.T, database *store.Store, fence string, departed []string) {
+	t.Helper()
+	var activated bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select public.finish_qualified_need_activation($1::uuid, $2::text[]::uuid[])`, fence, departed).Scan(&activated); err != nil || !activated {
+		t.Fatalf("certify departure of %v for fixture fence %s: activated=%t, err=%v", departed, fence, activated, err)
 	}
 }
 
-func (p earlierProcess) leaves(t *testing.T) {
+func activateQualifiedNeedFixture(t *testing.T, database *store.Store) {
 	t.Helper()
-	tag, err := p.tour.database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1::uuid`, p.instance)
+	departed := []string{}
+	fence := beginQualifiedNeedFixtureActivation(t, database, departed)
+	finishQualifiedNeedFixtureActivation(t, database, fence, departed)
+}
+
+func removeQualifiedNeedFixtureProcess(t *testing.T, database *store.Store, instance string) {
+	t.Helper()
+	tag, err := database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1::uuid`, instance)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("deregister process %s: %v, %d rows", p.instance, err, tag.RowsAffected())
+		t.Fatalf("deregister fixture process %s: %v, %d rows", instance, err, tag.RowsAffected())
+	}
+}
+
+func seedHeldQualifiedNeed(t *testing.T, database *store.Store, consumer, producer dependencyPlanIssue) {
+	t.Helper()
+	source, err := workflowstore.NewestPlan(t.Context(), database.Pool, producer.issue.Key)
+	if err != nil || source == nil || len(source.Tasks) != 1 || source.Tasks[0].ID != "work" {
+		t.Fatalf("read the fixture producer %s's work task: %+v, %v", producer.issue.Key, source, err)
+	}
+	tag, err := database.Pool.Exec(t.Context(), `
+		update workflow_nodes
+		set attributes = jsonb_set(attributes, '{tasks,0,qualified_needs}', jsonb_build_array(
+			jsonb_build_object('reference', $2::text, 'issue', $3::text, 'task_key', $4::text)))
+		where kind = 'plan' and id = $1 and attributes #>> '{tasks,0,id}' = 'work'`,
+		consumer.plan, producer.need("work"), producer.issue.Key, source.Tasks[0].TaskKey())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed the held need of %s in plan %s: %v, %d rows", consumer.issue.Key, consumer.plan, err, tag.RowsAffected())
 	}
 }
 
@@ -64,10 +89,10 @@ func useQualifiedNeedWriterSchema(t *testing.T, version int) {
 	t.Cleanup(restore)
 }
 
-const belowTheReaderFloor = "below block schema 25"
+const missingQualifiedNeedActivation = "the deployment has not confirmed that every Dispatch process"
 
-// A plan writer at block schema 26, which creates needs into other issues, adds none while a process
-// below 25 serves, and stores nothing; once every process reads 25, the same selection is taken.
+// A schema-26 plan writer adds no qualified need while an earlier process serves. Its departure
+// alone still leaves the gate closed. After certification, the same selection is taken.
 //
 //nolint:paralleltest // it installs a process-wide document writer schema.
 func TestPlanSelectionAddsNoNeedIntoAnotherIssueWhileAnEarlierBuildServes(t *testing.T) {
@@ -75,17 +100,21 @@ func TestPlanSelectionAddsNoNeedIntoAnotherIssueWhileAnEarlierBuildServes(t *tes
 	producer := newDependencyPlanIssue(t, tour, "work")
 	consumer := newDependencyPlanIssue(t, tour, "work")
 	useQualifiedNeedWriterSchema(t, 26)
-	earlier := serveBelowTheReaderFloor(t, tour, 22)
+	earlier := registerQualifiedNeedFixtureProcess(t, tour.database, 22)
 	candidate := uuid.NewString()
 	task := graphTask("work", producer.need("work"))
 
 	refused := tour.serve(consumer.selection(t, candidate, 2, task))
 	assertPlanDependencyRefusal(t, refused, producer.need("work"))
-	assertPlanDependencyRefusal(t, refused, belowTheReaderFloor)
+	assertPlanDependencyRefusal(t, refused, missingQualifiedNeedActivation)
 	consumer.assertSelected(t, consumer.plan)
 
-	earlier.reads(t, 25)
-	wantStatus(t, "select the same need once every process reads block schema 25",
+	captured := []string{earlier}
+	fence := beginQualifiedNeedFixtureActivation(t, tour.database, captured)
+	removeQualifiedNeedFixtureProcess(t, tour.database, earlier)
+	assertPlanDependencyRefusal(t, tour.serve(consumer.selection(t, candidate, 2, task)), missingQualifiedNeedActivation)
+	finishQualifiedNeedFixtureActivation(t, tour.database, fence, captured)
+	wantStatus(t, "select the same need after the fixture fleet is certified",
 		tour.serve(consumer.selection(t, candidate, 2, task)), http.StatusOK)
 	consumer.assertSelected(t, candidate)
 }
@@ -100,39 +129,34 @@ func TestPlanSelectionKeepsAHeldNeedIntoAnotherIssueWhileAnEarlierBuildServes(t 
 	other := newDependencyPlanIssue(t, tour, "work")
 	consumer := newDependencyPlanIssue(t, tour, "work")
 	useQualifiedNeedWriterSchema(t, 26)
-	candidate := uuid.NewString()
+	registerQualifiedNeedFixtureProcess(t, tour.database, 22)
+	seedHeldQualifiedNeed(t, tour.database, consumer, producer)
+	candidate := consumer.plan
 	task := graphTask("work", producer.need("work"))
-	wantStatus(t, "select the need while every process reads block schema 25",
-		tour.serve(consumer.selection(t, candidate, 2, task)), http.StatusOK)
-	consumer.plan = candidate
-
-	serveBelowTheReaderFloor(t, tour, 22)
 	editToVersion(t, tour.handler, consumer.issue.Document, 2, map[string]any{
 		"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
 	})
 	wantStatus(t, "select a later version that keeps the held need",
-		tour.serve(consumer.versionSelection(t, candidate, 2, 2, task)), http.StatusOK)
+		tour.serve(consumer.versionSelection(t, candidate, 1, 2, task)), http.StatusOK)
 	consumer.assertSelectedVersion(t, 2)
 
-	added := tour.serve(consumer.versionSelection(t, candidate, 2, 2, graphTask("work", producer.need("work"), other.need("work"))))
+	added := tour.serve(consumer.versionSelection(t, candidate, 1, 2, graphTask("work", producer.need("work"), other.need("work"))))
 	assertPlanDependencyRefusal(t, added, other.need("work"))
-	assertPlanDependencyRefusal(t, added, belowTheReaderFloor)
+	assertPlanDependencyRefusal(t, added, missingQualifiedNeedActivation)
 	consumer.assertSelectedVersion(t, 2)
 }
 
-// A take of a task that needs another issue's work is refused with a 503 while a process below 25
-// serves, and writes no attempt; a take of a task without such a need is not; once the process
-// leaves, the same take is granted.
+// A qualified take waits for fleet certification and writes no attempt while waiting.
+// Independent work can start immediately. After certification, the same take is granted.
 func TestTaskTakeNeedingAnotherIssueWaitsForEveryProcessToReadPlanNeeds(t *testing.T) {
-	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "work")
 	consumer := newDependencyPlanIssue(t, tour, "work", "independent")
 	source := graphTask("work")
 	source["repository"] = "example/producer"
 	wantStatus(t, "select the producer's repository", tour.serve(producer.selection(t, uuid.NewString(), 2, source)), http.StatusOK)
-	wantStatus(t, "select the waiter", tour.serve(consumer.selection(t, uuid.NewString(), 2,
-		graphTask("work", producer.need("work")), graphTask("independent"))), http.StatusOK)
+	earlier := registerQualifiedNeedFixtureProcess(t, tour.database, 24)
+	seedHeldQualifiedNeed(t, tour.database, consumer, producer)
 	team := uuid.NewString()
 	take := func(rig dependencyPlanIssue, taskID, request string) *http.Request {
 		t.Helper()
@@ -160,14 +184,13 @@ func TestTaskTakeNeedingAnotherIssueWaitsForEveryProcessToReadPlanNeeds(t *testi
 		return count
 	}
 
-	earlier := serveBelowTheReaderFloor(t, tour, 24)
 	before := attempts()
 	request := uuid.NewString()
 	refused := tour.serve(take(consumer, "work", request))
 	if refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), "TASK_TAKE_FLEET_BEHIND") ||
-		!strings.Contains(refused.Body.String(), belowTheReaderFloor) {
-		t.Fatalf("take of the waiter beside a process at block schema 24 = %d %s, want 503 TASK_TAKE_FLEET_BEHIND naming %q",
-			refused.Code, refused.Body.String(), belowTheReaderFloor)
+		!strings.Contains(refused.Body.String(), missingQualifiedNeedActivation) {
+		t.Fatalf("take of the waiter before fleet certification = %d %s, want 503 TASK_TAKE_FLEET_BEHIND naming %q",
+			refused.Code, refused.Body.String(), missingQualifiedNeedActivation)
 	}
 	if after := attempts(); after != before {
 		t.Fatalf("the refused take left %d attempts of %s, want %d", after, consumer.issue.Key, before)
@@ -175,6 +198,9 @@ func TestTaskTakeNeedingAnotherIssueWaitsForEveryProcessToReadPlanNeeds(t *testi
 	wantStatus(t, "take independent work beside the earlier process",
 		tour.serve(take(consumer, "independent", uuid.NewString())), http.StatusOK)
 
-	earlier.leaves(t)
-	wantStatus(t, "send the same take once the earlier process left", tour.serve(take(consumer, "work", request)), http.StatusOK)
+	captured := []string{earlier}
+	fence := beginQualifiedNeedFixtureActivation(t, tour.database, captured)
+	removeQualifiedNeedFixtureProcess(t, tour.database, earlier)
+	finishQualifiedNeedFixtureActivation(t, tour.database, fence, captured)
+	wantStatus(t, "send the same take after the fixture fleet is certified", tour.serve(take(consumer, "work", request)), http.StatusOK)
 }

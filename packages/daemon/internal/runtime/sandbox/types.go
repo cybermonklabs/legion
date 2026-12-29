@@ -54,6 +54,11 @@ type MicroVM struct {
 	Metadata                   *MetadataEndpoint
 }
 
+func (m MicroVM) retainingVolume() *MicroVM {
+	m.KeepVolume = true
+	return &m
+}
+
 type BlockWork struct {
 	Image, WorkerImage string
 	Issues             []string

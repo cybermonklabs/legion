@@ -457,15 +457,15 @@ func TestAReasonedCancellationAboveAClosedChildSucceedsAndNotifiesItsOpenGrandch
 			for _, key := range []string{f.grandchild, closedChild} {
 				f.rig.moveAsPerson(t, key, "done")
 			}
-			if cancelled := f.reasonedClose(t); cancelled.Code != http.StatusOK {
-				t.Fatalf("with every child of %s closed and %s open beneath the closed %s, the reasoned close answered %d %s; want 200",
-					f.child, openUnderClosed, closedChild, cancelled.Code, cancelled.Body.String())
-			}
+			wantClosed(t, f.reasonedClose(t), closeOutcomeClosed)
 			payload := newestEventPayload[map[string]any](t, f.rig.database, "issue.closed", f.child)
 			if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] != model.IssueCloseCancelled {
 				t.Fatalf("premise: the reasoned close of %s recorded close %v, want disposition cancelled", f.child, payload["close"])
 			}
 			f.requireCancelledNotices(t, "the reasoned cancellation", []string{openUnderClosed})
+			if status := f.rig.issueStatus(t, openUnderClosed); status == "done" {
+				t.Fatalf("the cancellation of %s closed %s, want it left open after the notice", f.child, openUnderClosed)
+			}
 		})
 	}
 }
@@ -812,6 +812,37 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 					"input", "merged through acme/widgets#1360")
 			})
 			finishJoinedPull(t, rig.database)
+			if joiner != nil {
+				t.Run("terminal row without the owning issue's finalization", func(t *testing.T) {
+					wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, "input")
+					tx, err := rig.database.Pool.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback(t.Context())
+					if _, err := rig.served.deps.Events.Append(t.Context(), tx, issueOwner(rig.issue).event(
+						"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, map[string]any{
+							"repository": closeRepo, "number": 1360, "head": integrationCommit, "base": "main",
+							"merge": mergeCommit, "state": "merged", "protected": true,
+						})); err != nil {
+						t.Fatal(err)
+					}
+					if err := tx.Commit(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, "input")
+				})
+				now := time.Now().UTC()
+				terminal := withTestPullIDs(delivery.PullRequestHead{
+					Repo: closeRepo, Number: 1360, HeadSHA: integrationCommit, HeadRef: "legion/join",
+					BaseRef: "main", State: "merged", MergeCommitSHA: mergeCommit, VerifiedHeadRepository: closeRepo,
+					IssueKey: joiner, AttributionComplete: true, AttributionSource: "title",
+					MergedAt: &now, EventAt: &now, CheckedAt: &now,
+				})
+				if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, terminal); err != nil {
+					t.Fatal(err)
+				}
+			}
 			t.Run("delivered", func(t *testing.T) {
 				wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 			})
@@ -1625,6 +1656,73 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 			`update workflow_task_slots set cancelled = true where issue_key = $1 and task_key = any($2)`, rig.issue, []string{rig.work, rig.extra})
 		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 	})
+}
+
+func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testing.T) {
+	t.Parallel()
+	child := newCloseRig(t, "VCLCJ")
+	parent := child
+	parent.issue = issueOfProject(t, child.handler, child.project, "The parent delivering the child's work", closeDocumentCheck)
+	terminalIssue := issueOfProject(t, child.handler, child.project, "The issue owning the protected pull", closeDocumentCheck)
+	wantStatus(t, "attach the original child", dispatchRequest(t, child.handler, http.MethodPatch, "/api/v1/issues/"+child.issue,
+		map[string]string{"parent": parent.issue}, "alice"), http.StatusOK)
+	publishGatedSteps(t, child.handler, child.project, []string{model.GatedStepCriteria})
+	child.approveVerification(t, ":::check{#d1 when=\"after_merge\"}\nThe protected merge contains the child's work.\n:::\n")
+	wantStatus(t, "select the child's work without a separate pull", child.putPlan(t, uuid.NewString(), map[string]any{
+		"tasks": []any{closeTask("work", map[string]any{"merges": false})},
+	}), http.StatusOK)
+	wantStatus(t, "select the parent's delegation and delivery", parent.putPlan(t, uuid.NewString(), map[string]any{
+		"tasks": []any{closeTask("delegate", map[string]any{"child_issue": child.issue, "merges": false}), closeTask("deliver", map[string]any{"merges": true})},
+	}), http.StatusOK)
+
+	childCommit := strings.Repeat("8", 40)
+	childAttempt, childReceipt := uuid.NewString(), uuid.NewString()
+	child.seedAttempt(t, "work", childAttempt, childReceipt, "null")
+	seedExec(t, child.database, "accept a child result with no pull", `update workflow_run_reports
+		set commit_id = $2, task_decision = 'pass', result_pull_request = null, pull_repository_id = null, pull_request_id = null
+		where id = $1`, childReceipt, childCommit)
+	seedExec(t, child.database, "record the child's exact repository placement", `update workflow_run_launches
+		set placement = $3 where issue_key = $1 and run_id = $2 and launch = 1`, child.issue, childAttempt,
+		report.Placement{Repository: closeRepo, Revision: childCommit})
+	const intermediatePull, terminalPull = 70, 72
+	deliveryAttempt := uuid.NewString()
+	parent.seedAttempt(t, "deliver", deliveryAttempt, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":%d}`, closeRepo, intermediatePull))
+	input := report.TaskDependencyResult{Issue: child.issue, TaskKey: "default/work", Attempt: childAttempt, Repository: closeRepo, Revision: childCommit}
+	seedExec(t, child.database, "bind the parent's delivery to the accepted child revision", `update workflow_task_attempts
+		set task = jsonb_set(task, '{dependency_inputs}', $3::jsonb) where issue_key = $1 and id = $2`,
+		parent.issue, deliveryAttempt, []report.TaskDependencyResult{input})
+
+	observe := func(issue string, number int, head, merge string) {
+		t.Helper()
+		at := time.Now().UTC()
+		pull := delivery.PullRequestHead{Repo: closeRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
+			BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+			VerifiedHeadRepository: closeRepo, EventAt: &at, CheckedAt: &at}
+		if merge != "" {
+			pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), child.database.Pool, child.served.deps.Events, withTestPullIDs(pull)); err != nil {
+			t.Fatalf("record %s#%d for %s: %v", closeRepo, number, issue, err)
+		}
+	}
+	observe(terminalIssue, terminalPull, integrationCommit, "")
+	observe(parent.issue, intermediatePull, headCommit, integrationCommit)
+	check := "dispatch://" + child.issue + "/artifact/verification-md#b-d1"
+	recordAfterMerge(t, child.handler, child.issue, check, "tester", "pass", integrationCommit)
+	wantCloseRefused(t, child.close(t, child.daemon, uuid.NewString(), child.revision(t)), apicode.CloseCheckPending, "d1")
+
+	observe(terminalIssue, terminalPull, integrationCommit, mergeCommit)
+	seedExec(t, child.database, "the protected merge contains the child's exact accepted commit", `insert into commit_holds
+		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, closeRepo, mergeCommit, childCommit)
+	wantBases(t, "the child's check uses the terminal pull's protected merge", readAfterMerge(t, child.handler, child.issue)["d1"],
+		branchBasis("main", mergeCommit))
+	wantCloseRefused(t, child.close(t, child.daemon, uuid.NewString(), child.revision(t)), apicode.CloseCheckPending, "d1")
+	recordAfterMerge(t, child.handler, child.issue, check, "tester", "pass", mergeCommit)
+	request := uuid.NewString()
+	wantClosed(t, child.close(t, child.daemon, request, child.revision(t)), closeOutcomeClosed)
+	if mark := child.closedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
+		t.Fatalf("the child's close mark = %+v, want verified for request %s", mark, request)
+	}
 }
 
 func TestARequiredProductionCheckHoldsVerifiedChildClose(t *testing.T) {

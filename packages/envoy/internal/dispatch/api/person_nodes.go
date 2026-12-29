@@ -122,7 +122,7 @@ var personNodesQuery = personNodesHeld + `, items as (
 		       null::timestamptz, null::timestamptz, null::jsonb, standing.project
 		from (
 			select ` + graphstore.AddressKindSQL("h.from_kind", "h.from_id") + ` as kind, h.from_id as id, h.relations,
-			       n.made_at, h.stored_state, h.stored_visibility, ` + refs.StandingIssueSQL("n.kind", "n.id") + ` as issue_key,
+			       n.made_at, h.stored_state, h.stored_visibility, ` + refs.StandingIssueSQL("n.kind", "n.id", "$6") + ` as issue_key,
 			       h.from_kind as stored_kind, n.project_key as project
 			from held h
 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
@@ -184,6 +184,14 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 		projects = []string{}
 	}
 	seen := refs.VisibilityArg(credential)
+	reader, err := s.graphReader(ctx, credential)
+	if err != nil {
+		return personNodes{}, false, err
+	}
+	viewer, err := refs.ViewerArg(reader)
+	if err != nil {
+		return personNodes{}, false, err
+	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return personNodes{}, false, err
@@ -200,7 +208,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	if s.betweenPersonPageReads != nil {
 		s.betweenPersonPageReads()
 	}
-	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects)
+	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects, viewer)
 	if err != nil {
 		return personNodes{}, false, err
 	}

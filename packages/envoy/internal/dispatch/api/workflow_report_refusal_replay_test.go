@@ -184,6 +184,10 @@ func (f *reportProviderReplayFixture) requireAcceptance(t *testing.T, answer *ht
 		answer.Header().Get(contracts.IdempotencyKeyHeader) != key || replayed(answer) {
 		t.Fatalf("recovered submission returned %s with headers %v, want a new acceptance of the original report", answer.Body, answer.Header())
 	}
+	fields := decodeBody[map[string]json.RawMessage](t, answer)
+	if _, included := fields["write_recipients"]; included {
+		t.Errorf("the accepted report includes write_recipients: %s", answer.Body)
+	}
 	pull := f.facts.PullRequest
 	var linked bool
 	err := f.database.Pool.QueryRow(t.Context(), `select exists (

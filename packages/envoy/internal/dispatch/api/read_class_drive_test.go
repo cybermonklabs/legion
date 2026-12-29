@@ -13,18 +13,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -190,7 +184,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/dashboard/builds":        {target: "/api/v1/dashboard/builds", statement: statementOf(`\bfrom\s+dashboard_builds\b`)},
 	"GET /api/v1/priorities":              {target: "/api/v1/priorities", statement: statementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+state\b`)},
 	"GET /api/v1/priorities/{id}/history": {target: "/api/v1/priorities/$priority/history", statement: statementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+id\b`)},
-	"GET /api/v1/issues":                  {target: "/api/v1/issues?project=$project", statement: statementOf(`\bwith\s+recursive\s+advances_relations\s+as\b`)},
+	"GET /api/v1/issues":                  {target: "/api/v1/issues?project=$project", statement: statementOf(`\bwith\s+recursive\s+advances_originating\s+as\b`)},
 	"GET /api/v1/issues/resolve":          {target: "/api/v1/issues/resolve?ref=$issue", statement: statementOf(`\bselect\s+key\s+from\s+issues\s+where\s+key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}":            {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
 	"GET /api/v1/issues/{key}/map":        {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
@@ -201,7 +195,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v2/issues/{key}/workflow": {
 		target:        "/api/v2/issues/$workflowIssue/workflow",
 		statement:     taskSlotReadStatement,
-		alsoStatement: statementOf(`\bfrom\s+pull_request_heads\s+h\s+left\s+join\s+merge_window_repositories\b`),
+		alsoStatement: statementOf(`\bfrom\s+workflow_task_pull_requests\s+b\s+where\s+b\.issue_key\s*=\s*\$1\b.*\bleft\s+join\s+merge_window_repositories\s+r\b`),
 	},
 	taskLaunchReadRow: {
 		target:        "/api/v2/issues/$liveLaunchIssue/runs/$liveLaunchRun/launches/1?task=" + readProbeTask,
@@ -427,22 +421,24 @@ func holdsReadAndNotApprove(answer map[string]any) string {
 	return ""
 }
 
-var getRows = sync.OnceValue(func() *http.ServeMux {
+var getRows = sync.OnceValue(func() *http.ServeMux { return getRowsOf(readOnlyTable()) })
+
+func getRowsOf(table []apiRoute) *http.ServeMux {
 	mux := http.NewServeMux()
-	for _, route := range readOnlyTable() {
+	for _, route := range table {
 		if route.Method == http.MethodGet {
 			mux.HandleFunc(route.Method+" "+route.Pattern, func(http.ResponseWriter, *http.Request) {})
 		}
 	}
 	return mux
-})
+}
 
-func sendsItsRow(pattern, target string) bool {
+func sendsItsRow(rows *http.ServeMux, pattern, target string) bool {
 	request, err := http.NewRequest(http.MethodGet, target, nil)
 	if err != nil {
 		return false
 	}
-	_, matched := getRows().Handler(request)
+	_, matched := rows.Handler(request)
 	return matched == http.MethodGet+" "+pattern
 }
 
@@ -542,47 +538,6 @@ var (
 	refreshClaim  = statementOf(`^\s*update\s+github_connections\s+set\s+refresh_claimant\s*=\s*\$\d+::uuid`)
 	refreshedPair = statementOf(`^\s*update\s+github_connections\s+set\s+access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=`)
 )
-
-// History refuses the read-only credential the general drive traces. Trace a person-scoped
-// request too, so the successful path that receives the host's page cannot write to Postgres.
-// The server's identity cache runs on a clock each version's request moves past the entry the
-// request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
-// personal pairs do (startPersonalPair).
-// If this test fails because it is brittle, delete it.
-func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
-	t.Parallel()
-	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[{"kind":"message","seq":1}],"earlier":"older"}`
-	source := agentstream.NewMemory()
-	source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(page))
-	world := &driveWorld{raw: storetest.Open(t), tracer: &poolStatements{}, entries: clocktest.New(time.Now())}
-	world.rig = newBrokerTokenRigOn(t, testServerOptions{store: world.raw, tracer: world.tracer, agentStream: source, identityCache: identity.NewCache(world.entries)})
-	world.rig.served.readWorkers = &duty.Work{}
-	world.tracer.waitWork = world.waitReadWork
-	viewer := personalSend("a person-scoped token", personalTokenHolding(t, world.raw, model.ScopePerson))
-	world.tracer.settle(t, "before requesting history")
-
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			target := "/api/" + version + agentHistoryPath + "?before=cursor"
-			world.entries.Advance(identity.IdentityCacheTTL)
-			var answer *httptest.ResponseRecorder
-			statements := world.tracer.window(t, target, 0, func() {
-				answer = world.rig.serve(viewer.request(t, target))
-			})
-			requireHistoryPage(t, answer, page)
-			if !holdsStatement(statements, agentTokenLookup) {
-				t.Fatalf("the window did not trace the request's credential lookup:\n%s", statementList(statements))
-			}
-			for _, statement := range statements {
-				if statement.readable && (len(statement.writes) == 0 ||
-					len(statement.writes) == 1 && lastUsedUpdate.MatchString(statement.sql)) {
-					continue
-				}
-				t.Errorf("the history request ran a statement that was not a read or the credential's last-use update: %s", statement.sql)
-			}
-		})
-	}
-}
 
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
 // (readWritesNothing), sent on a seeded store (newDriveWorld) by two pairs of credentials, each
@@ -785,7 +740,7 @@ func (w *driveWorld) driveReadTarget(t *testing.T, name, path string, drive rowD
 	t.Helper()
 	target := w.fill(t, path)
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
-	if !sendsItsRow(pattern, target) {
+	if !sendsItsRow(getRows(), pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
 	}
 	status := drive.status

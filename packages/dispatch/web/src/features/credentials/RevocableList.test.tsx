@@ -243,6 +243,7 @@ for (const section of sections) {
     try {
       const button = await renderSection(section);
       await pressHeld(user, button, { name: "Revoke", sent: () => stubs.revokeCalls().length });
+      expect(button).toHaveAttribute("aria-busy", "true");
       expect(stubs.revokeCalls()).toEqual([[section.rowId, keyedAttempt]]);
 
       await act(async () => out.resolve());
@@ -257,7 +258,7 @@ for (const section of sections) {
     }
   });
 
-  test("Revoke hands the focus on once its write lands", async () => {
+  test(`${section.heading}: Revoke hands the focus on once its write lands`, async () => {
     const user = userEvent.setup();
     const write = Promise.withResolvers<void>();
     const stubs = section.stub(() => write.promise);

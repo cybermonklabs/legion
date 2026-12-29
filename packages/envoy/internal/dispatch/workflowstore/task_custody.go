@@ -85,18 +85,23 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	case err == nil:
 		saved := w.Attempt(attempt)
 		if saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
-			!w.Open && !w.HeldRetro(saved) || keptTask != slot.Key ||
+			keptTask != slot.Key ||
 			!taskTeamMatches(keptTeam, keptProject, take.TeamRun, project) || revision != take.ReadinessRevision ||
 			!taskAuthorityMatches(saved.Authority, authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
 			return report.TaskGrant{}, false, ErrTaskStale
 		}
 		if saved.TeamIssue != "" && saved.TeamIssue != w.Issue {
-			if !w.OutsideGrantRecoverable(saved) {
+			latest := saved.LatestLaunch()
+			retained := latest != nil && (w.RetainedOutsideLaunchReady(saved, latest.Number) ||
+				w.PreparedOutsideRegistrationReady(saved, latest.Number, slot.ReadinessRevision))
+			if !w.OutsideGrantRecoverable(saved) && !retained {
 				return report.TaskGrant{}, false, ErrTaskStale
 			}
 			if err := authorizeGrant(); err != nil {
 				return report.TaskGrant{}, false, err
 			}
+		} else if !w.Open && !w.HeldRetro(saved) {
+			return report.TaskGrant{}, false, ErrTaskStale
 		}
 		return report.TaskGrant{Task: slot.Key, Attempt: attempt, TeamRun: keptTeam}, false, nil
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -274,17 +279,32 @@ func (w *TaskWorkflow) OutsideGrantRecoverable(a *TaskAttempt) bool {
 // RetainsOutsideLaunch identifies a confirmed launch that still belongs to a different
 // executing issue after its source is cancelled. The caller checks that team's authority.
 func (w *TaskWorkflow) RetainsOutsideLaunch(a *TaskAttempt, number int64) bool {
-	if !w.cancelledClose || a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil ||
-		a.TeamIssue == "" || a.TeamIssue == w.Issue {
-		return false
-	}
-	latest := a.LatestLaunch()
-	return latest != nil && latest.Number == number && latest.Session != "" && !latest.Retired
+	latest := w.retainedOutsideLaunch(a, number)
+	return latest != nil && latest.Session != ""
 }
 
 // RetainedOutsideLaunchReady checks that the original execution can keep using its inputs.
 func (w *TaskWorkflow) RetainedOutsideLaunchReady(a *TaskAttempt, number int64) bool {
 	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().ScopeEndedAt == nil && w.launchAllowed(a, true)
+}
+
+// PreparedOutsideRegistrationReady permits the original holder to complete the existing launch binding.
+func (w *TaskWorkflow) PreparedOutsideRegistrationReady(a *TaskAttempt, number, readiness int64) bool {
+	latest := w.retainedOutsideLaunch(a, number)
+	return latest != nil && latest.Session == "" && latest.Placement != nil &&
+		latest.EndedAt == nil && latest.ScopeEndedAt == nil && latest.ReadinessRevision == readiness && w.launchAllowed(a, true)
+}
+
+func (w *TaskWorkflow) retainedOutsideLaunch(a *TaskAttempt, number int64) *AttemptLaunch {
+	if !w.cancelledClose || a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil ||
+		a.TeamIssue == "" || a.TeamIssue == w.Issue {
+		return nil
+	}
+	latest := a.LatestLaunch()
+	if latest == nil || latest.Number != number || latest.Retired {
+		return nil
+	}
+	return latest
 }
 
 // LaunchAllowed reports whether the selected attempt can confirm a launch.
@@ -305,8 +325,8 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	if a.TaskKey == PlanningTaskKey {
 		return w.Plan == nil || a.LatestLaunch() != nil
 	}
-	_, task := w.MatchTask(a.TaskKey)
-	if task == nil || task.TaskKey() != a.TaskKey {
+	slot, task := w.MatchTask(a.TaskKey)
+	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)
@@ -808,7 +828,8 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
 	}
-	if !w.LaunchAllowed(a) && !w.RetainedOutsideLaunchReady(a, launch.Number) {
+	prepared := launch.Session != "" && w.PreparedOutsideRegistrationReady(a, launch.Number, launch.ReadinessRevision)
+	if !w.LaunchAllowed(a) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
 		return report.Confirmation{}, ErrTaskStale
 	}
 	latest := a.LatestLaunch()

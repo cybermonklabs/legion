@@ -21,12 +21,9 @@ import (
 // parent link that closes a cycle through such a need. So this build adds a need into another issue,
 // and grants a task that needs another issue's work, only while no process below 25 serves.
 //
-// The reader floor (migration 20261228110421) keeps a process below 25 from registering while a
-// stored plan holds such a need, and takes the deployment dependency lock before it reads. A process
-// that registered before the need was stored, or whose row a prune has not yet removed, is what
-// public.qualified_need_fleet_shares_graph reads: false while server_processes holds a row below 25
-// whose heartbeat is within the window. The window is processes.PruneAge, the age at which the prune
-// deletes a row, so a process that has missed heartbeats for less than that still counts.
+// Activation records the deployment owner's proof that earlier processes have stopped or been
+// fenced. A missing or expired registration cannot supply that proof. Once activation commits,
+// the registry refuses incompatible starts even if every cross-issue need is later removed.
 const qualifiedNeedReaderFloor = 25
 
 var taskNeedsFleetBehindRefusal = apicode.Refusal{Condition: apicode.TaskNeedsFleetUnshared, Code: apicode.TaskTakeFleetBehind}
@@ -39,9 +36,9 @@ func qualifiedNeedFleetSharesGraph(ctx context.Context, tx pgx.Tx) (bool, error)
 	return shares, nil
 }
 
-func earlierBlockSchemaServes() string {
-	return fmt.Sprintf("a Dispatch process below block schema %d has served this database within %s, and such a build checks blocked_by and parent links without plan needs",
-		qualifiedNeedReaderFloor, processes.PruneAge)
+func qualifiedNeedActivationMissing() string {
+	return fmt.Sprintf("the deployment has not confirmed that every Dispatch process serving this database runs block schema %d or later",
+		qualifiedNeedReaderFloor)
 }
 
 // requireFleetSharesTaskNeeds refuses a take of a task that needs another issue's work while a
@@ -62,6 +59,6 @@ func requireFleetSharesTaskNeeds(ctx context.Context, tx pgx.Tx, issue string, t
 		return err
 	}
 	return errorf(apicode.TaskTakeFleetBehind,
-		"task %s needs work of another issue; %s, so Dispatch grants no take of this task until every process runs block schema %d or later; send the same take again later",
-		task.ID, earlierBlockSchemaServes(), qualifiedNeedReaderFloor)
+		"task %s needs work of another issue; %s; send the same take again later",
+		task.ID, qualifiedNeedActivationMissing())
 }

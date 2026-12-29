@@ -27,7 +27,7 @@ import (
 // with stopPayloadRefusal while a queued row carries a field the release it goes back to cannot
 // read, and takes the outbox's lock first, in tries bounded as the tree fence's are.
 const (
-	stopSourceVersion     = 20261225041905
+	stopSourceVersion     = 20261228153503
 	stopPayloadRefusal    = "LGW04"
 	stopPayloadLockBudget = 15 * time.Second
 	stopPayloadIssue      = "LEGION-903"

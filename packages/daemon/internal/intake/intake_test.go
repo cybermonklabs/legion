@@ -589,6 +589,8 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
+	spec.AckWait = testwait.Remaining(t)
 	stop := startConsume(t, js, spec, pool, writeHandler("applied", nil))
 	defer stop()
 

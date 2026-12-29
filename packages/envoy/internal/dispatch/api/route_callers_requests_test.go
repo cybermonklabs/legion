@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -306,6 +308,20 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 	})
 }
 
+func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, send callerSend) callerSend {
+	t.Helper()
+	if mount.name() != "POST /api/v2/issues/{key}/tasks/{task}/release/open" {
+		return send
+	}
+	switch kind.id {
+	case "cookie", "cookie-changed-login", "iap", "outsider", "restricted":
+		// A person must attest the team's stop even when the held task never launched.
+		return callerBodyEdited(t, send, func(body map[string]any) { body["verified_team_stop"] = true })
+	default:
+		return send
+	}
+}
+
 // callerWorkflowImport sends the cutover import writes as task_cutover_atomic_import_test.go sends
 // them. The caller "daemon", the issue's proven project daemon, is the one caller mutateTask and
 // the handler's provesProjectDaemon(workflow.Project) admit.
@@ -532,7 +548,8 @@ func callerTourWrites() map[string]tourStep {
 		}
 	}
 	steps := maps.Clone(chosen)
-	for _, route := range readOnlyTable() {
+	table := readOnlyTable()
+	for _, route := range table {
 		if route.Version != apiV1 || route.Method == http.MethodGet {
 			continue
 		}
@@ -544,10 +561,10 @@ func callerTourWrites() map[string]tourStep {
 		}
 		successor := route.Successor.Method + " /api/v2" + route.Successor.Pattern
 		step, ok := chosen[successor]
-		if !ok || route.Successor.Deleted || !slices.Equal(patternWildcards(route.Pattern), patternWildcards(route.Successor.Pattern)) {
+		if !ok || route.Successor.Deleted || !slices.Equal(PatternWildcards(route.Pattern), PatternWildcards(route.Successor.Pattern)) {
 			continue
 		}
-		for _, row := range readOnlyTable() {
+		for _, row := range table {
 			if row.Method+" "+row.Pattern == successor && reflect.TypeOf(row.Body.Type) == reflect.TypeOf(route.Shape.Request) {
 				steps[route.Method+" "+route.Pattern] = step
 			}
@@ -578,7 +595,7 @@ func callerTourWrite(step tourStep, mount string) callerRequest {
 func callerFilled(t *testing.T, pattern string, path map[string]string, query url.Values) string {
 	t.Helper()
 	target := pattern
-	for _, name := range patternWildcards(pattern) {
+	for _, name := range PatternWildcards(pattern) {
 		value, named := path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, pattern)

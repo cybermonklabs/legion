@@ -8,7 +8,7 @@ import (
 )
 
 func TestIssueStopMigrationsKeepOneMarkerAcrossEitherUpgradeAndRollback(t *testing.T) {
-	const native, legacy = 20261225041905, 20261225183748
+	const native, legacy = 20261228153503, 20261228153509
 	const issue = "LEGION-903"
 	const source = "LEGION-902"
 	known := func(version int) bool { return version == native || version == legacy }

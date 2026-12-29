@@ -34,7 +34,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			s.writeAuthenticationError(w, r, viewerReadRefusal(err))
 			return
 		}
-		if viewerSeesEveryRow(viewer) {
+		if access.SeesEveryRow(viewer) {
 			handler(w, r)
 			return
 		}
@@ -48,10 +48,6 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 		}
 	}
-}
-
-func viewerSeesEveryRow(viewer model.Viewer) bool {
-	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
 var (
@@ -96,7 +92,7 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 // withinSeenTarget holds it to, and what the route answers a request for one its caller does not
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
 	switch {
-	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
+	case route.Method == http.MethodPost && (strings.HasSuffix(route.Pattern, "/issues/{key}/comments") || strings.HasSuffix(route.Pattern, "/issues/{key}/notice-comments")):
 		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
 	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
 		return seenAsk, markedByID(handler, missingAskAnswer(route))
@@ -177,7 +173,7 @@ func (s *server) markHiddenTargets(r *http.Request, documents, asks []string) (*
 		return r, errNoAdmittedCaller
 	}
 	r = requestWithViewer(r, caller)
-	hiddenDocuments, err := s.hiddenFromCaller(r.Context(), documentProjectsByID, documents)
+	hiddenDocuments, err := s.hiddenDocuments(r.Context(), documents)
 	if err != nil {
 		return r, err
 	}
@@ -196,7 +192,7 @@ func (s *server) unseenAsks(ctx context.Context, asks []string) ([]string, error
 		return nil, nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return nil, err
 	}
 	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenAsksStatement, asks, access.VisibilityArgument(viewer))
@@ -224,7 +220,6 @@ func hidesIssue(ctx context.Context, key string) bool {
 	return slices.Contains(held.issues, key)
 }
 
-// (withinSeenTarget).
 func hidesPathTarget(r *http.Request) bool {
 	return hidesID(r.Context(), r.PathValue("id")) || hidesIssue(r.Context(), r.PathValue("key"))
 }

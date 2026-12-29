@@ -39,7 +39,6 @@ type HandoffCompleteRequest struct {
 	ReturnTo          *int                      `json:"returnTo,omitempty"`
 	FailedTasks       []string                  `json:"failedTasks,omitempty"`
 	MergedPullRequest *retiredMergedPullRequest `json:"mergedPullRequest,omitempty"`
-	Ready             *bool                     `json:"ready,omitempty"`
 }
 
 type retiredMergedPullRequest struct {
@@ -47,10 +46,6 @@ type retiredMergedPullRequest struct {
 	Number      int    `json:"number"`
 	MergeCommit string `json:"mergeCommit"`
 }
-
-const readyRetired = "this completion sends ready: true, which at contract 85 and below armed the daemon's merge of the pull request. " +
-	"No daemon at contract 86 or later acts on READY: the merger merges the pull request itself, and the daemon closes " +
-	"the issue when it reads that merge. Nothing was recorded. Merge the pull request, then complete again without ready"
 
 const mergeReportRetired = "this completion sends mergedPullRequest, which before this contract reported the merge of the task's pull request for the daemon to verify on GitHub. " +
 	"The daemon reads no pull request from GitHub now: Dispatch records the pull request's delivery. Nothing was recorded. " +
@@ -275,10 +270,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 }
 
 func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, req HandoffCompleteRequest) {
-	if req.Ready != nil && *req.Ready {
-		s.writeFailure(w, r, http.StatusBadRequest, "READY_RETIRED", readyRetired)
-		return
-	}
 	if req.HandoffID != nil || req.HandoffVersion != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "HANDOFF_RECORD_RETIRED", handoffRecordRetired)
 		return

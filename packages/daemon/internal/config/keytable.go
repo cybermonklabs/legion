@@ -116,6 +116,16 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.DaemonURL = v }),
 		},
 		{
+			Name: "tls_cert_file", Default: "none (serve HTTP)", RequiredBy: "when `tls_key_file` is set",
+			Description: "The TLS certificate chain in PEM format. With its key, the API port serves HTTPS and the worker stream at `/stream`. A relative path resolves from `legion.yaml`. Set `daemon_url` to the HTTPS name on the certificate.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.TLSCertFile = v }),
+		},
+		{
+			Name: "tls_key_file", Default: "none (serve HTTP)", RequiredBy: "when `tls_cert_file` is set",
+			Description: "The private key in PEM format for `tls_cert_file`. A relative path resolves from `legion.yaml`.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.TLSKeyFile = v }),
+		},
+		{
 			Name: "worker_stream_port", Default: "`port` + 1", RequiredBy: "no",
 			Description: "The TCP port the worker stream listens on, which every pod's shim dials; it must differ from `port`.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerStreamPort = v }),
@@ -144,6 +154,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "consumer_names", Default: "`fixed`", RequiredBy: "no",
 			Description: "How the daemon names its durable consumers: `fixed`, the fixed names `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer's `legion-go-<token>-answers`, or `fresh`, a new physical name at each creation of each, which the logical name's row of the daemon's `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an empty string or any other value is refused. On `fresh` the daemon refuses every consumer call until the operator's cutover has marked that table done; on `fixed` it stops, at its start or at the first reconnect of its NATS connection, once the cutover has.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
+		},
+		{
+			Name: "scoped_nats_intake", Default: "`false`", RequiredBy: "when the broker uses a project-scoped NATS daemon grant",
+			Description: "Use single-filter durable calls and scoped replies. Turn on before the broker entry of the daemon goes from `daemon/-/*` to `daemon/-/-`. A static NATS user needs the calls that `daemon/-/*` allows.",
+			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ScopedNATSIntake = v }),
 		},
 		{
 			Name: "controller_p0", Default: "`false`: Dispatch refuses the controller a write that makes work P0, as it refuses every other role", RequiredBy: "no",
@@ -237,7 +252,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "nats_daemon_service_token_file", Default: "the daemon's own connection presents an nkey seed, or no credential", RequiredBy: "no",
-			Description: "The file holding the token the daemon's own NATS connection presents, as user `service`, to a hub whose connections the NATS auth service admits: a projected Kubernetes ServiceAccount token for that service's audience, read afresh at each connect, whose account the broker's `BROKER_NATS_SERVICES` lists under a `daemon/-/*` entry. It outranks the variable `NATS_DAEMON_SERVICE_TOKEN_FILE`, which names the file otherwise. No agent receives it; a daemon seed setting beside it refuses boot naming both, and a refusal of the token is waited out.",
+			Description: "The file holding the token the daemon's own NATS connection presents, as user `service`, to a hub whose connections the NATS auth service admits: a projected Kubernetes ServiceAccount token for that service's audience, read afresh at each connect, whose account the broker's `BROKER_NATS_SERVICES` lists under a `daemon/-/*` entry, or under a `daemon/-/-` entry with `scoped_nats_intake`. It outranks the variable `NATS_DAEMON_SERVICE_TOKEN_FILE`, which names the file otherwise. No agent receives it; a daemon seed setting beside it refuses boot naming both, and a refusal of the token is waited out.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.NatsDaemonServiceTokenFile = v }),
 		},
 		{
@@ -317,8 +332,13 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. A Codex issue pod needs a microVM with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
+			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Project-wide Codex under Kubernetes requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
+		},
+		{
+			Name: codexIssuesKey, Default: "`[]`", RequiredBy: "no",
+			Description: "The operator's list of exact issue keys in `project`, each named once, for example `[DEMO-123]`. A listed issue admitted for scoped Codex runs its built-in implementer on Codex. Leave `worker_backends.implementer` unset or set it to `omp`. Each selected issue needs a Kubernetes microVM with a disk workspace and a rotating service account token projected at `/var/run/operator/token`. The daemon retains that issue's volume even when the profile has `keep_volume: false`. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`.",
+			Read:        readCodexIssues,
 		},
 		{
 			Name: "role_config_files", Default: "no role-specific overlays are configured", RequiredBy: "no",
@@ -857,6 +877,8 @@ var nestedKeys = []memberGroup{
 			Description: "The audience of the projected token the daemon presents to the broker."},
 		{Name: "token_expiry_seconds", Default: "`3600`", RequiredBy: "no",
 			Description: "How long a worker's broker token lives, between 600 and 3600 seconds, the API server issuing none under 600."},
+		{Name: "launcher_service", Default: "`" + DefaultLauncherService + "`", RequiredBy: "no",
+			Description: "The broker service the daemon's token login names, which must be the service the broker's `BROKER_SERVICE_LOGINS` gives the daemon's ServiceAccount: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit, since the login also sends it as a host name, which the broker refuses otherwise. The broker lets that login enroll a pod whose account `BROKER_SERVICES` binds to another service only where its `BROKER_SERVICE_ENROLLERS` lists this service for that one. A daemon release before this key refuses a file that sets it."},
 		{Name: "exchange_audience", Default: "no pod carries an identity the broker's exchange trades", RequiredBy: "no",
 			Description: "The audience of a second projected token each enrolled pod carries for an hour at a time, which each role of such a pod is told of as `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes` and `AGENT_SECRETS_MACHINE_TOKEN_FILE`, so the pod's sessions trade it at the broker's exchange (`BROKER_EXCHANGE_K8S_AUDIENCE`) for a broker token of their own; never `audience` itself, and never `runtime.kubernetes.sandbox.microvm.metadata.workload_pool` while that `metadata` is set and an issue pod runs in a microVM. A pod's own trade waits for three changes of plan E, and this release holds all three: in its daemon and its worker image, t-e-53, which makes a role trade with its own key, and t-e-39, which has the daemon choose each Oh My Pi role's session id rather than take its agent's report; and in its broker, t-e-41, which binds each session name registered at `POST /v1/oauth/exchange/pod-sessions` to the daemon that registered it, since before it any `BROKER_SERVICE_LOGINS` account can register a pod, its own daemon's among them, for another claim's session. Set `exchange_audience` only once your daemon, its worker image and its broker run this release or a later one, and only once the broker's `BROKER_POD_REGISTRARS` pairs the daemon's login account with its pods' account, since a broker with that list unset refuses every registration. The worker image must also carry an Oh My Pi that takes `--session-id`, which each new Oh My Pi role of a pod carrying the token starts with: the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351 take it, the Oh My Pi this release pins among them. While the key is set, the boot refuses a worker image whose Oh My Pi does not take the flag. The daemon already holds each session id to the claim of its project that first recorded it (t-e-54) and registers no session another of its claims holds."},
 	}},
@@ -992,17 +1014,17 @@ var nestedKeys = []memberGroup{
 		{Name: "keep_volume", Default: "`false`", RequiredBy: "no",
 			Description: "Whether a non-virtual microVM issue pod's workspace volume outlives the pod. The issue's Sandbox owns the claim through pod ends and the release of a pod no claim of the issue uses; deleting the Sandbox deletes the claim. Virtual and gVisor issue pods do not keep a volume under this setting."},
 		{Name: "block_work", Default: "omitted", RequiredBy: "no",
-			Description: "Use an ext4 workspace and seed the worker image's Lean toolchain on a pod-owned block disk. The change takes effect the next time a selected non-virtual microVM issue pod without a retained workspace starts."},
+			Description: "Use an ext4 workspace and seed the worker image's Lean toolchain on a pod-owned block disk. The change takes effect the next time a selected microVM issue pod starts. It requires `keep_volume: false` and reserves the `work-mount` and `workdisk-state` volumes, the `/work` mount, and the worker image's `/usr/local/libexec/legion-workdisk-launcher` and `/usr/local/libexec/legion-seed-lean`."},
 		{Name: "metadata", Default: "a microVM pod's launcher serves no metadata endpoint", RequiredBy: "no",
 			Description: "Has each microVM pod's launcher serve the metadata server's paths for the pod's own account at `127.0.0.1:8169`, exchanging the pod's projected token at Google's Security Token Service, for a microVM pod that does not reach the node's metadata server."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm.block_work", Members: []member{
 		{Name: "image", Default: "none", RequiredBy: "yes",
-			Description: "The approved workdisk helper image, pinned by SHA-256 digest."},
+			Description: "The approved workdisk helper image, pinned by SHA-256 digest. A selected pod runs it first as the `workdisk-mount` init container, which holds the disk, formats or reuses it, mounts ext4 at `/work` and exits, and then as the `workdisk` sidecar, which holds no disk and reports how full `/work` is. The image must provide `workdisk issue` and `workdisk fill`."},
 		{Name: "worker_image", Default: "`runtime.kubernetes.image`", RequiredBy: "no",
-			Description: "The worker image for selected new pods, pinned by SHA-256 digest. It must provide `/usr/local/libexec/legion-seed-lean` and `/usr/local/libexec/legion-workdisk-launcher`. Other pods use the project's worker image."},
-		{Name: "issues", Default: "all non-virtual microVM issues without retained workspaces", RequiredBy: "no",
-			Description: "When present, restrict block work to these exact issue keys."},
+			Description: "The worker image for selected new pods, pinned by SHA-256 digest. Each boot probes it as it probes `runtime.kubernetes.image`, through `/usr/local/libexec/legion-workdisk-launcher`, and refuses an image that lacks the launcher or `/usr/local/libexec/legion-seed-lean` or does not confirm the daemon's API contract. Other pods use the project's worker image."},
+		{Name: "issues", Default: "all microVM issues", RequiredBy: "no",
+			Description: "When present, restrict block work to these exact issue keys. A selected issue cannot use a virtual workspace or run in gVisor, so the list is required when `virtual` names any issue or repository."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm.metadata", Members: []member{
 		{Name: "workload_pool", Default: "none: a block that names no pool is refused", RequiredBy: "yes",

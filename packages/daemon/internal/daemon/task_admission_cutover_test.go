@@ -49,8 +49,16 @@ func TestTaskAdmissionBootDoesNotResendLegacyWorkerEntry(t *testing.T) {
 	})
 
 	r.boot(func(o *overrides) {
-		o.holdOutbox = func(row record.OutboxRow) bool { return implementerStartOf(row, issue) }
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			if row.Issue != issue || row.Kind != record.OutboxKindSupervise {
+				return false
+			}
+			decoded, err := record.DecodeOutboxPayload(row)
+			request, ok := decoded.(record.SuperviseRequest)
+			return err == nil && ok && request.Role == claim.RoleImplementer
+		}
 	})
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the current workflow read", "boot must read the slotted issue from Dispatch", read)
 
 	var starts int
 	if err := r.st.Pool().QueryRow(t.Context(), `
@@ -64,7 +72,6 @@ func TestTaskAdmissionBootDoesNotResendLegacyWorkerEntry(t *testing.T) {
 	if !taskAdmissionSlot(t.Context(), t, r, issue) {
 		t.Fatalf("boot lost the existing admission slot for %s", issue)
 	}
-	testwait.ReceiveWithin(t, taskCutoverObservation, "the current workflow read", "boot must read the slotted issue from Dispatch", read)
 }
 
 func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {

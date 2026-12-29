@@ -68,6 +68,7 @@ type WindowReconcile struct {
 	events              WindowEventFeed
 	verdictAppID        string
 	refreshBranches     bool
+	branchRefreshScope  string
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -87,8 +88,9 @@ func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broke
 	return r
 }
 
-func (r *WindowReconcile) WithRepositoryBranchRefresh() *WindowReconcile {
+func (r *WindowReconcile) WithRepositoryBranchRefresh(repository string) *WindowReconcile {
 	r.refreshBranches = true
+	r.branchRefreshScope = repository
 	return r
 }
 
@@ -283,7 +285,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
 		}
 		if r.refreshBranches && ctx.Err() == nil {
-			if err := RefreshRepositoryBranches(ctx, r.pool, r.broker, r.github); err != nil && ctx.Err() == nil {
+			if err := refreshRepositoryBranches(ctx, r.pool, r.broker, r.github, r.branchRefreshScope); err != nil && ctx.Err() == nil {
 				r.logger.Warn("dispatch: refresh repository default branches", "error", err)
 			}
 		}
@@ -1089,20 +1091,25 @@ type windowGitHubPull struct {
 	ReviewRequests *struct {
 		TotalCount *int `json:"totalCount"`
 	} `json:"reviewRequests"`
+	PullDatabaseID json.Number `json:"fullDatabaseId"`
+	Repository     struct {
+		DatabaseID json.Number `json:"fullDatabaseId"`
+	} `json:"repository"`
 	ReadinessBase *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
-	ReadinessHead       json.RawMessage            `json:"readinessHead"`
-	ReadinessMerge      *windowReadinessMerge      `json:"potentialMergeCommit"`
-	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
-	Stack               *windowStack               `json:"stack"`
-	StackUnread         bool                       `json:"-"`
-	ReviewsUnread       bool                       `json:"-"`
-	ApprovalCheck       *windowApprovalCheckAnswer `json:"approvalCheck"`
-	ApprovalCheckUnread bool                       `json:"-"`
-	Causes              map[string]string          `json:"-"`
-	Refused             string                     `json:"-"`
-	Labels              *windowLabels              `json:"labels"`
+	ReadinessBaseOID    string                         `json:"baseRefOid"`
+	ReadinessHead       json.RawMessage                `json:"readinessHead"`
+	ReadinessMerge      windowReadinessMergeProjection `json:"potentialMergeCommit"`
+	Reviews             windowReviews                  `json:"latestOpinionatedReviews"`
+	Stack               *windowStack                   `json:"stack"`
+	StackUnread         bool                           `json:"-"`
+	ReviewsUnread       bool                           `json:"-"`
+	ApprovalCheck       *windowApprovalCheckAnswer     `json:"approvalCheck"`
+	ApprovalCheckUnread bool                           `json:"-"`
+	Causes              map[string]string              `json:"-"`
+	Refused             string                         `json:"-"`
+	Labels              *windowLabels                  `json:"labels"`
 }
 
 func (p windowGitHubPull) approved() bool {
@@ -1892,12 +1899,6 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 	return err
 }
 
-type fencedWindowDB struct{ *store.Pool }
-
-func (db fencedWindowDB) Begin(ctx context.Context) (pgx.Tx, error) {
-	return duty.BeginFenced(ctx, db.Pool, pgx.TxOptions{})
-}
-
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
 	event := true
 	if r.legacyCI != nil {
@@ -1919,7 +1920,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 			return nil, 0, nil, err
 		})
 		if err == nil && known {
-			_, err = recordLegacyWindowObservation(ctx, fencedWindowDB{r.pool}, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 				return clearChecksReasons(ctx, tx, repo, number, true)
 			})
 			return err

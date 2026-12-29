@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -12,8 +14,6 @@ import (
 )
 
 func init() { addTourSteps("run-reports", runReportTourSteps) }
-
-const runReportSubmissionPattern = "/issues/{key}/runs/{run}/reports"
 
 func runReportTourSteps() []tourStep {
 	const run = "/issues/{key}/runs/{run}"

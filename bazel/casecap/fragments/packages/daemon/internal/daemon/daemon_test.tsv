@@ -544,7 +544,6 @@
 ["TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain"]	120
 ["TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain"]	120
 ["TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed"]	120
-["TestAnOutboxFenceOrdersAnInFlightStatusWriteAgainstScratchDispatch"]	120
 ["TestAnOutboxStartTheReleaseRefusesAtTheRuntimeLogsNoError"]	120
 ["TestAnOutboxWaitWithAFaultJoinedToTheReleasesWaitWarns"]	120
 ["TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim"]	120
@@ -593,7 +592,6 @@
 ["TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice"]	120
 ["TestControllerPublicationSendsTheSessionOnlyUnderControllerP0"]	120
 ["TestControllerTickReadsChildrenOfAnotherProject"]	120
-["TestCoreObligationNoticeKeepsItsOriginalOwner"]	120
 ["TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood"]	120
 ["TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection"]	120
 ["TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires"]	120
@@ -668,7 +666,6 @@
 ["TestPauseHoldsAcrossRestart"]	120
 ["TestPauseHoldsEveryStart"]	120
 ["TestPauseStopMatchesBeforeAndAfterEviction"]	120
-["TestPendingBasisOnAnotherProjectOpensAtTheTick"]	120
 ["TestPhaseHoldersOfTwoAgentsReadTheirMembersOpenRunsOnce"]	120
 ["TestPhaseHoldsDropsATaskOfAJoinsStepThatReported"]	120
 ["TestPhaseRoleAnswersTheRoleOfTheRunningStep"]	120
@@ -969,7 +966,6 @@
 ["TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession"]	120
 ["TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren"]	120
 ["TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow"]	120
-["TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations"]	120
 ["TestTheOwedPassTimer"]	120
 ["TestTheOwedReportsReachTheDaemonOnceTheRepairLands"]	120
 ["TestTheOwnersAcceptanceUpgradeGoesOn"]	120

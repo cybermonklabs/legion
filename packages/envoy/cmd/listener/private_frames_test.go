@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -122,6 +123,30 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		got := relays(row.copied).privateWithholds(row.session, bus.SessionMessage{Subject: row.subject, Data: row.data})
 		if got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
+		}
+	}
+}
+
+func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	subject := contracts.DispatchIssueSubject("PUB", "PUB-1", "issue.updated")
+	data := routed(t, issueEvent("PUB", "issue.updated", model.IssueEventPayload{
+		Issue:     model.Issue{Key: "PUB-1", Title: "open", Status: "todo", BlockedBy: []string{"PRIV-2", "PUB-3"}},
+		Ancestors: []string{"PRIV-9"},
+	}), subject, "")
+	relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}
+	for sessionID, projects := range map[string][]string{"ses_without": {"INFRA"}, "ses_with": {"INFRA", "PRIV"}} {
+		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: projects, BrokerToken: true}); err != nil {
+			t.Fatal(err)
+		}
+		verdict := relays.privateWithholds(sessionID, bus.SessionMessage{Subject: subject, Data: data})
+		seen := string(verdict.data(data))
+		if verdict.action != framePass || !strings.Contains(seen, "PUB-3") {
+			t.Errorf("%s: action %d, reason %q, frame %s", sessionID, verdict.action, verdict.reason, seen)
+		}
+		if whole := slices.Contains(projects, "PRIV"); strings.Contains(seen, "PRIV-2") != whole || strings.Contains(seen, "PRIV-9") != whole {
+			t.Errorf("%s names PRIV: %t, and gets %s", sessionID, whole, seen)
 		}
 	}
 }
@@ -240,6 +265,55 @@ func TestASuccessorReceivesAPrivateNoticeOnlyWhenItsTokenNamesTheOriginProject(t
 			received := rig.watch(t, taker, gateClaimant, gateRole, want...)
 			if got := received[item.EventID]; (got > 0) != (project == "PRIV") {
 				t.Errorf("the %s successor received the private notice %d times, want delivery only for PRIV", project, got)
+			}
+		})
+	}
+}
+
+func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+		t.Fatal(err)
+	}
+	m := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}
+	const other = "ses_w"
+	own, ownScoped := contracts.LegacyAgentSubject(payloadSession), contracts.AgentSubject("INFRA", payloadSession)
+	target := "session:" + payloadSession
+	unread := frameDrops(withheldDispatchProjectUnread)
+	mention := func(issue string) []byte {
+		return sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
+			map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target},
+			model.CommentMentionIdempotencyKey(commentID, target, "steer"), "")
+	}
+	type verdictCase struct {
+		name    string
+		subject string
+		data    []byte
+		want    frameVerdict
+	}
+	cases := []verdictCase{
+		{"a comment of an issue of the private project", own, mention("PRIV-1"), frameDrops(withheldPrivateProject)},
+		{"control: today's direct message", own, sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
+			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), framePasses()},
+		{"control: a comment of an issue of the token's project", own, mention("INFRA-1"), framePasses()},
+	}
+	for _, frame := range directPostFrames() {
+		cases = append(cases,
+			verdictCase{frame.name, own, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", on the session's new-form subject", ownScoped, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", on another session's subject", contracts.LegacyAgentSubject(other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", to another session", own, directPost(t, frame.frame, payloadSet("direct_session_id", other)), unread},
+			verdictCase{frame.name + ", whose delivery line is aimed at another session", own, directPost(t, frame.frame, deliverySet("target", "session:"+other)), unread},
+			verdictCase{frame.name + ", with a payload key no such frame carries", own, directPost(t, frame.frame, payloadSet("thread_logins", []string{"alice"})), unread})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict := m.privateWithholds(payloadSession, bus.SessionMessage{Subject: tc.subject, Data: tc.data})
+			if verdict != tc.want {
+				t.Fatalf("privateWithholds(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
 			}
 		})
 	}
@@ -658,10 +732,14 @@ func TestARoleMessageOnAWildcardOrMalformedSubjectLeavesNoKeptCopyForARoleNobody
 		coreNATSDeliveryHandler(rig.harness.config)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + subject, Data: marshalListenerEnvelope(t, item)})
 		return item.EventID
 	}
-	for _, refused := range []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "PRIV. " + role} {
+	refusals := []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "." + role, role + ".", "PRIV. " + role, "PRIV.\t" + role}
+	for i, refused := range refusals {
 		eventID, subject := deliver(refused), contracts.RoleTopicPrefix+refused
 		if lines := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": eventID, "subject": subject}); len(lines) != 1 {
 			t.Errorf("the lane logged %v for the message on %q, want one line", lines, subject)
+		}
+		if skipped := counterValue(t, metricsBody(t, rig.harness), deliveredSeries("skipped")); skipped != int64(i+1) {
+			t.Errorf("the lane counts %d messages skipped after the one on %q, want %d", skipped, subject, i+1)
 		}
 	}
 	want := []string{deliver("PRIV." + role), deliver(role)}

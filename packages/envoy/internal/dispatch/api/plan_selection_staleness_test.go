@@ -64,6 +64,9 @@ func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 			f := newTaskSettlementFixture(t, joinedTask())
 			h := mergewindowtest.NewHarness(t, f.database)
 			const repo = mergewindowtest.Repo
+			f.serveTaskPullIdentity(repo, settlementPull)
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+			writeTaskCarryHead(t, f, repo, taskWorkflowHead, "")
 			joined := f.take(t, "join", f.team)
 			worker := f.worker(t, "session-joiner")
 			receipt := f.reportFor(t, joined, f.confirm(t, joined, f.team, worker), worker,

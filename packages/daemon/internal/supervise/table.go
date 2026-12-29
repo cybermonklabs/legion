@@ -243,6 +243,8 @@ type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
+	Publish    func(context.Context, Claim) error
+	Accepted   func(context.Context, Claim)
 }
 
 type RequestEnd struct {
@@ -348,6 +350,7 @@ type RequestDeliver struct {
 	Branch               string
 	Phase                phase.Phase
 	Generation           uint64
+	ClaimGeneration      uint64
 	Entry                int64
 	Role                 claim.Role
 	PhaseAssignment      bool
@@ -2214,6 +2217,8 @@ func forgottenBy(by Asker) (string, error) {
 		return "an operator asked for a fresh session of this agent, or retried it in a new session, so it starts in a new session", nil
 	case AskedByController:
 		return "the project's controller asked for a fresh session of this agent, so it starts in a new session", nil
+	case AskedByDaemon:
+		return "this agent does not hold the session that its claim recorded, so the daemon starts it in a new session", nil
 	}
 	return "", fmt.Errorf("the forget names asker %q, and no sentence says why a forget it asked left the session", by)
 }

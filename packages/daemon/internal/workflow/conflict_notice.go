@@ -207,6 +207,8 @@ func ofAgentTask(pr record.PullRequest, task, merging string) bool {
 	return pr.Task == task || pr.Task == "" && task == merging
 }
 
+// ConflictNoticeEnded settles a conflict notice that left the outbox. told is the launch that the notice went to,
+// 0 for none. Without delivered, no session of that launch has it: the launch gets no second one, and the next gets one.
 func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery,
 	token claim.Token, delivered bool, told, current uint64, now time.Time,
 ) error {
@@ -219,14 +221,14 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 		return err
 	}
 	state := conflictNoticeOf(pr, notice.Generation)
-	if state != nil && delivered {
+	if state != nil && (delivered || told != 0) {
 		reached := max(told, notice.SentLaunch)
 		own := matchesConflictNotice(pr, notice, token)
 		switch {
 		case reached == 0:
-		case own && reached > state.SentLaunch, !own && !state.Delivered:
+		case own && reached > state.SentLaunch, !own && !state.Delivered && delivered:
 			pr.ConflictNotice = &record.ConflictNoticeState{Head: notice.Head, Generation: notice.Generation,
-				Phase: notice.Phase, Owner: token, Delivered: true, SentLaunch: reached}
+				Phase: notice.Phase, Owner: token, Delivered: delivered || state.Delivered, SentLaunch: reached}
 			if err := records.PutConflictNotice(ctx, tx, key, pr.Repo, pr.Number, *pr.ConflictNotice); err != nil {
 				return err
 			}

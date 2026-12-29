@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The telemetry test of the unknown-interval migration no longer waits up to 10 s for the server's
-  clock: it moves the stored changes one hour back. It now checks TL-2's stored segments from 10:30
-  to 11:30 before the migration. Tests that hold the timeline's refreshes now also wait for a refresh
-  that ClickHouse has already queued or started, and no held view refreshes by itself before 2070.
-time: 2026-12-27T08:34:52Z
-custom:
-  Issue: INFRA-9932

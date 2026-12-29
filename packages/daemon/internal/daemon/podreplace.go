@@ -6,25 +6,30 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type replacementRecord struct {
-	Round   string      `json:"round,omitempty"`
-	Reasons string      `json:"reasons,omitempty"`
-	By      string      `json:"by,omitempty"`
-	Claim   claim.Token `json:"claim,omitempty"`
-	Why     string      `json:"why,omitempty"`
+	Round      string      `json:"round,omitempty"`
+	Reasons    string      `json:"reasons,omitempty"`
+	By         string      `json:"by,omitempty"`
+	Claim      claim.Token `json:"claim,omitempty"`
+	Why        string      `json:"why,omitempty"`
+	OpenedAt   *time.Time  `json:"openedAt,omitempty"`
+	Repository string      `json:"repository,omitempty"`
 }
 
 func roundRecordOf(replace podReplacement) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Round: replace.round, Reasons: replace.reasons, By: replace.by.String()})
+	encoded, err := json.Marshal(replacementRecord{Round: replace.round, Reasons: replace.reasons, By: replace.by.String(),
+		OpenedAt: replace.openedAt, Repository: replace.repository.StringOrEmpty()})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -32,7 +37,7 @@ func roundRecordOf(replace podReplacement) (store.PodReplacement, error) {
 }
 
 func launchRecordOf(taken runtime.TakenPod) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why})
+	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, Repository: taken.Repository})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -116,7 +121,8 @@ func (s *supervision) endTakenRounds(issue string, took []store.PodReplacement) 
 }
 
 func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Claim, r store.PodReplacement, rec replacementRecord) (store.PodReplacementFinish, bool) {
-	replace := podReplacement{issue: r.Issue, round: rec.Round, pod: r.PodUID, reasons: rec.Reasons}
+	repo, _ := ghrepo.Parse("repository of the replaced pod", rec.Repository)
+	replace := podReplacement{issue: r.Issue, round: rec.Round, pod: r.PodUID, reasons: rec.Reasons, openedAt: rec.OpenedAt, repository: repo}
 	switch rec.By {
 	case viaIssue.String():
 		replace.by = viaIssue

@@ -380,11 +380,10 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 	}
 	checkImportReceipt(t, f.call(t, http.MethodPut, "/workflow/import", f.daemon, body), importID, planID, 1)
 	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "proof", state: "no", reason: "fail", version: 1})
-	replay := decodeBody[report.Receipt](t, wantStatus(t, "resend the imported tester's report", f.submit(t, attempt, binding, worker, facts), http.StatusOK))
+	requireImportedTaskReportReplay(t, f.taskWorkflowRig, binding, worker, old)
 	current := taskAttemptIn(t, f.workflow(t), attempt)
-	if replay.ID != old.ID || replay.Status != report.Applied || !replay.Facts.SameAs(facts) ||
-		!current.PassStands || current.CheckSerial != 0 {
-		t.Fatalf("imported tester's serial-less decision was replaced: original %+v, replay %+v, attempt %+v", old, replay, current)
+	if !current.PassStands || current.CheckSerial != 0 || current.Report == nil || current.Report.ID != old.ID {
+		t.Fatalf("imported tester's serial-less decision was replaced: original %+v, attempt %+v", old, current)
 	}
 }
 

@@ -70,8 +70,10 @@ type reviveSession struct {
 func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || session.replacementReason != ""
+	var epoch uint64
 	if leave {
-		if err := m.mayForget(ctx, request); err != nil {
+		var err error
+		if epoch, err = m.mayForget(ctx, request); err != nil {
 			return err
 		}
 	}
@@ -100,6 +102,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	if leave {
 		forgetStored(&c, abandoned)
+		c.ClearedAtEpoch = epoch
 	}
 	if session.newCodexHome || another {
 		c.authorizeFreshCodexLaunch()
@@ -114,7 +117,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return err
 	case err != nil:
 		m.recorded(ctx, err)
-		return m.writeFailed("AdmitClaim", err)
+		return m.clearRefused(request, m.writeFailed("AdmitClaim", err))
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState, m.claim.Over = bound.State, bound.Over

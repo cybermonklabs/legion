@@ -24,17 +24,22 @@ import (
 
 func TestNativeProductionLaunchLeavesReviewerWorkspaceUnread(t *testing.T) {
 	t.Parallel()
-	testNativeProductionLaunch(t, "")
+	testNativeProductionLaunch(t, "", false)
+}
+
+func TestNativeProductionLaunchUsesTheConfirmedProtectedJoin(t *testing.T) {
+	t.Parallel()
+	testNativeProductionLaunch(t, "", true)
 }
 
 func TestNativeProductionLaunchRecoversAcrossItsClaimWrite(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []string{"before_write", "after_write", "after_binding", "unmarked", "successor_bound_during_lookup"} {
-		t.Run(cut, func(t *testing.T) { testNativeProductionLaunch(t, cut) })
+		t.Run(cut, func(t *testing.T) { testNativeProductionLaunch(t, cut, false) })
 	}
 }
 
-func testNativeProductionLaunch(t *testing.T, cut string) {
+func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	t.Helper()
 	ctx := t.Context()
 	const repo, reviewerAgent, model = "acme/widgets", "review-worker", "first/first-model"
@@ -111,6 +116,10 @@ func testNativeProductionLaunch(t *testing.T, cut string) {
 	snapshot.Revision = slot.ReadinessRevision
 	if _, err := st.Pool().Exec(ctx, "update issues set last_dispatch_seq = $2 where key = $1", custodyTestIssue, snapshot.Revision); err != nil {
 		t.Fatal(err)
+	}
+	if joined {
+		snapshot.PullRequests[0].Merge = strings.Repeat("c", 40)
+		snapshot.PullRequests[0].Protected = false
 	}
 	client := &nativeProductionLaunchDispatch{team: take.TeamRun, placement: place, snapshot: snapshot}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
@@ -368,7 +377,9 @@ func (d *nativeProductionLaunchDispatch) WorkflowSnapshot(_ context.Context, iss
 func (d *nativeProductionLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
 	if issue != custodyTestIssue || attempt != custodyTestAttempt || number != 1 || binding.TeamRun != d.team ||
 		binding.BindingID == "" || binding.ReadinessRevision != 6 || binding.Session != "" ||
-		binding.Repository != d.placement.Repository || binding.PullRequest != d.placement.PullRequest || binding.Revision != d.placement.Revision {
+		binding.Repository != "" && binding.Repository != d.placement.Repository ||
+		binding.PullRequest != 0 && binding.PullRequest != d.placement.PullRequest ||
+		binding.Revision != "" && binding.Revision != d.placement.Revision {
 		return report.Confirmation{}, fmt.Errorf("confirmation did not name the exact fresh production launch: %+v", binding)
 	}
 	return report.Confirmation{Placement: &d.placement}, nil

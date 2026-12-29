@@ -12,23 +12,23 @@ Leave full suites to CI.
 
 A base conflict alone is not a defect.
 
-Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong level. Flag mocks that bypass the behavior under test and tests that only repeat the implementation. A circular test, whose expected value copies what the code declares, fails the round. Treat flaky tests as defects.
+Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong level. Flag mocks that bypass the behavior under test and tests that only repeat the implementation. A test is circular if its expected value copies what the code declares. A circular test in a pull request review round fails the round. Treat flaky tests as defects.
 
 ## Workflow
 
-Use this workflow for ordinary test tasks. For an assigned `generated/production/` task or retained production look, use “Production checks” below.
+Run the checks your task assigns and report through its completion route. The numbered procedure applies to the built-in tester's pre-merge assignments, including joint repair. For an assigned `generated/production/` task or retained production look, use “Production checks” below.
 
 For each new run of a non-CI `before_merge` check, run a negative control first. Use a case that breaks the behavior the check tests. An edit of the declaration that a test copies is no negative control. Fail the check if it misses the break.
 
 1. **Checks.** Read the requirements and the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head: run them at their specified times. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures.
 2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets.
-3. **Later heads.** Run every applicable non-CI `before_merge` check and its control again at each new revision, except where Dispatch preserves a pass across a forward merge of `main`. Cite a preserved pass and its original control. Do not rerun a check whose pass Dispatch preserves, even as part of another run.
+3. **Later heads.** Run every applicable non-CI `before_merge` check and its control again at each new revision, except where Dispatch preserves a pass across a forward merge of `main`. Cite a preserved pass and its original control. Give a fresh reader the diff and check to challenge any reused result. Do not rerun a check whose pass Dispatch preserves, even as part of another run.
 4. **Evidence.** Record each non-CI `before_merge` result for the current head with `dispatch result --issue <issue> --check <id> --commit <head>`, with no `--role`. Use the revision the brief names, including for a standalone check without a pull request. An observed failure, or a control that wrongly succeeds, needs a fail result, evidence and a `failures` entry.
    Judge the implementer's evidence separately. A missing implementer pass rejects `implementerProof`, not your behaviour run. Explain it in `implementerProof.how`, and let your own result decide the check. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
    Give a fresh reader the requirements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
 5. **Verdict.** Give your own verdict for the head you tested. Send each finding and its reproduction to the implementer as soon as you find it. Dispatch groups your findings with those of checks already started on the same attempts.
    Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions, and report a behavior change or an uncertain edit as a failure of the task that needs repair.
-   Report `fail` for an open defect. A missing check that no requirement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
+   Outside joint repair, report `fail` for an open defect. During joint repair, send each defect to the fix agent as you find it and give your verdict at the head that ends the pass. A missing check that no requirement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
 
 ## Production checks
 

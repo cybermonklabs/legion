@@ -523,7 +523,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 }
 
 func validateNotice(issue string, value Notice) error {
-	if err := value.validateObligation(issue); err != nil {
+	if err := value.validateObligation(); err != nil {
 		return err
 	}
 	if value.Kind == RefreshHeldNotice {

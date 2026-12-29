@@ -112,6 +112,9 @@ func (w *TaskWorkflow) generatedPlanTask(id string) *PlanTask {
 		definition.Role = w.Plan.ProductionCheckRole
 		if source != nil {
 			definition.Agent = w.productionTesterAgent(*source)
+			if delivered := w.DeliveryPull(source); delivered != nil && w.DeliveryMerge(delivered) != "" {
+				definition.Repository, definition.PullRequest = strings.ToLower(delivered.Repository), delivered.Number
+			}
 		}
 	}
 	return definition
@@ -187,10 +190,31 @@ func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (pull *TaskPull, me
 	if source == nil {
 		return nil, "", production
 	}
-	if pull = w.ReportedPull(source); pull != nil {
+	if pull = w.DeliveryPull(source); pull != nil {
 		merge = w.DeliveryMerge(pull)
 	}
 	return pull, merge, production
+}
+
+// MergerLaunchPullIdentity ties a fresh merger to the producer's original open pull.
+func (w *TaskWorkflow) MergerLaunchPullIdentity(attempt *TaskAttempt, placement *report.Placement) (ReportPullIdentity, bool) {
+	source := w.MergerSource(attempt)
+	if source == nil {
+		return ReportPullIdentity{}, false
+	}
+	if ResultPullRequest(source) == nil {
+		return ReportPullIdentity{}, placement.PullRequest == 0
+	}
+	original := w.DeliveryPull(source)
+	current := w.Pull(placement.Repository, placement.PullRequest)
+	if original == nil || current == nil || current.State != "open" || current.Head != placement.Revision ||
+		!strings.EqualFold(current.HeadRepository, placement.Repository) {
+		return ReportPullIdentity{}, false
+	}
+	facts, observed := w.pullFacts(original), w.pullFacts(current)
+	identity := ReportPullIdentity{RepositoryID: facts.repositoryID, PullID: facts.pullRequestID}
+	return identity, identity.Known() && observed.latest &&
+		identity.RepositoryID == observed.repositoryID && identity.PullID == observed.pullRequestID
 }
 
 // ProductionSource returns the delivered attempt a generated production check serves.

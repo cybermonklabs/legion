@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var _ = declareRoute(routeDecl{
+var routePatchV1IssuesKey = declareRoute(routeDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/issues/{key}",
 	Caller:  callerRule{Kind: callerSignedIn},
@@ -73,6 +73,7 @@ var _ = declareRoute(routeDecl{
 	Handler:    (*server).patchIssue,
 	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass: scopeProject,
+	Replay:     issueAdmissionReplay,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issuePatchAnswer{}, Request: updateIssueInput{}, Advice: writeAdvice{},
 		Refusals: []routeAnswer{

@@ -30,20 +30,6 @@ const (
 	preparedContentsToken = "ghs_prepared_contents"
 )
 
-func init() { addTourSteps("prepared-pull-check", preparedPullTourSteps) }
-
-func preparedPullTourSteps() []tourStep {
-	return []tourStep{{
-		Method: http.MethodPost, Pattern: "/issues/{key}" + preparedPullRoute, Status: http.StatusOK,
-		Setup: func(t *testing.T, tour *routeTour) tourRequest {
-			issue := tour.issue(t)
-			request := outageByItsDaemon(t, tour, legionProjectOf(issue.Key), preparedPullBody(issue.Key))
-			request.Path["key"] = issue.Key
-			return request
-		},
-	}}
-}
-
 func preparedPullBody(issue string) map[string]any {
 	return map[string]any{
 		"repository": preparedFixtureRepo, "branch": "legion/" + issue + ".d", "task": "d", "generation": 1, "attempt": 1,

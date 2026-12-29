@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -276,6 +278,7 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				requireRefused(t, f.submit(t, launched, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				noReceipt("a report nobody could confirm")
 				writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("c", 40))
+				verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 			}
 			if tc.wantStatus != 0 {
 				response := f.submit(t, launched, binding, worker, facts)
@@ -326,7 +329,10 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 // A launch that recorded no repository gives a name-only pull request nothing to confirm it against,
 // so the report must send the pull request's IDs.
 func TestAReportOfALaunchWithoutARepositorySendsItsPullIDs(t *testing.T) {
-	f := newTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true})
+	rig := newTaskWorkflowRig(t)
+	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+	f.serveTaskPullIdentity(settlementRepo, settlementPull)
+	f.setPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true})
 	attempt := f.take(t, "source", f.team)
 	worker := f.worker(t, "session-0123456789abcdef")
 	binding := f.confirm(t, attempt, f.team, worker)
@@ -338,6 +344,41 @@ func TestAReportOfALaunchWithoutARepositorySendsItsPullIDs(t *testing.T) {
 		t.Errorf("refusal %s does not name the missing IDs", response.Body.String())
 	}
 	repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
+	for _, tc := range []struct {
+		name                 string
+		repositoryID, pullID any
+		code                 string
+	}{
+		{"zero repository ID", 0, pullID, "RUN_REPORT_INPUT"},
+		{"zero pull ID", repositoryID, 0, "RUN_REPORT_INPUT"},
+		{"string repository ID", fmt.Sprint(repositoryID), pullID, "INVALID_JSON"},
+		{"string pull ID", repositoryID, fmt.Sprint(pullID), "INVALID_JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := f.reportRequest(t, attempt, worker, map[string]any{
+				"launch": 1, "binding_id": binding, "summary": facts.Summary, "commit": facts.Commit, "body": facts.Body,
+				"pull_request": map[string]any{"repository": settlementRepo, "number": settlementPull,
+					"repository_id": tc.repositoryID, "pull_id": tc.pullID},
+			}, uuid.NewString())
+			requireRefused(t, f.serve(request), http.StatusBadRequest, tc.code)
+		})
+	}
+	if taskAttemptIn(t, f.workflow(t), attempt).Report != nil {
+		t.Fatal("a report without both positive integer IDs left a receipt")
+	}
 	facts.PullRequest.RepositoryID, facts.PullRequest.PullID = repositoryID, pullID
-	f.reportFor(t, attempt, binding, worker, facts)
+	receipt := f.reportFor(t, attempt, binding, worker, facts)
+	other := f.worker(t, "session-fedcba9876543210")
+	requireRefused(t, f.submit(t, attempt, binding, other, facts), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	if replay := f.reportFor(t, attempt, binding, worker, facts); !reflect.DeepEqual(replay, receipt) {
+		t.Fatalf("the original worker's retry returned %+v, want %+v", replay, receipt)
+	}
+	var savedRepository, savedPull int64
+	if err := f.database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id
+		from workflow_run_reports where id = $1`, receipt.ID).Scan(&savedRepository, &savedPull); err != nil {
+		t.Fatal(err)
+	}
+	if savedRepository != repositoryID || savedPull != pullID {
+		t.Fatalf("receipt IDs = (%d, %d), want (%d, %d)", savedRepository, savedPull, repositoryID, pullID)
+	}
 }

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 
@@ -140,6 +141,11 @@ func newComposedOutside(t *testing.T, name string) *composedOutside {
 
 func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool) *composedOutside {
 	t.Helper()
+	return newComposedOutsideOn(t, name, handle, true)
+}
+
+func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool) *composedOutside {
+	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {
@@ -153,6 +159,8 @@ func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.Re
 	brokerRig := &dispatchBrokerRig{t: t, broker: broker, dir: t.TempDir()}
 	homeGit := githubtest.GitRepository(t, "example-org", "source", "main")
 	otherGit := githubtest.GitRepository(t, "example-org", "contributor", "main")
+	homeGit.Identify(81)
+	otherGit.Identify(82)
 	sourceAccess := &composedSourceApp{}
 	pullObservations := &sync.Map{}
 	readPermissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
@@ -243,6 +251,9 @@ func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.Re
 			"ENVOY_URL=" + listener.URL,
 		},
 	})
+	if activate {
+		activateFreshComposedDispatch(t, board)
+	}
 	proxy.forward(board.base)
 	home := newProjectRigOn(t, board, nats, ciphertest.DelegationProject, "example-org/source", 8)
 	other := newProjectRigOn(t, board, nats, ciphertest.OtherProject, "example-org/contributor", 8)
@@ -308,6 +319,27 @@ func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.Re
 		"projects": []string{home.cfg.Project, other.cfg.Project},
 	})
 	return f
+}
+
+func activateFreshComposedDispatch(t *testing.T, d *scratchDispatch) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), d.database)
+	if err != nil {
+		t.Fatalf("connect the launcher to its isolated Dispatch database: %v", err)
+	}
+	defer conn.Close(t.Context())
+	var known []string
+	token := uuid.NewString()
+	if err := conn.QueryRow(t.Context(), `select public.begin_qualified_need_activation($1)::text[]`, token).Scan(&known); err != nil {
+		t.Fatalf("fence the isolated Dispatch database: %v", err)
+	}
+	if known == nil || len(known) != 0 {
+		t.Fatalf("the launcher started one compatible Dispatch in a fresh database, but its fence returned %v", known)
+	}
+	var activated bool
+	if err := conn.QueryRow(t.Context(), `select public.finish_qualified_need_activation($1, array[]::uuid[])`, token).Scan(&activated); err != nil || !activated {
+		t.Fatalf("activate the isolated database with its one compatible serving process: %t, %v", activated, err)
+	}
 }
 
 func composedExecutableDigest(t *testing.T, executable string) string {
@@ -396,6 +428,11 @@ func (f *composedOutside) call(label, method, path string, input any, want int) 
 
 func (f *composedOutside) callWith(client *http.Client, label, method, path string, input any, want ...int) []byte {
 	f.t.Helper()
+	return f.callKeyedWith(client, label, method, path, "", input, want...)
+}
+
+func (f *composedOutside) callKeyedWith(client *http.Client, label, method, path, key string, input any, want ...int) []byte {
+	f.t.Helper()
 	var body io.Reader
 	if input != nil {
 		encoded, err := json.Marshal(input)
@@ -409,6 +446,9 @@ func (f *composedOutside) callWith(client *http.Client, label, method, path stri
 		f.t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		f.t.Fatalf("%s %s: %v", method, path, err)

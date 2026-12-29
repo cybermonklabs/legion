@@ -88,7 +88,8 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 		}
 		key := record.AfterRefusals(queued.Notice.PublishKey(row), row.Refusals)
 		topic := notify.RoleTopicPrefix + string(owner)
-		kept, _, err := r.keepFirstPublish(ctx, row, noticeSummary(notice.Kind, row.Issue), notice, key, topic, nil)
+		first := record.FirstPublish{Message: noticeSummary(notice.Kind, row.Issue), DedupeKey: key, Topic: topic}
+		kept, _, err := r.keepFirstPublish(ctx, row, first, notice, nil)
 		if err != nil {
 			return err
 		}
@@ -104,7 +105,12 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 	if err := r.keepClosedChildNotice(ctx, row, queued); err != nil {
 		return err
 	}
-	_, err = r.publishTo(ctx, row, topic, row.FirstPublish.Message, notice)
+	taken, err := r.publishTo(ctx, row, topic, row.FirstPublish.Message, notice)
+	if outcome, over := unreadEnd(taken, err); over {
+		r.log.Info("outbox closed-child notice finished with no session told",
+			"row", row.ID, "issue", row.Issue, "architect", owner, "outcome", outcome)
+		return nil
+	}
 	if err == nil {
 		r.noticePublished(row, queued.Notice, nil, owner)
 	}
@@ -160,7 +166,7 @@ func (r *outbox) keepClosedChildNotice(ctx context.Context, row record.OutboxRow
 // and never deletes it, so a copy with no mark is lapsed too. Delivery drops a lapsed copy before any
 // read or route, so a copy that can never reach its architect (Dispatch never answers, no ancestor
 // architect runs, no holder answers) ends within its 72 hours and one retry's wait, at most 64 s
-// (fault.Backoff), and the way back of 20261228011817 waits out every copy on time alone.
+// (fault.Backoff), and the way back of 20261228153522 waits out every copy on time alone.
 func (r *outbox) closedChildCopyLapsed(ctx context.Context, queued record.ClosedChildCheckNotice) (bool, error) {
 	if queued.ResendOf == 0 {
 		return false, nil

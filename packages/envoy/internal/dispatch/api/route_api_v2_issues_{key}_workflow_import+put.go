@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -24,16 +25,20 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		NoCommand: "program-only:workflow-import",
-		Refusals:  documentRefusals(undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal),
+		Refusals: documentRefusals(undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+			runReportConflictRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
 	}
 })
 
 func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, "", false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+	input := v2Body[workflowstore.TaskWorkflowImport](r)
+	graphWrite := slices.ContainsFunc(input.Plan.Tasks, func(task report.PlanTask) bool {
+		return len(task.QualifiedNeeds) != 0 || task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
+	})
+	s.mutateTaskGraph(w, r, "", false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.provesProjectDaemon(workflow.Project) {
 			return nil, false, errReportDaemon
 		}
-		input := v2Body[workflowstore.TaskWorkflowImport](r)
 		var err error
 		if input.ID, err = runReportUUID("import_id", input.ID); err != nil {
 			return nil, false, err
@@ -56,6 +61,11 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed {
 			return answer, changed, err
 		}
+		if graphWrite {
+			if err := checkImportedTaskPlanDependencies(ctx, tx, writer.callerProject, workflow); err != nil {
+				return nil, false, err
+			}
+		}
 		if input.PersonWait != nil {
 			if err := s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
 				return nil, false, err
@@ -63,6 +73,27 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 		return answer, true, settleImportedRunReports(ctx, tx, workflow.Issue, input.Attempts)
 	})
+}
+
+func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller string, workflow *workflowstore.TaskWorkflow) error {
+	written, err := workflowstore.NewestPlan(ctx, tx, workflow.Issue)
+	if err != nil || written == nil {
+		return err
+	}
+	candidate := *written
+	candidate.Tasks = slices.Clone(written.Tasks)
+	for i := range candidate.Tasks {
+		candidate.Tasks[i].QualifiedNeeds = nil
+	}
+	if err := preparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
+		return err
+	}
+	for i, task := range candidate.Tasks {
+		if !slices.Equal(task.QualifiedNeeds, written.Tasks[i].QualifiedNeeds) {
+			return errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
+		}
+	}
+	return assertPlanDependencyGraph(ctx, tx, &candidate)
 }
 
 func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {

@@ -57,7 +57,8 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 	if err != nil {
 		return role, "", err
 	}
-	agent, err := latestStepWorker(project, s.issue, claim.Role(step.Role), step, latest, ran)
+	stands := ran && latest.Role == record.PlaceRole(record.PlaceStep, step)
+	agent, err := latestStepWorker(project, s.issue, claim.Role(step.Role), step, latest, stands)
 	return role, agent, err
 }
 

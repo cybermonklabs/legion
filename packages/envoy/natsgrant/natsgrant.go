@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -138,6 +139,15 @@ const edgeInboxPrefix = "_INBOX_envoy_edge_"
 
 func EdgeInboxPrefix(machineID string) string {
 	return edgeInboxPrefix + bus.ListenerSpelling(machineID)
+}
+
+// DispatchReplyPrefix is the reply prefix of the Dispatch whose user holds Dispatch(machineID):
+// ReplyRoot.dispatch.<machine id>, the machine id in the listener's spelling (bus.ListenerSpelling),
+// so a dotted id, such as a fully qualified host name, is one subject token. Dispatch's grant
+// subscribes every subject under it, and no other grant's allow entry reaches its outbox token
+// (<prefix>.outbox).
+func DispatchReplyPrefix(machineID string) string {
+	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
 }
 
 func EdgeRelayReplyPrefix(machineID string) string {
@@ -513,7 +523,8 @@ func DispatchReservedDurables() []string {
 // so that start is refused the read of the first other consumer it lists, and returns the
 // refusal), and last the control store's two leader reads (DispatchControlReads), allows with no
 // deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
-// session's agent stream frames and the document-room subjects.
+// session's agent stream frames, the document-room subjects, and every subject under Dispatch's
+// reply prefix (DispatchReplyPrefix).
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -611,7 +622,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }
@@ -852,6 +863,43 @@ func CaptureRead() Permissions {
 	})
 }
 
+// CalloutUserLife is the longest the hub's auth callout keeps a user it admits, whatever its
+// credential allows. nats-server closes a connection when its user ends.
+const CalloutUserLife = 900 * time.Second
+
+// AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the
+// account that serves the request.
+const AuditSubject = "$JS.EVENT.ADVISORY.API"
+
+const AuditReadInbox = ReplyRoot + "._audit_read"
+
+// AuditRead is the audit reader's grant. Each audit event holds a request, its answer, and the
+// caller's user, host and connection name, so the grant reads other clients' requests in every
+// project. The reader publishes nothing: the publish entry is there because nats-server reads an
+// empty allow list as every subject.
+func AuditRead() Permissions {
+	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+}
+
+// AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create
+// and at a restore, since it holds a path separator, so the delete always finds no stream.
+const AuditDrillStream = "audit/drill"
+
+const AuditDrillInbox = ReplyRoot + "._audit_drill"
+
+const AuditDrillControlInbox = ReplyRoot + "._audit_drill_control"
+
+func AuditDrill() Permissions { return auditDrill(AuditDrillInbox) }
+
+func AuditDrillControl() Permissions { return auditDrill(AuditDrillControlInbox) }
+
+func auditDrill(inbox string) Permissions {
+	return Permissions{
+		Publish:   []string{jsAPI + "STREAM.DELETE." + AuditDrillStream, inbox + ".>"},
+		Subscribe: []string{inbox + ".>"},
+	}
+}
+
 const TopologyInbox = ReplyRoot + "._topology"
 
 func Topology() Permissions {
@@ -1009,11 +1057,6 @@ func Operator(phase OperatorPhase) Permissions {
 	return operatorGrant(phase, publish)
 }
 
-// operatorGrant is the operator's grant in phase, whose publish list is publish, under both deny
-// rules (built), except that under a hold the role-lease rule takes its held-row exception for
-// every key (withRoleLeaseKeyDeny): an entry of publish that lies inside a key selects no deny of
-// it, and an entry wider than a key still selects its deny. The released and prepared grants, and
-// a phase outside the three, take no exception.
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {
 	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
 	if phase == OperatorPhaseHeld {

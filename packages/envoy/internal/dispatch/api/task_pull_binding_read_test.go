@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const originalPullBaseCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -214,7 +215,8 @@ func serveOriginalPullWithBody(t *testing.T, rig taskWorkflowRig, status int, he
 			return
 		}
 		repositoryID, pullID := testPullIDs("acme/widgets", 73)
-		fmt.Fprintf(w, `{"id":%d,"number":73,"title":"Bump dependencies","body":%q,"html_url":"https://github.com/acme/widgets/pull/73","user":{"login":"renovate[bot]"},"state":"open","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T01:00:00Z","head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q}},"base":{"sha":%q,"ref":"main","repo":{"full_name":"acme/widgets","id":%d}}}`, pullID, body, taskWorkflowHead, headRepo, originalPullBaseCommit, repositoryID)
+		headRepositoryID, _ := testPullIDs(headRepo, 73)
+		fmt.Fprintf(w, `{"id":%d,"number":73,"title":"Bump dependencies","body":%q,"html_url":"https://github.com/acme/widgets/pull/73","user":{"login":"renovate[bot]"},"state":"open","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T01:00:00Z","head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q,"id":%d}},"base":{"sha":%q,"ref":"main","repo":{"full_name":"acme/widgets","id":%d}}}`, pullID, body, taskWorkflowHead, headRepo, headRepositoryID, originalPullBaseCommit, repositoryID)
 	})
 	return calls
 }
@@ -448,17 +450,122 @@ func TestOpeningPullDefaultChecksUseTheSingleBoundSubject(t *testing.T) {
 		path := "/runs/" + attempt + "/launches/1"
 		wantStatus(t, "refuse checkout of a similarly numbered pull request in another repository",
 			rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
+		if calls.Load() != readCount || issueReads.Load() != issueCount {
+			t.Fatalf("the workflow read, take or refused %s confirmation contacted GitHub", role)
+		}
 		delete(body, "repository")
 		delete(body, "pull_request")
 		result := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the default check at the bound pull request",
 			rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK))
-		if p := result.Placement; p == nil || p.Repository != repo || p.PullRequest != 73 || p.Revision != taskWorkflowHead {
-			t.Fatalf("%s placement = %+v, want %s#73 at %s", role, p, repo, taskWorkflowHead)
+		repositoryID, pullID := testPullIDs(repo, 73)
+		if p := result.Placement; p == nil || p.Repository != repo || p.PullRequest != 73 || p.Revision != taskWorkflowHead ||
+			p.RepositoryID != repositoryID || p.PullID != pullID {
+			t.Fatalf("%s placement = %+v, want %s#73 at %s with ids %d/%d", role, p, repo, taskWorkflowHead, repositoryID, pullID)
+		}
+		if role == "review" {
+			readCount++
+		}
+		if calls.Load() != readCount || issueReads.Load() != issueCount {
+			t.Fatalf("%s confirmation used %d issue reads and %d pull reads, want %d and %d",
+				role, issueReads.Load(), calls.Load(), issueCount, readCount)
 		}
 	}
-	if calls.Load() != readCount || issueReads.Load() != issueCount {
-		t.Fatalf("selected workflow, take or confirmation called GitHub: issue reads %d -> %d, pull reads %d -> %d",
-			issueCount, issueReads.Load(), readCount, calls.Load())
+}
+
+func TestOpeningPullDefaultRefusesAReplacementAtTheSameHead(t *testing.T) {
+	t.Parallel()
+	t.Run("shorthand", func(t *testing.T) {
+		testOpeningPullDefaultRefusesAReplacement(t, "acme/widgets#73")
+	})
+	t.Run("explicit pull URL", func(t *testing.T) {
+		testOpeningPullDefaultRefusesAReplacement(t, "https://github.com/acme/widgets/pull/73")
+	})
+}
+
+func testOpeningPullDefaultRefusesAReplacement(t *testing.T, external string) {
+	t.Helper()
+	rig := newTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	const number = 73
+	repositoryID, pullID := testPullIDs(repo, number)
+	project := legionProjectOf(rig.issue.Key)
+	rig.serveRepositoryRead(repo)
+	setDefaultRepository(t, rig.handler, project, repo)
+	rig.github.answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
+	})
+	calls := serveOriginalPull(t, rig, http.StatusOK, repo)
+	imported := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "external": external}, "alice")
+	rig.issue.Key = decodeBody[model.Issue](t, wantStatus(t, "verify and import the opening pull", imported, http.StatusCreated)).Key
+	if calls.Load() != 1 {
+		t.Fatalf("the original import issued %d GitHub pull reads, want one", calls.Load())
+	}
+	wantStatus(t, "select the check-only default", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+		"source": "default", "generation": 1,
+		"tasks": []map[string]any{
+			{"id": "review", "role": "reviewer"},
+			{"id": "acceptance", "role": "acceptance", "needs": []string{"review"}, "repository": repo, "pull_request": number, "merges": true},
+		},
+	}), http.StatusOK)
+	assertOpening := func() {
+		t.Helper()
+		answer := readOriginalPullWorkflow(t, rig)
+		p := answer.OpeningPullRequest
+		if p == nil || p.Repository != repo || p.Number != number || p.RepositoryID != repositoryID || p.PullID != pullID {
+			t.Errorf("opening pull = %+v, want original %s#%d with immutable ids %d/%d", p, repo, number, repositoryID, pullID)
+		}
+	}
+	assertOpening()
+	team := uuid.NewString()
+	attempt := rig.take(t, "review", team)
+	path := "/runs/" + attempt + "/launches/1"
+	body := map[string]any{
+		"team_run": team, "session": rig.worker(t, "session-review").Token,
+		"binding_id": uuid.NewString(), "readiness_revision": rig.launchRevision(t, attempt),
+		"repository": repo, "pull_request": number, "revision": taskWorkflowHead,
+	}
+	for _, replacement := range []struct {
+		repositoryID int64
+		pullID       int64
+	}{{repositoryID, pullID + 1}, {repositoryID + 1, pullID}} {
+		seedExec(t, rig.database, "replace one observed immutable id but keep the name, number and head", `
+			update pull_request_heads set pull_repository_id = $1, pull_request_id = $2
+			where repo = $3 and number = $4 and head_sha = $5`,
+			replacement.repositoryID, replacement.pullID, repo, number, taskWorkflowHead)
+		observed, err := workflowstore.ReadTaskPullHead(t.Context(), rig.database.Pool, repo, number)
+		if err != nil || observed.Head != taskWorkflowHead ||
+			observed.RepositoryID != replacement.repositoryID || observed.PullRequestID != replacement.pullID {
+			t.Fatalf("replacement at the exact head = %+v, error %v, want immutable ids %d/%d",
+				observed, err, replacement.repositoryID, replacement.pullID)
+		}
+		assertOpening()
+		wantStatus(t, "refuse to confirm a replacement pull at the same head",
+			rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
+	}
+	seedExec(t, rig.database, "restore the originally imported repository and pull ids", `
+		update pull_request_heads set pull_repository_id = $1, pull_request_id = $2
+		where repo = $3 and number = $4`, repositoryID, pullID, repo, number)
+	unavailable := serveOriginalPull(t, rig, http.StatusServiceUnavailable, repo)
+	wantStatus(t, "refuse to bind while GitHub cannot verify the original opening pull",
+		rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusConflict)
+	var launches int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_launches
+		where issue_key = $1 and run_id = $2`, rig.issue.Key, attempt).Scan(&launches); err != nil || launches != 0 || unavailable.Load() != 1 {
+		t.Fatalf("unproved opening launch: rows=%d, provider reads=%d, query error=%v", launches, unavailable.Load(), err)
+	}
+	restored := serveOriginalPull(t, rig, http.StatusOK, repo)
+	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the restored opening pull",
+		rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.PullID != pullID || p.RepositoryID != repositoryID || p.Revision != taskWorkflowHead || restored.Load() != 1 {
+		t.Fatalf("restored launch placement = %+v, provider reads=%d, want original ids %d/%d at %s and one read",
+			p, restored.Load(), repositoryID, pullID, taskWorkflowHead)
+	}
+	unavailable = serveOriginalPull(t, rig, http.StatusServiceUnavailable, repo)
+	replayed := decodeBody[report.Confirmation](t, wantStatus(t, "replay the same bound opening while GitHub is unavailable",
+		rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK))
+	if p := replayed.Placement; p == nil || *p != *confirmed.Placement || unavailable.Load() != 0 {
+		t.Fatalf("opening launch replay changed placement to %+v or read GitHub %d times", p, unavailable.Load())
 	}
 }
 

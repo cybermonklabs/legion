@@ -4,47 +4,39 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func visibleIssueKeyColumn(key, viewerParam string) string {
-	return "case when not " + issueKeyHiddenSQL(key, viewerParam) + " then " + key + " end"
+	return "case when not " + access.IssueKeyHiddenClause(key, viewerParam) + " then " + key + " end"
 }
 
-func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
+func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSummary) {
 	if !viewerHidesRows(ctx) {
-		return nil
+		return
 	}
-	var keys []string
-	for i := range issues {
-		issue := &issues[i]
-		if issue.Parent != nil {
-			keys = append(keys, *issue.Parent)
-		}
-		if issue.PriorityFrom != nil {
-			keys = append(keys, *issue.PriorityFrom)
-		}
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	hidden, err := hiddenIssueKeys(ctx, q, keys)
-	if err != nil || len(hidden) == 0 {
-		return err
+	sees := projectSeen(ctx)
+	hidden := func(key string) bool {
+		project, _, _ := strings.Cut(key, "-")
+		return !sees(project)
 	}
 	for i := range issues {
 		issue := &issues[i]
-		if issue.Parent != nil && hidden[*issue.Parent] {
+		if issue.Parent != nil && hidden(*issue.Parent) {
 			issue.Parent = nil
 		}
-		if issue.PriorityFrom != nil && hidden[*issue.PriorityFrom] {
+		if issue.PriorityFrom != nil && hidden(*issue.PriorityFrom) {
 			issue.PriorityFrom = nil
 		}
+		if slices.ContainsFunc(issue.UnmetBlockers, hidden) {
+			issue.UnmetBlockers = slices.DeleteFunc(slices.Clone(issue.UnmetBlockers), hidden)
+		}
 	}
-	return nil
 }
 
 func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {

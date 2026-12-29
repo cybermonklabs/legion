@@ -13,7 +13,7 @@ body: |-
     check is an error, so the consumer terminates it as poison. The workflow takes each such event
     and changes nothing: the daemon keeps no copy of the state of a check, which Dispatch holds
     (migration `20261207134402_check_states` adds the tables `check_states` and `check_state_sets`,
-    and `20261228090259_check_states_dropped` drops them; see its Removed entry). Each event leaves
+    and `20261228153530_check_states_dropped` drops them; see its Removed entry). Each event leaves
     a `processed_events` row, nothing moves an issue by the states, and the fact reads no agent's
     totals before its transaction.
 time: 2026-11-21T07:04:29Z

@@ -199,8 +199,8 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if err != nil {
 		t.Fatalf("boot wrote no deployment instructions: %v", err)
 	}
-	if want := "# Deployment instructions (" + cfg.Project + ")\n\nNever push to main.\n"; string(written) != want {
-		t.Fatalf("deployment instructions = %q, want %q", written, want)
+	if _, body, found := strings.Cut(string(written), "\n\n"); !found || body != "Never push to main.\n" {
+		t.Fatalf("deployment instructions = %q, want a heading before the supplied instructions", written)
 	}
 
 	token := d.spawn(architect())

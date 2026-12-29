@@ -1,17 +1,16 @@
 package graphstore
 
 import (
-	"cmp"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lint/appendonly"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const storeMigrations = "packages/envoy/internal/dispatch/store/migrations"
@@ -53,8 +52,8 @@ func requireTheScanFindsWhatItShould(t *testing.T) {
 		{`delete from "Graph_Nodes"`, ""},
 	} {
 		var clauses []string
-		for _, removal := range appendonly.Removals(statement.text) {
-			clauses = append(clauses, removal.Clause)
+		for _, removal := range storeRemovals(statement.text) {
+			clauses = append(clauses, removal.clause)
 		}
 		var want []string
 		if statement.removes != "" {
@@ -72,10 +71,34 @@ type storeRemoval struct {
 	clause string
 }
 
+const sqlTable = sqlIdentifier + `(?:\s*\.\s*` + sqlIdentifier + `){0,2}`
+
+const storeTables = `graph_(?:nodes|tuples)`
+
+var storeRowRemoval = regexp.MustCompile(`(?i)\b(` +
+	`(?:delete\s+from\s+(?:only\s+)?` +
+	`|truncate\s+(?:table\s+)?(?:(?:only\s+)?` + sqlTable + `(?:\s*\*)?\s*,\s*)*(?:only\s+)?` +
+	`|drop\s+table\s+(?:if\s+exists\s+)?(?:` + sqlTable + `\s*,\s*)*)` +
+	`(?:` + sqlIdentifier + `\s*\.\s*){0,2}(?:` + storeTables + `|(?-i:"` + storeTables + `"))` +
+	`)(?:\s*(?:[^a-z0-9_$.\s]|\z)|\s+[^.\s])`)
+
+func storeRemovals(source string) []storeRemoval {
+	statements := pgmigrate.WithoutComments(source)
+	var removals []storeRemoval
+	for _, match := range storeRowRemoval.FindAllStringSubmatchIndex(statements, -1) {
+		start, end := match[2], match[3]
+		removals = append(removals, storeRemoval{
+			line:   1 + strings.Count(source[:start], "\n"),
+			clause: strings.Join(strings.Fields(statements[start:end]), " "),
+		})
+	}
+	return removals
+}
+
 func migrationRemovals(t *testing.T, root string) ([]storeRemoval, int) {
 	t.Helper()
 	read := 0
-	found := map[storeRemoval]bool{}
+	var found []storeRemoval
 	directory := filepath.Join(root, filepath.FromSlash(storeMigrations))
 	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".sql") {
@@ -90,17 +113,16 @@ func migrationRemovals(t *testing.T, root string) ([]storeRemoval, int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, removal := range appendonly.Removals(string(source)) {
-			found[storeRemoval{path: relative, line: removal.Line, clause: removal.Clause}] = true
+		for _, removal := range storeRemovals(string(source)) {
+			removal.path = relative
+			found = append(found, removal)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("read the migrations under %s: %v", directory, err)
 	}
-	return slices.SortedFunc(maps.Keys(found), func(a, b storeRemoval) int {
-		return cmp.Or(strings.Compare(a.path, b.path), cmp.Compare(a.line, b.line), strings.Compare(a.clause, b.clause))
-	}), read
+	return found, read
 }
 
 func goWorkRoot(t *testing.T) string {

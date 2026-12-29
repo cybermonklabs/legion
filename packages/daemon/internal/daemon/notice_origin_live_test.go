@@ -125,7 +125,7 @@ func TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive(t *tes
 				}
 				return
 			}
-			if _, _, err := client.PublishKept(t.Context(), topic, key, nil, key); err != nil {
+			if _, err := client.PublishKept(t.Context(), topic, key, nil, key); err != nil {
 				t.Fatal(err)
 			}
 			if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool { return len(rigCards(held.SessionFile, key)) == 1 }) {

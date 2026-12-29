@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,8 +23,9 @@ import (
 )
 
 // Effects counts what the fixture did: the Jobs it created, the IAM tokens it minted, the hold
-// reads its route admitted and the Jobs it deleted.
-type Effects struct{ Jobs, Mints, HoldReads, Deletes int }
+// reads its route admitted and the Jobs it deleted. ConfigMapReads and HubPodReads count the requests
+// a census has no use for, each answered 404: a ConfigMap of any namespace, or a pod of the hub's.
+type Effects struct{ Jobs, Mints, HoldReads, Deletes, ConfigMapReads, HubPodReads int }
 type Request struct {
 	Method, Path string
 	Status       int
@@ -41,10 +41,6 @@ type Fixture struct {
 	now                                                                                          func() time.Time
 	connections                                                                                  json.RawMessage
 	log                                                                                          string
-	layout                                                                                       map[string]string
-	layoutDuringJob                                                                              []map[string]string
-	layoutAfter                                                                                  int
-	layoutVersion                                                                                int
 	jobs                                                                                         map[string]*batchv1.Job
 	pods                                                                                         map[string]*censusPod
 	uid, generated, replaced                                                                     int
@@ -72,7 +68,7 @@ func New(dir string) (*Fixture, error) {
 	}
 	f := &Fixture{
 		ReaderServiceAccount: "census-reader@example.iam.gserviceaccount.com", BrokerAudience: "https://broker.example",
-		now: time.Now, connections: json.RawMessage(`[]`), layout: map[string]string{"step": "none"},
+		now: time.Now, connections: json.RawMessage(`[]`),
 		jobs: map[string]*batchv1.Job{}, pods: map[string]*censusPod{}, tokens: map[string]issuedToken{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -175,26 +171,12 @@ func (f *Fixture) SetConnectionsJSON(rows json.RawMessage) error {
 // SetLog sets the log of each pod the fixture creates for a Job.
 func (f *Fixture) SetLog(log string) { f.mu.Lock(); defer f.mu.Unlock(); f.log = log }
 
-// SetLayoutDuringJob writes envoy-layout-step once for each of writes, in order, once the next Job
-// is created: each write moves the ConfigMap's resourceVersion, and the ConfigMap keeps the last.
-func (f *Fixture) SetLayoutDuringJob(writes ...map[string]string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.layoutDuringJob = make([]map[string]string, len(writes))
-	for i, data := range writes {
-		f.layoutDuringJob[i] = maps.Clone(data)
-	}
-	f.layoutAfter = f.effects.Jobs + 1
-}
-
 func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.collect()
 	resource := ""
 	switch r.URL.Path {
-	case "/api/v1/namespaces/hub/configmaps/envoy-layout-step":
-		resource = "configmap"
 	case "/apis/apps/v1/namespaces/hub/statefulsets/hub":
 		resource = "statefulset"
 	case "/apis/batch/v1/namespaces/census/cronjobs/nats-census":
@@ -223,16 +205,8 @@ func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
 		answer(w, map[string]any{"access_token": stsAccessToken, "token_type": "Bearer", "expires_in": 3600})
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/nats-hold":
 		f.readHold(w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/hub/configmaps/envoy-layout-step":
-		if len(f.layoutDuringJob) > 0 && f.effects.Jobs >= f.layoutAfter {
-			f.layout = f.layoutDuringJob[len(f.layoutDuringJob)-1]
-			f.layoutVersion += len(f.layoutDuringJob)
-			f.layoutDuringJob = nil
-		}
-		version := fmt.Sprint(f.layoutVersion + 1)
-		answer(w, map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "envoy-layout-step", "namespace": "hub", "resourceVersion": version}, "data": f.layout})
 	case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/hub/statefulsets/hub":
-		answer(w, json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid"},"spec":{"replicas":1,"ordinals":{"start":2},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}}}`))
+		answer(w, json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid","generation":1},"spec":{"replicas":1,"ordinals":{"start":2},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}},"status":{"replicas":1,"observedGeneration":1}}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/apis/batch/v1/namespaces/census/cronjobs/nats-census":
 		ttl := ""
 		if f.cronTTL != nil {
@@ -256,6 +230,12 @@ func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && podPath && logPath && !strings.Contains(podName, "/"):
 		f.podLog(w, r, podName)
 	default:
+		if strings.Contains(r.URL.Path, "/configmaps") {
+			f.effects.ConfigMapReads++
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/hub/pods") {
+			f.effects.HubPodReads++
+		}
 		status(w, http.StatusNotFound, metav1.StatusReasonNotFound, "the fixture serves no "+r.URL.Path)
 	}
 }

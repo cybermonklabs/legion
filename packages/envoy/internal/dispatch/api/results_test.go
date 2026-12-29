@@ -1258,14 +1258,21 @@ type linkedMerge struct {
 const linkedReadUpdatedAt = "2126-11-01T00:00:00Z"
 
 func (merge linkedMerge) serve(w http.ResponseWriter, repo, number string) {
+	n, err := strconv.Atoi(number)
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	repositoryID, pullID := testPullIDs(repo, n)
+	repository := map[string]any{"id": repositoryID, "full_name": repo}
 	body, err := json.Marshal(map[string]any{
-		"number": json.Number(number), "title": merge.title, "body": "",
+		"id": pullID, "number": n, "title": merge.title, "body": "",
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%s", repo, number),
 		"user":     map[string]any{"login": "alice"}, "labels": []any{},
 		"state": "closed", "merged": true, "merged_at": merge.mergedAt, "merge_commit_sha": merge.mergeCommit,
 		"created_at": "2026-11-13T00:00:00Z", "updated_at": linkedReadUpdatedAt,
-		"head": map[string]any{"ref": merge.headRef, "sha": merge.headSHA, "repo": map[string]any{"full_name": repo}},
-		"base": map[string]any{"ref": merge.base},
+		"head": map[string]any{"ref": merge.headRef, "sha": merge.headSHA, "repo": repository},
+		"base": map[string]any{"ref": merge.base, "repo": repository},
 	})
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -2271,11 +2278,12 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
+	mux.HandleFunc("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"id":%d,"full_name":"acme/widgets","default_branch":"main"}`, testRepositoryIDOf("acme/widgets"))
+	})
 	var issueKey string
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `[{"number":12,"title":%q,"body":"","html_url":"https://github.com/acme/widgets/pull/12",
-			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, issueKey+" work", headCommit)
+		fmt.Fprint(w, openPullAt(12, issueKey)("acme/widgets", headCommit))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2332,10 +2340,11 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 	var title string
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
-		fmt.Fprintf(w, `[{"number":33,"title":%q,"body":"","html_url":"https://github.com/%s/pull/33",
+		repoID, pullID := testPullIDs(repo, 33)
+		fmt.Fprintf(w, `[{"id":%d,"number":33,"title":%q,"body":"","html_url":"https://github.com/%s/pull/33",
 			"state":"open","merged":false,"updated_at":"2026-01-02T00:00:00Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-			title, repo, headCommit, repo, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, title, repo, headCommit, repoID, repo, repoID, repo)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
@@ -2917,17 +2926,15 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
-	pushedPast := func(repo string) string {
-		return fmt.Sprintf(`{"number":97,"title":%q,"body":"","html_url":"https://github.com/%s/pull/97",
+	pull := func(repo string, number int, branch, sha, title string) string {
+		repositoryID, pullID := testPullIDs(repo, number)
+		return fmt.Sprintf(`{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
-			issue.Key+" the work", repo, newHeadCommit, repo, repo)
+			"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}`,
+			pullID, number, title, repo, number, branch, sha, repositoryID, repo, repositoryID, repo)
 	}
-	openedAtTheCommit := func(repo, sha string) string {
-		return fmt.Sprintf(`{"number":98,"title":%q,"body":"","html_url":"https://github.com/%s/pull/98",
-			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/y","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
-			issue.Key+" the rest", repo, sha, repo, repo)
+	pushedPast := func(repo string) string {
+		return pull(repo, 97, "legion/x", newHeadCommit, issue.Key+" the work")
 	}
 
 	fake.answers(func(repo, _ string) string { return "[" + pushedPast(repo) + "]" })
@@ -2935,7 +2942,7 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 		"the read that settles the commit", model.CommitOtherCommit, false)
 
 	fake.answers(func(repo, sha string) string {
-		return "[" + pushedPast(repo) + "," + openedAtTheCommit(repo, sha) + "]"
+		return "[" + pushedPast(repo) + "," + pull(repo, 98, "legion/y", sha, issue.Key+" the rest") + "]"
 	})
 
 	spent := fake.asks("acme/widgets")
@@ -3844,6 +3851,9 @@ func assertCI(t *testing.T, check displaymodel.CheckBlock, run, state, ciCase, l
 		t.Fatalf("check %s ci = %+v, want run %q, state %q, case %q, a detail and the line %q",
 			check.BlockID, got, run, state, ciCase, line)
 	}
+	if state == model.CIStateUnread && !check.CIUnread {
+		t.Fatalf("check %s reads ci unread (%s) with no ci_unread", check.BlockID, ciCase)
+	}
 }
 
 func assertDerived(t *testing.T, check displaymodel.CheckBlock, id int64, run, conclusion, verdict, sha string) displaymodel.CheckResult {
@@ -4277,11 +4287,12 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			if sha != headCommit {
 				return `[]`
 			}
-			return fmt.Sprintf(`[{"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
+			repoID, pullID := testPullIDs(repo, 50)
+			return fmt.Sprintf(`[{"id":%d,"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
 				"state":"closed","merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
 				"updated_at":"2026-11-05T07:15:08Z",
-				"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x","repo":{"full_name":%q}}}]`,
-				issue.Key+" the work", repo, baseMergeCommit, headCommit, repo, repo)
+				"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"integration/x","repo":{"id":%d,"full_name":%q}}}]`,
+				pullID, issue.Key+" the work", repo, baseMergeCommit, headCommit, repoID, repo, repoID, repo)
 		})
 		github.answersCompare(func(base, head string) string {
 			if base == "main" && head == mergeCommit {
@@ -4907,5 +4918,40 @@ func TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow(t *testing.T) {
 	defer mu.Unlock()
 	if len(above) != 0 {
 		t.Fatalf("the results read sent GitHub %d requests whose path climbs above a repository: %v", len(above), above)
+	}
+}
+
+func servedCheckMembers(t *testing.T, handler http.Handler, issue string) map[string]map[string]json.RawMessage {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
+	}
+	read := decodeBody[struct {
+		Checks []map[string]json.RawMessage `json:"checks"`
+	}](t, response)
+	checks := map[string]map[string]json.RawMessage{}
+	for _, check := range read.Checks {
+		var id string
+		if err := json.Unmarshal(check["block_id"], &id); err != nil {
+			t.Fatalf("read a check's block id from %s: %v", response.Body.String(), err)
+		}
+		checks[id] = check
+	}
+	return checks
+}
+
+func requireCheckMember(t *testing.T, checks map[string]map[string]json.RawMessage, blockID, name, want string) {
+	t.Helper()
+	check, ok := checks[blockID]
+	if !ok {
+		t.Fatalf("the results read serves no check %s", blockID)
+	}
+	held, present := check[name]
+	switch {
+	case want == "" && present:
+		t.Errorf("check %s serves %s = %s, want the key left out", blockID, name, held)
+	case want != "" && string(held) != want:
+		t.Errorf("check %s serves %s = %s (present %t), want %s", blockID, name, held, present, want)
 	}
 }

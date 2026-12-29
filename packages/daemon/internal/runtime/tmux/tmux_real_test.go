@@ -939,6 +939,7 @@ func descendant(t *testing.T, root int, name string) int {
 	testwait.Until(t, name+" under pid "+strconv.Itoa(root), paced(costlyPace, func() (int, bool) {
 		children := map[int][]int{}
 		entries, _ := os.ReadDir("/proc")
+		entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 		for _, entry := range entries {
 			pid, err := strconv.Atoi(entry.Name())
 			if err != nil {
@@ -2185,7 +2186,7 @@ func TestRealTmuxReviewerReadsTheRecordedDiffWithoutInterveningHistory(t *testin
 	run.Run(control.Clone, git, "checkout", "--quiet", "--detach", ancestor)
 	middle := commit("middle\n")
 	head := commit("reviewed\n")
-	want := run.Out(control.Clone, git, "diff", "--no-renames", ancestor, head)
+	want := run.Out(control.Clone, git, "diff", "--full-index", "--no-renames", ancestor, head)
 	if !strings.Contains(want, "\n-root\n+reviewed\n") {
 		t.Fatalf("stock Git did not read the expected full comparison: %s", want)
 	}

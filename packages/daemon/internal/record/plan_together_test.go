@@ -16,7 +16,7 @@ import (
 
 func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
 	t.Parallel()
-	st := releaseBefore(t, 20261225051501)
+	st := releaseBefore(t, 20261228153504)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)

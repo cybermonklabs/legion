@@ -205,7 +205,7 @@ func TestAnExplicitMergeOptOutSurvivesAnImageRollbackAndPlanCarry(t *testing.T) 
 	t.Parallel()
 	ctx := t.Context()
 	st, records := migratedStore(t), NewStore()
-	const version = 20261224173145
+	const version = 20261228153459
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}

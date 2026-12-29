@@ -1135,7 +1135,7 @@ func TestTaskConfirmationRefusesReadinessLostAfterTake(t *testing.T) {
 	rejection := rig.take(t, "rejection", team)
 	rejector := rig.worker(t, "session-reject-retained-work")
 	rejectionBinding := uuid.NewString()
-	rejectionLaunch := "/runs/" + rejection + "/launches/1"
+	rejectionLaunch := "/runs/" + rejection + "/launches/1" + durableReportBind
 	rejectionProof := map[string]any{"team_run": team, "session": rejector.Token, "binding_id": rejectionBinding,
 		"readiness_revision": rig.launchRevision(t, rejection)}
 	type release struct {
@@ -1487,7 +1487,7 @@ func TestTaskLaunchRetirementRecordsCheckoutMismatch(t *testing.T) {
 		binding := uuid.NewString()
 		body := report.Binding{BindingID: binding, TeamRun: team, Session: session, Repository: "acme/widgets",
 			Revision: taskWorkflowHead, ReadinessRevision: rig.launchRevision(t, attempt)}
-		wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, path, rig.daemon, body), http.StatusOK)
+		wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, path+durableReportBind, rig.daemon, body), http.StatusOK)
 		return attempt, path, binding
 	}
 	retire := func(path, binding string) *httptest.ResponseRecorder {
@@ -1564,7 +1564,7 @@ func TestBuiltInJoinerAcceptsItsBoundImplementationReport(t *testing.T) {
 	binding := report.Binding{BindingID: uuid.NewString(), TeamRun: team, Session: worker.Token,
 		Repository: "acme/widgets", Revision: taskWorkflowHead, ReadinessRevision: rig.launchRevision(t, attempt)}
 	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the joiner's exact checkout", rig.call(t, http.MethodPut,
-		"/runs/"+attempt+"/launches/1", rig.daemon, binding), http.StatusOK))
+		"/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, binding), http.StatusOK))
 	if got := confirmed.Placement; got == nil || got.Workspace != "worktree" || got.Repository != "acme/widgets" || got.Revision != taskWorkflowHead {
 		t.Fatalf("joiner checkout = %+v, want acme/widgets at %s in its worktree", got, taskWorkflowHead)
 	}

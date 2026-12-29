@@ -3,7 +3,6 @@
 ["TestABootReadyQueuesTheRolePublicationBeforeTheMachineTakesIt"]	300
 ["TestABrokenParentChainIsTheTreeRootArchitects"]	300
 ["TestACallerAboveTheDaemonsOwnContractIsLogged"]	300
-["TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole"]	300
 ["TestACallerBelowTheCachesSourceContractGetsNoCachesSource"]	300
 ["TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis"]	300
 ["TestACallerBelowTheGoneEntryIsServedNoGoneGiveUp"]	300
@@ -21,8 +20,6 @@
 ["TestACheckReportWhoseLookMovedDuringItsReadIsRefusedWhenItApplies"]	300
 ["TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants"]	300
 ["TestAClaimStaysHeldWhileAnyRouteDecidesIt"]	300
-["TestAClaimThatHoldsNoProcessIsInNoPodsReckoning"]	300
-["TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning"]	300
 ["TestAClaimWhoseAgentHasNotSteppedCarriesNoRecord"]	300
 ["TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract"]	300
 ["TestAClaimWithACauseAndNoSentenceCarriesNoRecord"]	300
@@ -73,7 +70,6 @@
 ["TestAFactRouteWhoseApplyFailsLogsItsCause"]	300
 ["TestAFailedClaimWithNoMachineIsRefusedItsOwedRead"]	300
 ["TestAFailedStoreReadAnswersEachSecretlessRoute500Once"]	300
-["TestAFreshSessionAnswersAPodBelow104ByItsLowestContract"]	300
 ["TestAFreshSessionIsRefusedForAClaimInATurn"]	300
 ["TestAFreshSessionIsRefusedForAClaimWhoseLaunchIsInFlight"]	300
 ["TestAFreshSessionLeavesAStoppedWorkersWaitingIssueAbleToGetASlot"]	300
@@ -87,13 +83,10 @@
 ["TestAFreshSessionRefusesTheControllersOwnClaim"]	300
 ["TestAFreshSessionStartsEveryClaimThatIsNotInATurn"]	300
 ["TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused"]	300
-["TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefore"]	300
 ["TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInItsAnswer"]	300
 ["TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait"]	300
 ["TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn"]	300
 ["TestAHandlerAheadLeavesTheServersHandlersEveryHook"]	300
-["TestAHeadlessCallerGetsItsRecordShapedAsItsWholeState"]	300
-["TestAHeadlessCallerIsPlacedByItsPodsIssue"]	300
 ["TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry"]	300
 ["TestALastDeathCarriesItsTime"]	300
 ["TestALastStartFailureCarriesItsTimeUntilReady"]	300
@@ -107,8 +100,6 @@
 ["TestAMegabyteStartRefusalWithNULIsStoredBoundedTo2048Runes"]	300
 ["TestAMergerWhoseUnreadMergeTaskWasDroppedBeforeItCompletedIsRefusedForHoldingNoTask"]	300
 ["TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer"]	300
-["TestAMergersRetryAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsAlreadyRecorded"]	300
-["TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns"]	300
 ["TestANamedCheckReportRefusesPhaseOnlyFields"]	300
 ["TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass"]	300
 ["TestANarrowedBodySaysSo"]	300
@@ -120,7 +111,6 @@
 ["TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep"]	300
 ["TestAPlanOfAnEarlierOwnerIsNotTaken"]	300
 ["TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused"]	300
-["TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests"]	300
 ["TestARatingIsOneToFiveWithAReason"]	300
 ["TestARatingOnAProductionChecksReportIsTakenAndDropped"]	300
 ["TestARatingReasonWithANULIsRefusedAsInput"]	300
@@ -166,8 +156,6 @@
 ["TestASecondControllerSecretRevokesTheFirst"]	300
 ["TestASecondRegistrationAtOneVersionCarriesWhatItsOwnReadFound"]	300
 ["TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute"]	300
-["TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged"]	300
-["TestASetStatusWithNoSequenceWritesNothing"]	300
 ["TestAStaleRegistrationsRefusalIsFlushedWholeBeforeItsStop"]	300
 ["TestAStampNumbersTheEntriesInItsOrder"]	300
 ["TestAStampOfAnotherSetOfEntriesIsRefused"]	300
@@ -190,7 +178,6 @@
 ["TestAVersionWithElementsAnswersItsOneTask"]	300
 ["TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes"]	300
 ["TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed"]	300
-["TestAWaitNewsFactIDReadsBackToOneClaimAndOneID"]	300
 ["TestAWaitOneMinuteInsideTheMaximumIsRecorded"]	300
 ["TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText"]	300
 ["TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken"]	300
@@ -224,7 +211,6 @@
 ["TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask"]	300
 ["TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent"]	300
 ["TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing"]	300
-["TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore"]	300
 ["TestAnUnknownTokenIsRefusedWithOrWithoutAController"]	300
 ["TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus"]	300
 ["TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim"]	300
@@ -236,7 +222,6 @@
 ["TestArchitectFactRoutesRejectMissingGrantID"]	300
 ["TestArchitectRoutesRefuseWrongRoleAndForeignTree"]	300
 ["TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState"]	300
-["TestAttestationCompletionSharesReworkAtTheJoinedHead"]	300
 ["TestAttestationFormAndReplayAreDecidedBeforeGitHub"]	300
 ["TestAwaitingChildrenNarrowsToAdmittedAndChildrenFirstBelowItsContract"]	300
 ["TestBasisGateOpenings"]	300
@@ -328,8 +313,6 @@
 ["TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen"]	300
 ["TestHandoffCompleteRequestRatedGolden"]	300
 ["TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact"]	300
-["TestHandoffCompleteWithReadyNotABooleanIsRefused"]	300
-["TestHandoffCompleteWithReadyTrueIsRefused"]	300
 ["TestHashGateRegistrationsTakeDispatchVerdict"]	300
 ["TestHealthGolden"]	300
 ["TestHealthNamesTheDaemonsProject"]	300
@@ -422,8 +405,6 @@
 ["TestRegisterRefusesAnotherSessionOnAClaimThatRecordedOne"]	300
 ["TestRegisterRefusesTheBootTokenOfALaunchTheClaimHasReplaced"]	300
 ["TestRegisterResponseGolden"]	300
-["TestReleaseChildrenDisclosesAnEarlierWriteWhenAHeldChildRefusesTheWave"]	300
-["TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged"]	300
 ["TestReleasedContractsGolden"]	300
 ["TestReplacedSessionLeavesAnotherAgentsSessionUnhanded"]	300
 ["TestReportDefectAnswersEachCase"]	300
@@ -579,10 +560,7 @@
 ["TestTheStateRouteServesTheBackwardMoveCounts"]	300
 ["TestTheStateRouteServesTheObservedViewFromTheSourcesObservedRead"]	300
 ["TestTheStateRouteServesTheWholeStateForAnyOtherView"]	300
-["TestTheStateServedBelowThisContractLeavesTheNextCallersStateWhole"]	300
-["TestTheStateServedToAPodAContractBehindLeavesTheNextCallersStateWhole"]	300
 ["TestTheStateServedToAPodBeforeTheRepositoriesContractLeavesTheNextCallersStateWhole"]	300
-["TestTheStateServedToAPodBeforeTheStallRecordContractLeavesTheNextCallersStateWhole"]	300
 ["TestTheStateServesTheDaemonsDispatchCredential"]	300
 ["TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied"]	300
 ["TestTheStateShowsEveryIssueTheExperimentsItRunsUnder"]	300
@@ -604,7 +582,6 @@
 ["TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait"]	300
 ["TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer"]	300
 ["TestWaitingLinePartAndKeyAreServedOnTheWire"]	300
-["TestWaitingOnIssueKindIsServedFromItsContract"]	300
 ["TestWhyStateIsServedOnTheIssueThatCarriesOne"]	300
 ["TestWithdrawDefectAnswersEachCase"]	300
 ["TestWithoutStartWaitTokensServesEachRoleOnce"]	300

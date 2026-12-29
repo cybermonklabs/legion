@@ -18,6 +18,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
+	useQualifiedNeedWriterSchema(t, 26)
+	rig := newTaskWorkflowRig(t)
+	source := newDependencyPlanIssue(t, rig.routeTour, "source")
+	reference := "dispatch://" + source.issue.Key
+	importID, planID := uuid.NewString(), uuid.NewString()
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{
+			"id": planID, "source": "default", "generation": 2,
+			"tasks": []map[string]any{{
+				"id": "work", "role": "implementer", "needs": []string{reference},
+				"qualified_needs": []map[string]any{{"reference": reference, "issue": source.issue.Key}},
+			}},
+		},
+		"attempts": []map[string]any{},
+	}
+	before := rig.snapshot(t)
+	refused := rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body)
+	assertPlanDependencyRefusal(t, refused, "the deployment has not confirmed")
+	if after := rig.snapshot(t); after.Revision != before.Revision || len(after.Attempts) != len(before.Attempts) {
+		t.Fatalf("refusing the imported edge changed the source workflow: before %+v, after %+v", before, after)
+	}
+	var saved bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select exists (select from workflow_nodes where kind = 'plan' and id = $1)
+		    or exists (select from workflow_task_imports where issue_key = $2)
+	`, planID, rig.issue.Key).Scan(&saved); err != nil || saved {
+		t.Fatalf("refused import left a plan or receipt: %t, %v", saved, err)
+	}
+	activateQualifiedNeedFixture(t, rig.database)
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 1)
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 0)
+}
+
 func TestTaskCutoverStartsFromBaseAfterACarriedTaskWithoutACommit(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	importID, planID := uuid.NewString(), uuid.NewString()

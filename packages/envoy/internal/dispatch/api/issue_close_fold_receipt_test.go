@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // newestCloseSeq is the sequence of the issue's newest issue.closed event.
@@ -50,11 +52,25 @@ func TestTheCloseReadNamesNoRequestForAFoldAndTheRequestOfAReasonedCancellation(
 	}
 
 	cancelled := rig.issue(t, nil, parent, "todo")
+	path := "/api/v2/issues/" + cancelled + "/close"
 	requestID := uuid.NewString()
-	wantClosed(t, managing.send(t, http.MethodPost, "/api/v2/issues/"+cancelled+"/close", map[string]any{
-		"request_id": requestID, "expected_revision": issueLastSeq(t, rig.database, cancelled),
-		"reason": "The child will not deliver its work.",
-	}), closeOutcomeClosed)
+	body := map[string]any{"request_id": requestID, "expected_revision": issueLastSeq(t, rig.database, cancelled)}
+	wantCloseError(t, managing.send(t, http.MethodPost, path, body), apicode.CloseCallerForbidden)
+	const reason = "The child will not deliver its work."
+	body["reason"] = reason
+	stranger := rig.provenSession(t, "ses-not-the-parents-architect")
+	wantCloseError(t, stranger.send(t, http.MethodPost, path, body), apicode.CloseCallerForbidden)
+	wantCloseError(t, rig.asPerson(t, http.MethodPost, path, body), apicode.CloseCallerForbidden)
+	daemon := rig.credential(t, legionDaemonToken)
+	wantCloseError(t, daemon.send(t, http.MethodPost, path, body), apicode.CloseCallerForbidden)
+	body["request_id"] = "not-a-uuid"
+	wantCloseError(t, managing.send(t, http.MethodPost, path, body), apicode.CloseInput)
+	body["request_id"] = requestID
+	first := managing.send(t, http.MethodPost, path, body)
+	if record := wantClosed(t, first, closeOutcomeClosed); record.Actor != (issueCloseActor{Kind: "session", ID: childStatusArchitect}) ||
+		record.RequestID != requestID || record.Reason != reason {
+		t.Fatalf("the cancellation answered %+v, want its architect, request %s and reason %q", record, requestID, reason)
+	}
 	cancellation := readClose(t, cancelled)
 	if cancellation["disposition"] != "cancelled" || cancellation["close_sequence"] != newestCloseSeq(t, rig, cancelled) {
 		t.Fatalf("the reasoned cancellation's close read is %+v, want a cancellation at its close event", cancellation)
@@ -62,6 +78,13 @@ func TestTheCloseReadNamesNoRequestForAFoldAndTheRequestOfAReasonedCancellation(
 	if _, target := cancellation["folded_into"]; target || cancellation["close_request_id"] != requestID {
 		t.Fatalf("the reasoned cancellation's close read is %+v, want close_request_id %s and no folded_into", cancellation, requestID)
 	}
+
+	rig.publishRoles(t, parent, architectOf("ses-replacement-architect"))
+	if again := managing.send(t, http.MethodPost, path, body); again.Code != http.StatusOK || !sameCloseRecord(again, first) {
+		t.Fatalf("the original architect's replay answered %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
+	}
+	body["request_id"] = uuid.NewString()
+	wantCloseError(t, managing.send(t, http.MethodPost, path, body), apicode.CloseCallerForbidden)
 }
 
 // close_request_id names the request of every close that has one: a verified close names its

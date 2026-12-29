@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// S6 replaced the retro's bound with the end of its agent's claim. The custody side deleted the rest of
-// this file; its shared retro helpers live in kept_helpers_test.go, and startRetroFixtureRun walks the
-// member to Implementing.
 func TestARetroAfterACloseThatNobodyReportsEndsWhenItsAgentsClaimFails(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -57,4 +54,23 @@ func TestARetroAfterACloseThatNobodyReportsEndsWhenItsAgentsClaimFails(t *testin
 	if _, ends, rated := retroStepsSince(t, r.pool, "LEGION-209", late); len(ends) != 0 || len(rated) != 0 {
 		t.Fatalf("a refused report after the agent's failure wrote ends %+v and ratings %+v, want nothing", ends, rated)
 	}
+}
+
+func TestARetroAfterACloseIsNotRunByTheWorkerOfARoleThatLeftTheImplementersPlace(t *testing.T) {
+	t.Parallel()
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+	seedTasks(t, r.pool, "LEGION-209", 3, planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskWaiting})
+	left := seedRunAt(t, r.pool, "LEGION-209", 3, stepPlace(2).StepPlace("a"), claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester)),
+		record.RunEntry{Entry: 1}, stepClock, false)
+	if left.Role != claim.RoleTester {
+		t.Fatalf("the run at place 2 under version 1 is %+v, want the tester's", left)
+	}
+	seedStepsPlan(t, r.pool, "LEGION-209", 3, "planner", "implementer", "tester")
+	firstStep(t, r.pool, r.engine, "LEGION-209")
+	issueStandsIn(t, r.pool, "LEGION-209", phase.Planning)
+	mark := lastOutboxID(t, r.pool)
+	r.person(t, "LEGION-209", "done")
+	assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
 }

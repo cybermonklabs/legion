@@ -368,6 +368,7 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 	}{
 		{"a blank defect", " \n\t ", defectHead, "", "DEFECT_TEXT_REQUIRED"},
 		{"a defect of more blocks than Dispatch holds a body to", strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), defectHead, "", "DEFECT_TEXT_TOO_LONG"},
+		{"a defect whose canonical JSON exceeds one MiB", strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 7), defectHead, "", "DEFECT_TEXT_TOO_LONG"},
 		{"a defect holding a decision block", "The retry never stops.\n\n" + theDecisionBlock + "\n", defectHead, "", "DEFECT_TEXT_DECISION_BLOCK"},
 		{"no head", defectText, "", "", "DEFECT_HEAD_REQUIRED"},
 		{"a short head", defectText, "4d2f6a0", "", "DEFECT_HEAD_REQUIRED"},
@@ -523,6 +524,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		name, reason, code string
 	}{
 		{"a reason of more blocks than Dispatch holds a body to", strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), "DEFECT_REASON_TOO_LONG"},
+		{"a reason whose canonical JSON exceeds one MiB", strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 7), "DEFECT_REASON_TOO_LONG"},
 		{"a reason holding a decision block", "Fixed by the retro.\n\n" + theDecisionBlock + "\n", "DEFECT_REASON_DECISION_BLOCK"},
 	} {
 		t.Run(tc.name+" is refused "+tc.code, func(t *testing.T) {
@@ -608,20 +610,54 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	})
 }
 
-func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
-	t.Helper()
-	var document string
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		held, err := record.NewStore().Issue(ctx, tx, issue)
-		if err != nil || held == nil {
-			return fmt.Errorf("read %s: %v", issue, err)
-		}
-		document, err = record.CloseWaitDocument(*held)
-		return err
-	}); err != nil {
-		t.Fatalf("render close-wait.md of %s: %v", issue, err)
+func TestWithdrawnDefectReasonsSurviveLaterReports(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		at       phase.Phase
+		set      func(*record.Issue)
+		reporter claim.Role
+	}{
+		{at: phase.Retro, reporter: claim.RoleImplementer},
+		{at: phase.Verifying, set: func(issue *record.Issue) {
+			issue.Phase, issue.Status, issue.MergerCompletionOwed = phase.Verifying, "testing", true
+		}, reporter: claim.RoleMerger},
+	} {
+		t.Run(string(tc.at), func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := statusHarness(t)
+			if tc.set == nil {
+				acceptPhase(t, h, statusRoot, tc.at)
+			} else {
+				setIssue(t, h, statusRoot, tc.set)
+			}
+			reportedAt := time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)
+			var ids []int64
+			for _, text := range []string{"the retry never stops", "the log names no issue", "the cache never expires"} {
+				ids = append(ids, seedDefect(t, h, record.Defect{Issue: statusRoot, Generation: 1, Kind: record.DefectKindDefect, Text: text,
+					Role: tc.reporter, Head: defectHead, ReportedAt: reportedAt}))
+			}
+			reasons := []string{"same as the cache defect", "fixed by the retro\r## Closed"}
+			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+			for i, reason := range reasons {
+				answeredDefect(t, withdrawDefectAs(h, architect.grant(t), statusRoot, strconv.FormatInt(ids[i], 10), reason))
+			}
+			reporter := newLiveClaim(t, h, statusRoot, tc.reporter)
+			answeredDefect(t, reportDefectAs(h, reporter.grant(t), statusRoot, defectText, defectHead, ""))
+
+			rows := defectRows(t, h, statusRoot)
+			if len(rows) != 4 {
+				t.Fatalf("defects after the new report = %+v, want two withdrawals and two open defects", rows)
+			}
+			for i, reason := range reasons {
+				if row := rows[i]; row.id != ids[i] || !row.withdrawn || row.reason != reason {
+					t.Errorf("defect = %+v, want defect %d withdrawn with reason %q", row, ids[i], reason)
+				}
+			}
+			if rows[2].id != ids[2] || rows[2].withdrawn || rows[3].withdrawn || rows[3].text != defectText {
+				t.Errorf("open defects = %+v, want defect %d and the new report", rows[2:], ids[2])
+			}
+		})
 	}
-	return document
 }
 
 func TestTheDefectCallsAnswerTheirGoldens(t *testing.T) {

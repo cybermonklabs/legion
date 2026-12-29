@@ -119,10 +119,9 @@ func newIssueFoldCLI(t *testing.T) *issueFoldCLI {
 	origin := "http://" + fixture.server.Listener.Addr().String()
 	rig := childStatusRigOn(t, testServerOptions{servedOrigins: []string{origin}})
 	fixture.rig = rig
-	parent := rig.issue(t, []string{"legion"}, "", "testing")
+	parent := newFoldParentAtTesting(t, rig, childStatusArchitect)
 	fixture.child = rig.issue(t, nil, parent, "testing")
 	fixture.target = rig.issue(t, nil, "", "in_progress")
-	rig.publishRoles(t, parent, architectOf(childStatusArchitect))
 	fixture.close = closeRig{routeTour: &routeTour{database: rig.database, served: rig.served}, issue: fixture.child}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

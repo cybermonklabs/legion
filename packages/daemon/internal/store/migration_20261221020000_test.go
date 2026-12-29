@@ -12,7 +12,7 @@ import (
 )
 
 const retroEndCausesVersion = 20261221020000
-const lastVersionWithRetroBounds = 20261228080302 - 1
+const lastVersionWithRetroBounds = 20261228153526 - 1
 
 const insertEndedRetro = `insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by)
 	values ($1, 1, $1, now(), now(), now(), now(), 'legion-legion-legion-208-implementer', now(), 'stopped', $2)`

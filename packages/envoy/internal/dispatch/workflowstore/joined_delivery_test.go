@@ -74,6 +74,27 @@ func TestJoinedDeliveryReadsItsPullRequestByIdentityAfterARename(t *testing.T) {
 	}
 }
 
+func TestQualifiedCodeUsesTheSameRenamedDeliveryAsVerifiedClose(t *testing.T) {
+	const head = "2222222222222222222222222222222222222222"
+	const merge = "3333333333333333333333333333333333333333"
+	const repository = "example-org/new-name"
+	w, pull := joinedDeliveryWorkflow("example-org/old-name", repository, head, head)
+	top := w.Attempt("top-run")
+	w.setSlotResultAttempt(w.Slot(top.TaskKey), top.ID)
+	w.pullState[taskPullID{pull.Repository, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
+		carriedReceipts: []string{"base-receipt"}}
+	w.holdJoinedDeliveries()
+	if !top.Delivered || w.DeliveryPull(top) != pull {
+		t.Fatal("the retained joined result must have an exact protected delivery under the new repository name")
+	}
+	reader := newDependencyResultsReader(nil)
+	reader.workflows[w.Issue] = w
+	got, err := reader.taskResult(t.Context(), w.Issue, top.TaskKey, true)
+	if err != nil || got == nil || got.Repository != repository || got.Revision != merge || got.Attempt != top.ID {
+		t.Fatalf("qualified code input = %+v, %v; want %s at %s from %s", got, err, repository, merge, top.ID)
+	}
+}
+
 func TestInclusionOnlyJoinedDeliveryAsksForItsInputsPostMergeProof(t *testing.T) {
 	const repo = "example-org/source"
 	const head = "2222222222222222222222222222222222222222"

@@ -87,8 +87,8 @@ func (l *rigDaemonLive) awaitMomentRole() {
 	}
 	envoy := notify.New(l.req.EnvoyURL, strings.TrimSpace(string(token)))
 	testwait.WithinPolling(l.t, stepRecordsWait, 200*time.Millisecond, "Envoy to list the real pane as the live holder of "+string(l.moment), func() bool {
-		holder, state, err := envoy.RoleHolder(l.t.Context(), string(l.moment))
-		return err == nil && holder == l.session && state == notify.StateLive
+		holder, err := envoy.RoleHolder(l.t.Context(), string(l.moment))
+		return err == nil && holder.Session == l.session && holder.State == notify.StateLive
 	})
 }
 

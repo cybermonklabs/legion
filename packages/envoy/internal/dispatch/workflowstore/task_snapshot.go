@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"slices"
@@ -131,6 +132,8 @@ type taskPullState struct {
 	joinedMerge, pendingJoiner                      string
 	repositoryID, pullRequestID                     int64
 	stateAt                                         *time.Time
+	unownedJoin                                     bool
+	currentConflict                                 bool
 	// latest marks the latest observation under its lowercased name, the one Pull returns.
 	latest bool
 }
@@ -148,11 +151,13 @@ type TaskWorkflow struct {
 	pullState             map[taskPullID]taskPullState
 	positionalSteps       []StepRead
 	otherPullObservations []TaskPull
+	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
 	blockedBy             []string
 	verificationArtifact  string
 	verificationVersion   int
 	cancelledClose        bool
+	nextChangeHeld        bool
 	mergeInclusions       map[MergeInclusion]bool
 }
 
@@ -173,6 +178,27 @@ func (w *TaskWorkflow) DeliveryMerge(pull *TaskPull) string {
 		return pull.Merge
 	}
 	return w.pullFacts(pull).joinedMerge
+}
+
+// TaskCloseMerge returns the selected task's delivering merge for verified close.
+// An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
+func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
+	attempt := w.TaskResultAttempt(slot)
+	pull := w.DeliveryPull(attempt)
+	if pull == nil {
+		if attempt != nil && attempt.Delivered && len(w.checkedPullDeliveryBasis(attempt)) != 0 {
+			return w.ReportedPull(attempt).Merge
+		}
+		return ""
+	}
+	if pull.Protected || w.pullFacts(pull).unownedJoin {
+		if attempt.Delivered {
+			return w.DeliveryMerge(pull)
+		}
+	} else if slot.DeliveryReady != nil && *slot.DeliveryReady {
+		return w.DeliveryMerge(pull)
+	}
+	return ""
 }
 
 // PendingJoiner names the open pull request this one merged through, while that one has no
@@ -201,21 +227,29 @@ func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*Task
 }
 
 func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answers map[MergeInclusion]bool) (*TaskWorkflow, error) {
-	if len(answers) == 0 {
-		return ReadTaskWorkflow(ctx, tx, issue)
-	}
-	return readTaskWorkflow(ctx, tx, issue, func(w *TaskWorkflow) error {
-		for i := range w.Tasks {
-			slot := &w.Tasks[i]
-			inclusion, _, _ := w.ReportMergeInclusion(w.TaskResultAttempt(slot))
-			if included, ok := answers[inclusion]; ok && !slot.Cancelled && inclusion.CanCompare() {
-				if err := inclusion.record(ctx, tx, included); err != nil {
-					return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
+	var recordInclusions func(*TaskWorkflow) error
+	if len(answers) != 0 {
+		recordInclusions = func(w *TaskWorkflow) error {
+			for i := range w.Tasks {
+				slot := &w.Tasks[i]
+				inclusion, _, _ := w.ReportMergeInclusion(w.TaskResultAttempt(slot))
+				if included, ok := answers[inclusion]; ok && !slot.Cancelled && inclusion.CanCompare() {
+					if err := inclusion.record(ctx, tx, included); err != nil {
+						return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
+					}
 				}
 			}
+			return nil
 		}
-		return nil
-	})
+	}
+	w, err := readTaskWorkflow(ctx, tx, issue, recordInclusions)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.readOpenPullsForClose(ctx, tx); err != nil {
+		return nil, err
+	}
+	return w, nil
 }
 
 func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, recordInclusions func(*TaskWorkflow) error) (*TaskWorkflow, error) {
@@ -1163,7 +1197,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 }
 
 // ReviewInputPull finds the current pull named by the review's attested producer results.
-// An explicit pull number can also match a producer dependency's launch-bound result.
+// A pull number can narrow the selection to an attested producer's launch-bound result.
 func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Placement) *TaskPull {
 	hint := placement.PullRequest
 	if placement.Repository == "" || placement.Revision == "" && hint == 0 {
@@ -1171,7 +1205,7 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 	}
 	var target *TaskPull
 	for _, edge := range review.Inputs {
-		if !edge.Attests && hint == 0 {
+		if !edge.Attests {
 			continue
 		}
 		source := w.Attempt(edge.Attempt)
@@ -1221,6 +1255,55 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 		target = pull
 	}
 	return target
+}
+
+type ReviewPullIdentity struct {
+	Observed ReportPullIdentity
+	CanPost  bool
+}
+
+// ReviewLaunchPullIdentity binds a comparison to the known current observation.
+// Posting also requires the original assignment's immutable identity.
+func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Queryer, review *TaskAttempt,
+	placement *report.Placement, opening *report.ResultPullRequest) (*ReviewPullIdentity, error) {
+	if placement.PullRequest <= 0 || !commitid.Valid(placement.Revision) || commitid.Zero(placement.Revision) {
+		return nil, nil
+	}
+	pull := w.Pull(placement.Repository, placement.PullRequest)
+	if pull == nil || pull.Head != placement.Revision || !strings.EqualFold(pull.HeadRepository, placement.Repository) ||
+		pull.State != "open" && pull.State != "merged" {
+		return nil, nil
+	}
+	facts := w.pullFacts(pull)
+	if !facts.latest {
+		return nil, nil
+	}
+	current := ReportPullIdentity{RepositoryID: facts.repositoryID, PullID: facts.pullRequestID}
+	var original ReportPullIdentity
+	switch {
+	case opening != nil:
+		original = ReportPullIdentity{RepositoryID: opening.RepositoryID, PullID: opening.PullID}
+	case review.Definition.PullRequest > 0:
+		err := q.QueryRow(ctx, `select coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)
+			from workflow_task_pull_requests where repo = $1 and number = $2 and issue_key = $3 and task_key = $4`,
+			placement.Repository, placement.PullRequest, w.Issue, review.TaskKey).Scan(&original.RepositoryID, &original.PullID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if review.PreparedPlacement == nil {
+				return nil, nil
+			}
+		} else if err != nil {
+			return nil, err
+		}
+	default:
+		if !current.Known() || w.ReviewInputPull(review, placement) != pull {
+			return nil, nil
+		}
+		original = current
+	}
+	if original != (ReportPullIdentity{}) && (!original.Known() || original != current) {
+		return nil, nil
+	}
+	return &ReviewPullIdentity{Observed: current, CanPost: original.Known()}, nil
 }
 
 // TestingDecision judges a tester's launch from the checks published at its tested head.
@@ -1286,22 +1369,13 @@ func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool
 }
 
 func (w *TaskWorkflow) PullRequestsForClose() []TaskPull {
-	type providerIdentity struct {
-		repositoryID  int64
-		pullRequestID int64
-	}
-	merged := make(map[providerIdentity]bool)
-	var pulls []TaskPull
+	pulls := slices.Clone(w.closeOpenPulls)
 	for pull := range w.pullObservations() {
-		pulls = append(pulls, *pull)
-		if facts := w.pullFacts(pull); pull.State == "merged" && facts.repositoryID > 0 && facts.pullRequestID > 0 {
-			merged[providerIdentity{facts.repositoryID, facts.pullRequestID}] = true
+		if pull.State != "open" {
+			pulls = append(pulls, *pull)
 		}
 	}
-	return slices.DeleteFunc(pulls, func(pull TaskPull) bool {
-		facts := w.pullFacts(&pull)
-		return pull.State == "open" && merged[providerIdentity{facts.repositoryID, facts.pullRequestID}]
-	})
+	return pulls
 }
 
 // pullObservations yields each current pull occurrence (PullRequests), then the issue's other
@@ -1352,6 +1426,7 @@ func (w *TaskWorkflow) addPull(pull TaskPull, facts taskPullState) {
 	if w.pullState == nil {
 		w.pullState = make(map[taskPullID]taskPullState)
 	}
+	pull.RepositoryID, pull.PullID = facts.repositoryID, facts.pullRequestID
 	w.pullState[taskPullID{pull.Repository, pull.Number}] = facts
 	w.PullRequests = append(w.PullRequests, pull)
 }
@@ -1843,7 +1918,7 @@ func (w *TaskWorkflow) derive() {
 			}
 		}
 	}
-	unfinished := w.currentChangeUnfinished()
+	w.nextChangeHeld = w.currentChangeUnfinished()
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if w.deriveGeneratedTaskSlot(slot) {
@@ -1865,7 +1940,7 @@ func (w *TaskWorkflow) derive() {
 				slot.Role = task.Role
 			}
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task) &&
-				(w.FixesDefect(slot) == "" || !unfinished)
+				(w.FixesDefect(slot) == "" || !w.nextChangeHeld)
 		}
 	}
 }
@@ -1879,11 +1954,11 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 // currentChangeUnfinished reports whether a task of the current change is unfinished (R22: the next
 // change does not start while any current task is unfinished, including a waiting task). The next
 // change is the tasks that fix a defect recorded after delivery; every other selected task is current.
-// A current task is finished once it is cancelled or closed, its pass stands, or its work is delivered.
+// Closing a held task starts its release. The task still holds the next change until it has a result.
 func (w *TaskWorkflow) currentChangeUnfinished() bool {
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
-		if slot.Cancelled || slot.ClosedAt != nil || w.FixesDefect(slot) != "" {
+		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || w.FixesDefect(slot) != "" {
 			continue
 		}
 		if _, generated := generatedTaskOf(slot.Key); generated {

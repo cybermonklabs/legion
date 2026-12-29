@@ -82,23 +82,30 @@ func (f *composedOutside) closeRequest(label string, team composedTeam, state co
 
 func (f *composedOutside) refuseOpenChild(team composedTeam, child string) {
 	f.t.Helper()
-	state := f.readClose("open-child-close-basis", team.issue)
-	var named bool
-	for _, blocker := range state.Blockers {
-		if blocker.Rule == "CLOSE_CHILD_OPEN" && blocker.Count == 1 && len(blocker.Keys) == 1 && blocker.Keys[0] == child {
-			named = true
+	for try := range 8 {
+		state := f.readClose("open-child-close-basis", team.issue)
+		named := slices.ContainsFunc(state.Blockers, func(blocker composedCloseBlocker) bool {
+			return blocker.Rule == "CLOSE_CHILD_OPEN" && blocker.Count == 1 && slices.Equal(blocker.Keys, []string{child})
+		})
+		if state.State != "open" || !named {
+			f.t.Fatalf("close basis omitted the original open child %s of %s: %+v", child, team.issue, state)
 		}
+		refusal := f.closeRequest("aggregate-close-refused-"+strconv.Itoa(try+1), team, state, uuid.NewString(), http.StatusConflict)
+		if refusal.Outcome != "refused" || refusal.Code == nil {
+			f.t.Fatalf("the aggregate close did not retain its refusal: %+v", refusal)
+		}
+		if *refusal.Code == "CLOSE_REVISION_STALE" && *refusal.Revision > *state.Revision {
+			continue
+		}
+		if *refusal.Code != "CLOSE_CHILD_OPEN" {
+			f.t.Fatalf("the aggregate close refused with %s, want CLOSE_CHILD_OPEN", *refusal.Code)
+		}
+		if after := f.readClose("aggregate-still-open", team.issue); after.State != "open" || after.Disposition != nil {
+			f.t.Fatalf("refusing the aggregate close changed its disposition: %+v", after)
+		}
+		return
 	}
-	if state.State != "open" || !named {
-		f.t.Fatalf("close basis omitted the original open child %s of %s: %+v", child, team.issue, state)
-	}
-	refusal := f.closeRequest("aggregate-close-refused", team, state, uuid.NewString(), http.StatusConflict)
-	if refusal.Outcome != "refused" || refusal.Code == nil || *refusal.Code != "CLOSE_CHILD_OPEN" {
-		f.t.Fatalf("the aggregate close refused for a reason other than its open child: %+v", refusal)
-	}
-	if after := f.readClose("aggregate-still-open", team.issue); after.State != "open" || after.Disposition != nil {
-		f.t.Fatalf("refusing the aggregate close changed its disposition: %+v", after)
-	}
+	f.t.Fatal("the aggregate revision kept changing before the open-child refusal could be checked")
 }
 
 func (f *composedOutside) verifyClose(team composedTeam) string {
@@ -279,6 +286,13 @@ func (f *composedOutside) openDeliveryPull(listener *statesListener, issue, bran
 
 func (f *composedOutside) deliveryObservation(listener *statesListener, action string, pull composedPull, object map[string]any) {
 	f.t.Helper()
+	base, _ := object["base"].(map[string]any)
+	revision, _ := base["sha"].(string)
+	commits, err := f.gitHome.PullCommits(revision, pull.head)
+	if err != nil || len(commits) == 0 {
+		f.t.Fatalf("read the original pull's commits at %s..%s: %v, %v", revision, pull.head, commits, err)
+	}
+	f.pullObservations.Store(pull.path()+"/commits", commits)
 	f.pullObservations.Store(pull.path(), maps.Clone(object))
 	listener.post("pull_request", map[string]any{
 		"action": action, "number": pull.number, "pull_request": object,

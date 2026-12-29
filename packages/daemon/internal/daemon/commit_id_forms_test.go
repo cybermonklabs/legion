@@ -97,7 +97,7 @@ func TestCommitIDFormsTaskLaunchBriefNamesTheWholeRevisionAndBase(t *testing.T) 
 			got := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
 				dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: "reviewer"}},
 				store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-209", Task: "review", Attempt: "a1", Launch: 1}},
-				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: 17}, ReviewBase: base})
+				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: 17}, ReviewBase: base}, false)
 			for _, want := range []string{
 				"\n\nUse acme/widgets at revision " + head + ".\n\n",
 				"\n\nUse " + base + " as the base commit for this review.\n\n",
@@ -105,6 +105,49 @@ func TestCommitIDFormsTaskLaunchBriefNamesTheWholeRevisionAndBase(t *testing.T) 
 				if !strings.Contains(got, want) {
 					t.Errorf("the launch brief omits %q:\n%s", want, got)
 				}
+			}
+		})
+	}
+}
+
+func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T) {
+	t.Parallel()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name, role, roleType, block, revision string
+		pull                                  int
+		repositoryID, pullID                  int64
+		comment                               bool
+		want, forbidden                       string
+	}{
+		{name: "default approval", role: "reviewer", pull: 17, revision: head, repositoryID: 100, pullID: 200, want: "`APPROVE`", forbidden: "`COMMENT`"},
+		{name: "custom review comment", role: "critic", roleType: "review", pull: 17, revision: head, repositoryID: 100, pullID: 200, comment: true, want: "`COMMENT`", forbidden: "`APPROVE`"},
+		{name: "standalone review", role: "reviewer", revision: head},
+		{name: "test with a pull request", role: "tester", pull: 17, revision: head, repositoryID: 100, pullID: 200},
+		{name: "generated production check", role: "reviewer", block: "generated/production/17", pull: 17, revision: head, repositoryID: 100, pullID: 200},
+		{name: "missing head", role: "reviewer", pull: 17, repositoryID: 100, pullID: 200},
+		{name: "missing repository ID", role: "reviewer", pull: 17, revision: head, pullID: 200},
+		{name: "missing pull ID", role: "reviewer", pull: 17, revision: head, repositoryID: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			brief := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
+				dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: tc.role, Type: tc.roleType, BlockID: tc.block}},
+				store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-209", Task: "review", Attempt: "a1", Launch: 1}},
+				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: tc.revision, PullRequest: tc.pull, RepositoryID: tc.repositoryID, PullID: tc.pullID}}, tc.comment)
+			const route = "`gh api repos/acme/widgets/pulls/17/reviews`"
+			if tc.want == "" {
+				if strings.Contains(brief, route) || strings.Contains(brief, "`APPROVE`") || strings.Contains(brief, "`COMMENT`") {
+					t.Fatalf("a task without an assigned GitHub review got a review action: %s", brief)
+				}
+				return
+			}
+			for _, want := range []string{route, tc.want, "`commit_id` to `" + head + "`", "`base.repo.id` is `100`", "pull request `id` is `200`"} {
+				if !strings.Contains(brief, want) {
+					t.Errorf("the review brief omits %q:\n%s", want, brief)
+				}
+			}
+			if strings.Contains(brief, tc.forbidden) || strings.Contains(brief, "`REQUEST_CHANGES`") == tc.comment {
+				t.Fatalf("the review brief admits the wrong GitHub event: %s", brief)
 			}
 		})
 	}

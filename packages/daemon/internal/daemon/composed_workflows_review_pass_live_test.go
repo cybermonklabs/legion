@@ -359,11 +359,16 @@ func (f *composedOutside) reportOwnerAcceptanceAndObserveClose(pull composedPull
 	if state := f.readClose("close-held-before-owner-acceptance", pull.issue); state.State != "open" || state.Disposition != nil {
 		t.Fatalf("Dispatch closed %s before the assigned architect reported acceptance: %+v", pull.issue, state)
 	}
-	body := f.callWith(client, "owner-acceptance-report", http.MethodPut,
-		"/api/v2/issues/"+pull.issue+"/runs/"+launch.Attempt+"/report", report.Submission{
-			Launch: launch.Launch, BindingID: binding,
-			Facts: report.Facts{Summary: "Accept the reviewed correction", Commit: pull.head, Verdict: "pass"},
-		}, http.StatusOK)
+	reportWrite := report.Submission{
+		Launch: launch.Launch, BindingID: binding,
+		Facts: report.Facts{Summary: "Accept the reviewed correction", Commit: pull.head, Verdict: "pass"},
+	}
+	key, err := dispatch.ForwardReportKey(pull.issue, launch.Attempt, reportWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := f.callKeyedWith(client, "owner-acceptance-report", http.MethodPut,
+		"/api/v2/issues/"+pull.issue+"/runs/"+launch.Attempt+"/reports", key, reportWrite, http.StatusOK)
 	var receipt report.Receipt
 	if err := json.Unmarshal(body, &receipt); err != nil || receipt.ID == "" ||
 		!receipt.ForLaunch(pull.issue, launch.Attempt, launch.Launch, session) ||

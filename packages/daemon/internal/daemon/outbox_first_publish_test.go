@@ -576,7 +576,8 @@ func TestAPublishLetsGoOfItsLockedRowWithinItsWriteBound(t *testing.T) {
 			done := make(chan error, 1)
 			began := time.Now()
 			go func() {
-				done <- runner.publish(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head")
+				_, err := runner.publishTo(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head")
+				done <- err
 			}()
 			bound := firstPublishWrite + pg.CommitSettleBound + 5*time.Second
 			select {

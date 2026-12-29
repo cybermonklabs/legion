@@ -38,7 +38,7 @@ func (carriedEverywhere) JoinedTree(context.Context, string, string, []workflows
 func (rig taskWorkflowRig) confirmAuthor(t *testing.T, attempt, team string, worker tourCaller) string {
 	t.Helper()
 	binding := uuid.NewString()
-	wantStatus(t, "confirm launch "+attempt+" as its author", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, map[string]any{
+	wantStatus(t, "confirm launch "+attempt+" as its author", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 		"team_run": team, "session": worker.Token, "agent_key": worker.Token, "binding_id": binding,
 		"readiness_revision": rig.launchRevision(t, attempt),
 	}), http.StatusOK)
@@ -63,6 +63,10 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
 			h := mergewindowtest.NewHarness(t, f.database)
 			const repo, head = mergewindowtest.Repo, taskWorkflowHead
+			f.serveTaskPullIdentity(repo, settlementPull)
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+			h.Open(settlementPull, f.issue.Key, lifecycleNextHead, "joined", "main")
+			verifyFixturePullRepository(t, f.database, repo, settlementPull)
 			base := h.Origin.SHA("main")
 			joined := f.take(t, "join", f.team)
 			joiner := f.worker(t, "session-joiner")
@@ -70,13 +74,19 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 				Summary: "Joined work", Commit: lifecycleNextHead,
 				PullRequest: &report.ResultPullRequest{Repository: repo, Number: settlementPull},
 			})
+			h.Push(settlementPull, head)
+			verifyFixturePullRepository(t, f.database, repo, settlementPull)
 			review := f.take(t, "review", f.team)
 			reviewer := f.worker(t, "session-reviewer")
-			binding := f.confirmAt(t, review, reviewer, head)
+			binding := uuid.NewString()
+			wantStatus(t, "confirm the review at the carried head", f.call(t, http.MethodPut,
+				"/runs/"+review+"/launches/1"+durableReportBind, f.daemon, report.Binding{
+					TeamRun: f.team, Session: reviewer.Token, AgentKey: reviewer.Token, BindingID: binding,
+					Repository: repo, Revision: head, ReadinessRevision: f.launchRevision(t, review),
+				}), http.StatusOK)
 			passed := f.reportReview(t, review, binding, reviewer, "pass")
 			wantStatus(t, "apply the review's pass", f.call(t, http.MethodPut,
 				"/runs/"+review+"/report-applications/"+passed.ID, f.daemon, nil), http.StatusOK)
-			writeTaskCarryHead(t, f, repo, head, "")
 			gate := NewGateReader(f.served.deps, nil)
 			decide := func(when string, receipt string) taskGateResult {
 				t.Helper()

@@ -21,7 +21,7 @@ type Refusal struct {
 
 var (
 	CloseInputInvalid         = Condition{"verified close body names no request_id UUID or expected_revision"}
-	CloseCallerNotPermitted   = Condition{"verified close by a caller that is neither the issue's proven daemon nor a person"}
+	CloseCallerNotPermitted   = Condition{"close request by a caller without the issue's close right for the requested disposition"}
 	CloseRevisionMoved        = Condition{"verified close of an issue whose revision moved since its caller read it"}
 	CloseChildNotDone         = Condition{"verified close of an issue with a child that is not done"}
 	ClosePullRequestStillOpen = Condition{"verified close of an issue with an attributed pull request still open"}
@@ -50,7 +50,7 @@ var (
 	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
 	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
 	RunReportPullUnproved    = Condition{"Dispatch cannot confirm the original repository and pull request IDs yet"}
-	TaskNeedsFleetUnshared   = Condition{"task needs another issue's work while a Dispatch process below block schema 25 serves"}
+	TaskNeedsFleetUnshared   = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
 	WorkflowWaitAbsent       = Condition{"this issue does not hold the wait"}
 	WorkflowWaitCallerWrong  = Condition{"caller is not the issue's current proven architect"}
 	WorkflowWaitChanged      = Condition{"request does not match the recorded wait or its answer"}
@@ -130,12 +130,14 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+// The conditions of an issue's tree.
 var (
 	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 
+// The conditions of a project's pod view.
 var (
 	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
@@ -255,6 +257,8 @@ var (
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
+	NoticeRefusalMalformed = Condition{"notice artifact refusal metadata is malformed"}
+	NoticeRenderingFailed  = Condition{"notice rendered source still holds a delivering party or decision block"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
 	// that carries an anchor or a suggestion, a reply_to or an ask_id naming nothing of the owner,
 	// a turn that is neither human nor agent, a quote or an occurrence of its reply_to_block's words
@@ -355,6 +359,7 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon           = Condition{"role holders from another than the project's daemon"}
+	NoticeCallerNotDaemon            = Condition{"notice caller is not the proven project daemon"}
 	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
 	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
 	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
@@ -1057,6 +1062,12 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+	// RecoveryOfALaterBuild is a repeat of a keyed message write or broadcast whose recovery point
+	// names a post a later build wrote with no message side.
+	RecoveryOfALaterBuild = Condition{"recovery point of a later build"}
+	// PostOfALaterBuild is a session's take or answer of a direct post that a later build wrote as
+	// a comment with no issue and no document, which this build holds as no message.
+	PostOfALaterBuild = Condition{"direct post of a later build"}
 )
 
 // The conditions of who may see a project and who changes that: a project's access record, the

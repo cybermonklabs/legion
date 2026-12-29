@@ -207,9 +207,10 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into workflow_task_pull_requests (repo, number, issue_key, task_key, original_author, original_branch)
-		values ($1, $2, $3, $4, nullif($5::text, ''), $6) on conflict (repo, number) do nothing`,
-		repository, task.PullRequest, issue, task.TaskKey(), current.Author, current.Branch); err != nil {
+		insert into workflow_task_pull_requests
+			(repo, number, issue_key, task_key, original_author, original_branch, original_repository_id, original_pull_request_id)
+		values ($1, $2, $3, $4, nullif($5::text, ''), $6, $7, $8) on conflict (repo, number) do nothing`,
+		repository, task.PullRequest, issue, task.TaskKey(), current.Author, current.Branch, current.RepositoryID, current.PullRequestID); err != nil {
 		return err
 	}
 	if err := tx.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,

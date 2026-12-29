@@ -3,8 +3,8 @@
 # must fail: TestTheReleaseRenderRestoresEveryHeldGrant
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
-@@ -418,7 +418,7 @@
- // writeUsers writes each keyed user of a, at indent: a comment naming it, then one JSON object.
+@@ -438,7 +438,7 @@
+ 
  func (a Authorization) writeUsers(b *strings.Builder, indent string) {
  	for _, u := range a.Users {
 -		if u.NKey == "" {

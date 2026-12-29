@@ -43,12 +43,14 @@ type bootConfig struct {
 	EnvoyURL                      string
 	GitHubAPIBase                 string
 	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource
+	ResultsGitHubRepository       string
 	GitHubLink                    routes.GitHubLink
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
+	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
 	MergeWindowQueueCaps          mergewindow.QueueCaps
 	MergeWindowCIGate             []string
 	MergeBotModes                 mergebot.Modes
@@ -78,6 +80,7 @@ type bootConfig struct {
 	MarkWait                      time.Duration
 	UnrecordedMarkTTL             time.Duration
 	RoomQueryDeadline             clock.Deadline
+	StoreDeliveryLimit            time.Duration
 	RouteRosterTTL                time.Duration
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration

@@ -9,9 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
@@ -55,7 +57,7 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return true, nil
 }
 
-func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
+func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	if w.taskIssues != nil {
@@ -79,7 +81,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	publisher := supervision.plan.listener.publisher(supervision.cfg.EnvoyURL)
-	w.outbox = w.newOutbox(publisher,
+	w.outbox = w.newOutbox(supervision.plan.roles(supervision.cfg.EnvoyURL, w.pool, w.log),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.reportSender = publisher.Send
@@ -103,18 +105,21 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.releaseStopped = supervision.releaseStopped
 	w.outbox.releaseStopped = w.releaseStopped
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
-	w.outbox.alerts = w.alerts
+	w.outbox.alerts, w.outbox.sendAlerts = w.alerts, supervision.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
 	if w.engine != nil {
+		w.outbox.ownerStepWorkingCopy = func(ctx context.Context, issue record.Issue, owner supervise.Claim, task string) (string, ownerStepPlacement, error) {
+			return w.ownerStepWorkingCopy(ctx, supervision.runtime, supervision.plan.codexIssues, issue, owner, task)
+		}
 		supervision.finalKept = w.engine.CountLateFinal
 		supervision.olderPluginTasks = w.olderPluginTasks
 	}
 	w.outbox.catchUps = w.catchUps
 	if w.gatewayClassLane.Load() != nil {
-		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
+		w.outbox.runs = everyLaneButGatewayClass
 	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits

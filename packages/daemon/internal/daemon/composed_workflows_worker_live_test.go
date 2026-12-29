@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
@@ -29,6 +31,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -53,6 +56,7 @@ type composedWorkerStart struct {
 	Task                string      `json:"task"`
 	Attempt             string      `json:"attempt"`
 	Launch              uint64      `json:"launch"`
+	BindingID           string      `json:"binding_id,omitempty"`
 	Session             string      `json:"session"`
 	Delivery            string      `json:"delivery"`
 	ChangedArchiveScope bool        `json:"changed_archive_scope,omitempty"`
@@ -94,6 +98,7 @@ type composedWorkerRefusal struct {
 
 type composedWorkerMessage struct {
 	Start         *composedWorkerStart      `json:"start,omitempty"`
+	ReportKey     string                    `json:"report_key,omitempty"`
 	Receipt       *report.Receipt           `json:"receipt,omitempty"`
 	ReplayReceipt *report.Receipt           `json:"replay_receipt,omitempty"`
 	Refusal       *composedWorkerRefusal    `json:"refusal,omitempty"`
@@ -508,7 +513,8 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	message := worker.read(f.t)
 	if start := message.Start; start == nil || start.PID != command.Process.Pid || start.Session != session ||
 		start.Claim != launch.Claim || start.Generation != launch.Generation || start.TeamIssue != launch.Issue ||
-		start.Issue != bound.Issue || start.Task != bound.Task || start.Attempt != bound.Attempt || start.Launch != bound.Launch || start.Delivery == "" {
+		start.Issue != bound.Issue || start.Task != bound.Task || start.Attempt != bound.Attempt || start.Launch != bound.Launch ||
+		start.BindingID != bound.BindingID || start.Delivery == "" {
 		f.t.Fatalf("process %d for %s received %+v, want %s/%s attempt %s launch %d under session %s",
 			command.Process.Pid, launch.Claim, start, bound.Issue, bound.Task, bound.Attempt, bound.Launch, session)
 	}
@@ -568,29 +574,65 @@ func (f *composedOutside) submitWorkerReport(w composedWorker, input composedWor
 	}
 	message := w.read(f.t)
 	if input.OtherSession != "" {
-		if message.Refusal == nil || message.Refusal.Status != http.StatusForbidden || message.Refusal.Session != input.OtherSession {
+		if message.Refusal == nil || message.Refusal.Status != http.StatusForbidden ||
+			message.Refusal.Code != "RUN_REPORT_FORBIDDEN" || message.Refusal.Session != input.OtherSession {
 			f.t.Fatal("the wrong-claim report did not receive a refusal under its distinct session")
 		}
 		composedCapture(f.t, f.name+"-stale-completion.json", message.Refusal)
 	}
 	reply := message.Receipt
-	if reply == nil || !reply.ForLaunch(w.start.Issue, w.start.Attempt, w.start.Launch, w.start.Session) || reply.Commit != input.Facts.Commit || reply.Status == report.Historical {
-		f.t.Fatalf("worker's report did not keep the observed attempt, launch, session and head: %+v", reply)
+	if reply == nil || !reply.ForLaunch(w.start.Issue, w.start.Attempt, w.start.Launch, w.start.Session) ||
+		!reply.Facts.SameAs(input.Facts) || reply.Status != report.Accepted {
+		f.t.Fatalf("worker's report did not keep the observed attempt, launch, session and submitted facts: %+v", reply)
 	}
 	if input.Replay {
 		replayed := message.ReplayReceipt
 		if replayed == nil || !replayed.ForLaunch(w.start.Issue, w.start.Attempt, w.start.Launch, w.start.Session) ||
-			replayed.ID != reply.ID || !replayed.Facts.SameAs(reply.Facts) || replayed.Status == report.Historical {
-			f.t.Fatalf("report replay did not return the original active-worker receipt: %+v", replayed)
+			replayed.ID != reply.ID || !replayed.Facts.SameAs(reply.Facts) || replayed.Status != report.Accepted || message.ReportKey == "" {
+			f.t.Fatalf("report replay under key %q did not return the original active-worker receipt: %+v", message.ReportKey, replayed)
 		}
 		composedCapture(f.t, f.name+"-report-replay-"+w.start.Session+".json", replayed)
+		f.t.Logf("Dispatch replayed worker %s's original receipt %s under key %s", w.start.Session, reply.ID, message.ReportKey)
 	}
 	reportName := f.name + "-report-" + w.start.Session
 	if w.reused {
 		reportName += "-" + w.start.Attempt
 	}
 	composedCapture(f.t, reportName+".json", reply)
+	if input.OtherSession != "" || input.Replay {
+		f.assertSingleWorkerReport(reportName, *reply)
+	}
 	return *reply
+}
+
+func (f *composedOutside) assertSingleWorkerReport(evidence string, receipt report.Receipt) {
+	f.t.Helper()
+	ctx := f.t.Context()
+	pool, err := pgxpool.New(ctx, f.board.database)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer pool.Close()
+	var count int
+	var id, body string
+	err = pool.QueryRow(ctx, `select count(*) over (), r.id::text, coalesce(h.body, r.historical_body, '')
+		from workflow_run_reports r left join handoffs h on h.id = r.handoff_id
+		where r.issue_key = $1 and r.run_id = $2::uuid`, receipt.Issue, receipt.Run).Scan(&count, &id, &body)
+	if err != nil || count != 1 || id != receipt.ID || body != receipt.Body {
+		f.t.Fatalf("Dispatch must keep only original receipt %s with its exact body for %s/%s: %d rows, ID %q, body %q (%v)",
+			receipt.ID, receipt.Issue, receipt.Run, count, id, body, err)
+	}
+	event := scratchEvent{Type: report.Event}
+	var exact bool
+	err = pool.QueryRow(ctx, `select count(*) over (), id, seq, actor, payload,
+		payload = jsonb_build_object('run', $3::text, 'receipt', $4::text)
+		from events where issue_key = $1 and type = $2 and (payload->>'run' = $3 or payload->>'receipt' = $4)`,
+		receipt.Issue, report.Event, receipt.Run, receipt.ID).Scan(&count, &event.ID, &event.Seq, &event.Actor, &event.Payload, &exact)
+	if err != nil || count != 1 || event.ID == 0 || !exact || event.Actor != (scratchActor{Kind: "session", ID: receipt.Session}) {
+		f.t.Fatalf("receipt %s must have one exact acceptance event by %s on %s: %d events, matched %+v (%v)",
+			receipt.ID, receipt.Session, receipt.Issue, count, event, err)
+	}
+	composedCapture(f.t, evidence+"-accepted-event.json", event)
 }
 
 func (f *composedOutside) nextWorkerDelivery(worker composedWorker) composedWorker {
@@ -693,6 +735,11 @@ func composedWorkerProcess(t *testing.T) error {
 			Issue: launch.Issue, Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Launch,
 			ChangedArchiveScope: strings.Contains(prompt.Message, frozenV3RecoveryInstructions),
 		}
+		binding, err := composedReportBinding(prompt.Message, start)
+		if err != nil {
+			return err
+		}
+		start.BindingID = binding
 		if err := output.Encode(composedWorkerMessage{Start: &start}); err != nil {
 			return err
 		}
@@ -722,12 +769,30 @@ func composedWorkerProcess(t *testing.T) error {
 				return err
 			}
 		}
-		binding, err := composedReportBinding(prompt.Message, start)
+		runPath := "/api/v2/issues/" + start.Issue + "/runs/" + start.Attempt
+		path := runPath + "/reports"
+		payload, err := json.Marshal(report.Submission{Launch: start.Launch, BindingID: start.BindingID, Facts: submission.Facts})
 		if err != nil {
 			return err
 		}
-		path := "/api/v2/issues/" + start.Issue + "/runs/" + start.Attempt + "/report"
-		facts := report.Submission{Launch: start.Launch, BindingID: binding, Facts: submission.Facts}
+		key := uuid.NewString()
+		sendReport := func() (int, http.Header, []byte, error) {
+			ctx, cancel := replyContext(t)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPut, setup.Dispatch+path, bytes.NewReader(payload))
+			if err != nil {
+				return 0, nil, nil, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(dispatch.IdempotencyKeyHeader, key)
+			res, err := client.Do(req)
+			if err != nil {
+				return 0, nil, nil, err
+			}
+			defer res.Body.Close()
+			body, err := io.ReadAll(res.Body)
+			return res.StatusCode, res.Header, body, err
+		}
 		var refusal *composedWorkerRefusal
 		if submission.OtherSession != "" {
 			wrong, err := composedRoleTransport(setup.Broker, submission.OtherSession, getenvOf(map[string]string{
@@ -738,10 +803,13 @@ func composedWorkerProcess(t *testing.T) error {
 				return err
 			}
 			client.Transport = wrong
-			status, answer := dispatchAnswerWithClient(t, client, setup.Dispatch, http.MethodPut, path, facts, func(*http.Request) {})
+			status, _, answer, err := sendReport()
+			if err != nil {
+				return err
+			}
 			refusal = &composedWorkerRefusal{Status: status, Session: submission.OtherSession}
 			if status != http.StatusForbidden || json.Unmarshal(answer, refusal) != nil || refusal.Code != "RUN_REPORT_FORBIDDEN" {
-				return fmt.Errorf("stale-completion: wrong worker session got HTTP %d instead of an exact worker refusal", status)
+				return fmt.Errorf("stale-completion: wrong worker session got HTTP %d instead of an exact worker refusal: %s", status, answer)
 			}
 		}
 		transport, err := composedRoleTransport(setup.Broker, setup.Session, os.Getenv)
@@ -749,9 +817,22 @@ func composedWorkerProcess(t *testing.T) error {
 			return err
 		}
 		client.Transport = transport
-		status, answer := dispatchAnswerWithClient(t, client, setup.Dispatch, http.MethodPut, path, facts, func(*http.Request) {})
+		if refusal != nil {
+			status, answer := dispatchAnswerWithClient(t, client, setup.Dispatch, http.MethodGet, runPath+"/report", nil, func(*http.Request) {})
+			var missing composedWorkerRefusal
+			if status != http.StatusNotFound || json.Unmarshal(answer, &missing) != nil || missing.Code != "RUN_REPORT_NOT_FOUND" {
+				return fmt.Errorf("stale-completion: wrong worker write left a report or an unexpected read result: HTTP %d %s", status, answer)
+			}
+		}
+		status, headers, answer, err := sendReport()
+		if err != nil {
+			return err
+		}
 		if status != http.StatusOK {
 			return fmt.Errorf("worker's direct Dispatch report for %s/%s at %s got HTTP %d: %s", start.Issue, start.Task, strconv.FormatUint(start.Launch, 10), status, answer)
+		}
+		if headers.Get(dispatch.IdempotencyKeyHeader) != key || headers.Get(dispatch.IdempotencyReplayedHeader) != "" {
+			return fmt.Errorf("worker %s did not receive a first report answer under key %s", setup.Session, key)
 		}
 		var receipt report.Receipt
 		if err := json.Unmarshal(answer, &receipt); err != nil {
@@ -759,12 +840,19 @@ func composedWorkerProcess(t *testing.T) error {
 		}
 		var replayed *report.Receipt
 		if submission.Replay {
-			status, answer := dispatchAnswerWithClient(t, client, setup.Dispatch, http.MethodPut, path, facts, func(*http.Request) {})
+			status, headers, repeatedAnswer, err := sendReport()
+			if err != nil {
+				return err
+			}
 			if status != http.StatusOK {
-				return fmt.Errorf("replay of worker %s's report for %s returned HTTP %d: %s", setup.Session, start.Attempt, status, answer)
+				return fmt.Errorf("replay of worker %s's report for %s returned HTTP %d: %s", setup.Session, start.Attempt, status, repeatedAnswer)
+			}
+			if headers.Get(dispatch.IdempotencyKeyHeader) != key || headers.Get(dispatch.IdempotencyReplayedHeader) != "?1" ||
+				!bytes.Equal(repeatedAnswer, answer) {
+				return fmt.Errorf("worker %s's keyed replay did not return the original report answer under key %s: %s", setup.Session, key, repeatedAnswer)
 			}
 			var repeated report.Receipt
-			if err := json.Unmarshal(answer, &repeated); err != nil {
+			if err := json.Unmarshal(repeatedAnswer, &repeated); err != nil {
 				return err
 			}
 			replayed = &repeated
@@ -778,7 +866,7 @@ func composedWorkerProcess(t *testing.T) error {
 			return endErr
 		}
 		next = submission.AwaitNextTask
-		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed})
+		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key})
 	}
 	for {
 		if err := runTask(); err != nil || !next {
@@ -792,16 +880,13 @@ func composedReportBinding(prompt string, start composedWorkerStart) (string, er
 	if !found {
 		return "", errors.New("worker brief did not supply Task report identity")
 	}
-	var proof struct {
-		Run     string `json:"run"`
-		Launch  uint64 `json:"launch"`
-		Binding string `json:"binding_id"`
-	}
+	var proof reportTaskIdentity
 	if err := json.NewDecoder(strings.NewReader(object)).Decode(&proof); err != nil ||
-		proof.Run != start.Attempt || proof.Launch != start.Launch || uuid.Validate(proof.Binding) != nil {
+		proof.Run != start.Attempt || proof.Launch != start.Launch || uuid.Validate(proof.BindingID) != nil ||
+		(proof.Issue != "" && start.Issue != "" && proof.Issue != start.Issue) || proof.ReportWriteRoute != report.DurableWriteRoute {
 		return "", errors.New("worker brief did not supply the binding for its actual launch")
 	}
-	return proof.Binding, nil
+	return proof.BindingID, nil
 }
 
 func composedRoleTransport(broker, session string, getenv func(string) string) (http.RoundTripper, error) {

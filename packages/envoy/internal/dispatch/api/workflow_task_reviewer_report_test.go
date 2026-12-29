@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -162,18 +163,36 @@ func TestTaskReviewerReportReplaysImportedReceiptWithoutCommit(t *testing.T) {
 				"placement": report.Placement{Workspace: "issue", PlaceKey: "default/review", Revision: taskWorkflowHead}}}}},
 	}
 	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 1)
-	replayed := decodeBody[report.Receipt](t, wantStatus(t, "retry the previously accepted review without adding a commit",
-		rig.submit(t, attempt, binding, worker, facts), http.StatusOK))
-	current := decodeBody[report.Receipt](t, wantStatus(t, "read the current disposition of the imported receipt",
-		rig.call(t, http.MethodGet, "/runs/"+attempt+"/reports/"+old.ID, worker, nil), http.StatusOK))
+	requireImportedTaskReportReplay(t, rig, binding, worker, old)
 	workflow := rig.snapshot(t)
-	if replayed.ID != old.ID || replayed.Status != report.Accepted || !replayed.Facts.SameAs(facts) {
-		t.Fatalf("retry = %+v, want original accepted reply for %s without a commit", replayed, old.ID)
-	}
-	if current.ID != old.ID || current.Status != old.Status || !current.Facts.SameAs(facts) ||
-		len(workflow.Attempts) != 1 || workflow.Attempts[0].Decision != "pass" || workflow.Attempts[0].Report == nil ||
+	if len(workflow.Attempts) != 1 || workflow.Attempts[0].Decision != "pass" || workflow.Attempts[0].Report == nil ||
 		workflow.Attempts[0].Report.ID != old.ID {
-		t.Fatalf("current receipt = %+v, attempts = %+v, want original applied receipt %s without a commit", current, workflow.Attempts, old.ID)
+		t.Fatalf("attempts = %+v, want the imported pass from receipt %s", workflow.Attempts, old.ID)
+	}
+}
+
+func requireImportedTaskReportReplay(t *testing.T, rig taskWorkflowRig, binding string, worker tourCaller, old report.Receipt) {
+	t.Helper()
+	key := uuid.NewString()
+	submission := report.Submission{Launch: old.Launch, BindingID: binding, Facts: old.Facts}
+	send := func() *httptest.ResponseRecorder {
+		return rig.serve(rig.reportRequest(t, old.Run, worker, submission, key))
+	}
+	first := wantStatus(t, "acknowledge the imported report on its original launch", send(), http.StatusOK)
+	receipt := decodeBody[report.Receipt](t, first)
+	if receipt.ID != old.ID || receipt.Status != report.Accepted || !receipt.ForLaunch(old.Issue, old.Run, old.Launch, old.Session) ||
+		!receipt.Facts.SameAs(old.Facts) {
+		t.Fatalf("submission receipt = %+v, want acceptance of the imported report %+v", receipt, old)
+	}
+	replay := wantStatus(t, "retry the same keyed acknowledgement", send(), http.StatusOK)
+	if !replayed(replay) || replay.Body.String() != first.Body.String() {
+		t.Fatalf("replay = %s, want the first acceptance %s", replay.Body, first.Body)
+	}
+	current := decodeBody[report.Receipt](t, wantStatus(t, "read the imported receipt's current disposition",
+		rig.call(t, http.MethodGet, "/runs/"+old.Run+"/reports/"+old.ID, worker, nil), http.StatusOK))
+	if current.ID != old.ID || current.Status != old.Status || !current.ForLaunch(old.Issue, old.Run, old.Launch, old.Session) ||
+		!current.Facts.SameAs(old.Facts) {
+		t.Fatalf("current receipt = %+v, want the imported receipt %+v", current, old)
 	}
 }
 
@@ -202,19 +221,21 @@ func TestImportedSideReviewFinishesWithoutDecidingEitherPull(t *testing.T) {
 		Body:        `{"head":"2222222222222222222222222222222222222222","review":"Reviewed #77."}`,
 		PullRequest: &report.ResultPullRequest{Repository: repo, Number: 77}}
 	wantStatus(t, "a worker cannot attach a side review to the original launch", rig.submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
-	submit := func() *report.Receipt {
-		request := rig.reportRequest(t, attempt, rig.daemon,
-			report.Submission{Launch: 1, BindingID: binding, Session: worker.Token, Facts: facts}, uuid.NewString())
-		response := rig.serve(request)
+	submit := func(key string) *report.Receipt {
+		response := rig.serve(rig.reportRequest(t, attempt, rig.daemon,
+			report.Submission{Launch: 1, BindingID: binding, Session: worker.Token, Facts: facts}, key))
 		receipt := decodeBody[report.Receipt](t, wantStatus(t, "retain the original review at its assigned pull", response, http.StatusOK))
 		if !receipt.ForLaunch(rig.issue.Key, attempt, 1, worker.Token) || receipt.Status != report.Historical || !receipt.Facts.SameAs(facts) {
 			t.Fatalf("side review receipt = %+v, want the original launch and historical work on #77", receipt)
 		}
 		return &receipt
 	}
-	first, replay := submit(), submit()
-	if first.ID != replay.ID {
-		t.Fatalf("review report ids = %s and %s, want one original receipt", first.ID, replay.ID)
+	key := uuid.NewString()
+	first := submit(key)
+	for _, retryKey := range []string{key, uuid.NewString()} {
+		if replay := submit(retryKey); first.ID != replay.ID {
+			t.Fatalf("review report ids = %s and %s, want one original receipt", first.ID, replay.ID)
+		}
 	}
 	var retired bool
 	var reports int

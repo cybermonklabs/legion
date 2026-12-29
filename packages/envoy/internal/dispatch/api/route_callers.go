@@ -15,54 +15,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type callerKind uint8
+type CallerKind uint8
 
 const (
-	callerUndeclared callerKind = iota
-	callerNone
-	callerSignedIn
-	callerBearer
-	callerBrowser
-	callerPerson
-	callerPersonApprove
-	callerOwnSession
-	callerLegionDaemon
-	callerRoleHolderDaemon
-	callerResultsToken
-	callerAuthor
-	callerFollower
-	callerProjectRepositoryReader
-	callerAccessAccount
-	callerServiceAlone
-	callerSubscriptionRemover
-	callerUnscoped
-	callerProjectController
-	callerIssueCreator
-	callerStepWriter
-	callerProjectDaemon
-	callerPageOrBrokerToken
-	callerExclusionRosterReader
-	callerThePerson
-	callerPersonalCredential
-	callerAdmin
-	callerAdminApprove
-	callerSettings
-	callerSettingsOrController
-	callerBoxSession
-	callerSessionMoveConsumer
-	callerBrowserSignIn
-	callerProvenSession
-	callerPrivacyStore
-	callerSignInPerson
-	callerSignInApprove
-	callerReportSession
-	callerReportDaemon
-	callerIssuePlan
-	callerTaskExecutionDaemon
-	callerTaskRelease
-	callerWorkflowWaitSession
-	callerIssueCloser
-	callerPersonOrSession
+	CallerUndeclared CallerKind = iota
+	CallerNone
+	CallerSignedIn
+	CallerBearer
+	CallerBrowser
+	CallerPerson
+	CallerPersonApprove
+	CallerOwnSession
+	CallerLegionDaemon
+	CallerRoleHolderDaemon
+	CallerNoticeDaemon
+	CallerResultsToken
+	CallerAuthor
+	CallerFollower
+	CallerProjectRepositoryReader
+	CallerAccessAccount
+	CallerServiceAlone
+	CallerSubscriptionRemover
+	CallerUnscoped
+	CallerProjectController
+	CallerIssueCreator
+	CallerStepWriter
+	CallerProjectDaemon
+	CallerPageOrBrokerToken
+	CallerExclusionRosterReader
+	CallerThePerson
+	CallerPersonalCredential
+	CallerAdmin
+	CallerAdminApprove
+	CallerSettings
+	CallerSettingsOrController
+	CallerBoxSession
+	CallerSessionMoveConsumer
+	CallerBrowserSignIn
+	CallerProvenSession
+	CallerPrivacyStore
+	CallerSignInPerson
+	CallerSignInApprove
+	CallerReportSession
+	CallerReportDaemon
+	CallerIssuePlan
+	CallerTaskExecutionDaemon
+	CallerTaskRelease
+	CallerWorkflowWaitSession
+	CallerIssueCloser
+	CallerResultSupersession
 )
 
 type callerKindFacts struct {
@@ -113,6 +114,12 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerRoleHolderDaemon:
 		return callerKindFacts{name: "callerRoleHolderDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
+	case callerNoticeDaemon:
+		return callerKindFacts{name: "callerNoticeDaemon", auth: "any", code: apicode.NoticeDaemonRequired,
+			message: "only the credential-proven daemon of this issue's project can post a notice",
+			refuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
+				return actor.Kind != "session" || actor.Project == nil || actor.ID != legionDaemonSessionPrefix+*actor.Project
+			}}
 	case callerResultsToken:
 		return callerKindFacts{name: "callerResultsToken", auth: "any", code: apicode.ResultsScopeRequired,
 			message: "only a CI job's results token writes the result of a spec check, and this request's credential is not one",
@@ -256,12 +263,10 @@ func (kind callerKind) facts() callerKindFacts {
 		return callerKindFacts{name: "callerIssueCloser", auth: "any", code: apicode.CloseCallerForbidden, path: "key",
 			message:  "only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis",
 			lateGate: (*server).gateIssueCloser}
-	case callerPersonOrSession:
-		return callerKindFacts{name: "callerPersonOrSession", auth: "any", code: apicode.ResultSupersessionForbidden,
+	case CallerResultSupersession:
+		return callerKindFacts{name: "callerResultSupersession", auth: "any", code: apicode.ResultSupersessionForbidden,
 			message: "a signed-in person or a credential that proves its session must record the explanation",
-			lateRefuses: func(_ *server, _ *http.Request, actor model.Actor, human bool) bool {
-				return !human && (!credentialProvesSession(actor) || !actor.Proven)
-			}}
+			path:    "id", lateGate: (*server).gateResultSupersession}
 	}
 	return callerKindFacts{}
 }
@@ -347,8 +352,8 @@ func (kind callerKind) String() string {
 	return "callerKind(" + strconv.Itoa(int(kind)) + ")"
 }
 
-type callerRule struct {
-	Kind callerKind
+type Caller struct {
+	Kind CallerKind
 	// Refusal is the code a callerBearer route answers a person at a browser with, since each
 	// bearer route names its own (bearerRefusalMessage). Every other kind's code is its kind's
 	// (refusalCode), and register refuses a rule of another kind that names one.
@@ -415,9 +420,9 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 		switch {
 		case facts.socketGate != nil:
 			refused = append(refused, name+": its caller rule is "+facts.name+", a socket's rule, whose gate no row of the table mounts")
-		case facts.path != "" && !patternNames(route.Pattern, facts.path):
+		case facts.path != "" && !PatternNames(route.Pattern, facts.path):
 			refused = append(refused, name+": its caller rule is "+facts.name+", whose gate reads {"+facts.path+"}, and its path names none")
-		case facts.noCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || keyedMethod(route) || route.IDs != nil && route.IDs.resolves()):
+		case facts.noCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || keyedMethod(route) || route.IDs != nil && resolves(*route.IDs)):
 			refused = append(refused, name+": its caller rule is "+facts.name+", which admits no credential, and it writes, states an authority rule, "+
 				"takes an idempotency key or resolves an id written short, each of which reads the caller")
 		}

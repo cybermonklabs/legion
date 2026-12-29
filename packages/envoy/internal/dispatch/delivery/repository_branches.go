@@ -42,13 +42,18 @@ const repositoryBranchesQuery = `
 			where lower(n.repo) = repositories.repo and not exists (select from project_repository_ids r
 				where r.project = n.project and r.repo = repositories.repo)))
 		and (retry.retry_at is null or retry.retry_at <= statement_timestamp())
+		and ($2::text = '' or repositories.repo = $2)
 	order by repositories.repo`
 
 func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
+	return refreshRepositoryBranches(ctx, pool, broker, client, "")
+}
+
+func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
 	ctx, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
 	defer cancel()
 	ctx = githubrate.WithCaller(ctx, "repository_branches")
-	rows, err := pool.Query(ctx, repositoryBranchesQuery, repositoryBranchStaleAfter)
+	rows, err := pool.Query(ctx, repositoryBranchesQuery, repositoryBranchStaleAfter, repository)
 	if err != nil {
 		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
 	}
@@ -99,13 +104,21 @@ func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *ev
 // that names repo as its default repository or as an issue's own. A recorded id never changes, so
 // a rename keeps it and a repository that later reuses the name is not the project's.
 func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo string, id int64) error {
-	_, err := pool.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin recording the GitHub id of %s: %w", repo, err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	_, err = tx.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
 		select n.project, lower($1), nullif($2::bigint, 0) from (select key from projects where lower(default_repo) = lower($1)
 			union select project_key from issues where lower(repo) = lower($1)) n(project)
 		on conflict (project, repo) do update set repository_id = excluded.repository_id
 		where project_repository_ids.repository_id is null and excluded.repository_id is not null`, repo, id)
 	if err != nil {
 		return fmt.Errorf("record the GitHub id of %s for the projects that name it: %w", repo, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the GitHub id of %s for the projects that name it: %w", repo, err)
 	}
 	return nil
 }
@@ -171,6 +184,9 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return err
+	}
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
 		from (values ($1::text)) named(repo)`, repo); err != nil {
 		return err

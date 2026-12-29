@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-const stopMarksVersion = 20261225183748
+const stopMarksVersion = 20261228153509
 
 func TestAStoppedChildDispatchShowsOpenHoldsItsParentsClose(t *testing.T) {
 	t.Parallel()

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,7 +21,7 @@ import (
 func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *http.Request, call callerCall) bool {
 	t.Helper()
 	seen, _ := w.served.seenTargetOf(mount.route, nil)
-	if mount.socket || seen == nil || viewerSeesEveryRow(call.viewer) {
+	if mount.socket || seen == nil || access.SeesEveryRow(call.viewer) {
 		return false
 	}
 	asked := presented.Clone(presented.Context())
@@ -183,6 +186,9 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerProvenSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)
 	},
+	CallerResultSupersession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.human || call.dpop && call.proves() != "" && call.actor.Proven, true)
+	},
 	callerWorkflowWaitSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		session := call.proves()
 		credential := call.credential()
@@ -202,6 +208,10 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	},
 	callerLegionDaemon:     callerDaemonRule,
 	callerRoleHolderDaemon: callerDaemonRule,
+	callerNoticeDaemon: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		project := call.project()
+		return callerExpect(project != "" && call.proves() == legionDaemonSessionPrefix+project, false)
+	},
 	callerResultsToken: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.credential().ResultsOnly && call.credential().CI != nil, true)
 	},
@@ -292,9 +302,6 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.credential()
 		return callerExpect(credential.IsPerson() || call.provesProjectDaemon(project), true)
-	},
-	callerPersonOrSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		return callerExpect(call.human || call.proves() != "" && call.actor.Proven, true)
 	},
 	callerTaskRelease: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")

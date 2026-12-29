@@ -180,7 +180,7 @@ func TestReviewReadDiffUsesItsRecordedBasisWithoutInterveningHistory(t *testing.
 	if basis != f.base || target == basis || head == basis {
 		t.Fatalf("fixture must have three distinct endpoints: target=%s head=%s basis=%s", target, head, basis)
 	}
-	want := f.runner.Out(f.ws.Clone, f.git, "diff", "--no-renames", basis, head)
+	want := f.runner.Out(f.ws.Clone, f.git, "diff", "--full-index", "--no-renames", basis, head)
 	if !strings.Contains(want, "\n-original\n+finished\n") {
 		t.Fatalf("control: full comparison omits the change from the verified basis:\n%s", want)
 	}
@@ -215,8 +215,8 @@ func TestReviewReadRefusesUnprovedRecordedComparisons(t *testing.T) {
 	f.runner.Run(f.ws.Clone, f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qam", "Revise submitted file")
 	f.head = f.runner.Run(f.ws.Clone, f.git, "rev-parse", "HEAD")
 	f.runner = f.runner.With("LEGION_REVIEW_HEAD=" + f.head)
-	want := f.runner.Out(f.ws.Clone, f.git, "diff", "--no-renames", f.base, f.head)
-	incremental := f.runner.Out(f.ws.Clone, f.git, "diff", "--no-renames", previous, f.head)
+	want := f.runner.Out(f.ws.Clone, f.git, "diff", "--full-index", "--no-renames", f.base, f.head)
+	incremental := f.runner.Out(f.ws.Clone, f.git, "diff", "--full-index", "--no-renames", previous, f.head)
 	if want == incremental || !strings.Contains(incremental, "\n-submitted\n+revised\n") {
 		t.Fatalf("control: Git's incremental patch does not differ from the full patch: %q", incremental)
 	}

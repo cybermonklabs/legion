@@ -62,7 +62,7 @@ func TestTaskTakeKeepsItsSavedDependencyEvidenceAcrossTheWayBack(t *testing.T) {
 		t.Fatalf("reserve a take that still owes a reply: %+v, %v", before, err)
 	}
 
-	runTheWaysBack(t, openWayBackConn(t, st), 20261225032802, 20261225111443, "LEGION")
+	runTheWaysBack(t, openWayBackConn(t, st), 20261225032802, 20261228153507, "LEGION")
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}

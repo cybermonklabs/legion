@@ -15,13 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -460,7 +460,7 @@ func YAMLValue(node *yaml.Node) *yaml.Node {
 }
 
 func CutObserved(text string) string {
-	text = pmdoc.LineFeeds(text)
+	text = lineending.ToLF(text)
 	runes := utf8.RuneCountInString(text)
 	if runes <= contracts.SpecCheckObservedMax {
 		return text

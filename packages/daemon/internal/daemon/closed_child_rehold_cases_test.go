@@ -559,7 +559,7 @@ func (r closedReholdRig) strandedCopy(t *testing.T, age time.Duration) int64 {
 // architect that never runs, or a holder that never answers, hold it the same way), is dropped
 // unpublished at its first attempt past 72 hours from the exception that queued it, before any read.
 // So every copy ends within its 72 hours and one retry's wait, and none holds the way back of
-// 20261228011817 for ever.
+// 20261228153522 for ever.
 func TestAClosedChildCopyThatNeverReachesItsArchitectLapsesAfterItsSeventyTwoHours(t *testing.T) {
 	t.Parallel()
 	rig := newClosedReholdRig(t)

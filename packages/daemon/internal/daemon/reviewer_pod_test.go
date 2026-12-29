@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -180,7 +181,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	}
 }
 
-func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*outbox, *supervisor, *store.Pool) {
+func reviewStepRunner(t *testing.T, role claim.Role, publisher notify.Roles) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	seedRoleStep(t, pool, records, role, planwords.TypeReview)

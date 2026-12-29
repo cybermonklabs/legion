@@ -27,7 +27,7 @@ It turns the shell's xtrace off for itself (`local -`) before it reads the file,
 [`approved-version-news.sh`](../approved-version-news.md#approved-version-newssh) calls it in its `key-leak` check, for a key file's key alone.
 
 `build_daemon_driver OUT [STAMP]` builds every proof's driver, the daemon package's `-tags e2e` test binary, from `root`'s `packages/daemon` into `OUT` (`go test -c -tags e2e ./internal/daemon`).
-With a `STAMP`, the merge order `scripts/daemon-contract-order.sh --stamp` prints, it adds `-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=<STAMP>"`; with none, or an empty one, it adds no flag and the binary numbers its entries by id.
+With a `STAMP`, the merge order `scripts/daemon-contract-order.sh --stamp` prints, it resolves `./internal/api` with Go from that tree's unchanged `packages/daemon` directory and stamps that package's `contractOrder`; with none, or an empty stamp, it adds no flag and the binary numbers its entries by id.
 The `driver` check builds with it, and so does a caller that builds the driver before the run and hands it over as `DRIVER`.
 
 `require_test_pg_dsn` and `require_nats_server` are the two parts of `prerequisites` that [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)'s run makes too, so both runs make them in the same words.
@@ -35,7 +35,7 @@ Each caller hands `require_test_pg_dsn` its own list of the tools that must be o
 `require_test_pg_dsn TOOL...` refuses, through `refuse` (exit 2), a `LEGION_TEST_PG_DSN` that is unset, fails, through `fail` (exit 1), for each `TOOL` that is not on PATH, and then, once it has unset `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, refuses one whose host is not loopback (`require_loopback_env`), in the order each run made those checks before.
 `require_nats_server` is in `lib/nats-server.sh`, which this file sources, and which [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) sources for it too; it reads the caller's `work`, `nats_envoy` (this file sets it to its own checkout's `packages/envoy`) and `nats_version`, and the caller's `note` and `fail`.
 It sets the caller's `nats_bin` to `LEGION_E2E_NATS_BIN`, or, when that names none, to the nats-server `packages/envoy` of the checkout the file was sourced from links, even where a caller later sets `root` to a base tree, built into the run's own `$work/bin` in that module from its go.mod and go.sum (`lib/nats-server.sh`'s `build_nats_server`).
-That module must require `nats_version`, v2.15.4 unless the caller sets another.
+That module must require `nats_version`, v2.15.4 unless the caller sets another, and where its go.mod replaces nats-server, the build links the module version the replace names: the nats-server fork's release.
 It fails, through `fail` (exit 1), when it can put none in place or `nats_bin` names no executable, and notes the server's `--version`.
 `clear_driver_env` unsets `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS`, since `testnats` takes that pool before the one server a script started for its driver, and the host's Oh My Pi session and settings variables (`OMP_SESSION_*`, `OMP_CONFIG_ROOT`, `OMP_PROFILE`, `PI_*`), as `lib/live-rig.sh` does before its driver.
 [`silent-worker-stopped.sh`](../silent-worker-stopped.md#silent-worker-stoppedsh) and [`relaunch-plugin-contract.sh`](../relaunch-plugin-contract.md#relaunch-plugin-contractsh) call it once their driver's nats-server is up.

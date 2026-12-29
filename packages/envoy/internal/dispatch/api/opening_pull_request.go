@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -31,12 +32,11 @@ type issueCreationExternal struct {
 	link      model.ExternalLink
 }
 
-// An explicit pull URL already states its provenance in the creation event's link.
-func (external issueCreationExternal) shorthand() (repository, number string) {
-	if external.link.Kind == "github_issue" {
+func (external issueCreationExternal) opening() (repository, number string, explicitPull bool) {
+	if external.link.Kind == "github_issue" || external.link.Kind == "github_pr" {
 		repository, number, _ = strings.Cut(external.reference, "#")
 	}
-	return repository, number
+	return repository, number, external.link.Kind == "github_pr"
 }
 
 func parseIssueCreationExternal(raw string) (issueCreationExternal, error) {
@@ -70,7 +70,7 @@ func (s *server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Req
 	}
 	if existingProject != input.Project {
 		linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-		if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
+		if viewer, held := viewerFrom(r.Context()); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
 			linked = "an issue of another project"
 		}
 		writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
@@ -78,9 +78,9 @@ func (s *server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var opening *model.OpeningGitHubReference
-	if repository, number := external.shorthand(); repository != "" {
+	if repository, number, explicitPull := external.opening(); repository != "" {
 		var err error
-		opening, err = s.retryOpeningImport(r.Context(), existingKey, repository, number)
+		opening, err = s.retryOpeningImport(r.Context(), existingKey, repository, number, explicitPull)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

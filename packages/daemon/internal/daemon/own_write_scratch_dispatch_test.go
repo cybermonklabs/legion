@@ -46,12 +46,13 @@ func appliedSeqIn(t *testing.T, pool *store.Pool, issue string) int64 {
 
 func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	baseURL, token := startScratchDispatch(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	baseURL := board.base
 	pool := isolatedOutboxPool(t)
 	issue := createScratchDispatchIssue(t, baseURL)
 	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which export keeps its header?"}, nil, asPerson)
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, nil, asPerson)
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	ctx := context.Background()
 	closed, err := client.IssueRow(ctx, issue)
 	if err != nil || closed.Status != "done" {
@@ -113,6 +114,25 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	if after := loggedEventsAfter(t, client, issue, written.LastSeq); len(after) != 0 {
 		t.Fatalf("the events after the request under its key again = %+v, want none", after)
 	}
+	conn, err := pgx.Connect(ctx, board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	aged, err := conn.Exec(ctx, `update request_keys set created_at = now() - interval '25 hours'
+		where login = $1 and idempotency_key = $2 and committed_at is not null`, scratchBrokerOperator, key)
+	if err != nil || aged.RowsAffected() != 1 {
+		t.Fatalf("age the signed daemon's committed status key = %v, %v, want one row", aged, err)
+	}
+	_, err = client.SetStatusAtKeyed(ctx, closed, "todo", key)
+	var expired *dispatch.Error
+	if !errors.As(err, &expired) || expired.Code != "ISSUE_CHANGED" || !expired.Echoed || expired.Replayed || dispatch.VerdictOf(err) != dispatch.Refused {
+		t.Fatalf("the expired key at the stale reading = %#v; want a fresh ISSUE_CHANGED that names its key back", err)
+	}
+	if after := loggedEventsAfter(t, client, issue, written.LastSeq); len(after) != 0 {
+		t.Fatalf("the expired request added events after the original write: %+v", after)
+	}
+
 	_, err = client.SetStatusAtKeyed(ctx, closed, "todo", key+"-fresh")
 	var refusal *dispatch.Error
 	if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed || dispatch.VerdictOf(err) != dispatch.Refused {
@@ -122,12 +142,12 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 
 func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	baseURL, token := startScratchDispatch(t)
+	baseURL, _ := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"repo:x"}}, nil, asPerson)
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	ctx := context.Background()
 	seedClosedTreeOf(t, pool, records, issue)
 
@@ -281,6 +301,60 @@ func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
 	}
 	if want := []string{`(7,todo,controller,"")`, `(8,todo,"","")`}; !slices.Equal(during, want) {
 		t.Fatalf("the rows while the hand-over went = %q, want the controller's and the hand-over's own past the fence, %q", during, want)
+	}
+}
+
+
+func TestTheOutboxFenceRejectsAStaleStatusWriteAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	base, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, base)
+	setDispatchStatus(t, base, issue, "in_progress")
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	seedClosedTreeOf(t, pool, records, issue)
+	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
+	client := dispatch.New(base, api.DaemonAPIVersion(), requests)
+	reading, err := client.IssueRow(t.Context(), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := record.OwnWriteAsker{Issue: issue, ReadingSeq: reading.LastSeq, Status: "todo", Requester: claim.RoleController,
+		Operation: "legion:set_status:" + issue + ":unsettled"}
+	recordOwnWriteIn(t, pool, held)
+	now := time.Now().UTC()
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", "LEGION-900", 2), now))
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fenced, err := client.IssueRow(t.Context(), issue)
+	if err != nil || fenced.Status != reading.Status || fenced.LastSeq != reading.LastSeq+1 {
+		t.Fatalf("the issue after the outbox fence = %+v, %v, want %s at %d", fenced, err, reading.Status, reading.LastSeq+1)
+	}
+	if _, err := client.SetStatusAtKeyed(t.Context(), reading, "todo", "stale-after-row-fence"); err == nil {
+		t.Fatal("the status read before the row fence still wrote after it")
+	} else {
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+			t.Fatalf("stale row-fence write = %v, want ISSUE_CHANGED", err)
+		}
+	}
+	var markers []postEvent
+	for _, event := range postEvents(t, base, token, issue) {
+		if event.Type == "comment.created" && event.Payload.Body == held.Fence() {
+			markers = append(markers, event)
+		}
+	}
+	if len(markers) != 1 || markers[0].Actor.Kind != "session" || markers[0].Actor.ID != dispatch.DaemonSession(issue) {
+		t.Fatalf("the outbox fence events = %+v, want one comment by the daemon", markers)
+	}
+	comment := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
+	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{comment}) {
+		t.Fatalf("the outbox fence posted %q, want only the ordinary comment", posts)
+	}
+	if keys := requests.commentKeys(); !slices.Equal(keys, []string{""}) {
+		t.Fatalf("the outbox fence's keys = %q, want one request with no Idempotency-Key", keys)
 	}
 }
 

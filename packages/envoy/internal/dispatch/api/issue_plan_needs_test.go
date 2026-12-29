@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -108,6 +109,77 @@ func namesIssue(body, key string) bool {
 	return regexp.MustCompile(`(^|[^A-Za-z0-9])` + regexp.QuoteMeta(key) + `([^0-9]|$)`).MatchString(body)
 }
 
+func TestHistoricalIssueNamesItsCurrentPlanNeedsAsAbsent(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
+	waiter, _, outgoing := storedQualifiedNeed(t, tour)
+	private := newDependencyPlanIssue(t, tour, "private-work")
+	reference := waiter.need("work")
+	wantStatus(t, "select the private issue's plan", tour.serve(private.selection(t, uuid.NewString(), 2,
+		graphTask("private-work", reference))), http.StatusOK)
+	plan, err := workflowstore.NewestPlan(t.Context(), tour.database.Pool, private.issue.Key)
+	if err != nil || plan == nil || len(plan.Tasks) != 1 {
+		t.Fatalf("read the private issue's selected task: %+v, %v", plan, err)
+	}
+	incoming := servedPlanNeed{Issue: private.issue.Key, Task: plan.Tasks[0].TaskKey(), Reference: reference}
+	makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(private.issue.Key))
+
+	parent := tour.issue(t)
+	wantStatus(t, "attach the waiter to its parent", waiter.call(t, http.MethodPatch, "", tourPerson("alice"),
+		map[string]string{"parent": parent.Key}), http.StatusOK)
+	wantStatus(t, "the public reader cannot open the private waiter", private.call(t, http.MethodGet, "", tourPerson("bob"), nil),
+		http.StatusNotFound)
+	path, parentPath := "/api/v1/issues/"+waiter.issue.Key, "/api/v1/issues/"+parent.Key
+	alice := readPlanNeeds(t, tour, path, "alice")
+	wantPlanNeeds(t, "the owner's current outgoing needs", alice.PlanNeeds, outgoing)
+	wantPlanNeeds(t, "the owner's current incoming needs", alice.PlanNeededBy, incoming)
+	bob, body := readPlanNeedsBody(t, tour, path, "bob")
+	wantPlanNeeds(t, "the public reader's current outgoing needs", bob.PlanNeeds, outgoing)
+	wantPlanNeeds(t, "the public reader's current incoming needs", bob.PlanNeededBy)
+	if namesIssue(body, private.issue.Key) {
+		t.Fatalf("the public current read identifies the private waiter: %s", body)
+	}
+	children := readPlanNeeds(t, tour, parentPath, "alice").Children
+	if len(children) != 1 || children[0].Key != waiter.issue.Key || !slices.Equal(children[0].PlanNeeds, []servedPlanNeed{outgoing}) {
+		t.Fatalf("current children = %+v, want %s with plan_needs [%+v]", children, waiter.issue.Key, outgoing)
+	}
+
+	cut := databaseCut(t, tour.database)
+	readAtCut := func(path, login string) (map[string]any, []string) {
+		t.Helper()
+		response := wantStatus(t, "read plan needs at the cut as "+login,
+			dispatchRequest(t, tour.handler, http.MethodGet, withAsOf(t, path, cut), nil, login), http.StatusOK)
+		if got := response.Header().Get(contracts.DispatchAsOfHeader); got != cut.String() {
+			t.Fatalf("read as %s, cut = %q, want %s", login, got, cut)
+		}
+		if login == "bob" && namesIssue(response.Body.String(), private.issue.Key) {
+			t.Fatalf("the public historical read identifies the private waiter: %s", response.Body)
+		}
+		return decodeBody[map[string]any](t, response), absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
+	}
+	for _, login := range []string{"alice", "bob"} {
+		past, absent := readAtCut(path, login)
+		for _, key := range []string{"plan_needs", "plan_needed_by"} {
+			if _, present := past[key]; present || !slices.Contains(absent, "/"+key) {
+				t.Errorf("read as %s: %s present = %t, declared omissions = %v", login, key, present, absent)
+			}
+		}
+		pastParent, absent := readAtCut(parentPath, login)
+		childRows, ok := pastParent["children"].([]any)
+		if !ok || len(childRows) != 1 {
+			t.Fatalf("read as %s: historical children = %+v, want sole child %s", login, pastParent["children"], waiter.issue.Key)
+		}
+		child, ok := childRows[0].(map[string]any)
+		if !ok || child["key"] != waiter.issue.Key {
+			t.Fatalf("read as %s: historical child = %+v, want %s", login, childRows[0], waiter.issue.Key)
+		}
+		if _, present := child["plan_needs"]; present || !namedAbsent(absent, "/children/0/plan_needs") {
+			t.Errorf("read as %s: child plan_needs present = %t, declared omissions = %v", login, present, absent)
+		}
+	}
+}
+
 // A build that serves while qualified-reference creation is off still reads every stored qualified
 // plan need: each issue read that names issue links names the need beside them, on the waiter and on
 // the target, and hides it from a caller who cannot see the issue at its far end, as it hides that
@@ -116,6 +188,7 @@ func namesIssue(body, key string) bool {
 //nolint:paralleltest // The fixture installs and removes a process-wide document writer schema.
 func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	waiter, target, need := storedQualifiedNeed(t, tour)
 	neededBy := servedPlanNeed{Issue: waiter.issue.Key, Task: need.Task, Reference: need.Reference}
 	parent := tour.issue(t)

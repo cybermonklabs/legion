@@ -1243,7 +1243,8 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 // JSON renders a SQL NULL and a JSONB null alike; a retry replaces only SQL NULL.
 const v34OutboxSnapshot = `jsonb_build_object('row', to_jsonb(o), 'first_publish_is_sql_null', o.first_publish is null)::text`
 
-// joinedWayBack rolls back only the refusal keys, the retained task history and the two branch-removal migrations.
+// joinedWayBack rolls back the two branch-removal migrations and the later changes
+// to refusal keys, outbox send faults and retained task history.
 // The live schema has retired write_mark, which a full rollback recreates with new
 // values. Compare the original and restored rows without it.
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
@@ -1267,7 +1268,14 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 			t.Fatalf("the migrations archived queued row %s as %q, want %q", id, got, whole)
 		}
 	}
-	for _, suffix := range []string{"_refusal_keys.up.sql", "_retained_task_history.up.sql", "_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
+	waysBack := []string{
+		"_retained_task_history.up.sql",
+		"_outbox_send_fault.up.sql",
+		"_refusal_keys.up.sql",
+		"_task_preparation_removed.up.sql",
+		"_daemon_task_writes_removed.up.sql",
+	}
+	for _, suffix := range waysBack {
 		if _, err := pool.Exec(ctx, wayBackOf(t, suffix), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back of the migration ending %s: %v", suffix, err)
 		}
@@ -1287,8 +1295,8 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 			t.Fatalf("the way back restored queued row %s as %q, want %q", id, got, want)
 		}
 	}
-	if applied, err := st.Migrate(ctx); err != nil || applied != 4 {
-		t.Fatalf("reapply the two branch migrations, retained task history and refusal keys: applied %d, error %v", applied, err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != len(waysBack) {
+		t.Fatalf("reapply the %d migrations: applied %d, error %v", len(waysBack), applied, err)
 	}
 	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
 		t.Fatalf("after the way back and the second forward run the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)

@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "testbin",
     srcs = [
-        "dispatchjs.go",
         "fileurl.go",
         "gh.go",
         "natives.go",

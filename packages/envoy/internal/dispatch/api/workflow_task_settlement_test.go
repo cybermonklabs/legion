@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -69,11 +70,38 @@ func (f taskSettlementFixture) publishAt(t *testing.T, head string, basis *strin
 	for _, state := range states {
 		set.checks = append(set.checks, state.check)
 	}
-	events, err := f.settler.publish(t.Context(), f.issue.Key, nil, 0, checkStatesComputed{
+	ctx := t.Context()
+	var before int
+	if err := f.database.Pool.QueryRow(ctx, `select last_seq from issues where key = $1`, f.issue.Key).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := f.settler.publish(ctx, f.issue.Key, nil, 0, checkStatesComputed{
 		artifact: &f.issue.Document, basisOwed: basis, pullScopeOwed: f.scopeMarks(t), heads: []headStates{set},
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if settled.parts != 1 {
+		t.Fatalf("task settlement committed %d parts, want one transaction", settled.parts)
+	}
+	rows, err := f.database.Pool.Query(ctx, `
+		select id, issue_key, type from events
+		where issue_key = $1 and seq > $2 and actor->>'kind' = 'system'
+			and (actor->>'id' = $3 or (actor->>'id' = 'dispatch-task-workflow' and type = 'message.created'))
+		order by seq`, f.issue.Key, before, model.CheckStatesActor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
+		var event model.Event
+		err := row.Scan(&event.ID, &event.IssueKey, &event.Type)
+		return event, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != settled.events {
+		t.Fatalf("task settlement published %d events but stored %d after sequence %d: %+v", settled.events, len(events), before, events)
 	}
 	return events
 }
@@ -589,10 +617,12 @@ func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
 	f := newTaskSettlementFixture(t, map[string]any{"id": "join", "role": "joiner", "merges": true},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"join"}})
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 	producer := f.take(t, "join", f.team)
 	joiner := f.worker(t, "session-joiner")
 	f.reportFor(t, producer, f.confirmAt(t, producer, joiner, taskWorkflowHead), joiner,
-		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead})
+		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead,
+			PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull}})
 	test := f.take(t, "test", f.team)
 	tester := f.worker(t, "session-tester")
 	testBinding := f.confirmAt(t, test, tester, taskWorkflowHead)

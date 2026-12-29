@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -183,6 +184,9 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return err
+	}
 	held, err := lockMergeEvidence(ctx, tx, prior.Issue, prior.DeliveredEvidenceBasis(*pull, source))
 	if err != nil {
 		return err

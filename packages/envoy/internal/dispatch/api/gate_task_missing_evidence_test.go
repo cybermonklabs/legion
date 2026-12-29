@@ -47,12 +47,17 @@ func TestMergeEvidenceNamesEachMissingItemWithItsRevisions(t *testing.T) {
 			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
 			h := mergewindowtest.NewHarness(t, f.database)
 			const repo, pull = mergewindowtest.Repo, 70
+			f.serveTaskPullIdentity(repo, pull)
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 			work := h.Origin.Clone(t)
 			earlier := h.Origin.Commit(t, work, h.Origin.SHA("main"), "First revision of the joined work", map[string]string{"evidence.txt": "first\n"})
 			current := h.Origin.Commit(t, work, earlier, "Second revision of the joined work", map[string]string{"evidence.txt": "second\n"})
 			h.Origin.Push(t, work, current)
-			writeHead(t, f.database, repo, pull, current, "open", f.issue.Key)
+			firstHead := current
+			if tc == "wrong_delivery_head" {
+				firstHead = earlier
+			}
+			h.Open(pull, f.issue.Key, firstHead, "joined", "main")
 			verifyFixturePullRepository(t, f.database, repo, pull)
 			// finish binds task at commit and reports. A number of 0 binds the task to the repository
 			// alone. Dispatch binds a launch to the pull request only at the pull request's head and,
@@ -62,7 +67,7 @@ func TestMergeEvidenceNamesEachMissingItemWithItsRevisions(t *testing.T) {
 				attempt := f.take(t, task, f.team)
 				worker := f.worker(t, session)
 				binding := uuid.NewString()
-				wantStatus(t, "bind "+task+" at its revision", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+				wantStatus(t, "bind "+task+" at its revision", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 					"team_run": f.team, "session": session, "agent_key": session, "binding_id": binding,
 					"repository": repo, "pull_request": number, "revision": commit, "readiness_revision": f.launchRevision(t, attempt),
 				}), http.StatusOK)
@@ -79,6 +84,8 @@ func TestMergeEvidenceNamesEachMissingItemWithItsRevisions(t *testing.T) {
 				finish("review", "session-reviewer", earlier, "pass", "{}", 0)
 			case "wrong_delivery_head":
 				finish("join", "session-joiner", earlier, "pass", "", pull)
+				h.Push(pull, current)
+				verifyFixturePullRepository(t, f.database, repo, pull)
 			case "failed_check":
 				finish("join", "session-joiner", current, "pass", "", pull)
 				finish("review", "session-reviewer", current, "fail", "{}", pull)
@@ -155,11 +162,12 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 	}), http.StatusOK)
 	h := mergewindowtest.NewHarness(t, f.database)
 	const repo, pull = mergewindowtest.Repo, 70
+	f.serveTaskPullIdentity(repo, pull)
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 	work := h.Origin.Clone(t)
 	head := h.Origin.Commit(t, work, h.Origin.SHA("main"), "Implement alone", map[string]string{"alone.txt": "alone\n"})
 	h.Origin.Push(t, work, head)
-	writeHead(t, f.database, repo, pull, head, "open", f.issue.Key)
+	h.Open(pull, f.issue.Key, head, "owner-work", "main")
 	verifyFixturePullRepository(t, f.database, repo, pull)
 	// The owner's tasks run in the architect's session, which the daemon publishes as the issue's
 	// architect. Only that session may work a task whose agent is the owner.
@@ -168,7 +176,7 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 		map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: worker.Token}}}), http.StatusOK)
 	attempt := f.take(t, "implementer", f.team)
 	binding := uuid.NewString()
-	wantStatus(t, "bind the owner's work to the pull request", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+	wantStatus(t, "bind the owner's work to the pull request", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 		"team_run": f.team, "session": "session-owner", "agent_key": "owner", "binding_id": binding,
 		"repository": repo, "pull_request": pull, "revision": head, "readiness_revision": f.launchRevision(t, attempt),
 	}), http.StatusOK)
@@ -197,7 +205,7 @@ func newJoinedEvidenceRun(t *testing.T, rig taskWorkflowRig, repo, team string) 
 		attempt := rig.take(t, task, team)
 		worker := rig.worker(t, session)
 		binding := uuid.NewString()
-		wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, map[string]any{
+		wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 			"team_run": team, "session": session, "agent_key": agent, "binding_id": binding,
 			"repository": repo, "revision": commit, "pull_request": pull,
 			"readiness_revision": rig.launchRevision(t, attempt),
@@ -218,6 +226,7 @@ func newJoinedEvidenceRun(t *testing.T, rig taskWorkflowRig, repo, team string) 
 func TestMergeEvidenceFollowsTheAuthorRule(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	const repo, pull = mergewindowtest.Repo, 70
+	rig.serveTaskPullIdentity(repo, pull)
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
 	h := mergewindowtest.NewHarness(t, rig.database)
 	work := h.Origin.Clone(t)
@@ -283,6 +292,7 @@ func TestMergeEvidenceFollowsTheAuthorRule(t *testing.T) {
 func TestMergeEvidenceNamesAJoinedInputPassedAtAnEarlierRevision(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	const repo, pull = mergewindowtest.Repo, 70
+	rig.serveTaskPullIdentity(repo, pull)
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
 	h := mergewindowtest.NewHarness(t, rig.database)
 	work := h.Origin.Clone(t)

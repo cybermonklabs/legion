@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -55,13 +56,47 @@ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 // MergerReturnChecks returns the work a generated merger merges, that work's pull request and the
 // required CI checks that failed at the pull request's head. It names failed checks only while
 // the work is current, passing and undelivered and the open pull request still stands at the
-// work's reported head. A merger returns unmerged work only for those failures (R13, R23).
+// work's reported head (R13, R23).
 func (w *TaskWorkflow) MergerReturnChecks(merger *TaskAttempt) (source *TaskAttempt, pull *TaskPull, failed []string) {
 	source, pull, checks := w.mergerReturnChecks(merger)
 	for _, check := range checks {
 		failed = append(failed, check.ID)
 	}
 	return source, pull, failed
+}
+
+// MergerHasCurrentConflict verifies an open pull conflict against the accepted producer
+// receipt, the merger's launch and the latest observation of the same GitHub pull.
+func (w *TaskWorkflow) MergerHasCurrentConflict(source *TaskAttempt, pull *TaskPull, placement *report.Placement) bool {
+	facts := w.pullFacts(pull)
+	if !facts.currentConflict || placement.Revision != pull.Head || !strings.EqualFold(pull.HeadRepository, pull.Repository) ||
+		placement.RepositoryID != 0 && placement.RepositoryID != facts.repositoryID ||
+		placement.PullID != 0 && placement.PullID != facts.pullRequestID {
+		return false
+	}
+	original := w.mergerConflictPullIdentity(source)
+	return original.RepositoryID == facts.repositoryID && original.PullID == facts.pullRequestID
+}
+
+func (w *TaskWorkflow) mergerConflictPullIdentity(source *TaskAttempt) ReportPullIdentity {
+	state := w.byAttempt[source.ID]
+	if !w.legacyReceipt(source) {
+		return ReportPullIdentity{RepositoryID: state.pullRepositoryID, PullID: state.pullRequestID}
+	}
+	reported := ResultPullRequest(source)
+	if reported == nil {
+		return ReportPullIdentity{}
+	}
+	for _, launch := range source.Launches {
+		p := launch.Placement
+		if uint64(launch.Number) == source.Report.Launch && p != nil && p.PullRequest == reported.Number &&
+			strings.EqualFold(p.Repository, reported.Repository) &&
+			(reported.RepositoryID == 0 || reported.RepositoryID == p.RepositoryID) &&
+			(reported.PullID == 0 || reported.PullID == p.PullID) {
+			return ReportPullIdentity{RepositoryID: p.RepositoryID, PullID: p.PullID}
+		}
+	}
+	return ReportPullIdentity{}
 }
 
 func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *TaskPull, []TaskCheck) {

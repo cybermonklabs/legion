@@ -334,6 +334,7 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 	f := r.f
 	r.h = mergewindowtest.NewHarness(t, f.database)
 	repo := mergewindowtest.Repo
+	rig.serveTaskPullIdentity(repo, settlementPull)
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 	r.forward = r.h.Origin.SHA("m_apart")
 	r.worktree = r.h.Origin.Clone(t)
@@ -500,7 +501,7 @@ func (r *approvalCommitRig) launch(t *testing.T, attempt string, worker tourCall
 		launch["pull_request"] = settlementPull
 	}
 	wantStatus(t, "confirm launch 1 at "+head, r.f.call(t, http.MethodPut,
-		"/runs/"+attempt+"/launches/1", r.f.daemon, launch), http.StatusOK)
+		"/runs/"+attempt+"/launches/1"+durableReportBind, r.f.daemon, launch), http.StatusOK)
 	return binding
 }
 

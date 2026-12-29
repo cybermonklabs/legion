@@ -39,6 +39,7 @@ import {
   codexRoleFixture,
   dispatchMessageId,
   entry,
+  neverEnds,
   registration,
   startPhaseFixture,
   threadId,
@@ -999,7 +1000,13 @@ test("the shared zero-fence receipt preserves the host's exact observed wait", a
   const sharedObservation = await readFile(
     new URL("../../contracts/fixtures/codex-phase/observed-wait-7", import.meta.url),
   )
-  const source = { home, sessionID: threadId, claimToken: registration.claimToken, generation: 7 }
+  const source = {
+    home,
+    sessionID: threadId,
+    claimToken: registration.claimToken,
+    generation: 7,
+    retryLockedUntil: neverEnds,
+  }
   const previous = { ...source, generation: 6 }
   writeCodexObservedWait(previous, "previous-generation-wait")
   writeCodexObservedWait(source, observedWaitId)
@@ -1082,6 +1089,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
         sessionID: threadId,
         claimToken: registration.claimToken,
         generation: registration.generation,
+        retryLockedUntil: neverEnds,
       }
       const item = {
         content: "Example delivery",
@@ -1109,7 +1117,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
       for (const excluded of [{ ...matching.event, turnId: childId }, conflicting.event]) {
         await role.send(excluded)
         await role.handled()
-        expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(false)
+        expect(await hasConfirmedCodexHookTake(source, inbox, inboxEntry)).toBe(false)
         expect(await recordedTakes(home, threadId)).toEqual(new Set())
         expect(reports).toEqual([])
         expect(state.wait?.id).toBe(waitId)
@@ -1117,7 +1125,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
 
       await role.send(matching.event)
       await role.handled()
-      expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(true)
+      expect(await hasConfirmedCodexHookTake(source, inbox, inboxEntry)).toBe(true)
       expect(await recordedTakes(home, threadId)).toEqual(new Set([dispatchMessageId]))
       expect(reports).toEqual([
         {

@@ -299,7 +299,7 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 
 func TestIssueStopSourceMigrationKeepsTheDonorColumn(t *testing.T) {
 	t.Parallel()
-	const version = 20261225041905
+	const version = 20261228153503
 	const issue = "LEGION-903"
 	ctx := t.Context()
 	st := emptyStore(t)
@@ -339,7 +339,7 @@ func TestIssueStopSourceMigrationKeepsTheDonorColumn(t *testing.T) {
 func TestTaskImportStagesTheExistingAncestorStopSource(t *testing.T) {
 	t.Parallel()
 	const importStage = taskPreparationRemovedVersion - 1
-	const donor = 20261225041905
+	const donor = 20261228153503
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, importStage-1)

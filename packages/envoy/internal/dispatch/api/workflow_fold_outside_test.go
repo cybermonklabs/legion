@@ -72,7 +72,7 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	launchPath := func(attempt string) string { return "/runs/" + attempt + "/launches/1" }
 	confirmOutside := func(grant workflowstore.TaskGrant, worker tourCaller, binding string) *httptest.ResponseRecorder {
 		t.Helper()
-		return source.call(t, http.MethodPut, launchPath(grant.Attempt), executing.daemon, report.Binding{
+		return source.call(t, http.MethodPut, launchPath(grant.Attempt)+durableReportBind, executing.daemon, report.Binding{
 			TeamRun: outsideTeam, Session: worker.Token, BindingID: binding, ReadinessRevision: source.launchRevision(t, grant.Attempt),
 		})
 	}
@@ -170,13 +170,18 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	wantStatus(t, "the retained outside launch can be reconfirmed before its end is recorded",
 		confirmOutside(ended, endedWorker, endedBinding), http.StatusOK)
 	endedAt := time.Now().UTC().Truncate(time.Microsecond)
-	wantStatus(t, "the outside daemon records the real end of its exact launch", source.call(t, http.MethodPut,
+	wantStatus(t, "the outside daemon records the process exit time", source.call(t, http.MethodPut,
 		launchPath(ended.Attempt)+"/execution", executing.daemon, report.LaunchExecution{
 			TeamRun: outsideTeam, BindingID: endedBinding, EndedAt: &endedAt,
 		}), http.StatusOK)
+	wantStatus(t, "a process exit time alone does not fence the retained scope", eligible(ended, endedWorker, endedBinding), http.StatusOK)
+	wantStatus(t, "the outside daemon records the exact stopped scope", source.call(t, http.MethodPut,
+		launchPath(ended.Attempt)+"/execution", executing.daemon,
+		stoppedOutsideExecution(outsideTeam, endedBinding, endedWorker.Token, endedAt)), http.StatusOK)
 	endedAttempt := taskAttemptIn(t, *read().TaskWorkflow, ended.Attempt)
 	recorded := endedAttempt.LatestLaunch()
-	if recorded == nil || recorded.Retired || recorded.EndedAt == nil || !recorded.EndedAt.Equal(endedAt) {
+	if recorded == nil || recorded.Retired || recorded.EndedAt == nil || !recorded.EndedAt.Equal(endedAt) ||
+		recorded.ScopeEndedAt == nil || !recorded.ScopeEndedAt.Equal(endedAt) {
 		t.Fatalf("the retained launch must hold its end without retirement: %+v", recorded)
 	}
 	for _, check := range []struct {
@@ -208,9 +213,15 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	if release.ReleaseID == "" || release.ClosedAt == nil || !slices.Equal(release.Launches, []workflowstore.LaunchEnd{{Attempt: stopped.Attempt, Number: 1}}) {
 		t.Fatalf("outside close must identify that exact launch: %+v", release)
 	}
-	wantStatus(t, "the executing daemon releases only its ended attempt", source.call(t, http.MethodPost, releasePath+"/open", executing.daemon,
-		map[string]any{"team_run": outsideTeam, "release_id": release.ReleaseID,
-			"ended": []workflowstore.LaunchEnd{{Attempt: stopped.Attempt, Number: 1, BindingID: stopBinding}}}), http.StatusOK)
+	open := report.TaskOpenInput{TeamRun: outsideTeam, ReleaseID: release.ReleaseID,
+		Ended: []report.LaunchEnd{{Attempt: stopped.Attempt, Number: 1, BindingID: stopBinding}}}
+	requireRefused(t, source.call(t, http.MethodPost, releasePath+"/open", executing.daemon, open),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	wantStatus(t, "the outside daemon records the stopped grant's exact scope end", source.call(t, http.MethodPut,
+		launchPath(stopped.Attempt)+"/execution", executing.daemon,
+		stoppedOutsideExecution(outsideTeam, stopBinding, stopWorker.Token, time.Now())), http.StatusOK)
+	wantStatus(t, "the executing daemon releases only its ended attempt",
+		source.call(t, http.MethodPost, releasePath+"/open", executing.daemon, open), http.StatusOK)
 	released := read()
 	if stop := taskSlotIn(t, *released.TaskWorkflow, stopTask); stop.Attempt != "" || stop.ClosedAt != nil {
 		t.Errorf("the stopped attempt still holds its released slot: %+v", stop)

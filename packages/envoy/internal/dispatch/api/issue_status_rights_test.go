@@ -186,6 +186,71 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	requireChildStatusRefusal(t, childStatusRoutes[1].write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(root))
 }
 
+func TestAnArchitectCanRequestBlockedWorkBeforeAPersonStopsTheChild(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, parent, architectOf(childStatusArchitect))
+	architect := rig.provenSession(t, childStatusArchitect)
+	person := rig.credential(t, legionBrowserSignIn)
+	blocker := rig.issue(t, nil, "", "todo")
+	child := rig.issue(t, []string{"legion"}, parent, "triage")
+	path := "/api/v2/issues/" + child
+	patch := childStatusRoutes[1]
+	requireTaken(t, "the person places the child with an open dependency in backlog", person.send(t, http.MethodPatch, path,
+		map[string]any{"status": "backlog", "blocked_by": []string{blocker}}), http.StatusOK)
+
+	requireHeld := func(status string) {
+		t.Helper()
+		response := person.send(t, http.MethodGet, path+"/workflow", nil)
+		requireTaken(t, "read the child's admission hold", response, http.StatusOK)
+		got := decodeBody[rule7Snapshot](t, response)
+		if got.Status != status || got.Labeled == nil || !*got.Labeled || got.Admission == nil ||
+			got.Admission.Eligible || !reflect.DeepEqual(got.Admission.BlockedBy, []string{blocker}) {
+			t.Fatalf("%s in %s reads status %q, labeled %v and admission %+v, want the open blocker %s",
+				child, status, got.Status, got.Labeled, got.Admission, blocker)
+		}
+	}
+	requireHeld("backlog")
+	requireTaken(t, "the managing architect first requests work on the blocked child",
+		patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+	requireHeld("todo")
+
+	sequence := issueLastSeq(t, rig.database, child)
+	blocked := rig.credential(t, legionDaemonToken).send(t, http.MethodPatch, path, map[string]any{
+		"status": "in_progress", "expected_sequence": sequence, "check_admission": true,
+	})
+	refusal := decodeBody[refusalAnswer](t, blocked)
+	if blocked.Code != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" || !strings.Contains(refusal.Error, "no longer qualifies for admission") {
+		t.Fatalf("the daemon's checked admission of %s answered %d %s, want a conflict naming the admission check",
+			child, blocked.Code, blocked.Body.String())
+	}
+	var attempts, launches int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select
+		(select count(*) from workflow_task_attempts where issue_key = $1),
+		(select count(*) from workflow_run_launches where issue_key = $1)`, child).Scan(&attempts, &launches); err != nil {
+		t.Fatalf("read the attempts and launches for %s: %v", child, err)
+	}
+	if attempts != 0 || launches != 0 {
+		t.Fatalf("the blocked child %s has %d attempts and %d launches, want none", child, attempts, launches)
+	}
+
+	requireTaken(t, "the person later stops the same child", patch.write(t, rig, person, child, "backlog", false), http.StatusOK)
+	(ruleRig{database: rig.database}).requireIssue(t, child, "backlog", parent)
+	var stopRecorded bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select exists (
+		select from events where issue_key = $1 and seq > $2 and type = 'issue.updated'
+			and actor->>'kind' = 'user' and actor->>'id' = $3 and payload->>'status' = 'backlog'
+			and payload->'changed' ? 'status' and payload->>'status_role' = 'person'
+	)`, child, sequence, brokerTestPerson).Scan(&stopRecorded); err != nil || !stopRecorded {
+		t.Fatalf("read the person's backlog stop for %s after sequence %d: recorded=%t err=%v", child, sequence, stopRecorded, err)
+	}
+	before := childStatusSnapshotOf(t, rig, child, parent, blocker)
+	requireChildStatusRefusal(t, patch.write(t, rig, architect, child, "todo", false),
+		"STATUS_WRITE_NOT_PERMITTED", "a person stopped this child")
+	requireChildStatusUnchanged(t, rig, before, child, parent, blocker)
+}
+
 func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -258,6 +323,50 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
 		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", root)
 	})
+
+	for _, editor := range []struct {
+		name string
+		as   legionCredential
+	}{
+		{"person", rig.credential(t, legionBrowserSignIn)},
+		{"controller", rig.provenSession(t, childStatusController)},
+	} {
+		t.Run("first admission after a title edit by the "+editor.name, func(t *testing.T) {
+			child := rig.issue(t, nil, root, "backlog")
+			const title = "Renamed before first admission"
+			edited := editor.as.send(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"title": title})
+			requireTaken(t, "edit the title of the backlogged child", edited, http.StatusOK)
+			if got := decodeBody[model.Issue](t, edited).Title; got != title {
+				t.Fatalf("edited title = %q, want %q", got, title)
+			}
+			stored := ruleRig{database: rig.database}
+			stored.requireIssue(t, child, "backlog", root)
+			requireTaken(t, "the managing architect sets the edited child to todo",
+				childStatusRoutes[1].write(t, rig, architect, child, "todo", false), http.StatusOK)
+			stored.requireIssue(t, child, "todo", root)
+		})
+	}
+
+	for _, remover := range managingStopWriters(t, rig) {
+		t.Run("a never-run child loses its Legion label to the "+remover.name, func(t *testing.T) {
+			child := rig.issue(t, []string{"legion", "keep"}, root, "backlog")
+			edited := remover.send(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"labels": []string{"keep"}})
+			requireTaken(t, "remove the child's own Legion label", edited, http.StatusOK)
+			if got := decodeBody[model.Issue](t, edited).Labels; len(got) != 1 || got[0] != "keep" {
+				t.Fatalf("edited labels = %v, want [keep]", got)
+			}
+			stored := ruleRig{database: rig.database}
+			stored.requireIssue(t, child, "backlog", root)
+			before := childStatusSnapshotOf(t, rig, child, root)
+			v2 := childStatusRoutes[1]
+			requireChildStatusRefusal(t, v2.write(t, rig, architect, child, "todo", false),
+				"STATUS_WRITE_NOT_PERMITTED", "legion label was removed")
+			requireChildStatusUnchanged(t, rig, before, child, root)
+			requireTaken(t, "the "+remover.name+" follows the refusal's remedy",
+				v2.write(t, rig, remover, child, "todo", false), http.StatusOK)
+			stored.requireIssue(t, child, "todo", root)
+		})
+	}
 
 	t.Run("a child the controller stopped in backlog stays stopped", func(t *testing.T) {
 		controller := rig.provenSession(t, childStatusController)

@@ -215,7 +215,7 @@ func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.T
 		if delivery == nil {
 			continue
 		}
-		basis.Finalization = delivery.Evidence
+		basis.Finalization = delivery.result.Evidence
 		if _, err := tx.Exec(ctx, `update workflow_run_reports set protected_test_evidence = $3
 			where issue_key = $1 and id = $2`, w.Issue, a.Report.ID, basis); err != nil {
 			return err

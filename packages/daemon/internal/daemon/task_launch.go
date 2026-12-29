@@ -588,12 +588,20 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if confirmed.Placement == nil {
 		return errors.New("Dispatch returned no task launch placement")
 	}
+	if strings.HasPrefix(slot.Key, "generated/production/") &&
+		(confirmed.Placement.PullRequest <= 0 || confirmed.Placement.Repository == "" || !preparedCommit(confirmed.Placement.Revision)) {
+		return store.ErrTaskCustodyChanged
+	}
 	if binding.PullRequest > 0 && (confirmed.Placement.PullRequest != binding.PullRequest ||
 		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
 		return store.ErrTaskCustodyChanged
 	}
+	if opening := openingPullForDefaultCheck(snapshot, attempt); opening != nil &&
+		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
+		return store.ErrTaskCustodyChanged
+	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
-		Task: renderTaskLaunchBrief(snapshot, attempt, launch, confirmed), PlanTask: slot.Key,
+		Task: renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, sup.deps.CommentReviews), PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
 	if binding.Session != "" {
 		if issue != snapshot.Issue {
@@ -933,11 +941,15 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		b.AgentKey = cmp.Or(confirmed.Agent, agent)
 		b.Repository, b.Revision, b.PullRequest = p.Repository, p.Revision, p.PullRequest
 		if opening != nil {
-			pull := taskLaunchPull(snapshot, opening.Repository, opening.Number)
-			if pull == nil || p.PullRequest != opening.Number || !strings.EqualFold(p.Repository, opening.Repository) || p.Revision != pull.Head {
+			pull := taskLaunchPull(snapshot, opening.Repository, opening.Number, opening)
+			if pull == nil || p.PullRequest != opening.Number || !strings.EqualFold(p.Repository, opening.Repository) ||
+				p.Revision != pull.Head || !opening.MatchesIdentity(p.RepositoryID, p.PullID) {
 				b.Repository, b.PullRequest, b.Revision = opening.Repository, opening.Number, ""
 			}
 		}
+		return b
+	}
+	if strings.HasPrefix(slot.Key, "generated/production/") {
 		return b
 	}
 	b.Repository, b.PullRequest = attempt.Definition.Repository, attempt.Definition.PullRequest
@@ -948,16 +960,16 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		b.Repository = *snapshot.Repository
 	}
 	if prepared := attempt.PreparedPlacement; prepared != nil {
-		pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest)
+		pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening)
 		if prepared.PullRequest <= 0 || prepared.PullRequest != b.PullRequest ||
 			!strings.EqualFold(prepared.Repository, b.Repository) || !preparedCommit(prepared.Revision) ||
-			pull != nil && (pull.State != "open" || pull.Head != prepared.Revision) {
+			opening != nil && pull == nil || pull != nil && (pull.State != "open" || pull.Head != prepared.Revision) {
 			return b
 		}
 		b.Revision = prepared.Revision
 		return b
 	}
-	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest); pull != nil {
+	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening); pull != nil {
 		b.Revision = pull.Head
 		if attempt.Definition.Type == "production" && !taskUsesReviewRange(attempt.Definition) {
 			b.Revision = pull.Merge
@@ -1085,8 +1097,11 @@ func taskBindingPlace(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunc
 func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
 	definition := attempt.Definition
 	plan := snapshot.Plan
-	if snapshot.OpeningPullRequest == nil || plan == nil || plan.Source != "default" || attempt.PlanID != plan.ID ||
-		definition.PullRequest != 0 || definition.Repository != "" || definition.Type == "production" {
+	opening := snapshot.OpeningPullRequest
+	if opening == nil || plan == nil || plan.Source != "default" || attempt.PlanID != plan.ID ||
+		definition.Type == "production" ||
+		definition.PullRequest > 0 && definition.PullRequest != opening.Number ||
+		definition.Repository != "" && !strings.EqualFold(definition.Repository, opening.Repository) {
 		return nil
 	}
 	switch {
@@ -1100,16 +1115,19 @@ func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt disp
 	}) {
 		return nil
 	}
-	return snapshot.OpeningPullRequest
+	return opening
 }
 
-func taskLaunchPull(snapshot dispatch.WorkflowSnapshot, repository string, number int) *dispatch.WorkflowPull {
+func taskLaunchPull(snapshot dispatch.WorkflowSnapshot, repository string, number int, opening *report.ResultPullRequest) *dispatch.WorkflowPull {
 	if number == 0 {
 		return nil
 	}
 	for i := range snapshot.PullRequests {
 		pull := &snapshot.PullRequests[i]
 		if pull.Number == number && strings.EqualFold(pull.Repository, repository) {
+			if opening != nil && !opening.MatchesIdentity(pull.RepositoryID, pull.PullID) {
+				return nil
+			}
 			return pull
 		}
 	}

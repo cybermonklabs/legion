@@ -71,8 +71,8 @@ import (
 //   - callerBrowserSignIn admits the cookie, a header sign-in at a browser, and refuses the shared
 //     token and the person's tokens with its code.
 //   - callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone,
-//     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession and
-//     callerPrivacyStore refuse the cookie, the shared token and the person's tokens with their
+//     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore
+//     and callerNoticeDaemon refuse the cookie, the shared token and the person's tokens with their
 //     code: none is a proven session's broker token, none is a listed service account's token,
 //     none is the service-account token or the account entry's broker token the covered
 //     repositories admit, none is a session's own box sign-in token, and the walk's server lists
@@ -156,7 +156,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			body = routeProbeBodyAs(route, caller.session)
 		}
 		target := routeProbePath(route.Pattern)
-		if route.Caller.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id") {
+		if route.Caller.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "id") {
 			target = strings.Replace(target, "00000000-0000-0000-0000-000000000001", document.ID, 1)
 		}
 		return sendProbe(t, route, caller, target, body)
@@ -277,14 +277,17 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0} {
 					expectAdmitted(t, route, caller)
 				}
+				const verified = `{"request_id":"00000000-0000-4000-8000-000000000003","expected_revision":0}`
 				for _, caller := range []authProbe{bearer, provenWorker} {
-					expectPolicyAnswer(t, route, caller, routeProbeBody(route), http.StatusForbidden, rule.refusalCode())
+					expectPolicyAnswer(t, route, caller, verified, http.StatusForbidden, rule.refusalCode())
 				}
-			case callerPersonOrSession:
-				expectAdmitted(t, route, cookie)
-				for _, caller := range []authProbe{personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
-				}
+				const reasoned = `{"request_id":"00000000-0000-4000-8000-000000000003","expected_revision":0,"reason":"Cancel the unfinished work."}`
+				expectPolicyAnswer(t, route, provenWorker, reasoned, http.StatusForbidden, rule.refusalCode())
+				otherDaemon := authProbe{name: "broker-proven daemon of TEST", brokerToken: "route-auth-close-other-daemon"}
+				broker.Says(otherDaemon.brokerToken, liveDaemonTokenOf(signed.jkt, "TEST"))
+				expectPolicyAnswer(t, route, otherDaemon, reasoned, http.StatusForbidden, rule.refusalCode())
+				const malformed = `{"request_id":"not-a-uuid","expected_revision":0}`
+				expectPolicyAnswer(t, route, provenDaemon, malformed, http.StatusBadRequest, apicode.CloseInput)
 			case callerTaskRelease:
 				var body string
 				switch route.Pattern {
@@ -309,6 +312,33 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
+			case CallerResultSupersession:
+				const check = "route-auth-result"
+				uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", ciCheckBlock(check, ""))
+				recorded := decodeBody[recordedResult](t, wantStatus(t, "record the result whose annotation gate is under test",
+					dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results",
+						map[string]string{"check": check, "verdict": "pass", "commit": headCommit, "observed": "The check passed.",
+							"negative_control": "The check failed when the build target was removed."},
+						"alice"), http.StatusCreated))
+				target := strings.Replace(route.Pattern, "{id}", recorded.Result.ID, 1)
+				const body = `"supersedes":"invalid","reason":"The repeated measurement used a fixed fixture.",` +
+					`"earlier_context":{"branch":"main","environment":"Original"},` +
+					`"later_context":{"branch":"main","environment":"Repaired"}`
+				const ordinary = `{` + body + `}`
+				const legacy = `{` + body + `,"attest_legacy_branches":true}`
+				for _, caller := range []authProbe{bearer, personal, personOnly, withP0} {
+					expectAnswer(t, route, caller, sendProbe(t, route, caller, target, ordinary),
+						http.StatusForbidden, apicode.ResultSupersessionForbidden)
+				}
+				expectAnswer(t, route, provenWorker, sendProbe(t, route, provenWorker, target, legacy),
+					http.StatusForbidden, apicode.ResultSupersessionForbidden)
+				expectAnswer(t, route, cookie, sendProbe(t, route, cookie, target, ordinary),
+					http.StatusBadRequest, apicode.ResultSupersessionInput)
+				workerBody := `{` + body + `,"actor":{"kind":"session","id":"` + worker.Session + `"}}`
+				expectAnswer(t, route, provenWorker, sendProbe(t, route, provenWorker, target, workerBody),
+					http.StatusBadRequest, apicode.ResultSupersessionInput)
+				expectAnswer(t, route, cookie, sendProbe(t, route, cookie, target, legacy),
+					http.StatusBadRequest, apicode.ResultSupersessionInput)
 			case callerAuthor:
 				expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
 				expectAdmitted(t, route, cookie)
@@ -319,7 +349,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
 				expectAdmitted(t, route, bearer)
-				if rule.Kind == callerFollower || !patternNames(route.Pattern, "key") {
+				if rule.Kind == callerFollower || !PatternNames(route.Pattern, "key") {
 					expectRefusedWith(t, route, another, http.StatusForbidden, rule.refusalCode())
 				}
 			case callerPersonalCredential:
@@ -342,7 +372,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
 			case callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader,
-				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore, callerWorkflowWaitSession:
+				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore, callerWorkflowWaitSession, callerNoticeDaemon:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}

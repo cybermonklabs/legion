@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,10 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type Broker struct {
-	stream *Stream[model.Event]
+	stream    *Stream[model.Event]
+	committed atomic.Pointer[metrics.Counter]
 }
 
 const brokerBuffer = 64
@@ -588,6 +592,46 @@ func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subs
 
 func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
-func (b *Broker) Publish(e model.Event) { b.stream.Publish(e) }
+// CommittedMetric is the counter of the events this process committed, by type.
+const CommittedMetric = "envoy_dispatch_events_committed_total"
+
+const otherEventType = "other"
+
+var committedTypes = func() []string {
+	types := append(slices.Clone(contracts.DispatchEventTypes), "access_group.changed")
+	slices.Sort(types)
+	return types
+}()
+
+func committedType(eventType string) string {
+	if _, known := slices.BinarySearch(committedTypes, eventType); known {
+		return eventType
+	}
+	return otherEventType
+}
+
+// Count registers CommittedMetric on registry and counts on it every event the broker is handed as
+// committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
+func (b *Broker) Count(registry *metrics.Registry) {
+	b.committed.Store(registry.NewCounter(CommittedMetric,
+		"Events this process committed to the event log, by type; other for a type Dispatch does not write"))
+}
+
+// Committed counts the events of one committed write without publishing them locally.
+// Each writer calls Committed or Publish once after its transaction commits.
+func (b *Broker) Committed(committed ...model.Event) {
+	if counter := b.committed.Load(); counter != nil {
+		for _, event := range committed {
+			counter.Inc([2]string{"type", committedType(event.Type)})
+		}
+	}
+}
+
+// Publish counts a committed event and fans it out to local subscribers.
+// The caller invokes it once after the appending transaction commits.
+func (b *Broker) Publish(e model.Event) {
+	b.Committed(e)
+	b.stream.Publish(e)
+}
 
 func (b *Broker) CloseAll() { b.stream.CloseAll() }

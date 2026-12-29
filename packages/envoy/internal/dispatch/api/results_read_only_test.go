@@ -1220,10 +1220,11 @@ func parityOpenPullUpdated(number int, head, title, updatedAt string) string {
 }
 
 func parityOpenPullText(number int, head, title, body, updatedAt string) string {
-	return fmt.Sprintf(`{"number":%d,"title":%q,"body":%q,"html_url":"https://github.com/%s/pull/%d",
+	repoID, pullID := testPullIDs(parityRepo, number)
+	return fmt.Sprintf(`{"id":%d,"number":%d,"title":%q,"body":%q,"html_url":"https://github.com/%s/pull/%d",
 		"state":"open","merged":false,"updated_at":%q,
-		"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`,
-		number, title, body, parityRepo, number, updatedAt, head, parityRepo)
+		"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}`,
+		pullID, number, title, body, parityRepo, number, updatedAt, head, repoID, parityRepo, repoID, parityRepo)
 }
 
 func parityLinkedPull(number int, head, base, mergeCommit string) string {
@@ -1238,10 +1239,11 @@ func parityLinkedPull(number int, head, base, mergeCommit string) string {
 }
 
 func parityParentPull(number int, head, issueKey string) string {
-	return fmt.Sprintf(`[{"number":%d,"title":"Fix the popup","body":"","html_url":"https://github.com/%s/pull/%d",
+	baseID, pullID := testPullIDs(parityParentRepo, number)
+	return fmt.Sprintf(`[{"id":%d,"number":%d,"title":"Fix the popup","body":"","html_url":"https://github.com/%s/pull/%d",
 		"state":"open","merged":false,"updated_at":"2026-12-10T05:13:17Z",
-		"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-		number, parityParentRepo, number, issueKey+"-fix", head, parityRepo, parityParentRepo)
+		"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+		pullID, number, parityParentRepo, number, issueKey+"-fix", head, testRepositoryIDOf(parityRepo), parityRepo, baseID, parityParentRepo)
 }
 
 type parityStack struct {

@@ -10,7 +10,7 @@ import (
 
 func TestOutsideTakeHistoryUpgradesFromTheEnginePrimaryKey(t *testing.T) {
 	t.Parallel()
-	const engineMigration = 20261225065108
+	const engineMigration = 20261228153505
 	const original = "SOURCE-17"
 	const task = "default/build"
 	const readiness = 7

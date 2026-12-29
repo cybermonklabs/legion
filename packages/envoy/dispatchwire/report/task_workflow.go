@@ -134,11 +134,20 @@ type TaskWorkflow struct {
 	OpeningGitHubReference *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
 }
 
-// OpeningGitHubReference records the native import's original repository, number and verified kind.
+// OpeningGitHubReference records the native import's original GitHub subject.
 type OpeningGitHubReference struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Kind       string `json:"kind,omitempty"`
+	Repository   string `json:"repository"`
+	Number       int    `json:"number"`
+	Kind         string `json:"kind,omitempty"`
+	RepositoryID int64  `json:"repository_id,omitempty" minimum:"1"`
+	PullID       int64  `json:"pull_id,omitempty" minimum:"1"`
+}
+
+func (r *OpeningGitHubReference) PullRequest() *ResultPullRequest {
+	if r == nil || r.Kind != "pull_request" {
+		return nil
+	}
+	return &ResultPullRequest{Repository: r.Repository, Number: r.Number, RepositoryID: r.RepositoryID, PullID: r.PullID}
 }
 
 // TaskSlot holds the selected attempt and the conditions for taking or launching it.
@@ -298,6 +307,8 @@ type TaskCheckSet struct {
 type TaskPull struct {
 	Repository      string           `json:"repository"`
 	Number          int              `json:"number"`
+	RepositoryID    int64            `json:"repository_id,omitempty" minimum:"1"`
+	PullID          int64            `json:"pull_id,omitempty" minimum:"1"`
 	Head            string           `json:"head"`
 	Merge           string           `json:"merge,omitempty"`
 	State           string           `json:"state"`

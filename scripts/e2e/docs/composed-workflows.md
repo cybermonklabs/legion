@@ -31,8 +31,8 @@ Only agents/runtime, the external listener and GitHub's external API have substi
 The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
-The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset` and `upgrade`.
-The outside-work driver runs `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover` and `subset`.
+The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge` and `upgrade`.
+The outside-work driver exercises child waits, qualified dependencies, takeovers, handovers and limited grants.
 It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
 The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
 The proof retains each Dispatch answer and each observed process start and report in the evidence directory.
@@ -44,6 +44,10 @@ The milestone run merges branches in the isolated Git repository, posts the obse
 The document-only arm records a pass at the observed default-branch revision and holds its dependent until Dispatch closes the source through the typed route.
 Without a readable typed writer or the attributed finalization, the case reports `UNKNOWN` and writes no completion record.
 The separate open-child probe checks the earlier transitions and records verified close as `UNKNOWN`.
+`outside-verified-close` requires one outside grant and one refused take, a report from the winning worker and verified close by the source daemon after the protected merge check.
+`review-pass-first` checks that an authored failure returns work to the implementer even after a GitHub approval.
+`review-pass-merge-only` checks that merge-only checks can remain pending while the authored pass releases owner acceptance.
+`review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
 `upgrade` runs alone.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails.
 All available cases except `upgrade` use `TestComposedWorkflowsLive` subtests.
@@ -104,17 +108,21 @@ The reader preserves the exact `issue` kind and value, `steps`, text and ids thr
 Public admission creates the owner.
 The real `register_plan` handler then refuses the retained declaration without starting the child.
 
-Before any restart to the previous build, the previous producer's unchanged `dispatch doc-read` reads that version from the current server.
+The previous producer's unchanged `dispatch doc-read` reads that version from the current server.
 It reads both markdown and `--blocks`.
 The previous daemon's `PlanDocument` also reads that version from the current server.
 The CLI prints the task block exactly as the current version handler rendered it and lists `child plan_task`.
 The previous daemon client's decoded attributes equal the handler's answer and the current client's read, including `issue` and `steps`.
-The previous Dispatch build and its CLI then refuse the new stored document with `DOC_NEWER_CONTENT`.
+A separate database stays on the previous Dispatch build's own schema.
+The reader case copies the version's stored markdown and live document update into that database's fixture.
+The previous Dispatch version endpoint must then return HTTP 409 `DOC_NEWER_CONTENT`, and the previous `dispatch doc-read` must exit with the same refusal.
 The handler fixture producer separately exercises the manifests at 16, at 17 and at the version that creates `issue`, with real document services.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
 It records these for both reader and capture runs.
 It also records the previous readers with their overlay's path, hash and build command.
+Copied Go harnesses use each selected archive's module-derived import prefix, without changing other source bytes or the chosen historical API form.
+`<role>-materialized-overlays.sha256` and `candidate-materialized-overlay.sha256` identify the installed copies separately from the canonical overlay inputs.
 The evidence holds sanitized HTTP envelopes, version blocks, CLI output, actual process logs and each case's completion record.
 Pinned captures include consistent-snapshot daemon and Dispatch database dumps and their SHA-256 records as full runtime evidence.
 Those dumps stay outside the repository.

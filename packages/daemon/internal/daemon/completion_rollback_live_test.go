@@ -574,7 +574,7 @@ func (r *lateCompletionLive) rollbackPSQLEnvironment() []string {
 
 func (r *lateCompletionLive) rollbackPreserved(migration migrations.Migration, before, columns, outbox []string) {
 	r.t.Helper()
-	const reportLaunchMigration = "20261224210017_workflow_report_launches.up.sql"
+	const reportLaunchMigration = "20261228153501_workflow_report_launches.up.sql"
 	afterColumns := r.rollbackRows(stepRecordsStartColumns)
 	after := r.rollbackRows(stepRecordsStartRows)
 	want := stepStartRows(r.t, before)

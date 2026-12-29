@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -533,7 +532,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var snapshot string
-	if err := pool.QueryRow(t.Context(), `select (jsonb_build_object('refusals', 0) || (to_jsonb(o) - 'write_mark'))::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
+	if err := pool.QueryRow(t.Context(), `select (jsonb_build_object('refusals', 0, 'send_fault', null) || (to_jsonb(o) - 'write_mark'))::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
 		t.Fatalf("read start %d: %v", id, err)
 	}
 	return snapshot
@@ -657,39 +656,11 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
 		t.Fatalf("the migration queued %d starts for %s; want the step's start held for its agent", len(starts), key)
 	}
-	w := coreRuntime(t, pool, entryEngine(t))
-	if err := w.booted(ctx, 1); err != nil {
-		t.Fatalf("apply the boot: %v", err)
-	}
-	points, err := pool.Query(ctx, `select payload from outbox where kind='core_point' and issue=$1 and next_at <= now() order by id`, key)
-	if err != nil {
-		t.Fatalf("read the points due of %s: %v", key, err)
-	}
-	var due []record.CorePoint
-	for points.Next() {
-		var payload []byte
-		var p record.CorePoint
-		if err := points.Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(payload, &p); err != nil {
-			t.Fatalf("decode a point of %s: %v", key, err)
-		}
-		due = append(due, p)
-	}
-	points.Close()
-	if err := points.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range due {
-		if err := w.deliverCorePoint(ctx, key, p); err != nil {
-			t.Fatalf("deliver the %s point %d of %s: %v", p.Point, p.ID, key, err)
-		}
-	}
+	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
 	starts := entryStartRows(t, pool, key)
 	if len(starts) != 1 {
-		t.Fatalf("after the migration, the boot and the %d points due by then, %s has %d ordinary queued starts; want one start of the %s's step %d",
-			len(due), key, len(starts), role, place)
+		t.Fatalf("after the migration, the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of the %s's step %d",
+			key, len(starts), role, place)
 	}
 	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != at || start.Entry < 1 {
 		t.Fatalf("the queued start is %+v; want the %s's fresh start of step %d of task %s at an entry of its own", start, role, place, task)
@@ -784,19 +755,18 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 		t.Fatalf("migrate: %v", err)
 	}
 	state, wait, effect, episode, obligations, points := read()
-	if state != "running" || wait != "agent" || effect <= 0 || effect != episode || obligations != 1 || points != 3 {
-		t.Fatalf("after the migration, task %s waits for %q with mark %d, start obligation %s at episode %d, %d obligations and %d of its points; want running, waiting for its agent on that obligation, with its three points",
+	if state != "running" || wait != "agent" || effect <= 0 || effect != episode || obligations != 1 || points != 0 {
+		t.Fatalf("after the migration, task %s waits for %q with mark %d, start obligation %s at episode %d, %d obligations and %d of its points; want running, waiting for its agent on that obligation, with no point",
 			state, wait, effect, subject, episode, obligations, points)
 	}
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
-		t.Fatalf("after the migration, %s has %d ordinary queued starts; want none before the held start's work point", key, len(starts))
+		t.Fatalf("after the migration, %s has %d ordinary queued starts; want none before its agent is handed on", key, len(starts))
 	}
-	later := time.Now().Add(20 * time.Minute).UTC()
-	due := bootAndDeliverPointsDueBy(t, pool, key, later)
+	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
 	starts := entryStartRows(t, pool, key)
 	if len(starts) != 1 {
-		t.Fatalf("after the boot and the %d points due by %v, %s has %d ordinary queued starts; want one start of the %s's step %d",
-			due, later, key, len(starts), role, place)
+		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of the %s's step %d",
+			key, len(starts), role, place)
 	}
 	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != phase.Testing || start.Entry < 1 {
 		t.Fatalf("the queued start is %+v; want the %s's start of step %d of task %s", start, role, place, task)

@@ -51,7 +51,7 @@ func (s *server) projectEventRelationships(ctx context.Context, event *model.Eve
 		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	projected, err := projection.Apply(fields, event.Project, sees, seesUnknownReplySource)
+	projected, err := projection.Apply(payload, fields, event.Project, sees, seesUnknownReplySource)
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
@@ -74,57 +74,81 @@ func (s *server) projectRecordedPlan(ctx context.Context, event *model.Event, vi
 	if record["tasks"] == nil {
 		return false, nil
 	}
-	var tasks []map[string]json.RawMessage
+	var tasks []json.RawMessage
 	if err := json.Unmarshal(record["tasks"], &tasks); err != nil {
 		return false, fmt.Errorf("decode tasks of plan event %d: %w", event.ID, err)
 	}
 	definitions := make([]workflowstore.PlanTask, len(tasks))
 	pointers := make([]*workflowstore.PlanTask, len(tasks))
-	for i, fields := range tasks {
-		encoded, err := json.Marshal(fields)
-		if err != nil {
-			return false, err
-		}
-		if err := json.Unmarshal(encoded, &definitions[i]); err != nil {
+	for i, raw := range tasks {
+		if err := json.Unmarshal(raw, &definitions[i]); err != nil {
 			return false, fmt.Errorf("decode a task of plan event %d: %w", event.ID, err)
 		}
 		pointers[i] = &definitions[i]
 	}
+	before := slices.Clone(definitions)
 	changed, err := redactVisiblePlanReferences(withHeldViewer(asof.WithoutCut(ctx), viewer), s.deps.Store.Pool, pointers)
 	if err != nil || !changed {
 		return false, err
 	}
-	keys := []string{"needs", "qualified_needs", "child_issue", "dependency_inputs"}
 	for i, task := range definitions {
-		if tasks[i] == nil {
+		prior := before[i]
+		changedNeeds := task.Needs != nil && len(*task.Needs) != len(*prior.Needs)
+		changedChild := prior.ChildIssue != task.ChildIssue
+		changedQualified := len(prior.QualifiedNeeds) != len(task.QualifiedNeeds)
+		changedInputs := len(prior.DependencyInputs) != len(task.DependencyInputs)
+		if !changedNeeds && !changedChild && !changedQualified && !changedInputs {
 			continue
 		}
-		encoded, err := json.Marshal(task)
-		if err != nil {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(tasks[i], &fields); err != nil {
 			return false, err
 		}
-		var projected map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &projected); err != nil {
-			return false, err
-		}
-		for _, key := range keys {
-			if field, present := projected[key]; present {
-				tasks[i][key] = field
-			} else {
-				delete(tasks[i], key)
+		if changedNeeds {
+			if fields["needs"], err = contracts.RetainDispatchPlanList(fields["needs"], *task.Needs); err != nil {
+				return false, err
 			}
+		}
+		if changedChild {
+			delete(fields, "child_issue")
+		}
+		if changedQualified {
+			if err := retainPlanEventList(fields, "qualified_needs", task.QualifiedNeeds); err != nil {
+				return false, err
+			}
+		}
+		if changedInputs {
+			if err := retainPlanEventList(fields, "dependency_inputs", task.DependencyInputs); err != nil {
+				return false, err
+			}
+		}
+		if tasks[i], err = contracts.EncodeInStoredOrder(tasks[i], fields); err != nil {
+			return false, err
 		}
 	}
 	record["tasks"], err = json.Marshal(tasks)
 	if err != nil {
 		return false, err
 	}
-	projected, err := json.Marshal(record)
+	projected, err := contracts.EncodeInStoredOrder(payload, record)
 	if err != nil {
 		return false, err
 	}
 	event.Payload = json.RawMessage(projected)
 	return true, nil
+}
+
+func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key string, kept []T) error {
+	if len(kept) == 0 {
+		delete(fields, key)
+		return nil
+	}
+	retained, err := contracts.RetainDispatchPlanList(fields[key], kept)
+	if err != nil {
+		return err
+	}
+	fields[key] = retained
+	return nil
 }
 
 func hidesWorkflowEventActor(event model.Event, viewer model.Viewer) bool {

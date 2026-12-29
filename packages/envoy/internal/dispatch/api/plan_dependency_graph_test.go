@@ -127,6 +127,7 @@ func assertPlanDependencyRefusal(t *testing.T, response *httptest.ResponseRecord
 //nolint:paralleltest // Each phase installs a process-wide document writer schema.
 func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	producer := newDependencyPlanIssue(t, tour, "work")
 	consumer := newDependencyPlanIssue(t, tour, "work")
 	candidate := uuid.NewString()
@@ -171,6 +172,7 @@ func useQualifiedPlanWriter(t *testing.T) {
 func TestPlanDependencyConcurrentSelections(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	a := newDependencyPlanIssue(t, tour, "work")
 	b := newDependencyPlanIssue(t, tour, "work", "independent")
 	for _, rig := range []dependencyPlanIssue{a, b} {
@@ -200,6 +202,7 @@ func TestPlanDependencyConcurrentBlockedBy(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			tour := newRouteTour(t)
+			activateQualifiedNeedFixture(t, tour.database)
 			a := newDependencyPlanIssue(t, tour, "work")
 			b := newDependencyPlanIssue(t, tour, "work")
 			planID := uuid.NewString()
@@ -231,6 +234,7 @@ func TestPlanDependencyConcurrentBlockedBy(t *testing.T) {
 func TestPlanDependencyRefusesUnavailableTaskEndpoints(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	consumer := newDependencyPlanIssue(t, tour, "work")
 	target := newDependencyPlanIssue(t, tour, "work")
 	blocks := decodeBody[[]model.ArtifactBlock](t, wantStatus(t, "read the ordinary prose in the plan document",
@@ -281,6 +285,7 @@ func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			tour := newRouteTour(t)
+			activateQualifiedNeedFixture(t, tour.database)
 			producer := newDependencyPlanIssue(t, tour, "target", "independent")
 			consumer := newDependencyPlanIssue(t, tour, "wait")
 			secondConsumer := newDependencyPlanIssue(t, tour, "wait")
@@ -346,6 +351,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 				brokerTokens: stubBrokerTokens(t, broker), privacyStores: privacyTestStores(),
 			})
 			tour := &routeTour{handler: handler, database: database, served: served, brokerTokens: broker}
+			activateQualifiedNeedFixture(t, database)
 			producer := newDependencyPlanIssue(t, tour, "target", "remaining")
 			waiter := newDependencyPlanIssue(t, tour, "one", "two")
 			taker, team := activeTaskTeam(t, tour)
@@ -467,6 +473,7 @@ func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
 	} {
 		t.Run(example.name, func(t *testing.T) {
 			tour := newRouteTour(t)
+			activateQualifiedNeedFixture(t, tour.database)
 			producer := newDependencyPlanIssue(t, tour, "target", "remaining")
 			waiter := newDependencyPlanIssue(t, tour, "one", "two")
 			ref := producer.need("target")
@@ -515,6 +522,50 @@ func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
 	}
 }
 
+func TestPlanEventKeepsMemberOrderOfVisibleNeeds(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
+	visible := newDependencyPlanIssue(t, tour, "shared")
+	private := newDependencyPlanIssue(t, tour, "secret")
+	waiter := newDependencyPlanIssue(t, tour, "mixed", "untouched")
+	plan := uuid.NewString()
+	before := eventHead(t, tour.database)
+	wantStatus(t, "record the plan with both dependencies public", tour.serve(waiter.selection(t, plan, 2,
+		graphTask("mixed", private.need("secret"), visible.need("shared")),
+		graphTask("untouched", visible.need("shared")))), http.StatusOK)
+	makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(private.issue.Key))
+	reader := tourPerson("bob")
+	wantStatus(t, "the public reader can still read the visible dependency", visible.call(t, http.MethodGet, "", reader, nil), http.StatusOK)
+	wantStatus(t, "the public reader cannot read the private dependency", private.call(t, http.MethodGet, "", reader, nil), http.StatusNotFound)
+
+	var stored json.RawMessage
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select need from events
+		cross join lateral jsonb_array_elements(payload->'tasks'->0->'qualified_needs') as needs(need)
+		where type = 'plan.recorded' and payload->>'id' = $1 and need->>'issue' = $2`, plan, visible.issue.Key).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	ordered, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(ordered), `{"issue":`) {
+		t.Fatalf("control: the stored need must name its issue first: %s", ordered)
+	}
+	path := "/api/v2/events?after=" + strconv.FormatInt(before, 10)
+	body := awaitHorizonRead(t, tour.database, path, func() string {
+		response := dispatchRequest(t, tour.handler, http.MethodGet, path, nil, "bob")
+		return wantStatus(t, path, response, http.StatusOK).Body.String()
+	}, func(body string) bool { return strings.Contains(body, plan) }, func(body string) string { return body })
+	if strings.Contains(body, private.issue.Key) {
+		t.Fatalf("the public event disclosed its private dependency: %s", body)
+	}
+	if member := `"qualified_needs":[` + string(ordered) + `]`; strings.Count(body, member) != 2 {
+		t.Fatalf("the mixed and untouched tasks must both retain the stored need %s: %s", member, body)
+	}
+}
+
 func makeDependencyNoticeProjectPrivate(t *testing.T, tour *routeTour, project string) {
 	t.Helper()
 	ctx := t.Context()
@@ -544,6 +595,7 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			tour := newRouteTour(t)
+			activateQualifiedNeedFixture(t, tour.database)
 			parent := newDependencyPlanIssue(t, tour, "work")
 			child := newDependencyPlanIssue(t, tour, "work")
 			attach := child.requestFor(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{"parent": parent.issue.Key})
@@ -578,6 +630,7 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 func TestPlanDependencyMergeChangesWholeIssueMilestone(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	producer := newDependencyPlanIssue(t, tour, "first", "second")
 	consumer := newDependencyPlanIssue(t, tour, "work")
 	producerPlan, consumerPlan := uuid.NewString(), uuid.NewString()
@@ -596,6 +649,7 @@ func TestPlanDependencyMergeChangesWholeIssueMilestone(t *testing.T) {
 func TestQualifiedTaskDependencyUsesOriginalAttempt(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	producer := newDependencyPlanIssue(t, tour, "work")
 	consumer := newDependencyPlanIssue(t, tour, "work", "independent")
 	task := graphTask("work")
@@ -716,6 +770,7 @@ func TestDelegatedPlanTaskUsesExistingChild(t *testing.T) {
 func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	child := newDependencyPlanIssue(t, tour, "work")
 	blocked := newDependencyPlanIssue(t, tour, "work")
 	parentIssue := tour.issue(t)
@@ -855,6 +910,7 @@ func newProtectedMergeWaiters(t *testing.T, tour *routeTour) protectedMergeWaite
 func newMergeWaiters(t *testing.T, tour *routeTour, windowBranch string) protectedMergeWaiters {
 	t.Helper()
 	useQualifiedPlanWriter(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	enablePlannedBlockerDelivery(t, tour.database)
 	w := protectedMergeWaiters{tour: tour, team: uuid.NewString()}
 	w.producer = newDependencyPlanIssue(t, tour, "first", "second")
@@ -1117,6 +1173,133 @@ func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
 	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{firstEvidence, secondEvidence})
 }
 
+func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T) {
+	tour := newRouteTour(t)
+	w := newProtectedMergeWaiters(t, tour)
+	named := newDependencyPlanIssue(t, tour, "work")
+	wantStatus(t, "select the named prerequisite", tour.serve(named.selection(t, uuid.NewString(), 2,
+		graphTask("work", w.producer.need("first")))), http.StatusOK)
+	containing := tour.issue(t).Key
+	firstHead, secondHead := deliveryHeadSHA(70), deliveryHeadSHA(71)
+	joinedHead, joinedMerge, secondMerge := strings.Repeat("c", 40), strings.Repeat("d", 40), strings.Repeat("e", 40)
+	writeContaining := func(merge string, recordEvent bool) {
+		t.Helper()
+		at := time.Now().UTC()
+		pull := delivery.PullRequestHead{
+			Repo: protectedDeliveryRepo, Number: 72, HeadSHA: joinedHead, HeadRef: "legion/containing",
+			BaseRef: "main", State: "open", IssueKey: &containing, AttributionComplete: true, AttributionSource: "title",
+			VerifiedHeadRepository: protectedDeliveryRepo, EventAt: &at, CheckedAt: &at,
+		}
+		if merge != "" {
+			pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
+		}
+		broker := tour.served.deps.Events
+		if !recordEvent {
+			broker = nil
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), tour.database.Pool, broker, withTestPullIDs(pull)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.report(t, "first", 70, firstHead)
+	w.report(t, "second", 71, secondHead)
+	w.land(t, 71, secondHead, "main", secondMerge, true)
+	secondEvidence := w.requireOutcome(t, 71, true)
+	writeContaining("", false)
+	w.land(t, 70, firstHead, "main", joinedHead, true)
+	w.requireOutcome(t, 70, false)
+	w.requireWaiting(t)
+
+	writeContaining(joinedMerge, false)
+	w.finalize(t, w.producer.issue.Key, 72, joinedHead, "main", joinedMerge, true)
+	w.requireWaiting(t)
+	w.check(t, named)
+
+	beforeFinalization, rank := lastEventID(t, tour.database), w.rankRevision(t)
+	writeContaining(joinedMerge, true)
+	w.check(t, w.qualified, joinedMerge, secondMerge)
+	var containingEvidence string
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select id::text from events where issue_key = $1 and type = 'pull_request.finalized'
+		  and payload @> jsonb_build_object('number', 72, 'merge', $2::text, 'protected', true)`,
+		containing, joinedMerge).Scan(&containingEvidence); err != nil {
+		t.Fatal(err)
+	}
+	w.check(t, named, joinedMerge)
+	if input := readDependencyWorkflow(t, named.taskWorkflowRig).Tasks[0].DependencyInputs[0]; input.Evidence != containingEvidence {
+		t.Fatalf("the named task used finalization %s, want the containing event %s", input.Evidence, containingEvidence)
+	}
+	inputs := readDependencyWorkflow(t, w.qualified.taskWorkflowRig).Tasks[0].DependencyInputs
+	if inputs[0].Evidence != containingEvidence || inputs[1].Evidence != secondEvidence {
+		t.Fatalf("release inputs = %+v, want containing outcome %s and exact second outcome %s", inputs, containingEvidence, secondEvidence)
+	}
+	t.Run("whole issue admission", func(t *testing.T) {
+		w.requireReleased(t, []string{joinedMerge, secondMerge}, []string{containingEvidence, secondEvidence})
+		if got := w.rankRevision(t); got <= rank {
+			t.Errorf("the terminal finalization left %s's rank revision at %d, want above %d", w.whole.issue.Key, got, rank)
+		}
+		if got := w.eligibilityNotices(t, beforeFinalization); got != 1 {
+			t.Errorf("the terminal finalization posted %d eligibility notices on %s, want one", got, w.whole.issue.Key)
+		}
+	})
+	t.Run("containing issue visibility", func(t *testing.T) {
+		reader := tourPerson("bob")
+		readContaining := func(want int) {
+			t.Helper()
+			wantStatus(t, "read the containing issue", dispatchRequest(t, tour.handler, http.MethodGet,
+				"/api/v2/issues/"+containing, nil, "bob"), want)
+		}
+		readWorkflow := func(caller tourCaller) issueWorkflowSnapshot {
+			t.Helper()
+			snapshot := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the public waiter as a limited reader",
+				w.qualified.call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK))
+			if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].ID != "work" {
+				t.Fatalf("the public workflow omitted its waiting task: %+v", snapshot.Tasks)
+			}
+			return snapshot
+		}
+		hasEvidence := func(inputs []workflowstore.TaskDependencyResult) bool {
+			return slices.ContainsFunc(inputs, func(input workflowstore.TaskDependencyResult) bool {
+				return input.Evidence == containingEvidence
+			})
+		}
+		readContaining(http.StatusOK)
+		if !hasEvidence(readWorkflow(reader).Tasks[0].DependencyInputs) {
+			t.Fatal("the public containing event was absent before the privacy change")
+		}
+		task := selectedDependencyTaskPath(t, w.qualified, "work")
+		slot := readWorkflow(w.qualified.daemon).Tasks[0]
+		missingInputs := takeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+		wantStatus(t, "the ready task still binds both finalization results", w.qualified.call(t, http.MethodPost,
+			"/tasks/"+task+"/take", w.qualified.daemon, missingInputs), http.StatusConflict)
+		take := takeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+		take["dependency_inputs"] = slot.DependencyInputs
+		grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the waiting task while the containing issue is public",
+			w.qualified.call(t, http.MethodPost, "/tasks/"+task+"/take", w.qualified.daemon, take), http.StatusOK))
+		storedInputs := func(snapshot issueWorkflowSnapshot) []workflowstore.TaskDependencyResult {
+			t.Helper()
+			attempt := taskAttemptIn(t, *snapshot.TaskWorkflow, grant.Attempt)
+			return attempt.Definition.DependencyInputs
+		}
+		if !hasEvidence(storedInputs(readWorkflow(reader))) {
+			t.Fatal("the stored attempt did not identify the containing event before the privacy change")
+		}
+		makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(containing))
+		readContaining(http.StatusNotFound)
+		wantStatus(t, "the producer remains readable", w.producer.call(t, http.MethodGet, "", reader, nil), http.StatusOK)
+		limited := readWorkflow(reader)
+		if hasEvidence(limited.Tasks[0].DependencyInputs) {
+			t.Errorf("the public slot disclosed protected finalization event %s on an unreadable issue", containingEvidence)
+		}
+		if hasEvidence(storedInputs(limited)) {
+			t.Errorf("the public attempt disclosed protected finalization event %s on an unreadable issue", containingEvidence)
+		}
+		if !hasEvidence(storedInputs(readWorkflow(tourPerson("alice")))) {
+			t.Fatal("the containing project's owner lost the retained delivery evidence")
+		}
+	})
+}
+
 // R40 and R51: a merge whose attribution is pending is no delivery. The second planned merge lands
 // on main while its attribution is pending, so Dispatch records no outcome for it and both waiters
 // hold. The head write that completes the attribution records the protected outcome, and both
@@ -1222,6 +1405,8 @@ func TestPlanDependencyHoldsWhileTheDefaultBranchIsUnknown(t *testing.T) {
 	firstHead, secondHead := deliveryHeadSHA(70), deliveryHeadSHA(71)
 	w.report(t, "first", 70, firstHead)
 	w.report(t, "second", 71, secondHead)
+	seedExec(t, tour.database, "remove the default branch learned during project setup", `
+		delete from repository_default_branches where repo = $1`, protectedDeliveryRepo)
 	before := eventHead(t, tour.database)
 	w.land(t, 70, firstHead, "main", strings.Repeat("c", 40), true)
 	w.land(t, 71, secondHead, "main", strings.Repeat("e", 40), true)
@@ -1271,6 +1456,7 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmissio
 func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	source := newDependencyPlanIssue(t, tour, "work")
 	kept := newDependencyPlanIssue(t, tour, "wait")
 	old := newDependencyPlanIssue(t, tour, "wait")
@@ -1304,6 +1490,7 @@ func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
 func TestPlanDependencyRefusesMergeThatItsAttesterWaitsOn(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	producer := newDependencyPlanIssue(t, tour, "work", "check")
 	consumer := newDependencyPlanIssue(t, tour, "work")
 	work := graphTask("work")

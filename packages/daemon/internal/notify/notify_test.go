@@ -156,9 +156,9 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 			}))
 			defer server.Close()
 
-			holder, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-tester", "hold on DEMO-1", map[string]string{"step": "hold"}, "legion-outbox:9")
-			if err != nil || holder != tc.holder {
-				t.Fatalf("publish answered by %q = holder %q, %v; want holder %q and no error", tc.body, holder, err, tc.holder)
+			taken, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-tester", "hold on DEMO-1", map[string]string{"step": "hold"}, "legion-outbox:9")
+			if err != nil || taken.Holder != tc.holder {
+				t.Fatalf("publish answered by %q = holder %q, %v; want holder %q and no error", tc.body, taken.Holder, err, tc.holder)
 			}
 		})
 	}
@@ -307,17 +307,17 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 			}))
 			defer server.Close()
 
-			kept, holder, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
+			taken, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
 				"the end of DEMO-1's testing phase", "the end of DEMO-1's testing phase", "legion-outbox:11")
-			if kept != tc.kept {
-				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
+			if taken.Kept != tc.kept {
+				t.Fatalf("kept publish kept = %t with %v, want %t", taken.Kept, err, tc.kept)
 			}
 			wantHolder := ""
 			if tc.status == http.StatusOK {
 				wantHolder = "ses_a"
 			}
-			if holder != wantHolder {
-				t.Fatalf("kept publish named holder %q, want %q", holder, wantHolder)
+			if taken.Holder != wantHolder {
+				t.Fatalf("kept publish named holder %q, want %q", taken.Holder, wantHolder)
 			}
 			if (err != nil) != tc.refused {
 				t.Fatalf("kept publish error = %v, want an error %t", err, tc.refused)
@@ -575,7 +575,7 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			return err
 		}},
 		{"PublishKept", func(p *HTTPPublisher) error {
-			_, _, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			_, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
 			return err
 		}},
 	} {

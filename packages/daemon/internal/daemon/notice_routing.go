@@ -279,14 +279,6 @@ func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, a
 }
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.Kind == record.CoreObligationOwnerNotice {
-		ownerProject, ok := notice.Claim.Project()
-		_, _, valid := notice.Claim.Cut()
-		if !ok || !valid || ownerProject != project {
-			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
-		}
-		return notice.Claim, nil
-	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
 		notice.Kind == record.RefreshHeldNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)

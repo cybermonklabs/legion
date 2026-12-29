@@ -35,10 +35,17 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 			t.Parallel()
 			var reads atomic.Int32
 			var alternateBranch atomic.Bool
+			var discoveryReady atomic.Bool
+			repositoryID, pullID := testPullIDs(tc.mergeRepo, 71)
 			options := resultsGitHubOptions(t, map[string]bool{tc.projectRepo: true, tc.mergeRepo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "behind" },
 				gitHubRoute{"GET /repos/" + tc.mergeRepo, func(w http.ResponseWriter, _ *http.Request) {
 					reads.Add(1)
+					if tc.status == http.StatusOK && tc.projectRepo == tc.mergeRepo && !discoveryReady.Load() {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						fmt.Fprint(w, `{"message":"repository metadata temporarily unavailable"}`)
+						return
+					}
 					if tc.status != http.StatusOK {
 						w.WriteHeader(tc.status)
 						fmt.Fprintf(w, `{"message":%q}`, http.StatusText(tc.status))
@@ -48,7 +55,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 					if alternateBranch.Load() {
 						branch = "trunk"
 					}
-					fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, tc.mergeRepo, branch)
+					fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, repositoryID, tc.mergeRepo, branch)
 				}})
 			options.mergeWindowRepos = []string{"acme/window"}
 			handler, database, _, served := newRegisteredTestServer(t, options)
@@ -66,6 +73,9 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				issue = decodeBody[model.Issue](t, wantStatus(t, "create an issue naming its own repository", response, http.StatusCreated)).Key
 			}
 			rig := closeRig{routeTour: &routeTour{handler: handler, database: database, served: served}, project: project, issue: issue}
+			if tc.status == http.StatusOK && tc.projectRepo == tc.mergeRepo && reads.Load() == 0 {
+				t.Fatal("setting the project's default repository did not try the GitHub read")
+			}
 			if tc.window {
 				seedExec(t, database, "the merge window's existing default branch record",
 					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -75,6 +85,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				t.Helper()
 				if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, served.deps.Events, delivery.PullRequestHead{
 					Repo: tc.mergeRepo, Number: 71, HeadSHA: headCommit, HeadRef: "legion/work", BaseRef: "main",
+					PullRepositoryID: repositoryID, PullRequestID: pullID,
 					State: "merged", MergeCommitSHA: mergeCommit, IssueKey: &rig.issue, AttributionComplete: true,
 					AttributionSource: "title", URL: "https://github.com/" + tc.mergeRepo + "/pull/71",
 				}); err != nil {
@@ -128,6 +139,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				write()
 				wantFinalized(false)
 			}
+			discoveryReady.Store(true)
 			before := reads.Load()
 			pass()
 			if !tc.window && reads.Load() == before {

@@ -317,7 +317,7 @@ func (store *reviewObjectStore) render(ctx context.Context, before, after string
 		return nil, nil
 	}
 	result, err := store.gitOKBounded(ctx, store.own(), "", store.limits.patchBytes, "-c", "core.quotePath=false", "-c", "core.bigFileThreshold="+strconv.FormatInt(store.limits.textBytes, 10),
-		"diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", before, after, "--")
+		"diff-tree", "-r", "-p", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", before, after, "--")
 	if errors.Is(err, errCommandStdoutTooLarge) {
 		return nil, reviewTooLarge("the rendered diff's bytes", store.limits.patchBytes, "bytes")
 	}

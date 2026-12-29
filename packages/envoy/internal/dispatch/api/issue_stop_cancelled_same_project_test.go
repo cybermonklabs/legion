@@ -3,10 +3,10 @@ package api
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // A cancelled close walks nothing beneath the stopped issue: the daemon ends the cancelled child's
@@ -88,9 +88,7 @@ func TestAReasonedCancellationNotifiesTheOpenIssueOfItsOwnProjectBeneathAClosedC
 	for _, key := range []string{f.grandchild, closed} {
 		f.rig.moveAsPerson(t, key, "done")
 	}
-	if cancelled := f.reasonedClose(t); cancelled.Code != http.StatusOK {
-		t.Fatalf("with every child closed, the reasoned close of %s answered %d %s; want 200", f.child, cancelled.Code, cancelled.Body.String())
-	}
+	wantClosed(t, f.reasonedClose(t), closeOutcomeClosed)
 	payload := newestEventPayload[map[string]any](t, f.rig.database, "issue.closed", f.child)
 	if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] != "cancelled" {
 		t.Fatalf("premise: the reasoned close of %s recorded close %v, want disposition cancelled", f.child, payload["close"])
@@ -108,10 +106,7 @@ func TestARefusedCancellationNotifiesNoIssueOfItsOwnProject(t *testing.T) {
 	tree := f.seedSameProjectTree(t)
 	stranger := f.rig.provenSession(t, "ses-not-the-parents-architect")
 	requireChildStatusRefusal(t, stranger.send(t, http.MethodPatch, "/api/v2/issues/"+f.child, f.fold), "STATUS_WRITE_NOT_PERMITTED", "")
-	if refused := f.reasonedClose(t); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "CLOSE_CHILD_OPEN") {
-		t.Fatalf("the reasoned close of %s with %s open beneath it answered %d %s; want 409 CLOSE_CHILD_OPEN",
-			f.child, tree.open, refused.Code, refused.Body.String())
-	}
+	wantCloseRefused(t, f.reasonedClose(t), apicode.CloseChildOpen, tree.open)
 	if status := f.rig.issueStatus(t, f.child); status == "done" {
 		t.Fatalf("premise: the refused cancellations left %s %s, want it still open", f.child, status)
 	}

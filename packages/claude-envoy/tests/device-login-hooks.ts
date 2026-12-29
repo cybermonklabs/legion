@@ -120,7 +120,7 @@ function procStat(pid: number): { readonly parent: number; readonly running: boo
 
 export function processTree(root: number): number[] {
   const parents = new Map<number, number>()
-  for (const entry of readdirSync("/proc")) {
+  for (const entry of new Set(readdirSync("/proc"))) {
     if (!/^\d+$/.test(entry)) continue
     const stat = procStat(Number(entry))
     if (stat !== undefined) parents.set(Number(entry), stat.parent)

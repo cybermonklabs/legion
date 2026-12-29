@@ -91,6 +91,7 @@ func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 func TestUnselectedTaskPlanWriteStillRefusesDependencyCycle(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
 	a := newDependencyPlanIssue(t, tour, "work")
 	b := newDependencyPlanIssue(t, tour, "work")
 	active := uuid.NewString()
